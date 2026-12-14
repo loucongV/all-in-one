@@ -1,5 +1,4 @@
 import type {
-  AgentPersona,
   ExtensionOverview,
   MCPServer,
   AgentProtoEvent,
@@ -7,32 +6,25 @@ import type {
   EndpointConfig,
   FSFileContent,
   FSPreview,
-  FSSearchMatch,
   FSTreeEntry,
-  GitBranchInfo,
   GitFileDiffContent,
   GitRepoStatus,
-  InboxItem,
   InlineDiffComment,
   MemoryItem,
   MemoryKind,
   MemoryScope,
-  OpenIDEInfo,
   Project,
   ProjectMember,
   QuickNotesPayload,
-  Run,
   RoomMessage,
+  Run,
   RunEventsSnapshot,
   RunningService,
-  RunTelemetry,
   SSHHostConfig,
   StateSnapshot,
   Task,
   TaskAssignment,
   TaskGroup,
-  TaskOverviewPayload,
-  TaskRelayConfig,
   TaskRoomPayload,
   TaskStage,
   TerminalSession,
@@ -42,7 +34,7 @@ import { hasDirectorySuffix, isAbsolutePath } from '../utils/previewPath'
 
 const STORAGE_KEY = 'aio_desktop_endpoint_v1'
 
-export function loadSavedEndpoint(): EndpointConfig | null {
+function loadSavedEndpoint(): EndpointConfig | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return null
@@ -262,11 +254,6 @@ export class DaemonClient {
     })
   }
 
-  async deleteClipboardImage(path: string): Promise<void> {
-    const qs = new URLSearchParams({ path })
-    await this.request('DELETE', `/api/clipboard/image?${qs.toString()}`)
-  }
-
   async listSSHHosts(): Promise<SSHHostConfig[]> {
     const res = await this.request<{ hosts: SSHHostConfig[] }>('GET', '/api/ssh/hosts')
     return res.hosts ?? []
@@ -297,7 +284,6 @@ export class DaemonClient {
     role?: string
     work_mode?: 'local' | 'shared' | 'isolated' | ''
     perm_mode?: 'default' | 'auto' | 'plan' | 'yolo'
-    magpie_model?: string
   }): Promise<{ task: { id: string }; runs: { id: string }[] }> {
     if (!this.memberModels && req.members?.some((m) => m.model)) {
       const models = new Set(req.members.map((m) => m.model || ''))
@@ -317,7 +303,6 @@ export class DaemonClient {
       role_desc?: string
       prompt?: string
       perm_mode?: 'default' | 'auto' | 'plan' | 'yolo'
-      magpie_model?: string
     },
   ): Promise<{ runs?: { id: string }[] }> {
     const result = await this.request<Array<{ id: string }> | { runs?: { id: string }[] }>(
@@ -326,17 +311,7 @@ export class DaemonClient {
     return Array.isArray(result) ? { runs: result } : result
   }
 
-  // --- Multica-Inspired Personas, Delivery Pipeline, Inbox, Telemetry & Synced Quick Notes ---
-
-  async listPersonas(): Promise<AgentPersona[]> {
-    const res = await this.request<{ personas?: AgentPersona[] }>('GET', '/api/personas')
-    return res.personas ?? []
-  }
-
-  async getInbox(): Promise<InboxItem[]> {
-    const res = await this.request<{ items?: InboxItem[] }>('GET', '/api/inbox')
-    return res.items ?? []
-  }
+  // --- Task Stage, Image Preview & Synced Quick Notes ---
 
   async setTaskStage(
     taskId: string,
@@ -347,25 +322,6 @@ export class DaemonClient {
     if (stage !== undefined) body.stage = stage
     if (autoReviewAgent !== undefined) body.auto_review_agent = autoReviewAgent
     return this.request('POST', `/api/tasks/${encodeURIComponent(taskId)}/stage`, body)
-  }
-
-  async triggerTaskReview(
-    taskId: string,
-    reviewerAgent = '',
-  ): Promise<{ run?: { id: string } }> {
-    return this.request('POST', `/api/tasks/${encodeURIComponent(taskId)}/trigger-review`, {
-      reviewer_agent: reviewerAgent,
-    })
-  }
-
-  async runTelemetry(runId: string): Promise<RunTelemetry> {
-    return this.request('GET', `/api/runs/${encodeURIComponent(runId)}/telemetry`)
-  }
-
-  clipboardImageURL(path: string): string {
-    const qs = new URLSearchParams({ path })
-    if (this.token) qs.set('token', this.token)
-    return `${this.baseURL}/api/clipboard/image?${qs.toString()}`
   }
 
   fsImageURL(path: string, root = ''): string {
@@ -415,18 +371,6 @@ export class DaemonClient {
     return this.request('POST', `/api/tasks/${encodeURIComponent(taskId)}/room/action`, { action, message_id, run_id })
   }
 
-  async updateTaskRelay(taskId: string, cfg: TaskRelayConfig): Promise<TaskRelayConfig> {
-    return this.request('PUT', `/api/tasks/${encodeURIComponent(taskId)}/room/relay`, cfg)
-  }
-
-  async acceptTaskRoom(
-    taskId: string,
-    action: 'accept' | 'reopen',
-    note = '',
-  ): Promise<{ relay: TaskRelayConfig }> {
-    return this.request('POST', `/api/tasks/${encodeURIComponent(taskId)}/room/accept`, { action, note })
-  }
-
   async manualRelayMessage(
     taskId: string,
     req: { message_id?: string; target_run_id?: string; target_role?: string; extra_note?: string },
@@ -439,21 +383,6 @@ export class DaemonClient {
     name: string,
   ): Promise<{ name: string; path: string; size: number; content: string }> {
     return this.request('GET', `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(name)}`)
-  }
-
-  taskArtifactRawURL(taskId: string, name: string): string {
-    const qs = new URLSearchParams({ raw: '1' })
-    if (this.token) qs.set('token', this.token)
-    return `${this.baseURL}/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(name)}?${qs.toString()}`
-  }
-
-  async getTaskOverview(taskId: string): Promise<TaskOverviewPayload> {
-    return this.request('GET', `/api/tasks/${encodeURIComponent(taskId)}/overview`)
-  }
-
-  async getIDEOpenURL(folder: string, theme = 'linear'): Promise<OpenIDEInfo> {
-    const qs = new URLSearchParams({ folder, theme })
-    return this.request('GET', `/api/ide/open-url?${qs.toString()}`)
   }
 
   async createTaskGroup(name: string, task_id?: string): Promise<TaskGroup> {
@@ -636,27 +565,11 @@ export class DaemonClient {
     await this.request('DELETE', `/api/runs/${encodeURIComponent(runId)}`)
   }
 
-  async sendRunInput(runId: string, text: string, submit = true): Promise<void> {
-    await this.request('POST', `/api/runs/${encodeURIComponent(runId)}/send-input`, { text, submit })
-  }
-
   // --- Structured Native Protocol APIs (agy / codex) ---
 
   async getRunEvents(runId: string, afterSeq = 0, room = false): Promise<RunEventsSnapshot> {
     const qs = afterSeq > 0 ? `?after=${afterSeq}` : room ? '?view=room' : ''
     return this.request('GET', `/api/runs/${encodeURIComponent(runId)}/events${qs}`)
-  }
-
-  async sendRunMessage(
-    runId: string,
-    req: {
-      text: string
-      images?: string[]
-      perm_mode?: 'default' | 'auto' | 'plan' | 'yolo'
-      model?: string
-    },
-  ): Promise<{ ok: boolean }> {
-    return this.request('POST', `/api/runs/${encodeURIComponent(runId)}/message`, req)
   }
 
   async interruptRun(runId: string): Promise<{ ok: boolean }> {
@@ -688,16 +601,6 @@ export class DaemonClient {
       approval_id: approvalId,
       decision,
     })
-  }
-
-  async handoffRunMode(
-    runId: string,
-    mode: 'pty' | 'structured',
-    permMode?: 'default' | 'auto' | 'plan' | 'yolo',
-  ): Promise<Run> {
-    const body: Record<string, unknown> = { mode }
-    if (permMode) body.perm_mode = permMode
-    return this.request('POST', `/api/runs/${encodeURIComponent(runId)}/handoff`, body)
   }
 
   subscribeRunEvents(
@@ -763,10 +666,6 @@ export class DaemonClient {
     await this.request('POST', `/api/runs/${encodeURIComponent(id)}/restart`, body)
   }
 
-  async stopRun(id: string): Promise<void> {
-    await this.request('POST', `/api/runs/${encodeURIComponent(id)}/stop`)
-  }
-
   // --- Workspace Filesystem ---
 
   async listDirs(
@@ -820,104 +719,13 @@ export class DaemonClient {
     return { entries: entries.map((entry) => ({ ...entry, path: prefix + entry.path })) }
   }
 
-  async writeFSFile(root: string, relPath: string, content: string): Promise<void> {
-    await this.request('PUT', '/api/fs/file', { root, path: relPath, content })
-  }
-
-  async applyFSOp(root: string, op: 'mkdir' | 'create' | 'rename' | 'delete', path: string, newPath?: string): Promise<void> {
-    await this.request('POST', '/api/fs/ops', { root, op, path, new_path: newPath })
-  }
-
-  async searchFS(root: string, query: string): Promise<FSSearchMatch[]> {
-    const qs = new URLSearchParams({ root, q: query })
-    const res = await this.request<{ matches: FSSearchMatch[] }>('GET', `/api/fs/search?${qs.toString()}`)
-    return res.matches ?? []
-  }
-
   async listAllFiles(root: string, limit = 5000): Promise<string[]> {
     const qs = new URLSearchParams({ root, limit: String(limit) })
     const res = await this.request<{ files: string[] }>('GET', `/api/fs/files?${qs.toString()}`)
     return res.files ?? []
   }
 
-  async findDefinitions(
-    root: string,
-    file: string,
-    symbol: string,
-    lang: string,
-  ): Promise<{ path: string; line: number; column: number; preview: string }[]> {
-    const qs = new URLSearchParams({ root, file, symbol, lang })
-    const res = await this.request<{
-      definitions: { path: string; line: number; column: number; preview: string }[]
-    }>('GET', `/api/fs/definition?${qs.toString()}`)
-    return res.definitions ?? []
-  }
-
-  async openExternalIDE(root: string, path: string, line = 1, editor = 'auto'): Promise<{ editor: string }> {
-    return this.request('POST', '/api/fs/open-external', { root, path, line, editor })
-  }
-
-  // --- Embedded OpenVSCode Server IDE ---
-
-  async ideStatus(): Promise<{
-    status: {
-      supported: boolean
-      version: string
-      installed: boolean
-      installing: boolean
-      install_stage?: string
-      install_pct?: number
-      running: boolean
-      starting: boolean
-      port?: number
-      base_path: string
-      binary_path?: string
-      install_dir: string
-      last_error?: string
-      installed_extensions?: string[]
-      installing_extensions?: string[]
-    }
-    presets: {
-      id: string
-      name: string
-      description: string
-      extensions: string[]
-      installed: boolean
-      installing: boolean
-    }[]
-  }> {
-    return this.request('GET', '/api/ide/status')
-  }
-
-  async installIDE(autoStart = true): Promise<void> {
-    await this.request('POST', '/api/ide/install', { auto_start: autoStart })
-  }
-
-  async uninstallIDE(): Promise<void> {
-    await this.request('DELETE', '/api/ide/install')
-  }
-
-  async startIDE(): Promise<void> {
-    await this.request('POST', '/api/ide/start')
-  }
-
-  async stopIDE(): Promise<void> {
-    await this.request('POST', '/api/ide/stop')
-  }
-
-  async installIDEExtensions(extensions: string[]): Promise<void> {
-    await this.request('POST', '/api/ide/extensions/install', { extensions })
-  }
-
-  ideFrameURL(folder: string, theme = 'linear'): string {
-    const qs = new URLSearchParams()
-    if (this.token) qs.set('tkn', this.token)
-    if (folder) qs.set('folder', folder)
-    if (theme) qs.set('aio_theme', theme)
-    return `${this.baseURL}/ide/?${qs.toString()}`
-  }
-
-  // --- Ecosystem APIs (M3 Control Center & Handoff) ---
+  // --- Ecosystem APIs (Control Center & Handoff) ---
 
   async getProxyConfig(): Promise<{ mode: string; http_proxy?: string; https_proxy?: string; all_proxy?: string }> {
     return this.request('GET', '/api/config/proxy')
@@ -925,38 +733,6 @@ export class DaemonClient {
 
   async updateProxyConfig(cfg: { mode: string; http_proxy?: string; https_proxy?: string; all_proxy?: string }): Promise<void> {
     await this.request('PUT', '/api/config/proxy', cfg)
-  }
-
-  async magpieOverview(): Promise<any> {
-    return this.request('GET', '/api/magpie/overview')
-  }
-
-  async magpieAddPreset(preset: string, apiKey: string): Promise<any> {
-    return this.request('POST', '/api/magpie/provider/preset', { preset, api_key: apiKey })
-  }
-
-  async magpieAddCustom(req: { name: string; base_url: string; api_key: string; models: string }): Promise<any> {
-    return this.request('POST', '/api/magpie/provider/custom', req)
-  }
-
-  async magpieTestProvider(id: string): Promise<any> {
-    return this.request('POST', `/api/magpie/provider/${encodeURIComponent(id)}/test`)
-  }
-
-  async magpieRemoveProvider(id: string): Promise<any> {
-    return this.request('DELETE', `/api/magpie/provider/${encodeURIComponent(id)}`)
-  }
-
-  async magpieBind(agent: string, route: string): Promise<any> {
-    return this.request('POST', '/api/magpie/bind', { agent, route })
-  }
-
-  async magpieRedact(key: string, enabled: boolean): Promise<any> {
-    return this.request('POST', '/api/magpie/redact', { key, enabled })
-  }
-
-  async magpieSync(): Promise<any> {
-    return this.request('POST', '/api/magpie/sync')
   }
 
   async extensionsOverview(): Promise<ExtensionOverview> {
@@ -1030,33 +806,6 @@ export class DaemonClient {
     return this.request('GET', `/api/git/file-diff?${qs.toString()}`)
   }
 
-  async gitStage(root: string, paths: string[], repoRel = ''): Promise<void> {
-    await this.request('POST', '/api/git/stage', { root, paths, repo_rel: repoRel })
-  }
-
-  async gitUnstage(root: string, paths: string[], repoRel = ''): Promise<void> {
-    await this.request('POST', '/api/git/unstage', { root, paths, repo_rel: repoRel })
-  }
-
-  async gitDiscard(root: string, path: string): Promise<void> {
-    await this.request('POST', '/api/git/discard', { root, path })
-  }
-
-  async gitCommit(root: string, message: string, repoRel = ''): Promise<string> {
-    const res = await this.request<{ output: string }>('POST', '/api/git/commit', {
-      root,
-      message,
-      repo_rel: repoRel,
-    })
-    return res.output ?? ''
-  }
-
-  async gitBranches(root: string): Promise<GitBranchInfo[]> {
-    const qs = new URLSearchParams({ root })
-    const res = await this.request<{ branches: GitBranchInfo[] }>('GET', `/api/git/branches?${qs.toString()}`)
-    return res.branches ?? []
-  }
-
   // --- WebSockets ---
 
   wsURL(path: string, extraParams?: Record<string, string>): string {
@@ -1118,7 +867,7 @@ export class DaemonClient {
   }
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
   const chunkSize = 0x8000
   for (let i = 0; i < bytes.length; i += chunkSize) {

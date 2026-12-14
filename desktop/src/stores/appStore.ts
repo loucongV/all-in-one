@@ -7,12 +7,10 @@ import {
 } from '../services/daemon'
 import type {
   AgentInfo,
-  AgentPersona,
   AgentQuota,
   ContextKind,
   EndpointConfig,
   FilePreviewTarget,
-  InboxItem,
   PanelKey,
   Project,
   Run,
@@ -23,11 +21,7 @@ import type {
   ThemeMode,
   WorkspaceContext,
 } from '../types'
-import {
-  applyThemePreset,
-  getThemePreset,
-  type ThemePresetId,
-} from '../theme/presets'
+import { applyThemePreset } from '../theme/presets'
 import {
   collectLeaves,
   findLeafByPaneId,
@@ -172,7 +166,6 @@ interface AppState {
   activeContextId: string // task:<id> | project:<id> | standalone
   contextLayouts: Record<string, ContextLayout>
   selectedRunByTask: Record<string, string>
-  taskViewModeByTask: Record<string, 'room' | 'agent'>
   roomRevision: number
   gitChangeCountByRoot: Record<string, number>
   boardTab: string
@@ -187,11 +180,8 @@ interface AppState {
   runs: Run[]
   agents: AgentInfo[]
   quotas: AgentQuota[]
-  personas: AgentPersona[]
-  inbox: InboxItem[]
   sshHosts: SSHHostConfig[]
   terminals: Record<string, TerminalSession>
-  ideInstalled: boolean
 
   // Per-context Terminal tabs & split panes
   contextTerminals: Record<string, ContextTerminalBucket>
@@ -206,9 +196,6 @@ interface AppState {
   setShowControlCenter: (v: boolean) => void
   setQuickNotesOpen: (v: boolean) => void
   setShowConnectModal: (v: boolean) => void
-  refreshInbox: () => Promise<void>
-  setTheme: (theme: ThemePresetId) => void
-  toggleTheme: () => void
   adjustTerminalFontSize: (delta: number) => void
   resetTerminalFontSize: () => void
   toggleSidebar: () => void
@@ -220,9 +207,7 @@ interface AppState {
   focusSoloPanel: (panel: PanelKey | null) => Promise<void>
   setLayoutRatios: (patch: Partial<Pick<ContextLayout, 'agentEditorRatio' | 'topBottomRatio' | 'docRatio'>>) => void
   selectRunForTask: (taskId: string, runId: string) => void
-  setTaskViewMode: (taskId: string, mode: 'room' | 'agent') => void
   setGitChangeCount: (rootDir: string, count: number) => void
-  setIdeInstalled: (installed: boolean) => void
   openFilePreview: (target: FilePreviewTarget, contextId?: string) => void
   closeFilePreview: () => void
   rememberEditor: (contextId: string, view: EditorView) => void
@@ -246,7 +231,6 @@ interface AppState {
 interface PersistedNavState {
   activeContextId?: string
   selectedRunByTask?: Record<string, string>
-  taskViewModeByTask?: Record<string, 'room' | 'agent'>
   sidebarOpen?: boolean
 }
 
@@ -262,9 +246,6 @@ function loadPersistedNavState(): PersistedNavState {
       if (parsed.selectedRunByTask && typeof parsed.selectedRunByTask === 'object') {
         out.selectedRunByTask = parsed.selectedRunByTask
       }
-      if (parsed.taskViewModeByTask && typeof parsed.taskViewModeByTask === 'object') {
-        out.taskViewModeByTask = parsed.taskViewModeByTask
-      }
       if (typeof parsed.sidebarOpen === 'boolean') out.sidebarOpen = parsed.sidebarOpen
     }
   } catch {
@@ -277,16 +258,12 @@ function loadPersistedNavState(): PersistedNavState {
       const params = new URLSearchParams(hash)
       const ctx = params.get('ctx')
       const run = params.get('run')
-      const view = params.get('view')
       if (ctx) {
         out.activeContextId = ctx
         if (ctx.startsWith('task:')) {
           const tid = ctx.slice(5)
           if (run) {
             out.selectedRunByTask = { ...(out.selectedRunByTask ?? {}), [tid]: run }
-          }
-          if (view === 'room' || view === 'agent') {
-            out.taskViewModeByTask = { ...(out.taskViewModeByTask ?? {}), [tid]: view }
           }
         }
       }
@@ -297,14 +274,13 @@ function loadPersistedNavState(): PersistedNavState {
   return out
 }
 
-function savePersistedNavState(st: Pick<AppState, 'activeContextId' | 'selectedRunByTask' | 'taskViewModeByTask' | 'sidebarOpen'>): void {
+function savePersistedNavState(st: Pick<AppState, 'activeContextId' | 'selectedRunByTask' | 'sidebarOpen'>): void {
   try {
     localStorage.setItem(
       NAV_STATE_KEY,
       JSON.stringify({
         activeContextId: st.activeContextId,
         selectedRunByTask: st.selectedRunByTask,
-        taskViewModeByTask: st.taskViewModeByTask,
         sidebarOpen: st.sidebarOpen,
       }),
     )
@@ -318,9 +294,7 @@ function savePersistedNavState(st: Pick<AppState, 'activeContextId' | 'selectedR
       if (st.activeContextId.startsWith('task:')) {
         const tid = st.activeContextId.slice(5)
         const runId = st.selectedRunByTask[tid]
-        const view = st.taskViewModeByTask[tid]
         if (runId) params.set('run', runId)
-        if (view) params.set('view', view)
       }
     }
     const nextHash = params.toString() ? `#${params.toString()}` : ''
@@ -333,16 +307,6 @@ function savePersistedNavState(st: Pick<AppState, 'activeContextId' | 'selectedR
 }
 
 const initialNav = loadPersistedNavState()
-
-function initialTheme(): ThemeMode {
-  try {
-    const v = localStorage.getItem('aio_theme_v4')
-    if (v) return getThemePreset(v).id
-  } catch {
-    // ignore
-  }
-  return 'multica-light'
-}
 
 function initialTerminalFontSize(): number {
   try {
@@ -381,13 +345,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   hostLabel: 'Local',
   showConnectModal: false,
 
-  theme: initialTheme(),
+  theme: 'multica-light',
   terminalFontSize: initialTerminalFontSize(),
   sidebarOpen: initialNav.sidebarOpen ?? true,
   activeContextId: initialNav.activeContextId ?? 'standalone',
   contextLayouts: {},
   selectedRunByTask: initialNav.selectedRunByTask ?? {},
-  taskViewModeByTask: initialNav.taskViewModeByTask ?? {},
   roomRevision: 0,
   gitChangeCountByRoot: {},
   boardTab: '',
@@ -401,11 +364,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   runs: [],
   agents: [],
   quotas: [],
-  personas: [],
-  inbox: [],
   sshHosts: [],
   terminals: {},
-  ideInstalled: false,
 
   contextTerminals: {},
   _unsubEvents: null,
@@ -555,13 +515,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const client = get().client
     if (!client) return
     try {
-      const [snap, terms, sshHosts, ideRes, personas, inbox, healthInfo] = await Promise.all([
+      const [snap, terms, sshHosts, healthInfo] = await Promise.all([
         client.getState(),
         client.listTerminals(),
         client.listSSHHosts().catch(() => [] as SSHHostConfig[]),
-        client.ideStatus().catch(() => null),
-        client.listPersonas().catch(() => [] as AgentPersona[]),
-        client.getInbox().catch(() => [] as InboxItem[]),
         client.health().catch(() => null),
       ])
       if (client !== get().client) return
@@ -584,11 +541,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         runs: snap.runs ?? [],
         agents: snap.agents ?? [],
         quotas: snap.quotas ?? [],
-        personas,
-        inbox,
         terminals: termMap,
         sshHosts,
-        ideInstalled: Boolean(ideRes?.status?.installed),
         ...(healthInfo
           ? {
               daemonVersion: healthInfo.version ?? get().daemonVersion,
@@ -614,17 +568,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  refreshInbox: async () => {
-    const client = get().client
-    if (!client) return
-    try {
-      const inbox = await client.getInbox()
-      set({ inbox })
-    } catch {
-      // ignore transient error
-    }
-  },
-
   setShowControlCenter: (v) => set({ showControlCenter: v }),
   setQuickNotesOpen: (v) => set({ quickNotesOpen: v }),
   openFilePreview: (target, contextId = get().activeContextId) =>
@@ -633,16 +576,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     s.contextLayouts[id]?.editorView === editorView ? s : patchLayout(s, id, { editorView })),
   closeFilePreview: () => set((s) => patchLayout(s, s.activeContextId, { filePreview: null })),
   setShowConnectModal: (v) => set({ showConnectModal: v }),
-  setTheme: (next) => {
-    applyThemePreset(next)
-    set({ theme: next })
-  },
-  toggleTheme: () => {
-    const cur = get().theme
-    const next: ThemePresetId = cur === 'multica-dark' ? 'multica-light' : 'multica-dark'
-    applyThemePreset(next)
-    set({ theme: next })
-  },
   adjustTerminalFontSize: (delta) =>
     set((s) => {
       const next = Math.max(10, Math.min(22, s.terminalFontSize + delta))
@@ -808,20 +741,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     savePersistedNavState(get())
   },
 
-  setTaskViewMode: (taskId, mode) => {
-    set((s) => ({
-      taskViewModeByTask: { ...s.taskViewModeByTask, [taskId]: mode },
-    }))
-    savePersistedNavState(get())
-  },
-
   setGitChangeCount: (rootDir, count) =>
     set((s) => {
       if (s.gitChangeCountByRoot[rootDir] === count) return s
       return { gitChangeCountByRoot: { ...s.gitChangeCountByRoot, [rootDir]: count } }
     }),
-
-  setIdeInstalled: (installed) => set({ ideInstalled: installed }),
 
   ensureTerminal: async (contextId) => {
     if (get().contextTerminals[contextId]?.tabs.length) return

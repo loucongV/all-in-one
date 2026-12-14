@@ -155,7 +155,6 @@ export const RoomMessageRow = memo(function RoomMessageRow({
     const taskId = m.work_task_id
     return <button type="button" className="aio-msg-item text-sm text-[var(--accent)]" onClick={() => {
       const app = useAppStore.getState()
-      app.setTaskViewMode(taskId, 'room')
       app.selectContext('task:' + taskId, 'agent')
     }}>{m.content} ↗</button>
   }

@@ -75,10 +75,4 @@ func TestProxyEnvOverridesPerAgentAndConnectivity(t *testing.T) {
 	if !slices.Contains(claudeEnv, wantHTTPS) || !slices.Contains(claudeEnv, "no_proxy=localhost,127.0.0.1") {
 		t.Fatalf("expected claude manual proxy env, got: %v", claudeEnv)
 	}
-
-	// Live connectivity test succeeds against local listener.
-	res := TestProxyConnectivity(cfg, 300*time.Millisecond)
-	if !res.Reachable || res.Endpoint != ln.Addr().String() {
-		t.Fatalf("expected reachable proxy test result, got: %+v", res)
-	}
 }

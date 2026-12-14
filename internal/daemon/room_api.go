@@ -29,12 +29,9 @@ func (s *Server) registerRoomRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tasks/{id}/room/messages", s.handlePostRoomMessage)
 	mux.HandleFunc("POST /api/tasks/{id}/room/questions/{question}/answer", s.handleAnswerRoomQuestion)
 	mux.HandleFunc("POST /api/tasks/{id}/room/action", s.handleRoomAction)
-	mux.HandleFunc("PUT /api/tasks/{id}/room/relay", s.handleUpdateTaskRelay)
-	mux.HandleFunc("POST /api/tasks/{id}/room/accept", s.handleAcceptTaskRoom)
 	mux.HandleFunc("POST /api/tasks/{id}/room/relay-manual", s.handleManualRelay)
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.handleListTaskArtifacts)
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{name}", s.handleReadTaskArtifact)
-	mux.HandleFunc("GET /api/tasks/{id}/overview", s.handleGetTaskOverview)
 }
 
 // --- Storage paths under ~/.aio/tasks/<task-id>/ (never pollutes user Git repo) ---
@@ -746,126 +743,6 @@ func (s *Server) postRoomMessage(ctx context.Context, taskID string, req roomMes
 	return roomPostResult{msg, dispatched, queued, dispatchWarnings}, http.StatusOK, nil
 }
 
-func (s *Server) handleUpdateTaskRelay(w http.ResponseWriter, r *http.Request) {
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	if _, ok := s.store.GetTask(taskID); !ok {
-		writeErr(w, http.StatusNotFound, errors.New("task not found"))
-		return
-	}
-	var req protocol.TaskRelayConfig
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-
-	s.roomMu.Lock()
-	cur := s.loadRelayConfigLocked(taskID)
-	cur.Enabled = req.Enabled
-	cur.Paused = req.Paused
-	if req.MaxRounds > 0 {
-		cur.MaxRounds = req.MaxRounds
-	}
-	if req.Round > 0 {
-		cur.Round = req.Round
-	}
-	if req.Acceptance != "" {
-		cur.Acceptance = req.Acceptance
-	}
-	if req.Rules != nil {
-		cleaned := make([]protocol.RelayRule, 0, len(req.Rules))
-		for i, rule := range req.Rules {
-			from := strings.TrimSpace(rule.FromRole)
-			to := strings.TrimSpace(rule.ToRole)
-			if from == "" || to == "" {
-				continue
-			}
-			cond := rule.Condition
-			if cond != protocol.RelayCondAlways && cond != protocol.RelayCondOnBug && cond != protocol.RelayCondOnPass {
-				cond = protocol.RelayCondAlways
-			}
-			id := strings.TrimSpace(rule.ID)
-			if id == "" {
-				id = fmt.Sprintf("rule-%d-%d", time.Now().UnixNano(), i)
-			}
-			cleaned = append(cleaned, protocol.RelayRule{
-				ID:        id,
-				FromRole:  from,
-				Condition: cond,
-				ToRole:    to,
-				Prompt:    strings.TrimSpace(rule.Prompt),
-			})
-		}
-		cur.Rules = cleaned
-	}
-	err := s.saveRelayConfigLocked(taskID, cur)
-	s.roomMu.Unlock()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	s.broadcast(protocol.DaemonEvent{Type: "room_updated", Msg: taskID, At: time.Now()})
-	writeJSON(w, http.StatusOK, cur)
-}
-
-func (s *Server) handleAcceptTaskRoom(w http.ResponseWriter, r *http.Request) {
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	if _, ok := s.store.GetTask(taskID); !ok {
-		writeErr(w, http.StatusNotFound, errors.New("task not found"))
-		return
-	}
-	var req struct {
-		Action string `json:"action"` // "accept" | "reopen"
-		Note   string `json:"note"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	action := strings.ToLower(strings.TrimSpace(req.Action))
-	if action == "" {
-		action = "accept"
-	}
-
-	s.roomMu.Lock()
-	relay := s.loadRelayConfigLocked(taskID)
-	var sysContent string
-	switch action {
-	case "accept":
-		relay.Acceptance = "accepted"
-		relay.Paused = true
-		sysContent = "✅ 你已确认验收通过。系统不会自动合并或发布，请按需在群聊中 @角色 下达后续指令，或在终端自行操作。"
-		if note := strings.TrimSpace(req.Note); note != "" {
-			sysContent += "\n备注：" + note
-		}
-	case "reopen":
-		relay.Acceptance = "none"
-		sysContent = "↩ 已重新打开任务验收状态，可继续在群聊中指派修改或恢复编排接力。"
-		if note := strings.TrimSpace(req.Note); note != "" {
-			sysContent += "\n说明：" + note
-		}
-	default:
-		s.roomMu.Unlock()
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported action: %s", action))
-		return
-	}
-	_ = s.saveRelayConfigLocked(taskID, relay)
-	msg, _ := s.appendRoomMessageLocked(taskID, protocol.RoomMessage{
-		Round:       relay.Round,
-		Kind:        protocol.RoomMsgSystem,
-		SenderLabel: "验收状态",
-		Content:     sysContent,
-		Summary:     sysContent,
-	})
-	s.roomMu.Unlock()
-
-	s.broadcast(protocol.DaemonEvent{Type: "room_updated", Msg: taskID, At: time.Now()})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"relay":   relay,
-		"message": msg,
-	})
-}
-
 func (s *Server) handleManualRelay(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	task, ok := s.store.GetTask(taskID)
@@ -1005,73 +882,6 @@ func (s *Server) handleReadTaskArtifact(w http.ResponseWriter, r *http.Request) 
 		"path":    fullPath,
 		"size":    len(raw),
 		"content": string(raw),
-	})
-}
-
-func (s *Server) handleGetTaskOverview(w http.ResponseWriter, r *http.Request) {
-	taskID := strings.TrimSpace(r.PathValue("id"))
-	task, ok := s.store.GetTask(taskID)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("task not found"))
-		return
-	}
-	s.roomMu.Lock()
-	relay := s.loadRelayConfigLocked(taskID)
-	messages := s.loadRoomMessagesLocked(taskID)
-	s.roomMu.Unlock()
-
-	artifacts := s.listTaskArtifacts(taskID)
-	runs := s.store.RunsByTask(taskID)
-	userHome, _ := os.UserHomeDir()
-
-	type RunConversationOverview struct {
-		Run        protocol.Run             `json:"run"`
-		Label      string                   `json:"label"`
-		Model      string                   `json:"model,omitempty"`
-		SessionID  string                   `json:"session_id,omitempty"`
-		TotalCount int                      `json:"total_count"`
-		Messages   []transcript.ChatMessage `json:"messages"`
-		Available  bool                     `json:"available"`
-		UpdatedAt  time.Time                `json:"updated_at,omitempty"`
-	}
-
-	convs := make([]RunConversationOverview, 0, len(runs))
-	for _, rn := range runs {
-		if s.proto != nil {
-			if msgs, ok := s.proto.ReadChatMessages(rn.ID); ok && len(msgs) > 0 {
-				convs = append(convs, RunConversationOverview{
-					Run:        rn,
-					Label:      runDisplayLabel(rn),
-					Model:      rn.Model,
-					SessionID:  rn.SessionID,
-					TotalCount: len(msgs),
-					Messages:   msgs,
-					Available:  true,
-					UpdatedAt:  rn.UpdatedAt,
-				})
-				continue
-			}
-		}
-		chat := transcript.ReadChat(userHome, rn.Agent, rn.WorktreePath, rn.SessionID, 120)
-		convs = append(convs, RunConversationOverview{
-			Run:        rn,
-			Label:      runDisplayLabel(rn),
-			Model:      chat.Model,
-			SessionID:  chat.SessionID,
-			TotalCount: chat.TotalCount,
-			Messages:   chat.Messages,
-			Available:  chat.Available,
-			UpdatedAt:  chat.UpdatedAt,
-		})
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"task":          task,
-		"relay":         relay,
-		"messages":      messages,
-		"artifacts":     artifacts,
-		"artifacts_dir": s.taskArtifactsDir(taskID),
-		"conversations": convs,
 	})
 }
 

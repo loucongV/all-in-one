@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20(amd64%20%2F%20arm64)-38BDF8?style=flat-square)](#快速安装与构建)
 
-简体中文 · [English](README_EN.md) · [详细使用指南](docs/USAGE.md) · [工作台与跨项目协作](docs/WORKBOARD.md) · [路线图](docs/ROADMAP.md) · [架构设计](docs/DESIGN.md)
+简体中文 · [English](README_EN.md) · [工作台与跨项目协作](docs/WORKBOARD.md) · [前端 UI 规范](docs/UI-SYSTEM.md) · [路线图](docs/ROADMAP.md)
 
 </div>
 
@@ -156,8 +156,8 @@ aio stop-daemon [-f]   # 优雅停止后台 daemon（存在活跃任务时会列
 
 ## 文档与配置
 
-- 📖 **[完整使用指南（docs/USAGE.md）](docs/USAGE.md)**：涵盖多仓 Worktree 对比采纳、`.aio.toml` 与 `~/.aio/config.toml` 全量配置、局域网手机扫码与 iPhone/Android 全屏指南、服务端语音转写配置、SSH / MobaXterm / `tmux` 最佳实践与常见问题排查。
-- 🏗️ **[系统架构设计（docs/DESIGN.md）](docs/DESIGN.md)**：Daemon / PTY 仿真 / WebSocket 协议 / Worktree 引擎与 TUI 状态机设计说明。
+- 🧭 **[工作台与跨项目协作（docs/WORKBOARD.md）](docs/WORKBOARD.md)**：独立预览实例、跨项目协作、交付与验收说明。
+- 🎨 **[前端 UI 规范（docs/UI-SYSTEM.md）](docs/UI-SYSTEM.md)**：公共 UI 原语、语义 Design Tokens 与界面回归检查规范。
 - 🤝 **[贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)**：本地开发环境、测试规范与 Pull Request 流程。
 
 ---

@@ -2,6 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,10 +13,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/loucongV/all-in-one/internal/adapter"
 	"github.com/loucongV/all-in-one/internal/protocol"
 	"github.com/loucongV/all-in-one/internal/store"
 )
+
+func testDialPTY(sockPath, runID string) (*websocket.Conn, error) {
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
+		},
+		HandshakeTimeout: 3 * time.Second,
+	}
+	conn, _, err := dialer.Dial(fmt.Sprintf("ws://daemon/ws/runs/%s/pty", runID), nil)
+	return conn, err
+}
+
+func testSendPTYInput(conn *websocket.Conn, data []byte) error {
+	return conn.WriteJSON(protocol.PTYMessage{
+		Type: "input",
+		Data: base64.StdEncoding.EncodeToString(data),
+	})
+}
 
 type mockShellAdapter struct {
 	name string
@@ -94,36 +118,36 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	}
 
 	// 2. Register project & launch a 2-agent Compare Task with auto-sent prompt.
-	proj, err := client.AddProject(protocol.AddProjectRequest{RepoPath: repo})
-	if err != nil {
+	var proj protocol.Project
+	if err := client.doJSON(http.MethodPost, "/api/projects", protocol.AddProjectRequest{RepoPath: repo}, &proj); err != nil {
 		t.Fatalf("AddProject: %v", err)
 	}
 
-	created, err := client.CreateTask(protocol.CreateTaskRequest{
+	var created protocol.CreateTaskResponse
+	if err := client.doJSON(http.MethodPost, "/api/tasks", protocol.CreateTaskRequest{
 		ProjectID: proj.ID,
 		Title:     "compare-demo",
 		Prompt:    "build-it",
 		Agents:    []string{"mock-a", "mock-b"},
-	})
-	if err != nil {
+	}, &created); err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
 	if created.Task.Mode != "compare" || len(created.Runs) != 2 {
 		t.Fatalf("expected compare task with 2 runs, got %+v", created)
 	}
-	renamed, err := client.RenameTask(created.Task.ID, "compare-renamed")
-	if err != nil || renamed.Title != "compare-renamed" {
+	var renamed protocol.Task
+	if err := client.doJSON(http.MethodPatch, "/api/tasks/"+created.Task.ID, protocol.RenameTaskRequest{Title: "compare-renamed"}, &renamed); err != nil || renamed.Title != "compare-renamed" {
 		t.Fatalf("RenameTask failed: task=%+v err=%v", renamed, err)
 	}
 
 	// 3. Attach to mock-a PTY over WebSocket, send input, verify VT screen renders response!
-	ws, err := client.ConnectPTY(created.Runs[0].ID, false)
+	ws, err := testDialPTY(sock, created.Runs[0].ID)
 	if err != nil {
 		t.Fatalf("ConnectPTY: %v", err)
 	}
 	defer ws.Close()
 
-	if err := SendPTYInput(ws, []byte("hello-world\r")); err != nil {
+	if err := testSendPTYInput(ws, []byte("hello-world\r")); err != nil {
 		t.Fatalf("SendPTYInput: %v", err)
 	}
 
@@ -164,20 +188,6 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 		t.Fatalf("expected run %s to be waiting_input after hook, state=%+v", created.Runs[1].ID, snap.Runs)
 	}
 
-	// Verify AckRun clears waiting_input back to running.
-	if err := client.AckRun(created.Runs[1].ID); err != nil {
-		t.Fatalf("AckRun: %v", err)
-	}
-	snap, err = client.State()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range snap.Runs {
-		if r.ID == created.Runs[1].ID && r.Status != protocol.StatusRunning {
-			t.Fatalf("expected run %s to return to running after AckRun, got %s", r.ID, r.Status)
-		}
-	}
-
 	// Verify Antigravity lifecycle hooks: boot-time agy_idle stays running; after agy:working -> agy_idle transitions to done; next turn returns to running.
 	runID := created.Runs[0].ID
 	if err := client.SendHook(protocol.HookEventRequest{RunID: runID, Event: "agy_idle", Detail: "agy:idle"}); err != nil {
@@ -215,7 +225,7 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	if err := client.SendHook(protocol.HookEventRequest{RunID: runID, Event: "done", Detail: "hook:done"}); err != nil {
 		t.Fatalf("SendHook done: %v", err)
 	}
-	if err := SendPTYInput(ws, []byte("next prompt\r")); err != nil {
+	if err := testSendPTYInput(ws, []byte("next prompt\r")); err != nil {
 		t.Fatalf("SendPTYInput turn 2: %v", err)
 	}
 	deadlineStatus := time.Now().Add(2 * time.Second)
@@ -236,20 +246,12 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 		t.Fatalf("expected pressing Enter on a done run to flip status back to running")
 	}
 
-	// 5. Inspect Compare Diff and Adopt mock-a winner (squash merge + clean losers).
-	diffResp, err := client.TaskDiff(created.Task.ID)
-	if err != nil {
-		t.Fatalf("TaskDiff: %v", err)
-	}
-	if len(diffResp.Runs) != 2 || diffResp.Runs[0].FilesChanged == 0 {
-		t.Fatalf("expected diff stats for both runs, got %+v", diffResp.Runs)
-	}
-
-	adoptResp, err := client.AdoptTask(created.Task.ID, protocol.AdoptTaskRequest{
+	// 5. Adopt mock-a winner (squash merge + clean losers).
+	var adoptResp protocol.AdoptTaskResponse
+	if err := client.doJSON(http.MethodPost, "/api/tasks/"+created.Task.ID+"/adopt", protocol.AdoptTaskRequest{
 		WinnerRunID: created.Runs[0].ID,
 		Strategy:    protocol.MergeSquash,
-	})
-	if err != nil {
+	}, &adoptResp); err != nil {
 		t.Fatalf("AdoptTask: %v", err)
 	}
 	if adoptResp.CleanedWorktrees != 2 {
@@ -267,37 +269,37 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	keepFile := filepath.Join(plainDir, "keep.txt")
 	_ = os.WriteFile(keepFile, []byte("precious\n"), 0o644)
 
-	plainProj, err := client.AddProject(protocol.AddProjectRequest{RepoPath: plainDir})
-	if err != nil {
+	var plainProj protocol.Project
+	if err := client.doJSON(http.MethodPost, "/api/projects", protocol.AddProjectRequest{RepoPath: plainDir}, &plainProj); err != nil {
 		t.Fatalf("AddProject plainDir: %v", err)
 	}
 	if plainProj.IsGitRepo {
 		t.Fatalf("expected plainDir IsGitRepo=false")
 	}
-	plainTask, err := client.CreateTask(protocol.CreateTaskRequest{
+	var plainTask protocol.CreateTaskResponse
+	if err := client.doJSON(http.MethodPost, "/api/tasks", protocol.CreateTaskRequest{
 		ProjectID: plainProj.ID,
 		Title:     "plain-task",
 		Prompt:    "hi",
 		Agents:    []string{"mock-a"},
-	})
-	if err != nil {
+	}, &plainTask); err != nil {
 		t.Fatalf("CreateTask plainDir: %v", err)
 	}
 	if plainTask.Runs[0].WorktreePath != plainDir || plainTask.Runs[0].Branch != "" {
 		t.Fatalf("expected plain task to run directly in plainDir, got %+v", plainTask.Runs[0])
 	}
 	// Add a second agent to the existing task, then delete one run, then delete the remaining run (auto-cleans empty task).
-	addedRuns, err := client.AddTaskRuns(plainTask.Task.ID, protocol.AddRunsRequest{
+	var addedRuns []protocol.Run
+	if err := client.doJSON(http.MethodPost, "/api/tasks/"+plainTask.Task.ID+"/runs", protocol.AddRunsRequest{
 		Agents: []string{"mock-b"},
 		Prompt: "second",
-	})
-	if err != nil || len(addedRuns) != 1 {
+	}, &addedRuns); err != nil || len(addedRuns) != 1 {
 		t.Fatalf("AddTaskRuns failed: runs=%+v err=%v", addedRuns, err)
 	}
-	if err := client.DeleteRun(addedRuns[0].ID); err != nil {
+	if err := client.doJSON(http.MethodDelete, "/api/runs/"+addedRuns[0].ID, nil, nil); err != nil {
 		t.Fatalf("DeleteRun failed: %v", err)
 	}
-	if err := client.DeleteRun(plainTask.Runs[0].ID); err != nil {
+	if err := client.doJSON(http.MethodDelete, "/api/runs/"+plainTask.Runs[0].ID, nil, nil); err != nil {
 		t.Fatalf("DeleteRun last run failed: %v", err)
 	}
 	snapAfter, err := client.State()
@@ -314,14 +316,14 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	}
 
 	// 7. Verify shared Worktree handoff workflow (1 task = 1 worktree: Agent A -> add Agent B -> delete A preserves worktree -> Adopt cleans up!).
-	sharedTask, err := client.CreateTask(protocol.CreateTaskRequest{
+	var sharedTask protocol.CreateTaskResponse
+	if err := client.doJSON(http.MethodPost, "/api/tasks", protocol.CreateTaskRequest{
 		ProjectID: proj.ID,
 		Title:     "quota-handoff",
 		Prompt:    "step1",
 		Agents:    []string{"mock-a"},
 		WorkMode:  "shared",
-	})
-	if err != nil {
+	}, &sharedTask); err != nil {
 		t.Fatalf("CreateTask shared: %v", err)
 	}
 	if sharedTask.Task.WorkMode != "shared" || sharedTask.Task.WorktreePath == "" || sharedTask.Task.WorktreePath == repo {
@@ -334,11 +336,11 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	}
 
 	// Agent A runs out of quota -> add Agent B to the SAME task!
-	handoffRuns, err := client.AddTaskRuns(sharedTask.Task.ID, protocol.AddRunsRequest{
+	var handoffRuns []protocol.Run
+	if err := client.doJSON(http.MethodPost, "/api/tasks/"+sharedTask.Task.ID+"/runs", protocol.AddRunsRequest{
 		Agents: []string{"mock-b"},
 		Prompt: "step2",
-	})
-	if err != nil || len(handoffRuns) != 1 {
+	}, &handoffRuns); err != nil || len(handoffRuns) != 1 {
 		t.Fatalf("AddTaskRuns shared failed: runs=%+v err=%v", handoffRuns, err)
 	}
 	if handoffRuns[0].WorktreePath != sharedWT || handoffRuns[0].Branch != sharedTask.Task.Branch {
@@ -347,7 +349,7 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	}
 
 	// Delete Agent A -> shared worktree MUST remain intact for Agent B!
-	if err := client.DeleteRun(sharedTask.Runs[0].ID); err != nil {
+	if err := client.doJSON(http.MethodDelete, "/api/runs/"+sharedTask.Runs[0].ID, nil, nil); err != nil {
 		t.Fatalf("DeleteRun A in shared task: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(sharedWT, "handoff.txt")); err != nil {
@@ -358,11 +360,11 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sharedWT, "handoff.txt"), []byte("from-A\nfrom-B\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sharedAdopt, err := client.AdoptTask(sharedTask.Task.ID, protocol.AdoptTaskRequest{
+	var sharedAdopt protocol.AdoptTaskResponse
+	if err := client.doJSON(http.MethodPost, "/api/tasks/"+sharedTask.Task.ID+"/adopt", protocol.AdoptTaskRequest{
 		WinnerRunID: handoffRuns[0].ID,
 		Strategy:    protocol.MergeSquash,
-	})
-	if err != nil {
+	}, &sharedAdopt); err != nil {
 		t.Fatalf("AdoptTask shared: %v", err)
 	}
 	if sharedAdopt.CleanedWorktrees != 1 || len(sharedAdopt.Warnings) != 0 {
@@ -371,38 +373,6 @@ func TestDaemonComparePTYHooksAndAdoptEndToEnd(t *testing.T) {
 	finalHandoff, err := os.ReadFile(filepath.Join(repo, "handoff.txt"))
 	if err != nil || string(finalHandoff) != "from-A\nfrom-B\n" {
 		t.Fatalf("expected merged handoff.txt from A+B, got %q err=%v", string(finalHandoff), err)
-	}
-
-	// 8. Verify persistent workspace shell terminal (EnsureShell + interactive PTY WS + reuse).
-	sh1, err := client.EnsureShell(repo)
-	if err != nil || sh1.ShellID == "" {
-		t.Fatalf("EnsureShell failed: %+v err=%v", sh1, err)
-	}
-	sh2, err := client.EnsureShell(repo)
-	if err != nil || sh2.ShellID != sh1.ShellID {
-		t.Fatalf("expected EnsureShell to reuse persistent shell_id %s, got %+v err=%v", sh1.ShellID, sh2, err)
-	}
-	shWS, err := client.ConnectPTY(sh1.ShellID, false)
-	if err != nil {
-		t.Fatalf("ConnectPTY shell: %v", err)
-	}
-	defer shWS.Close()
-	if err := SendPTYInput(shWS, []byte("echo SHELL_READY_OK\r")); err != nil {
-		t.Fatalf("SendPTYInput shell: %v", err)
-	}
-	sawShell := false
-	_ = shWS.SetReadDeadline(time.Now().Add(3 * time.Second))
-	for !sawShell {
-		var msg protocol.PTYMessage
-		if err := shWS.ReadJSON(&msg); err != nil {
-			break
-		}
-		if strings.Contains(msg.Data, "SHELL_READY_OK") {
-			sawShell = true
-		}
-	}
-	if !sawShell {
-		t.Fatalf("did not observe SHELL_READY_OK from workspace shell PTY")
 	}
 }
 

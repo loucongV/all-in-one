@@ -1,14 +1,11 @@
 package fsapi
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,7 +14,6 @@ import (
 
 const (
 	maxReadFileBytes = 2 * 1024 * 1024
-	maxSearchMatches = 200
 	maxQuickFiles    = 5000
 )
 
@@ -53,13 +49,6 @@ type FileContent struct {
 	Size     int64  `json:"size"`
 	Binary   bool   `json:"binary,omitempty"`
 	TooLarge bool   `json:"too_large,omitempty"`
-}
-
-type SearchMatch struct {
-	Path    string `json:"path"`
-	Line    int    `json:"line"`
-	Column  int    `json:"column"`
-	Preview string `json:"preview"`
 }
 
 // ResolveSafePath resolves rel inside root and rejects any traversal escaping root.
@@ -292,64 +281,6 @@ func ReadExternalFile(absPath string) (FileContent, error) {
 	}, nil
 }
 
-// WriteFile writes content to root/rel safely, creating parent dirs if needed.
-func WriteFile(root, rel, content string) error {
-	_, absTarget, cleanRel, err := ResolveSafePath(root, rel)
-	if err != nil {
-		return err
-	}
-	if cleanRel == "" {
-		return errors.New("file path is required")
-	}
-	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
-		return err
-	}
-	mode := os.FileMode(0o644)
-	if fi, err := os.Stat(absTarget); err == nil && !fi.IsDir() {
-		mode = fi.Mode().Perm()
-	}
-	return os.WriteFile(absTarget, []byte(content), mode)
-}
-
-// ApplyOp performs create/mkdir/rename/delete within root.
-func ApplyOp(root, op, rel, newRel string) error {
-	_, absTarget, cleanRel, err := ResolveSafePath(root, rel)
-	if err != nil {
-		return err
-	}
-	if cleanRel == "" {
-		return errors.New("target path is required")
-	}
-	switch strings.ToLower(strings.TrimSpace(op)) {
-	case "mkdir":
-		return os.MkdirAll(absTarget, 0o755)
-	case "create":
-		if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
-			return err
-		}
-		if _, err := os.Stat(absTarget); err == nil {
-			return errors.New("file already exists")
-		}
-		return os.WriteFile(absTarget, nil, 0o644)
-	case "rename":
-		_, absNew, cleanNew, err := ResolveSafePath(root, newRel)
-		if err != nil {
-			return err
-		}
-		if cleanNew == "" {
-			return errors.New("new_path is required")
-		}
-		if err := os.MkdirAll(filepath.Dir(absNew), 0o755); err != nil {
-			return err
-		}
-		return os.Rename(absTarget, absNew)
-	case "delete":
-		return os.RemoveAll(absTarget)
-	default:
-		return fmt.Errorf("unsupported fs op: %s", op)
-	}
-}
-
 // ListAllFiles returns a flat list of workspace-relative file paths for Ctrl/Cmd+P Quick Open.
 func ListAllFiles(root string, limit int) ([]string, error) {
 	absRoot, _, _, err := ResolveSafePath(root, "")
@@ -407,183 +338,6 @@ func ListAllFiles(root string, limit int) ([]string, error) {
 	walk(absRoot)
 	sort.Strings(files)
 	return files, nil
-}
-
-// OpenInExternalIDE launches an external IDE (code/cursor/idea/zed) at the target file & optional line.
-func OpenInExternalIDE(root, rel string, line int, preferred string) (string, error) {
-	_, absTarget, _, err := ResolveSafePath(root, rel)
-	if err != nil {
-		return "", err
-	}
-	if line < 1 {
-		line = 1
-	}
-
-	candidates := []string{"code", "cursor", "zed", "idea", "goland", "webstorm"}
-	if p := strings.TrimSpace(preferred); p != "" && p != "auto" {
-		candidates = append([]string{p}, candidates...)
-	}
-
-	for _, bin := range candidates {
-		path, err := exec.LookPath(bin)
-		if err != nil {
-			continue
-		}
-		var args []string
-		switch bin {
-		case "code", "cursor":
-			args = []string{"-g", fmt.Sprintf("%s:%d", absTarget, line)}
-		case "zed":
-			args = []string{fmt.Sprintf("%s:%d", absTarget, line)}
-		case "idea", "goland", "webstorm":
-			args = []string{"--line", fmt.Sprintf("%d", line), absTarget}
-		default:
-			args = []string{absTarget}
-		}
-		cmd := exec.Command(path, args...)
-		cmd.Dir = root
-		if err := cmd.Start(); err == nil {
-			go func() { _ = cmd.Wait() }()
-			return bin, nil
-		}
-	}
-	return "", errors.New("未在 PATH 中检测到可用的外部编辑器（code / cursor / zed / idea）")
-}
-
-// Search searches for query across root, preferring ripgrep when installed.
-func Search(root, query string) ([]SearchMatch, error) {
-	absRoot, _, _, err := ResolveSafePath(root, "")
-	if err != nil {
-		return nil, err
-	}
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return []SearchMatch{}, nil
-	}
-	if rgPath, err := exec.LookPath("rg"); err == nil {
-		if matches, err := searchWithRipgrep(rgPath, absRoot, q); err == nil {
-			return matches, nil
-		}
-	}
-	return searchWithWalk(absRoot, q)
-}
-
-func searchWithRipgrep(rgPath, absRoot, query string) ([]SearchMatch, error) {
-	cmd := exec.Command(rgPath,
-		"--json",
-		"--fixed-strings",
-		"--smart-case",
-		"--max-count", "20",
-		"--glob", "!.git/*",
-		"--glob", "!node_modules/*",
-		"--glob", "!dist/*",
-		"--", query, ".",
-	)
-	cmd.Dir = absRoot
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
-			return nil, err
-		}
-	}
-	var matches []SearchMatch
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		var ev struct {
-			Type string `json:"type"`
-			Data struct {
-				Path struct {
-					Text string `json:"text"`
-				} `json:"path"`
-				Lines struct {
-					Text string `json:"text"`
-				} `json:"lines"`
-				LineNumber int `json:"line_number"`
-				Submatches []struct {
-					Start int `json:"start"`
-				} `json:"submatches"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(scanner.Bytes(), &ev) != nil || ev.Type != "match" {
-			continue
-		}
-		col := 1
-		if len(ev.Data.Submatches) > 0 {
-			col = ev.Data.Submatches[0].Start + 1
-		}
-		rel := strings.TrimPrefix(filepath.ToSlash(ev.Data.Path.Text), "./")
-		preview := strings.TrimSpace(ev.Data.Lines.Text)
-		if len(preview) > 180 {
-			preview = preview[:180] + "…"
-		}
-		matches = append(matches, SearchMatch{
-			Path:    rel,
-			Line:    ev.Data.LineNumber,
-			Column:  col,
-			Preview: preview,
-		})
-		if len(matches) >= maxSearchMatches {
-			break
-		}
-	}
-	return matches, nil
-}
-
-func searchWithWalk(absRoot, query string) ([]SearchMatch, error) {
-	lowerQ := strings.ToLower(query)
-	var matches []SearchMatch
-	_ = filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() {
-			if p != absRoot && defaultIgnoredDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if len(matches) >= maxSearchMatches {
-			return filepath.SkipAll
-		}
-		info, err := d.Info()
-		if err != nil || info.Size() > 512*1024 {
-			return nil
-		}
-		raw, err := os.ReadFile(p)
-		if err != nil || isLikelyBinary(raw) {
-			return nil
-		}
-		rel, err := filepath.Rel(absRoot, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		scanner := bufio.NewScanner(bytes.NewReader(raw))
-		lineNo := 0
-		for scanner.Scan() {
-			lineNo++
-			line := scanner.Text()
-			if idx := strings.Index(strings.ToLower(line), lowerQ); idx >= 0 {
-				preview := strings.TrimSpace(line)
-				if len(preview) > 180 {
-					preview = preview[:180] + "…"
-				}
-				matches = append(matches, SearchMatch{
-					Path:    rel,
-					Line:    lineNo,
-					Column:  idx + 1,
-					Preview: preview,
-				})
-				if len(matches) >= maxSearchMatches {
-					return filepath.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	return matches, nil
 }
 
 func isLikelyBinary(b []byte) bool {

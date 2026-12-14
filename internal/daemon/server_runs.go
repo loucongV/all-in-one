@@ -2,14 +2,10 @@ package daemon
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -153,7 +149,7 @@ func (s *Server) handleAddTaskRuns(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
-			cmdSpec = s.prepareRunCommandSpec(agentName, req.MagpieModel, cmdSpec)
+			cmdSpec = s.prepareRunCommandSpec(agentName, cmdSpec)
 		}
 
 		now := time.Now()
@@ -166,7 +162,6 @@ func (s *Server) handleAddTaskRuns(w http.ResponseWriter, r *http.Request) {
 			RoleDesc:     strings.TrimSpace(req.RoleDesc),
 			Model:        req.Model,
 			Effort:       req.Effort,
-			MagpieModel:  strings.TrimSpace(req.MagpieModel),
 			PermMode:     permMode,
 			ExecMode:     execMode,
 			SessionID:    initialSessionID,
@@ -256,7 +251,6 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.cleanupUnusedShell(run.WorktreePath)
 	remaining := s.store.RunsByTask(run.TaskID)
 	if len(remaining) == 0 {
 		_ = s.store.DeleteTask(run.TaskID)
@@ -268,46 +262,6 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: time.Now()})
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-}
-
-func (s *Server) handleAckRun(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	if run.Status == protocol.StatusWaitingInput {
-		next := protocol.StatusRunning
-		if sess, ok := s.pty.Get(id); !ok || sess.IsClosed() {
-			next = protocol.StatusStopped
-		} else if run.Agent == "cursor" && run.StatusDetail == "title:waiting_user" {
-			// Cursor's "Waiting for you" means idle waiting for next user turn, not actively running.
-			next = protocol.StatusDone
-		}
-		s.handleRunStatusChange(id, next, "acknowledged", nil)
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	s.cancelRoomWork(run)
-	_ = s.proto.Close(id)
-	_ = s.pty.Stop(id)
-	now := time.Now()
-	run.Status = protocol.StatusStopped
-	run.StatusDetail = "stopped by user"
-	run.UpdatedAt = now
-	run.FinishedAt = &now
-	_ = s.store.UpdateRun(run)
-	s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: now})
-	writeJSON(w, http.StatusOK, map[string]bool{"stopped": true})
 }
 
 func (s *Server) handleRestartRun(w http.ResponseWriter, r *http.Request) {
@@ -416,7 +370,7 @@ func (s *Server) handleRestartRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	cmdSpec = s.prepareRunCommandSpec(run.Agent, run.MagpieModel, cmdSpec)
+	cmdSpec = s.prepareRunCommandSpec(run.Agent, cmdSpec)
 	if _, err := s.pty.Start(run.ID, cmdSpec); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -438,154 +392,6 @@ func (s *Server) handleRestartRun(w http.ResponseWriter, r *http.Request) {
 	}
 	s.broadcast(protocol.DaemonEvent{Type: "run_status", RunID: run.ID, Run: &run, At: time.Now()})
 	writeJSON(w, http.StatusOK, run)
-}
-
-func (s *Server) handleRunSessions(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	projDir := ""
-	if proj, ok := s.store.GetProject(run.ProjectID); ok {
-		projDir = proj.RepoPath
-	}
-	sessions := ListCLISessions(run.Agent, run.WorktreePath, projDir, "", s.store.HomeDir())
-	if sessions == nil {
-		sessions = []protocol.CLISessionInfo{}
-	}
-	writeJSON(w, http.StatusOK, sessions)
-}
-
-func (s *Server) handleBindRunSession(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	var req protocol.BindSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	run.SessionID = strings.TrimSpace(req.SessionID)
-	run.UpdatedAt = time.Now()
-	if err := s.store.UpdateRun(run); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.broadcast(protocol.DaemonEvent{Type: "run_status", RunID: run.ID, Run: &run, At: run.UpdatedAt})
-	writeJSON(w, http.StatusOK, run)
-}
-
-func (s *Server) handleEnsureShell(w http.ResponseWriter, r *http.Request) {
-	var req protocol.EnsureShellRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
-	}
-	if req.Cols > 0 && req.Rows > 0 {
-		s.pty.SetDefaultSize(req.Cols, req.Rows)
-	}
-	dir := cleanAbs(req.Dir)
-	if dir == "" {
-		dir, _ = os.UserHomeDir()
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("working directory not found: %s", dir))
-		return
-	}
-
-	spec, shellLabel := buildPlainShellSpec(dir, "", ProxyEnvOverridesForAgent("", s.store.Config().Proxy))
-
-	sum := md5.Sum([]byte(dir))
-	shellID := "shell-" + hex.EncodeToString(sum[:5])
-	if inst := strings.TrimSpace(req.Instance); inst != "" {
-		safe := strings.Map(func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-				return r
-			}
-			return '-'
-		}, inst)
-		if safe != "" {
-			shellID += "-" + safe
-		}
-	}
-
-	if sess, ok := s.pty.Get(shellID); !ok || sess.IsClosed() {
-		if _, err := s.pty.Start(shellID, spec); err != nil {
-			writeErr(w, http.StatusInternalServerError, fmt.Errorf("start shell: %w", err))
-			return
-		}
-	}
-
-	writeJSON(w, http.StatusOK, protocol.EnsureShellResponse{
-		ShellID: shellID,
-		Dir:     dir,
-		Shell:   shellLabel,
-	})
-}
-
-func (s *Server) handleRevertRunFile(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	var req protocol.RevertFileRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	rel := filepath.Clean(strings.TrimSpace(req.Path))
-	if rel == "" || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid relative file path"))
-		return
-	}
-	baseDir := cleanAbs(run.WorktreePath)
-	if baseDir == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("run has no worktree directory"))
-		return
-	}
-	fullPath := filepath.Join(baseDir, rel)
-	if !strings.HasPrefix(filepath.Clean(fullPath), filepath.Clean(baseDir)+string(os.PathSeparator)) {
-		writeErr(w, http.StatusBadRequest, errors.New("path escapes worktree root"))
-		return
-	}
-	if req.Untracked {
-		if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
-			writeErr(w, http.StatusInternalServerError, fmt.Errorf("remove untracked file: %w", err))
-			return
-		}
-	} else {
-		cmd := exec.Command("git", "-C", baseDir, "checkout", "HEAD", "--", rel)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			// Fallback to removing untracked file if not in HEAD.
-			if rErr := os.Remove(fullPath); rErr != nil {
-				writeErr(w, http.StatusInternalServerError, fmt.Errorf("git revert failed: %s", strings.TrimSpace(string(out))))
-				return
-			}
-		}
-	}
-	s.broadcast(protocol.DaemonEvent{Type: "state_changed", RunID: id, At: time.Now()})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel})
-}
-
-func (s *Server) handleRunScreen(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	sess, ok := s.pty.Get(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("no active pty session for run"))
-		return
-	}
-	frame := sess.SnapshotScreen()
-	writeJSON(w, http.StatusOK, protocol.PTYMessage{
-		Type:   "screen",
-		Data:   frame.ANSI,
-		Cursor: &frame.Cursor,
-	})
 }
 
 func (s *Server) handleQuotaProbe(w http.ResponseWriter, r *http.Request) {

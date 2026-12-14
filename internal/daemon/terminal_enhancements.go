@@ -10,12 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
-	"github.com/loucongV/all-in-one/internal/protocol"
 	"github.com/loucongV/all-in-one/internal/transcript"
 )
 
@@ -27,60 +24,6 @@ func (s *Server) registerTerminalEnhancementRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/clipboard/image", s.handleGetClipboardImage)
 	mux.HandleFunc("GET /api/fs/image", s.handleServeImageFile)
 	mux.HandleFunc("POST /api/clipboard/image", s.handleSaveClipboardImage)
-	mux.HandleFunc("DELETE /api/clipboard/image", s.handleDeleteClipboardImage)
-	mux.HandleFunc("GET /api/runs/{id}/telemetry", s.handleRunTelemetry)
-	mux.HandleFunc("GET /api/runs/{id}/chat", s.handleRunChat)
-}
-
-func (s *Server) handleRunChat(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	limit := 80
-	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 300 {
-			limit = n
-		}
-	}
-	userHome, _ := os.UserHomeDir()
-	chat := transcript.ReadChat(userHome, run.Agent, run.WorktreePath, run.SessionID, limit)
-
-	sess, ptyOK := s.pty.Get(id)
-	ptyActive := ptyOK && !sess.IsClosed()
-	liveTail := ""
-	if ptyActive && (run.Status == protocol.StatusRunning || run.Status == protocol.StatusWaitingInput || run.Status == protocol.StatusStarting || !chat.Available) {
-		frame := sess.SnapshotScreen()
-		plain := ansi.Strip(frame.ANSI)
-		rawLines := strings.Split(strings.ReplaceAll(plain, "\r\n", "\n"), "\n")
-		var nonEmpty []string
-		for _, ln := range rawLines {
-			t := strings.TrimRight(ln, " \t\r")
-			if strings.TrimSpace(t) != "" {
-				nonEmpty = append(nonEmpty, t)
-			}
-		}
-		if len(nonEmpty) > 14 {
-			nonEmpty = nonEmpty[len(nonEmpty)-14:]
-		}
-		liveTail = strings.Join(nonEmpty, "\n")
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"available":     chat.Available,
-		"agent":         chat.Agent,
-		"session_id":    chat.SessionID,
-		"model":         chat.Model,
-		"status":        run.Status,
-		"status_detail": run.StatusDetail,
-		"pty_active":    ptyActive,
-		"messages":      chat.Messages,
-		"total_count":   chat.TotalCount,
-		"updated_at":    chat.UpdatedAt,
-		"live_tail":     liveTail,
-	})
 }
 
 func (s *Server) handleGetClipboardImage(w http.ResponseWriter, r *http.Request) {
@@ -165,30 +108,6 @@ func (s *Server) handleServeImageFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
-}
-
-func (s *Server) handleRunTelemetry(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	userHome, _ := os.UserHomeDir()
-	tel := transcript.InspectRun(userHome, run.Agent, run.WorktreePath, run.SessionID)
-	if s.proto != nil && run.ExecMode == "structured" {
-		snap := s.proto.Snapshot(run, 0)
-		if snap.Usage != nil && snap.Usage.ContextWindow > 0 && tel.ContextPct == 0 {
-			used := snap.Usage.InputTokens
-			if used == 0 {
-				used = snap.Usage.TotalTokens
-			}
-			tel.ContextUsed = used
-			tel.ContextWindow = snap.Usage.ContextWindow
-			tel.ContextPct = float64(used) * 100.0 / float64(snap.Usage.ContextWindow)
-		}
-	}
-	writeJSON(w, http.StatusOK, tel)
 }
 
 func (s *Server) handleSessionPorts(w http.ResponseWriter, r *http.Request) {
@@ -296,35 +215,6 @@ func (s *Server) handleSaveClipboardImage(w http.ResponseWriter, r *http.Request
 		"path": fullPath,
 		"size": len(raw),
 	})
-}
-
-func (s *Server) handleDeleteClipboardImage(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("path"))
-	if target == "" {
-		var req struct {
-			Path string `json:"path"`
-		}
-		if r.Body != nil {
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			target = strings.TrimSpace(req.Path)
-		}
-	}
-	if target == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
-		return
-	}
-	tmpDir := filepath.Clean(filepath.Join(s.store.HomeDir(), "tmp"))
-	cleaned := filepath.Clean(target)
-	base := filepath.Base(cleaned)
-	if filepath.Dir(cleaned) != tmpDir || !strings.HasPrefix(base, "clip-") {
-		writeErr(w, http.StatusBadRequest, errors.New("invalid clipboard image path"))
-		return
-	}
-	if err := os.Remove(cleaned); err != nil && !os.IsNotExist(err) {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func pruneOldTempImages(dir string, maxAge time.Duration) {

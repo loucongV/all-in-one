@@ -70,7 +70,6 @@ export function Sidebar({ toggleSidebar }: { toggleSidebar: () => void }) {
   const runs = useAppStore((s) => s.runs)
   const activeContextId = useAppStore((s) => s.activeContextId)
   const selectContext = useAppStore((s) => s.selectContext)
-  const setTaskViewMode = useAppStore((s) => s.setTaskViewMode)
   const setShowConnectModal = useAppStore((s) => s.setShowConnectModal)
   const setShowControlCenter = useAppStore((s) => s.setShowControlCenter)
   const ensureTerminal = useAppStore((s) => s.ensureTerminal)
@@ -96,7 +95,6 @@ export function Sidebar({ toggleSidebar }: { toggleSidebar: () => void }) {
   const openTask = (id: string) => selectContext(`task:${id}`)
   const openAlert = (id: string) => {
     setQuery('')
-    setTaskViewMode(id, 'room')
     selectContext(`task:${id}`, 'agent')
   }
 

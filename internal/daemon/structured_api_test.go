@@ -109,9 +109,10 @@ func TestStructuredRunLifecycleEventsAndRoomDispatch(t *testing.T) {
 	}
 	defer conn.Close()
 
-	// 4. Send message via structured API
-	mustPostJSON(t, ts.URL+"/api/runs/"+run.ID+"/message", map[string]any{
-		"text": "ping structured",
+	// 4. Send message via Task Room API (dispatches into structured run)
+	mustPostJSON(t, ts.URL+"/api/tasks/"+created.Task.ID+"/room/messages", map[string]any{
+		"content":        "ping structured",
+		"target_run_ids": []string{run.ID},
 	})
 
 	var sawComplete bool
@@ -123,7 +124,7 @@ func TestStructuredRunLifecycleEventsAndRoomDispatch(t *testing.T) {
 		}
 		if ev.Type == agentproto.EventTurnComplete {
 			sawComplete = true
-			if ev.Text != "Structured reply to: ping structured" {
+			if !strings.Contains(ev.Text, "ping structured") {
 				t.Fatalf("unexpected complete text: %q", ev.Text)
 			}
 		}
@@ -159,7 +160,7 @@ func TestStructuredRunLifecycleEventsAndRoomDispatch(t *testing.T) {
 		_ = json.NewDecoder(rResp.Body).Decode(&room)
 		_ = rResp.Body.Close()
 		for _, m := range room.Messages {
-			if m.Kind == protocol.RoomMsgAgent && strings.Contains(m.Content, "Structured reply to: ping structured") {
+			if m.Kind == protocol.RoomMsgAgent && strings.Contains(m.Content, "ping structured") {
 				roomGotAgent = true
 				break
 			}

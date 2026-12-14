@@ -139,7 +139,6 @@ export interface Run {
   role_desc?: string
   effort?: string
   model?: string
-  magpie_model?: string
   perm_mode: string
   exec_mode?: 'structured' | 'pty' | string
   session_id?: string
@@ -151,53 +150,7 @@ export interface Run {
   updated_at: string
 }
 
-export interface AgentPersona {
-  id: string
-  name: string
-  short_label: string
-  description: string
-  default_agent: string
-  default_stage: TaskStage
-  prompt_prefix: string
-}
-
-export interface InboxItem {
-  id: string
-  kind: 'waiting_input' | 'approval' | 'handoff' | 'error'
-  priority: number
-  project_id: string
-  project_name: string
-  task_id: string
-  task_title: string
-  run_id?: string
-  agent?: string
-  role?: string
-  title: string
-  detail: string
-  action_hint: string
-  updated_at: string
-}
-
-export interface PromptEntry {
-  text: string
-  timestamp?: string
-}
-
-export interface RunTelemetry {
-  agent?: string
-  session_id?: string
-  model?: string
-  context_used?: number
-  context_window?: number
-  context_pct?: number
-  cache_read?: number
-  cache_hit_pct?: number
-  turn_count?: number
-  prompts?: PromptEntry[]
-  ports?: number[]
-}
-
-export interface QuickNoteItem {
+interface QuickNoteItem {
   id: string
   title: string
   content: string
@@ -208,21 +161,6 @@ export interface QuickNoteItem {
 export interface QuickNotesPayload {
   items: QuickNoteItem[]
   scratchpad: string
-}
-
-export interface OpenIDEInfo {
-  supported: boolean
-  installed: boolean
-  installing: boolean
-  install_stage?: string
-  install_pct?: number
-  running: boolean
-  starting: boolean
-  version?: string
-  url?: string
-  folder?: string
-  ssh_forward_cmd?: string
-  last_error?: string
 }
 
 export interface MCPServer {
@@ -255,7 +193,6 @@ export interface AgentInfo {
   label: string
   binary: string
   available: boolean
-  supports_magpie?: boolean
   supports_structured?: boolean
 }
 
@@ -439,13 +376,6 @@ export interface FSFileContent {
 
 export type FSPreview = FSFileContent | { entries: FSTreeEntry[] }
 
-export interface FSSearchMatch {
-  path: string
-  line: number
-  column: number
-  preview: string
-}
-
 export interface GitFileStatus {
   path: string
   repo_rel_path?: string
@@ -484,11 +414,6 @@ export interface GitFileDiffContent {
   original: string
   modified: string
   staged: boolean
-}
-
-export interface GitBranchInfo {
-  name: string
-  current: boolean
 }
 
 export interface WorkspaceContext {
@@ -598,44 +523,7 @@ export interface TaskRoomPayload {
   runs: Run[]
 }
 
-export interface TranscriptToolCall {
-  name: string
-  summary?: string
-  output?: string
-}
-
-export interface TranscriptChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  thinking?: string
-  tools?: TranscriptToolCall[]
-  images?: string[]
-  model?: string
-  timestamp?: string
-}
-
-export interface RunConversationOverview {
-  run: Run
-  label: string
-  model?: string
-  session_id?: string
-  total_count: number
-  messages: TranscriptChatMessage[]
-  available: boolean
-  updated_at?: string
-}
-
-export interface TaskOverviewPayload {
-  task: Task
-  relay: TaskRelayConfig
-  messages: RoomMessage[]
-  artifacts: TaskArtifactInfo[]
-  artifacts_dir: string
-  conversations: RunConversationOverview[]
-}
-
-export interface UsageBreakdown {
+interface UsageBreakdown {
   total_tokens: number
   input_tokens: number
   cached_tokens: number

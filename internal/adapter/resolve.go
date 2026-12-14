@@ -10,7 +10,7 @@ import (
 )
 
 // BinaryResolver locates CLI binaries across three tiers:
-//  1. Explicit user override from ~/.aio/config.toml (agent_binaries / magpie_binary)
+//  1. Explicit user override from ~/.aio/config.toml (agent_binaries)
 //  2. Active PATH (including client-synced login shell PATH)
 //  3. Curated common installation directories (~/.local/bin, nvm, fnm, mise, volta, bun, cargo, homebrew, etc.)
 type BinaryResolver struct {
@@ -27,7 +27,7 @@ func NewBinaryResolver() *BinaryResolver {
 	}
 }
 
-// SetOverrides replaces the user-configured custom binary paths (keyed by agent name or "magpie").
+// SetOverrides replaces the user-configured custom binary paths (keyed by agent name).
 func (r *BinaryResolver) SetOverrides(m map[string]string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -121,7 +121,6 @@ func commonInstallDirs() []string {
 			filepath.Join(home, ".opencode", "bin"),
 			filepath.Join(home, ".claude", "local"),
 			filepath.Join(home, ".claude", "bin"),
-			filepath.Join(home, ".magpie", "bin"),
 			filepath.Join(home, ".cursor", "bin"),
 			filepath.Join(home, ".gemini", "antigravity-cli", "bin"),
 			filepath.Join(home, ".npm-global", "bin"),
@@ -190,8 +189,6 @@ func DefaultInstallCommand(name string) string {
 		return "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"
 	case "opencode":
 		return "curl -fsSL https://opencode.ai/install | bash"
-	case "magpie":
-		return "curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui"
 	case "agy":
 		return ""
 	default:

@@ -80,8 +80,8 @@ func (s *Server) startProjectWork(ctx context.Context, source protocol.Task, mem
 	}
 	created, _, err := s.createTask(ctx, protocol.CreateTaskRequest{
 		ProjectID: p.ID, GroupID: current.GroupID, Title: wb.Caption(msg.Content),
-		PermMode: member.PermMode, MagpieModel: member.MagpieModel,
-		Members: []protocol.CreateTaskMember{{Agent: member.Agent, Model: member.Model, Effort: member.Effort, Role: member.Role, RoleDesc: member.RoleDesc}},
+		PermMode: member.PermMode,
+		Members:  []protocol.CreateTaskMember{{Agent: member.Agent, Model: member.Model, Effort: member.Effort, Role: member.Role, RoleDesc: member.RoleDesc}},
 	})
 	if err != nil {
 		return fmt.Errorf("创建项目会话失败：%w", err)

@@ -18,10 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/loucongV/all-in-one/internal/adapter"
 	"github.com/loucongV/all-in-one/internal/agentproto"
-	"github.com/loucongV/all-in-one/internal/ide"
-	"github.com/loucongV/all-in-one/internal/lsp"
 	"github.com/loucongV/all-in-one/internal/memory"
-	"github.com/loucongV/all-in-one/internal/mobile"
 	"github.com/loucongV/all-in-one/internal/protocol"
 	"github.com/loucongV/all-in-one/internal/ptymgr"
 	"github.com/loucongV/all-in-one/internal/quota"
@@ -40,7 +37,6 @@ type Server struct {
 	pty            *ptymgr.Manager
 	proto          *agentproto.Manager
 	quota          *quota.Collector
-	mobile         *mobile.Bridge
 	sockPath       string
 	selfBin        string
 	binFingerprint string
@@ -63,8 +59,6 @@ type Server struct {
 
 	termMu    sync.Mutex
 	terminals map[string]*protocol.TerminalSession
-	lspMgr    *lsp.Manager
-	ideMgr    *ide.Manager
 
 	evMu   sync.Mutex
 	evSubs map[chan protocol.DaemonEvent]struct{}
@@ -107,8 +101,6 @@ func NewServer(st *store.Store, reg *adapter.Registry, sockPath, selfBin string)
 		binFingerprint: BinFingerprint(selfBin),
 		startedAt:      time.Now(),
 		terminals:      make(map[string]*protocol.TerminalSession),
-		lspMgr:         lsp.NewManager(st.HomeDir()),
-		ideMgr:         ide.NewManager(st.HomeDir()),
 		evSubs:         make(map[chan protocol.DaemonEvent]struct{}),
 	}
 	s.board = workboard.New(st.HomeDir())
@@ -153,7 +145,7 @@ func NewServer(st *store.Store, reg *adapter.Registry, sockPath, selfBin string)
 		}
 	})
 	cfg := st.Config()
-	adapter.SetBinaryOverrides(cfg.AgentBinaries, cfg.MagpieBinary)
+	adapter.SetBinaryOverrides(cfg.AgentBinaries)
 	s.configurePTYHostMode()
 	aliveIDs := s.reattachSurvivingPTYHosts()
 	_ = st.MarkOrphanedRunsStoppedExcept(aliveIDs)
@@ -364,15 +356,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/env/sync", s.handleSyncEnv)
 	mux.HandleFunc("GET /api/config/proxy", s.handleGetProxyConfig)
 	mux.HandleFunc("PUT /api/config/proxy", s.handleUpdateProxyConfig)
-	mux.HandleFunc("POST /api/config/proxy/test", s.handleTestProxyConfig)
 	mux.HandleFunc("POST /api/agents/binary", s.handleSetAgentBinary)
-	mux.HandleFunc("POST /api/agents/install", s.handleInstallAgent)
-	mux.HandleFunc("POST /api/magpie/tui", s.handleEnsureMagpieTUI)
-	mux.HandleFunc("GET /api/mobile/status", s.handleMobileStatus)
-	mux.HandleFunc("POST /api/mobile/start", s.handleMobileStart)
-	mux.HandleFunc("POST /api/mobile/stop", s.handleMobileStop)
-	mux.HandleFunc("POST /api/mobile/select-ip", s.handleMobileSelectIP)
-	mux.HandleFunc("POST /api/mobile/sessions/revoke", s.handleMobileRevokeSession)
 	mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	mux.HandleFunc("GET /api/state", s.handleState)
 	mux.HandleFunc("POST /api/projects", s.handleAddProject)
@@ -386,20 +370,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.handleRenameTask)
 	mux.HandleFunc("POST /api/tasks/{id}/runs", s.handleAddTaskRuns)
 	mux.HandleFunc("DELETE /api/tasks/{id}", s.handleDeleteTask)
-	mux.HandleFunc("GET /api/tasks/{id}/diff", s.handleTaskDiff)
 	mux.HandleFunc("POST /api/tasks/{id}/adopt", s.handleAdoptTask)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
-	mux.HandleFunc("POST /api/runs/{id}/ack", s.handleAckRun)
-	mux.HandleFunc("POST /api/runs/{id}/revert-file", s.handleRevertRunFile)
-	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStopRun)
 	mux.HandleFunc("POST /api/runs/{id}/restart", s.handleRestartRun)
-	mux.HandleFunc("GET /api/runs/{id}/sessions", s.handleRunSessions)
 	mux.HandleFunc("PATCH /api/runs/{id}", s.handleUpdateRun)
-	mux.HandleFunc("PATCH /api/runs/{id}/session", s.handleBindRunSession)
-	mux.HandleFunc("POST /api/shell/ensure", s.handleEnsureShell)
-	mux.HandleFunc("GET /api/runs/{id}/screen", s.handleRunScreen)
 	mux.HandleFunc("POST /api/quota/probe", s.handleQuotaProbe)
-	mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	mux.HandleFunc("POST /api/hooks", s.handleHookEvent)
 	mux.HandleFunc("GET /ws/events", s.handleEventsWS)
 	mux.HandleFunc("GET /ws/runs/{id}/pty", s.handleRunPTYWS)
@@ -409,13 +384,6 @@ func (s *Server) Start(ctx context.Context) error {
 	s.registerStructuredRoutes(mux)
 	s.registerDesktopRoutes(mux)
 
-	s.mobile = mobile.NewBridge(mux)
-	s.mobile.SetVoiceEnabledFunc(func() bool {
-		return strings.TrimSpace(s.store.Config().VoiceTranscribeCmd) != ""
-	})
-	s.mobile.SetOnChangeFunc(func() {
-		s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: time.Now()})
-	})
 	s.httpSrv = &http.Server{Handler: mux}
 	if err := s.startTCPListener(mux); err != nil {
 		_ = ln.Close()
@@ -458,12 +426,6 @@ func (s *Server) shutdownInternal(detachPTYs bool) {
 	s.shutdownOnce.Do(func() {
 		if s.jobs != nil {
 			s.jobs.cancel()
-		}
-		if s.mobile != nil {
-			s.mobile.Stop()
-		}
-		if s.ideMgr != nil {
-			s.ideMgr.Stop()
 		}
 		s.shutdownTCPListener()
 		if s.proto != nil {
@@ -705,16 +667,5 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	snap.Proxy = s.store.Config().Proxy
 	snap.EscapeKey = s.store.Config().EscapeKey
 	snap.DaemonVersion = version.Short()
-	snap.Magpie = adapter.MagpieStatus()
-	if s.mobile != nil {
-		snap.Mobile = s.mobile.Status()
-	}
-	for _, info := range s.pty.ListByPrefix("install-") {
-		snap.Installs = append(snap.Installs, protocol.InstallSessionInfo{
-			Name:      strings.TrimPrefix(info.ID, "install-"),
-			SessionID: info.ID,
-			Running:   info.Running,
-		})
-	}
 	writeJSON(w, http.StatusOK, snap)
 }

@@ -136,65 +136,6 @@ func TestRoomDefaultRelayOffAndMentionResolution(t *testing.T) {
 	}
 }
 
-func TestRoomRelayOrchestrationAcceptAndOverview(t *testing.T) {
-	_, mux, task, _ := newTestRoomServer(t)
-
-	// 1. User explicitly orchestrates Dev <-> QA loop & enables it.
-	relayCfg := protocol.TaskRelayConfig{
-		Enabled:   true,
-		MaxRounds: 4,
-		Rules: []protocol.RelayRule{
-			{FromRole: "backend", Condition: protocol.RelayCondAlways, ToRole: "qa"},
-			{FromRole: "qa", Condition: protocol.RelayCondOnBug, ToRole: "backend"},
-			{FromRole: "qa", Condition: protocol.RelayCondOnPass, ToRole: "user"},
-		},
-	}
-	raw, _ := json.Marshal(relayCfg)
-	putReq := httptest.NewRequest(http.MethodPut, "/api/tasks/"+task.ID+"/room/relay", bytes.NewReader(raw))
-	putRec := httptest.NewRecorder()
-	mux.ServeHTTP(putRec, putReq)
-	if putRec.Code != http.StatusOK {
-		t.Fatalf("PUT relay status = %d: %s", putRec.Code, putRec.Body.String())
-	}
-
-	// 2. Acceptance marks task accepted and pauses relay WITHOUT auto-merging or deploying.
-	accReq := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.ID+"/room/accept", strings.NewReader(`{"action":"accept"}`))
-	accRec := httptest.NewRecorder()
-	mux.ServeHTTP(accRec, accReq)
-	if accRec.Code != http.StatusOK {
-		t.Fatalf("POST accept status = %d: %s", accRec.Code, accRec.Body.String())
-	}
-	var accResp struct {
-		Relay   protocol.TaskRelayConfig `json:"relay"`
-		Message protocol.RoomMessage     `json:"message"`
-	}
-	if err := json.Unmarshal(accRec.Body.Bytes(), &accResp); err != nil {
-		t.Fatalf("decode accept: %v", err)
-	}
-	if accResp.Relay.Acceptance != "accepted" || !accResp.Relay.Paused {
-		t.Fatalf("expected acceptance=accepted and paused=true, got %+v", accResp.Relay)
-	}
-
-	// 3. Overview returns complete panorama (relay + messages + conversations).
-	ovReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/overview", nil)
-	ovRec := httptest.NewRecorder()
-	mux.ServeHTTP(ovRec, ovReq)
-	if ovRec.Code != http.StatusOK {
-		t.Fatalf("GET overview status = %d: %s", ovRec.Code, ovRec.Body.String())
-	}
-	var ovResp struct {
-		Relay         protocol.TaskRelayConfig `json:"relay"`
-		Messages      []protocol.RoomMessage   `json:"messages"`
-		Conversations []any                    `json:"conversations"`
-	}
-	if err := json.Unmarshal(ovRec.Body.Bytes(), &ovResp); err != nil {
-		t.Fatalf("decode overview: %v", err)
-	}
-	if len(ovResp.Messages) == 0 || len(ovResp.Conversations) != 2 {
-		t.Fatalf("expected room messages and 2 run conversations, got msgs=%d convs=%d", len(ovResp.Messages), len(ovResp.Conversations))
-	}
-}
-
 func TestDetectVerdict(t *testing.T) {
 	if v := detectVerdict("全部用例通过，[VERDICT: PASS]"); v != protocol.VerdictPass {
 		t.Fatalf("expected pass, got %q", v)

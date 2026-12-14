@@ -59,7 +59,6 @@ export default function Workboard({ client, tab }: { client: DaemonClient; tab: 
   const close = () => openBoard('')
   const open = (id: string) => {
     const app = useAppStore.getState()
-    app.setTaskViewMode(id, 'room')
     app.selectContext('task:' + id, 'agent')
     close()
   }

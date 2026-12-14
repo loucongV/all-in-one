@@ -2,11 +2,11 @@ import { useLayoutEffect, useMemo } from 'react'
 import { createStore, useStore } from 'zustand'
 import { policies } from '../../workboard/model'
 
-export const workflowOptions = [
+const workflowOptions = [
   { value: '', label: '自动', title: '直接协作执行，严格遵循成员自身权限' },
   { value: 'readonly', label: '只读', title: '仅讨论、分析或评审，不修改文件或提交' },
 ]
-export const policyOptions = [
+const policyOptions = [
   { value: '', label: '按指令交付' },
   ...Object.entries(policies).map(([value, label]) => ({ value, label })),
 ]

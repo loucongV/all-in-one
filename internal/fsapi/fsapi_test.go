@@ -24,19 +24,19 @@ func TestResolveSafePathRejectsTraversal(t *testing.T) {
 	}
 }
 
-func TestFSReadWriteTreeOpsAndSearch(t *testing.T) {
+func TestFSReadAndTree(t *testing.T) {
 	root := t.TempDir()
-	if err := WriteFile(root, "src/app.go", "package main\nfunc HelloAIO() {}\n"); err != nil {
-		t.Fatalf("write file: %v", err)
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if err := ApplyOp(root, "mkdir", "docs", ""); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	if err := os.WriteFile(filepath.Join(root, "src", "app.go"), []byte("package main\nfunc HelloAIO() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if err := ApplyOp(root, "create", "docs/notes.md", ""); err != nil {
-		t.Fatalf("create: %v", err)
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if err := ApplyOp(root, "rename", "docs/notes.md", "docs/readme.md"); err != nil {
-		t.Fatalf("rename: %v", err)
+	if err := os.WriteFile(filepath.Join(root, "docs", "readme.md"), []byte("# Readme\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	tree, err := ListTree(root, "", 2, false)
@@ -53,14 +53,6 @@ func TestFSReadWriteTreeOpsAndSearch(t *testing.T) {
 	}
 	if fc.Language != "go" || !strings.Contains(fc.Content, "HelloAIO") {
 		t.Fatalf("unexpected file content: %+v", fc)
-	}
-
-	matches, err := Search(root, "HelloAIO")
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(matches) != 1 || matches[0].Path != "src/app.go" || matches[0].Line != 2 {
-		t.Fatalf("unexpected search matches: %+v", matches)
 	}
 
 	// Binary detection

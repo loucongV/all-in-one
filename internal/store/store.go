@@ -17,16 +17,13 @@ import (
 )
 
 type Config struct {
-	DefaultAgents      []string             `toml:"default_agents"`
-	WorktreeRoot       string               `toml:"worktree_root"`
-	EscapeKey          string               `toml:"escape_key"`
-	DefaultMerge       string               `toml:"default_merge"`
-	QuotaCommands      map[string]string    `toml:"quota_commands"`
-	Proxy              protocol.ProxyConfig `toml:"proxy"`
-	AgentBinaries      map[string]string    `toml:"agent_binaries"`
-	MagpieBinary       string               `toml:"magpie_binary"`
-	MobilePort         int                  `toml:"mobile_port"`
-	VoiceTranscribeCmd string               `toml:"voice_transcribe_cmd"`
+	DefaultAgents []string             `toml:"default_agents"`
+	WorktreeRoot  string               `toml:"worktree_root"`
+	EscapeKey     string               `toml:"escape_key"`
+	DefaultMerge  string               `toml:"default_merge"`
+	QuotaCommands map[string]string    `toml:"quota_commands"`
+	Proxy         protocol.ProxyConfig `toml:"proxy"`
+	AgentBinaries map[string]string    `toml:"agent_binaries"`
 }
 
 type stateFile struct {
@@ -145,16 +142,12 @@ func (s *Store) UpdateProxyConfig(proxy protocol.ProxyConfig) (protocol.ProxyCon
 	return proxy, nil
 }
 
-// SetAgentBinary sets or clears a custom binary path for a named agent (or "magpie").
+// SetAgentBinary sets or clears a custom binary path for a named agent.
 func (s *Store) SetAgentBinary(name, binPath string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name = strings.TrimSpace(name)
 	binPath = strings.TrimSpace(binPath)
-	if name == "magpie" {
-		s.cfg.MagpieBinary = binPath
-		return s.saveConfigLocked()
-	}
 	if s.cfg.AgentBinaries == nil {
 		s.cfg.AgentBinaries = make(map[string]string)
 	}
@@ -411,10 +404,6 @@ func (s *Store) UpdateRun(r protocol.Run) error {
 		return nil
 	})
 	return err
-}
-
-func (s *Store) MarkOrphanedRunsStopped() error {
-	return s.MarkOrphanedRunsStoppedExcept(nil)
 }
 
 // MarkOrphanedRunsStoppedExcept marks persisted in-flight runs as stopped EXCEPT

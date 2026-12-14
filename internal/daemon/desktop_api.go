@@ -63,25 +63,16 @@ func (s *Server) registerDesktopRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/terminals/{id}", s.handleDeleteTerminal)
 	mux.HandleFunc("GET /api/ssh/hosts", s.handleListSSHHosts)
 
-	// Workspace File System API (Lightweight Editor Mode)
+	// Workspace File System API (Read-Only Viewer)
 	mux.HandleFunc("GET /api/fs/dirs", s.handleFSDirs)
 	mux.HandleFunc("GET /api/fs/tree", s.handleFSTree)
 	mux.HandleFunc("GET /api/fs/file", s.handleFSReadFile)
-	mux.HandleFunc("PUT /api/fs/file", s.handleFSWriteFile)
-	mux.HandleFunc("POST /api/fs/ops", s.handleFSOps)
-	mux.HandleFunc("GET /api/fs/search", s.handleFSSearch)
 
-	// Workspace Git Operations API (Editor & Task Diff Review)
+	// Workspace Git Operations API (Read-Only Diff Review)
 	mux.HandleFunc("GET /api/git/status", s.handleGitStatus)
 	mux.HandleFunc("GET /api/git/file-diff", s.handleGitFileDiff)
-	mux.HandleFunc("POST /api/git/stage", s.handleGitStage)
-	mux.HandleFunc("POST /api/git/unstage", s.handleGitUnstage)
-	mux.HandleFunc("POST /api/git/discard", s.handleGitDiscard)
-	mux.HandleFunc("POST /api/git/commit", s.handleGitCommit)
-	mux.HandleFunc("GET /api/git/branches", s.handleGitBranches)
 
 	s.registerEcosystemRoutes(mux)
-	s.registerIDERoutes(mux)
 	s.registerTerminalEnhancementRoutes(mux)
 	s.registerPipelineRoutes(mux)
 	s.registerRoomRoutes(mux)
@@ -728,52 +719,6 @@ func (s *Server) handleFSReadFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, file)
 }
 
-func (s *Server) handleFSWriteFile(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root    string `json:"root"`
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := fsapi.WriteFile(req.Root, req.Path, req.Content); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": req.Path})
-}
-
-func (s *Server) handleFSOps(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root    string `json:"root"`
-		Op      string `json:"op"`
-		Path    string `json:"path"`
-		NewPath string `json:"new_path"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := fsapi.ApplyOp(req.Root, req.Op, req.Path, req.NewPath); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleFSSearch(w http.ResponseWriter, r *http.Request) {
-	root := r.URL.Query().Get("root")
-	q := r.URL.Query().Get("q")
-	matches, err := fsapi.Search(root, q)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"matches": matches})
-}
-
 // --- Workspace Git Handlers ---
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
@@ -796,83 +741,4 @@ func (s *Server) handleGitFileDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, diff)
-}
-
-func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root    string   `json:"root"`
-		Paths   []string `json:"paths"`
-		RepoRel string   `json:"repo_rel"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := gitops.Stage(req.Root, req.Paths, req.RepoRel); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root    string   `json:"root"`
-		Paths   []string `json:"paths"`
-		RepoRel string   `json:"repo_rel"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := gitops.Unstage(req.Root, req.Paths, req.RepoRel); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root string `json:"root"`
-		Path string `json:"path"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if err := gitops.Discard(req.Root, req.Path); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Root    string `json:"root"`
-		Message string `json:"message"`
-		RepoRel string `json:"repo_rel"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	out, err := gitops.Commit(req.Root, req.Message, req.RepoRel)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
-}
-
-func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
-	root := r.URL.Query().Get("root")
-	repoRel := r.URL.Query().Get("repo_rel")
-	list, err := gitops.Branches(root, repoRel)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"branches": list})
 }

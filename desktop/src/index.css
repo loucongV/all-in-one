@@ -622,12 +622,6 @@ pre,
   background-color: rgba(255, 255, 255, 0.28);
 }
 
-.aio-pill-accent {
-  background-color: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
-}
-
 .aio-resize-gutter {
   position: relative;
   background-color: var(--border-subtle);

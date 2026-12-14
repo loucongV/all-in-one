@@ -18,7 +18,7 @@
 
 ## 2. 语义 Design Tokens（禁止硬编码色值）
 
-所有主题（深色/浅色预设定义于 `desktop/src/theme/presets.ts`，默认值在 `desktop/src/index.css`）共用以下变量：
+默认主题（Apple Light 定义于 `desktop/src/theme/presets.ts`，兜底变量在 `desktop/src/index.css`）使用以下变量：
 - **表面层级**：`--bg-shell`（外框）→ `--bg-canvas`（主画布）→ `--bg-panel`（面板）→ `--bg-elevated`（弹窗/浮层）→ `--bg-surface`（次级卡片）
 - **交互状态**：`--bg-hover`、`--bg-active`、`--accent`、`--accent-soft`、`--accent-border`
 - **文字层级**：`--text-primary`、`--text-secondary`、`--text-muted`

@@ -157,7 +157,6 @@ export function TaskRoomView({
               await app.refreshAll()
               if (isCurrent() && useAppStore.getState().activeContextId === 'task:' + taskId) {
                 pendingTransfer.current = undefined
-                app.setTaskViewMode(target, 'room')
                 app.selectContext('task:' + target, 'agent')
                 return
               }

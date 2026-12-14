@@ -57,18 +57,11 @@ func DefaultRegistry() *Registry {
 }
 
 // SetBinaryOverrides applies user-configured custom binary paths from config.toml.
-func SetBinaryOverrides(overrides map[string]string, magpieBin string) {
-	merged := make(map[string]string, len(overrides)+1)
-	for k, v := range overrides {
-		merged[k] = v
-	}
-	if magpieBin != "" {
-		merged["magpie"] = magpieBin
-	}
-	defaultResolver.SetOverrides(merged)
+func SetBinaryOverrides(overrides map[string]string) {
+	defaultResolver.SetOverrides(overrides)
 }
 
-// SetBinaryOverride updates or clears a single agent (or "magpie") custom binary path.
+// SetBinaryOverride updates or clears a single agent custom binary path.
 func SetBinaryOverride(name, binPath string) {
 	defaultResolver.SetOverride(name, binPath)
 }
@@ -106,7 +99,6 @@ func (r *Registry) ListInfo() []protocol.AgentInfo {
 			CustomPath:         defaultResolver.Override(a.Name()),
 			Available:          ok,
 			InstallCmd:         DefaultInstallCommand(a.Name()),
-			SupportsMagpie:     MagpieSupportsAgent(a.Name()),
 			SupportsStructured: a.Name() == "agy" || a.Name() == "codex",
 		})
 	}
@@ -134,11 +126,4 @@ func baseEnv(spec LaunchSpec) []string {
 
 func resolveToolBinary(name string, candidates ...string) (string, bool) {
 	return defaultResolver.Resolve(name, candidates...)
-}
-
-func lookBinary(candidates ...string) (string, bool) {
-	if len(candidates) == 0 {
-		return "", false
-	}
-	return defaultResolver.Resolve(candidates[0], candidates...)
 }

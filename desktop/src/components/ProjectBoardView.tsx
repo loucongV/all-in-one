@@ -84,7 +84,6 @@ export function ProjectBoardView({
   const tasks = useAppStore((s) => s.tasks)
   const allRuns = useAppStore((s) => s.runs)
   const selectContext = useAppStore((s) => s.selectContext)
-  const setTaskViewMode = useAppStore((s) => s.setTaskViewMode)
   const refreshAll = useAppStore((s) => s.refreshAll)
 
   // --- Memory & Standards state ---
@@ -218,7 +217,6 @@ export function ProjectBoardView({
     try {
       await client.triggerCrossReview(t.id, { mode: 'review' })
       await refreshAll()
-      setTaskViewMode(t.id, 'room')
       selectContext('task:' + t.id, 'agent')
       onSwitchToChat()
     } catch (ex) {
@@ -426,7 +424,6 @@ export function ProjectBoardView({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setTaskViewMode(t.id, 'room')
                                   selectContext('task:' + t.id, 'agent')
                                   onSwitchToChat()
                                 }}

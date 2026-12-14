@@ -324,16 +324,6 @@ func (c *Collector) verifyAsync(agent string) {
 	}()
 }
 
-func (c *Collector) ClearRateLimit(agent string) {
-	c.mu.Lock()
-	_, existed := c.limited[agent]
-	delete(c.limited, agent)
-	c.mu.Unlock()
-	if existed {
-		c.Refresh()
-	}
-}
-
 // IngestScreen parses rendered plain terminal text from a running Agent PTY.
 // Whenever the user runs /usage or /status inside Claude, Codex, Antigravity, or Cursor,
 // this automatically captures the official quota metrics into the live dashboard.

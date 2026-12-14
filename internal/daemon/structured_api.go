@@ -18,11 +18,9 @@ import (
 func (s *Server) registerStructuredRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/agents/{agent}/models", s.handleAgentModels)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleGetRunEvents)
-	mux.HandleFunc("POST /api/runs/{id}/message", s.handlePostRunMessage)
 	mux.HandleFunc("POST /api/runs/{id}/interrupt", s.handleInterruptRun)
 	mux.HandleFunc("POST /api/runs/{id}/compact", s.handleCompactRun)
 	mux.HandleFunc("POST /api/runs/{id}/approval", s.handleRespondRunApproval)
-	mux.HandleFunc("POST /api/runs/{id}/handoff", s.handleHandoffRunMode)
 	mux.HandleFunc("GET /ws/runs/{id}/events", s.handleRunEventsWS)
 }
 
@@ -245,47 +243,6 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handlePostRunMessage(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	var req struct {
-		Text     string            `json:"text"`
-		Images   []string          `json:"images,omitempty"`
-		PermMode protocol.PermMode `json:"perm_mode,omitempty"`
-		Model    string            `json:"model,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if strings.TrimSpace(req.Text) == "" && len(req.Images) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("text or images is required"))
-		return
-	}
-	if run.ExecMode != "structured" {
-		writeErr(w, http.StatusConflict, errors.New("run is currently in native PTY mode; switch to structured mode first"))
-		return
-	}
-	if run.TaskID != "" {
-		flow := s.roomFlow(run.TaskID)
-		flow.mu.Lock()
-		defer flow.mu.Unlock()
-		if flow.discussion != nil {
-			flow.discussion = nil
-			s.notifyRoom(run.TaskID)
-		}
-	}
-	if err := s.sendStructuredMessage(run, req.Text, req.Images, req.PermMode, req.Model); err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (s *Server) handleInterruptRun(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	run, ok := s.store.GetRun(id)
@@ -470,100 +427,6 @@ func (s *Server) handleRespondRunApproval(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleHandoffRunMode(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	run, ok := s.store.GetRun(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("run not found"))
-		return
-	}
-	var req struct {
-		Mode     string            `json:"mode"` // "pty" | "structured"
-		PermMode protocol.PermMode `json:"perm_mode,omitempty"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	target := strings.ToLower(strings.TrimSpace(req.Mode))
-	if target != "pty" && target != "structured" {
-		writeErr(w, http.StatusBadRequest, errors.New(`mode must be "pty" or "structured"`))
-		return
-	}
-	if req.PermMode != "" {
-		switch req.PermMode {
-		case protocol.PermDefault, protocol.PermAuto, protocol.PermPlan, protocol.PermYolo:
-			run.PermMode = req.PermMode
-		}
-	}
-
-	if target == "structured" {
-		if !s.proto.Supports(run.Agent) {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("agent %s does not support structured mode yet", run.Agent))
-			return
-		}
-		// Grab session ID from PTY screen if not yet bound before stopping PTY.
-		if run.SessionID == "" {
-			if sess, ok := s.pty.Get(id); ok {
-				if sid := extractResumeSessionID(sess.SnapshotScreen().ANSI); sid != "" {
-					run.SessionID = sid
-				}
-			}
-		}
-		_ = s.pty.Stop(id)
-		run.ExecMode = "structured"
-		updated, err := s.startStructuredRun(run, "")
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		s.broadcast(protocol.DaemonEvent{Type: "run_status", RunID: updated.ID, Run: &updated, At: time.Now()})
-		writeJSON(w, http.StatusOK, updated)
-		return
-	}
-
-	// target == "pty": close structured driver cleanly and hand off to pty-host resuming the EXACT same SessionID!
-	if snap := s.proto.Snapshot(run, 0); snap.ExternalSession != "" && run.SessionID == "" {
-		run.SessionID = snap.ExternalSession
-	}
-	s.cancelRoomWork(run)
-	_ = s.proto.Close(id)
-
-	adp, err := s.registry.Get(run.Agent)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	resumeMode := "fresh"
-	if run.SessionID != "" {
-		resumeMode = "id"
-	}
-	preSnap := snapshotSessionIDs(run.Agent, run.WorktreePath, "")
-	taskDir, artDir := s.ensureTaskDataDirs(run.TaskID)
-	cmdSpec, err := adp.BuildResume(adapterLaunchSpecFromRun(run, taskDir, artDir, s.sockPath, s.selfBin, resumeMode))
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	cmdSpec = s.prepareRunCommandSpec(run.Agent, run.MagpieModel, cmdSpec)
-	if _, err := s.pty.Start(run.ID, cmdSpec); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	run.ExecMode = "pty"
-	run.Status = protocol.StatusDone
-	run.StatusDetail = "handoff:pty"
-	run.ExitCode = nil
-	run.FinishedAt = nil
-	run.UpdatedAt = time.Now()
-	_ = s.store.UpdateRun(run)
-	if run.SessionID == "" {
-		s.watchAndBindSession(run.ID, run.Agent, run.WorktreePath, preSnap)
-	}
-	s.broadcast(protocol.DaemonEvent{Type: "run_status", RunID: run.ID, Run: &run, At: time.Now()})
-	writeJSON(w, http.StatusOK, run)
 }
 
 func (s *Server) handleRunEventsWS(w http.ResponseWriter, r *http.Request) {

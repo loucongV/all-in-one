@@ -41,7 +41,7 @@ make dist
 
 ## Pull Request 规范
 
-1. 保持提交清晰、职责单一；涉及状态机、PTY、Worktree 或 Mobile Bridge 的改动请同步补充对应单测。
+1. 保持提交清晰、职责单一；涉及状态机、PTY 或 Worktree 的改动请同步补充对应单测。
 2. 提交前确保 `gofmt -s`、`go vet ./...`、`go test -race -count=1 ./...` 全部通过。
 3. 请勿提交任何个人绝对路径、内部域名、代理凭据或二进制产物。
-4. 如有新增快捷键、配置项或子命令，请同步更新 [README.md](README.md)、[README_EN.md](README_EN.md) 与 [docs/USAGE.md](docs/USAGE.md)。
+4. 如有新增配置项、界面规范或子命令，请同步更新 [README.md](README.md)、[README_EN.md](README_EN.md) 或 `docs/` 下对应文档。

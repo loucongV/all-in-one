@@ -220,21 +220,6 @@ export function AgentAvatar({
   )
 }
 
-export function UserAvatar({ isDark = false }: { isDark?: boolean }) {
-  return (
-    <div
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border text-[12px] font-medium"
-      style={{
-        backgroundColor: isDark ? '#2b2d36' : '#1f2329',
-        borderColor: isDark ? '#3c3f4c' : '#1f2329',
-        color: '#f8fafc',
-      }}
-    >
-      我
-    </div>
-  )
-}
-
 /** Two recognizable marks, or the first member and a count for larger teams. */
 export function GroupAvatar({ runs, title, isDark }: { runs: Run[]; title: string; isDark: boolean }) {
   const single = runs.length < 2

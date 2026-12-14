@@ -181,7 +181,7 @@ func TestDefaultRegistryAndLaunchSpecs(t *testing.T) {
 	}
 }
 
-func TestBinaryResolverPriorityAndMagpieWrap(t *testing.T) {
+func TestBinaryResolverPriority(t *testing.T) {
 	tmp := t.TempDir()
 	binA := filepath.Join(tmp, "custom-kimi")
 	if err := os.WriteFile(binA, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -206,29 +206,5 @@ func TestBinaryResolverPriorityAndMagpieWrap(t *testing.T) {
 	r.SetOverride("kimi", binA)
 	if p, ok := r.Resolve("kimi", "definitely-nonexistent-bin-xyz"); !ok || p != binA {
 		t.Fatalf("expected override %s, got (%q, %v)", binA, p, ok)
-	}
-
-	// Magpie wrapping preserves env/dir and passes agent args after "--".
-	orig := CommandSpec{
-		Binary: "/usr/bin/claude",
-		Args:   []string{"--session-id", "123"},
-		Env:    []string{"AIO_RUN_ID=run-1"},
-		Dir:    "/tmp/repo",
-	}
-	wrapped := WrapWithMagpie("/usr/local/bin/magpie", "claude", "deepseek/deepseek-v4-pro", orig)
-	if wrapped.Binary != "/usr/local/bin/magpie" {
-		t.Fatalf("expected magpie binary, got %q", wrapped.Binary)
-	}
-	wantArgs := []string{"claude", "deepseek/deepseek-v4-pro", "--", "--session-id", "123"}
-	if !slices.Equal(wrapped.Args, wantArgs) {
-		t.Fatalf("magpie wrapped args = %v, want %v", wrapped.Args, wantArgs)
-	}
-	if wrapped.Dir != orig.Dir || !slices.Equal(wrapped.Env, orig.Env) {
-		t.Fatalf("magpie wrap lost Dir or Env: %+v", wrapped)
-	}
-	// Unsupported agent stays unchanged.
-	unchanged := WrapWithMagpie("/usr/local/bin/magpie", "cursor", "deepseek/deepseek-v4-pro", orig)
-	if unchanged.Binary != orig.Binary {
-		t.Fatalf("unsupported agent should not be wrapped by magpie")
 	}
 }

@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20(amd64%20%2F%20arm64)-38BDF8?style=flat-square)](#installation--build)
 
-[简体中文](README.md) · English · [Usage Guide (ZH)](docs/USAGE.md) · [Roadmap (ZH)](docs/ROADMAP.md) · [Architecture (ZH)](docs/DESIGN.md)
+[简体中文](README.md) · English · [Workboard (ZH)](docs/WORKBOARD.md) · [Roadmap (ZH)](docs/ROADMAP.md)
 
 </div>
 

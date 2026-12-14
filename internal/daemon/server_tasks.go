@@ -146,8 +146,7 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	proj, ok := s.store.GetProject(id)
-	if !ok {
+	if _, ok := s.store.GetProject(id); !ok {
 		writeErr(w, http.StatusNotFound, errors.New("project not found"))
 		return
 	}
@@ -157,8 +156,6 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	snap := s.store.Snapshot(nil)
 	cleanSession := wantsCleanSession(r)
-	var dirsToCheck []string
-	dirsToCheck = append(dirsToCheck, proj.RepoPath)
 	for _, run := range snap.Runs {
 		if run.ProjectID == id {
 			s.cancelRoomWork(run)
@@ -167,16 +164,11 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 			if cleanSession && run.SessionID != "" {
 				_ = CleanCLISession(run.Agent, run.WorktreePath, run.SessionID, "")
 			}
-			dirsToCheck = append(dirsToCheck, run.WorktreePath)
-
 		}
 	}
 	if err := s.store.DeleteProject(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
-	}
-	for _, d := range dirsToCheck {
-		s.cleanupUnusedShell(d)
 	}
 	s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: time.Now()})
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
@@ -479,7 +471,7 @@ func (s *Server) createTask(ctx context.Context, req protocol.CreateTaskRequest)
 				}
 				return protocol.CreateTaskResponse{}, http.StatusInternalServerError, err
 			}
-			cmdSpec = s.prepareRunCommandSpec(agentName, req.MagpieModel, cmdSpec)
+			cmdSpec = s.prepareRunCommandSpec(agentName, cmdSpec)
 		}
 
 		now := time.Now()
@@ -492,7 +484,6 @@ func (s *Server) createTask(ctx context.Context, req protocol.CreateTaskRequest)
 			RoleDesc:     strings.TrimSpace(mem.RoleDesc),
 			Model:        model,
 			Effort:       mem.Effort,
-			MagpieModel:  strings.TrimSpace(req.MagpieModel),
 			PermMode:     memberPerm,
 			ExecMode:     execMode,
 			SessionID:    initialSessionID,
@@ -712,7 +703,6 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 	runs := s.store.RunsByTask(id)
 	cleanSession := wantsCleanSession(r)
-	var dirsToCheck []string
 	for _, run := range runs {
 		s.cancelRoomWork(run)
 		_ = s.proto.Remove(run.ID)
@@ -720,86 +710,13 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 		if cleanSession && run.SessionID != "" {
 			_ = CleanCLISession(run.Agent, run.WorktreePath, run.SessionID, "")
 		}
-		dirsToCheck = append(dirsToCheck, run.WorktreePath)
 	}
 	if err := s.store.DeleteTask(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	for _, d := range dirsToCheck {
-		s.cleanupUnusedShell(d)
-	}
 	s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: time.Now()})
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-}
-
-func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	task, ok := s.store.GetTask(id)
-	if !ok {
-		writeErr(w, http.StatusNotFound, errors.New("task not found"))
-		return
-	}
-	runs := s.store.RunsByTask(id)
-	summaries := make([]protocol.RunDiffSummary, 0, len(runs))
-	for _, run := range runs {
-		end := time.Now()
-		if run.FinishedAt != nil {
-			end = *run.FinishedAt
-		}
-		summary := protocol.RunDiffSummary{
-			RunID:        run.ID,
-			Agent:        run.Agent,
-			Status:       run.Status,
-			Branch:       run.Branch,
-			WorktreePath: run.WorktreePath,
-			ElapsedSec:   int64(end.Sub(run.StartedAt).Seconds()),
-		}
-		if len(task.SubRepos) > 0 && run.Branch != "" {
-			files, ins, del, diffText, err := worktree.DiffMultiRepo(task.SubRepos, run.WorktreePath)
-			if err != nil {
-				summary.Error = err.Error()
-			} else {
-				summary.Files = files
-				summary.FilesChanged = len(files)
-				summary.Insertions = ins
-				summary.Deletions = del
-				summary.DiffText = diffText
-			}
-		} else if task.BaseCommit != "" {
-			files, ins, del, diffText, err := worktree.DiffWorktree(run.WorktreePath, task.BaseCommit)
-			if err != nil {
-				summary.Error = err.Error()
-			} else {
-				summary.Files = files
-				summary.FilesChanged = len(files)
-				summary.Insertions = ins
-				summary.Deletions = del
-				summary.DiffText = diffText
-			}
-		} else {
-			files, ins, del, diffText, repoCount, err := worktree.DiffLocalWorkspace(run.WorktreePath)
-			if err != nil {
-				summary.Error = err.Error()
-			} else {
-				summary.Files = files
-				summary.FilesChanged = len(files)
-				summary.Insertions = ins
-				summary.Deletions = del
-				summary.DiffText = diffText
-				if repoCount == 0 {
-					summary.Error = "该目录下未检测到任何 Git 仓库"
-				}
-			}
-		}
-		summaries = append(summaries, summary)
-	}
-	writeJSON(w, http.StatusOK, protocol.TaskDiffResponse{
-		TaskID:     task.ID,
-		BaseBranch: task.BaseBranch,
-		BaseCommit: task.BaseCommit,
-		Runs:       summaries,
-	})
 }
 
 func (s *Server) handleAdoptTask(w http.ResponseWriter, r *http.Request) {

@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,14 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gorilla/websocket"
 	"github.com/loucongV/all-in-one/internal/protocol"
 )
 
 type Client struct {
 	sockPath string
 	http     *http.Client
-	dialer   *websocket.Dialer
 
 	mu      sync.RWMutex
 	homeDir string
@@ -37,17 +34,9 @@ func NewClient(sockPath string) *Client {
 			return d.DialContext(ctx, "unix", sockPath)
 		},
 	}
-	wsDialer := &websocket.Dialer{
-		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sockPath)
-		},
-		HandshakeTimeout: 3 * time.Second,
-	}
 	return &Client{
 		sockPath: sockPath,
 		http:     &http.Client{Transport: transport, Timeout: 15 * time.Second},
-		dialer:   wsDialer,
 	}
 }
 
@@ -258,95 +247,10 @@ func (c *Client) State() (protocol.StateSnapshot, error) {
 	return snap, err
 }
 
-func (c *Client) AddProject(req protocol.AddProjectRequest) (protocol.Project, error) {
-	var proj protocol.Project
-	err := c.doJSON(http.MethodPost, "/api/projects", req, &proj)
-	return proj, err
-}
-
-func (c *Client) DeleteProject(id string, cleanSession ...bool) error {
-	path := "/api/projects/" + id
-	if len(cleanSession) > 0 && cleanSession[0] {
-		path += "?clean_session=1"
-	}
-	return c.doJSON(http.MethodDelete, path, nil, nil)
-}
-
-func (c *Client) CreateTask(req protocol.CreateTaskRequest) (protocol.CreateTaskResponse, error) {
-	var resp protocol.CreateTaskResponse
-	err := c.doJSON(http.MethodPost, "/api/tasks", req, &resp)
-	return resp, err
-}
-
-func (c *Client) RenameTask(id, title string) (protocol.Task, error) {
-	var task protocol.Task
-	err := c.doJSON(http.MethodPatch, "/api/tasks/"+id, protocol.RenameTaskRequest{Title: title}, &task)
-	return task, err
-}
-
-func (c *Client) AddTaskRuns(taskID string, req protocol.AddRunsRequest) ([]protocol.Run, error) {
-	var runs []protocol.Run
-	err := c.doJSON(http.MethodPost, "/api/tasks/"+taskID+"/runs", req, &runs)
-	return runs, err
-}
-
-func (c *Client) DeleteRun(id string, cleanSession ...bool) error {
-	path := "/api/runs/" + id
-	if len(cleanSession) > 0 && cleanSession[0] {
-		path += "?clean_session=1"
-	}
-	return c.doJSON(http.MethodDelete, path, nil, nil)
-}
-
-func (c *Client) AckRun(id string) error {
-	return c.doJSON(http.MethodPost, "/api/runs/"+id+"/ack", nil, nil)
-}
-
-func (c *Client) DeleteTask(id string, cleanSession ...bool) error {
-	path := "/api/tasks/" + id
-	if len(cleanSession) > 0 && cleanSession[0] {
-		path += "?clean_session=1"
-	}
-	return c.doJSON(http.MethodDelete, path, nil, nil)
-}
-
-func (c *Client) TaskDiff(id string) (protocol.TaskDiffResponse, error) {
-	var resp protocol.TaskDiffResponse
-	err := c.doJSON(http.MethodGet, "/api/tasks/"+id+"/diff", nil, &resp)
-	return resp, err
-}
-
-func (c *Client) AdoptTask(id string, req protocol.AdoptTaskRequest) (protocol.AdoptTaskResponse, error) {
-	var resp protocol.AdoptTaskResponse
-	err := c.doJSON(http.MethodPost, "/api/tasks/"+id+"/adopt", req, &resp)
-	return resp, err
-}
-
-func (c *Client) EnsureShell(dir string) (protocol.EnsureShellResponse, error) {
-	var resp protocol.EnsureShellResponse
-	err := c.doJSON(http.MethodPost, "/api/shell/ensure", protocol.EnsureShellRequest{
-		Dir: dir,
-	}, &resp)
-	return resp, err
-}
-
 func (c *Client) SyncProxyEnv() error {
 	return c.doJSON(http.MethodPost, "/api/env/sync", protocol.EnvSyncRequest{
 		Proxy: CaptureProxyEnv(),
 		Path:  os.Getenv("PATH"),
-	}, nil)
-}
-
-func (c *Client) UpdateProxyConfig(cfg protocol.ProxyConfig) (protocol.ProxyConfig, error) {
-	var saved protocol.ProxyConfig
-	err := c.doJSON(http.MethodPut, "/api/config/proxy", cfg, &saved)
-	return saved, err
-}
-
-func (c *Client) SetAgentBinary(name, binPath string) error {
-	return c.doJSON(http.MethodPost, "/api/agents/binary", protocol.SetAgentBinaryRequest{
-		Name: name,
-		Path: binPath,
 	}, nil)
 }
 
@@ -411,63 +315,4 @@ func (c *Client) SendHook(req protocol.HookEventRequest) error {
 	}
 	defer resp.Body.Close()
 	return nil
-}
-
-func (c *Client) ConnectPTY(runID string, raw bool) (*websocket.Conn, error) {
-	u := fmt.Sprintf("ws://daemon/ws/runs/%s/pty", runID)
-	if raw {
-		u += "?mode=raw"
-	}
-	conn, _, err := c.dialer.Dial(u, nil)
-	if err != nil && isDaemonUnreachable(err) {
-		if hd := c.getHomeDir(); hd != "" {
-			if ensureErr := c.EnsureDaemon(hd); ensureErr == nil {
-				conn, _, err = c.dialer.Dial(u, nil)
-			}
-		}
-	}
-	return conn, err
-}
-
-func SendPTYInput(conn *websocket.Conn, data []byte) error {
-	if conn == nil {
-		return nil
-	}
-	return conn.WriteJSON(protocol.PTYMessage{
-		Type: "input",
-		Data: base64.StdEncoding.EncodeToString(data),
-	})
-}
-
-func SendPTYPaste(conn *websocket.Conn, text string) error {
-	if conn == nil || text == "" {
-		return nil
-	}
-	return conn.WriteJSON(protocol.PTYMessage{
-		Type: "paste",
-		Data: base64.StdEncoding.EncodeToString([]byte(text)),
-	})
-}
-
-func SendPTYScroll(conn *websocket.Conn, delta, relX, relY int) error {
-	if conn == nil {
-		return nil
-	}
-	return conn.WriteJSON(protocol.PTYMessage{
-		Type:  "scroll",
-		Delta: delta,
-		X:     relX,
-		Y:     relY,
-	})
-}
-
-func SendPTYResize(conn *websocket.Conn, cols, rows int) error {
-	if conn == nil {
-		return nil
-	}
-	return conn.WriteJSON(protocol.PTYMessage{
-		Type: "resize",
-		Cols: cols,
-		Rows: rows,
-	})
 }

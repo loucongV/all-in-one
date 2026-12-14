@@ -224,56 +224,6 @@ func ProxyEnvOverridesForAgent(agent string, cfg protocol.ProxyConfig) []string 
 	return nil
 }
 
-// TestProxyConnectivity dials the effective proxy endpoint (according to cfg) and measures latency.
-func TestProxyConnectivity(cfg protocol.ProxyConfig, timeout time.Duration) protocol.ProxyTestResult {
-	if timeout <= 0 {
-		timeout = 1500 * time.Millisecond
-	}
-	if cfg.Mode == protocol.ProxyModeDirect {
-		return protocol.ProxyTestResult{
-			Reachable: true,
-			Endpoint:  "direct (已禁用代理)",
-		}
-	}
-	var env map[string]string
-	if cfg.Mode == protocol.ProxyModeManual {
-		raw := map[string]string{
-			"HTTP_PROXY":  cfg.HTTPProxy,
-			"HTTPS_PROXY": cfg.HTTPSProxy,
-			"ALL_PROXY":   cfg.AllProxy,
-		}
-		if strings.TrimSpace(raw["HTTPS_PROXY"]) == "" && strings.TrimSpace(raw["HTTP_PROXY"]) != "" {
-			raw["HTTPS_PROXY"] = raw["HTTP_PROXY"]
-		}
-		env = NormalizeProxyEnv(raw)
-	} else {
-		env = CaptureProxyEnv()
-	}
-
-	endpoint := firstProxyHostPort(env)
-	if endpoint == "" {
-		return protocol.ProxyTestResult{
-			Reachable: false,
-			Error:     "当前未配置任何代理地址",
-		}
-	}
-	start := time.Now()
-	conn, err := net.DialTimeout("tcp", endpoint, timeout)
-	if err != nil {
-		return protocol.ProxyTestResult{
-			Reachable: false,
-			Endpoint:  endpoint,
-			Error:     err.Error(),
-		}
-	}
-	_ = conn.Close()
-	return protocol.ProxyTestResult{
-		Reachable: true,
-		Endpoint:  endpoint,
-		LatencyMs: time.Since(start).Milliseconds(),
-	}
-}
-
 func firstProxyHostPort(env map[string]string) string {
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		raw := strings.TrimSpace(env[k])

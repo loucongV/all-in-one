@@ -4,7 +4,7 @@ export function isWaitingForAnswer(run: Run): boolean {
   return run.status === 'waiting_input' && run.status_detail === 'approval:user_input'
 }
 
-export const ROLE_LABELS: Record<string, string> = {
+const ROLE_LABELS: Record<string, string> = {
   lead: '架构',
   backend: '开发',
   qa: 'QA',

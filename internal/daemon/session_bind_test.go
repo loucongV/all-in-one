@@ -46,28 +46,4 @@ func TestSessionBindingDiscoveryCodexCursorAndUUID(t *testing.T) {
 	if !slices.Contains(cursorIDs, "6e641047-7560-41f3-8bde-3ed5d5b9a715") {
 		t.Fatalf("unexpected cursor chat IDs: %v", cursorIDs)
 	}
-
-	// 4. ListCLISessions discovers titles & prioritizes SameDir for codex, claude, cursor.
-	_ = os.WriteFile(filepath.Join(home, ".codex", "history.jsonl"),
-		[]byte(`{"session_id":"codex-sess-match","ts":1787364805,"text":"重构金融模块缓存"}`+"\n"), 0o644)
-	codexList := ListCLISessions("codex", workDir, workDir, home, filepath.Join(home, ".aio"))
-	if len(codexList) != 2 || codexList[0].ID != "codex-sess-match" || !codexList[0].SameDir || codexList[0].Title != "重构金融模块缓存" {
-		t.Fatalf("unexpected codex session list: %+v", codexList)
-	}
-
-	_ = os.WriteFile(filepath.Join(chatDir, "meta.json"),
-		[]byte(`{"title":"Code Review Discussion","cwd":"`+workDir+`","updatedAtMs":1794972747493}`), 0o644)
-	cursorList := ListCLISessions("cursor", workDir, workDir, home, filepath.Join(home, ".aio"))
-	if len(cursorList) != 1 || cursorList[0].Title != "Code Review Discussion" || !cursorList[0].SameDir {
-		t.Fatalf("unexpected cursor session list: %+v", cursorList)
-	}
-
-	claudeDir := filepath.Join(home, ".claude", "projects", "-tmp-test-proj")
-	_ = os.MkdirAll(claudeDir, 0o755)
-	_ = os.WriteFile(filepath.Join(claudeDir, "3cf1d311-b51b-4373-8b61-fc9496fc93c5.jsonl"),
-		[]byte(`{"type":"user","cwd":"`+workDir+`","message":{"role":"user","content":"排查慢查询问题"}}`+"\n"), 0o644)
-	claudeList := ListCLISessions("claude", workDir, workDir, home, filepath.Join(home, ".aio"))
-	if len(claudeList) != 1 || claudeList[0].ID != "3cf1d311-b51b-4373-8b61-fc9496fc93c5" || claudeList[0].Title != "排查慢查询问题" || !claudeList[0].SameDir {
-		t.Fatalf("unexpected claude session list: %+v", claudeList)
-	}
 }
