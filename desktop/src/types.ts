@@ -169,8 +169,29 @@ export interface MCPServer {
   command?: string
   args?: string[]
   url?: string
+  env?: Record<string, string>
+  headers?: Record<string, string>
   enabled: boolean
   agents?: string[]
+  managed?: boolean
+  synced_to?: string[]
+  source?: string
+}
+
+export interface MCPTemplate {
+  id: string
+  name: string
+  transport: 'stdio' | 'http' | 'sse'
+  command?: string
+  args?: string
+  url?: string
+  desc: string
+}
+
+export interface MCPHealthResult {
+  ok: boolean
+  detail: string
+  latency_ms: number
 }
 
 export interface SkillItem {
@@ -184,6 +205,7 @@ export interface SkillItem {
 
 export interface ExtensionOverview {
   snapshot: { Skills: SkillItem[] | null; MCPServers: MCPServer[] | null }
+  mcp_templates?: MCPTemplate[]
 }
 
 export interface AgentInfo {

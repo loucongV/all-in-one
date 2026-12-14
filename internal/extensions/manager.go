@@ -12,15 +12,20 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
 )
 
-// AllSyncAgents lists the agents supported for Skill & MCP synchronization.
+// AllSyncAgents lists the agents supported for Skill synchronization.
 var AllSyncAgents = []string{"claude", "codex", "agy", "cursor", "opencode"}
+
+// AllMCPAgents lists the harnesses supported for unified MCP discovery and synchronization.
+var AllMCPAgents = []string{"claude", "codex", "agy", "cursor"}
 
 // SkillItem describes one managed or discovered SKILL.md skill.
 type SkillItem struct {
@@ -35,7 +40,8 @@ type SkillItem struct {
 	BodyTokens  int      `json:"body_tokens"`
 }
 
-// MCPServer defines one unified MCP server entry stored in ~/.aio/mcp.json.
+// MCPServer defines one unified MCP server entry, either managed in ~/.aio/extensions.json
+// or discovered from a native Harness config file.
 type MCPServer struct {
 	Name      string            `json:"name"`
 	Transport string            `json:"transport"` // "stdio" | "http" | "sse"
@@ -45,19 +51,22 @@ type MCPServer struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Headers   map[string]string `json:"headers,omitempty"`
 	Enabled   bool              `json:"enabled"`
-	Agents    []string          `json:"agents,omitempty"` // empty = all AllSyncAgents
+	Agents    []string          `json:"agents,omitempty"` // empty = all AllMCPAgents
+	Managed   bool              `json:"managed"`
+	SyncedTo  []string          `json:"synced_to,omitempty"`
+	Source    string            `json:"source,omitempty"`
 	EstTokens int               `json:"est_tokens,omitempty"`
 }
 
 // MCPTemplate is a one-click preset for adding common MCP servers.
 type MCPTemplate struct {
-	ID        string
-	Name      string
-	Transport string
-	Command   string
-	Args      string
-	URL       string
-	Desc      string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	Command   string `json:"command,omitempty"`
+	Args      string `json:"args,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Desc      string `json:"desc"`
 }
 
 // CuratedMCPTemplates returns commonly used MCP presets.
@@ -75,9 +84,9 @@ func CuratedMCPTemplates() []MCPTemplate {
 
 // MCPHealthResult holds the outcome of probing an MCP server.
 type MCPHealthResult struct {
-	OK        bool
-	Detail    string
-	LatencyMs int64
+	OK        bool   `json:"ok"`
+	Detail    string `json:"detail"`
+	LatencyMs int64  `json:"latency_ms"`
 }
 
 // Snapshot summarizes all skills, MCP servers, and estimated base context token budget.
@@ -257,9 +266,11 @@ func (m *Manager) Inspect() Snapshot {
 		return strings.ToLower(skills[i].Name) < strings.ToLower(skills[j].Name)
 	})
 
+	mcpServers := m.inspectMCPServers(reg)
+
 	snap := Snapshot{
 		Skills:     skills,
-		MCPServers: slices.Clone(reg.MCPServers),
+		MCPServers: mcpServers,
 	}
 	for _, sk := range skills {
 		if sk.Enabled {
@@ -499,14 +510,146 @@ func (m *Manager) SyncSkills() error {
 	return nil
 }
 
-// --- MCP Server Registry & Multi-Agent Dialect Sync ---
+// --- MCP Server Registry, Harness Discovery & Multi-Agent Dialect Sync ---
 
-// UpsertMCP adds or updates an MCP server in ~/.aio/extensions.json and syncs all Agent CLI configs.
-func (m *Manager) UpsertMCP(srv MCPServer) error {
-	srv.Name = sanitizeName(srv.Name)
-	if srv.Name == "" {
-		return errors.New("MCP 服务名称不能为空")
+type discoveredMCP struct {
+	server  MCPServer
+	agent   string
+	path    string
+	enabled bool
+}
+
+// inspectMCPServers merges AIO-managed MCP entries with live MCP entries discovered
+// across all supported Harness config files.
+func (m *Manager) inspectMCPServers(reg registryFile) []MCPServer {
+	native := m.discoverAllNativeMCP()
+
+	activeByName := make(map[string][]string)
+	presentByName := make(map[string][]string)
+	nativeByName := make(map[string][]discoveredMCP)
+	for _, d := range native {
+		nativeByName[d.server.Name] = append(nativeByName[d.server.Name], d)
+		if !slices.Contains(presentByName[d.server.Name], d.agent) {
+			presentByName[d.server.Name] = append(presentByName[d.server.Name], d.agent)
+		}
+		if d.enabled && !slices.Contains(activeByName[d.server.Name], d.agent) {
+			activeByName[d.server.Name] = append(activeByName[d.server.Name], d.agent)
+		}
 	}
+
+	seen := make(map[string]bool, len(reg.MCPServers))
+	out := make([]MCPServer, 0, len(reg.MCPServers)+len(nativeByName))
+
+	for _, srv := range reg.MCPServers {
+		item := cloneMCPServer(srv)
+		item.Managed = true
+		item.Source = m.registryPath()
+		item.SyncedTo = sortAgentOrder(activeByName[item.Name])
+		seen[item.Name] = true
+		out = append(out, item)
+	}
+
+	for name, entries := range nativeByName {
+		if seen[name] || len(entries) == 0 {
+			continue
+		}
+		base := cloneMCPServer(entries[0].server)
+		base.Managed = false
+		base.Agents = sortAgentOrder(presentByName[name])
+		base.SyncedTo = sortAgentOrder(activeByName[name])
+		base.Enabled = len(base.SyncedTo) > 0
+		base.Source = entries[0].path
+		out = append(out, base)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Managed != out[j].Managed {
+			return out[i].Managed
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+func cloneMCPServer(s MCPServer) MCPServer {
+	out := s
+	out.Args = slices.Clone(s.Args)
+	out.Agents = slices.Clone(s.Agents)
+	out.SyncedTo = slices.Clone(s.SyncedTo)
+	if len(s.Env) > 0 {
+		out.Env = make(map[string]string, len(s.Env))
+		for k, v := range s.Env {
+			out.Env[k] = v
+		}
+	}
+	if len(s.Headers) > 0 {
+		out.Headers = make(map[string]string, len(s.Headers))
+		for k, v := range s.Headers {
+			out.Headers[k] = v
+		}
+	}
+	return out
+}
+
+func sortAgentOrder(agents []string) []string {
+	if len(agents) == 0 {
+		return nil
+	}
+	order := make(map[string]int, len(AllMCPAgents))
+	for i, a := range AllMCPAgents {
+		order[a] = i
+	}
+	out := slices.Clone(agents)
+	sort.Slice(out, func(i, j int) bool {
+		oi, oki := order[out[i]]
+		oj, okj := order[out[j]]
+		if oki && okj {
+			return oi < oj
+		}
+		if oki != okj {
+			return oki
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+func validateMCPName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", errors.New("MCP 服务名称不能为空")
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune(`/\"'[]`, r) {
+			return "", errors.New("MCP 服务名称不能包含空白、引号、方括号或路径分隔符")
+		}
+	}
+	return name, nil
+}
+
+func normalizeMCPAgents(agents []string) []string {
+	if len(agents) == 0 {
+		return nil
+	}
+	var out []string
+	for _, a := range agents {
+		a = strings.TrimSpace(strings.ToLower(a))
+		if slices.Contains(AllMCPAgents, a) && !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return sortAgentOrder(out)
+}
+
+func normalizeMCPServerForStore(srv MCPServer) (MCPServer, error) {
+	name, err := validateMCPName(srv.Name)
+	if err != nil {
+		return MCPServer{}, err
+	}
+	srv.Name = name
+	srv.Transport = strings.TrimSpace(strings.ToLower(srv.Transport))
+	srv.Command = strings.TrimSpace(srv.Command)
+	srv.URL = strings.TrimSpace(srv.URL)
 	if srv.Transport == "" {
 		if srv.URL != "" {
 			srv.Transport = "http"
@@ -514,30 +657,79 @@ func (m *Manager) UpsertMCP(srv MCPServer) error {
 			srv.Transport = "stdio"
 		}
 	}
-	if srv.Transport == "stdio" && strings.TrimSpace(srv.Command) == "" {
-		return errors.New("stdio MCP 需要填写启动命令（如 npx / uvx / node）")
+	switch srv.Transport {
+	case "stdio":
+		if srv.Command == "" {
+			return MCPServer{}, errors.New("stdio MCP 需要填写启动命令（如 npx / uvx / node）")
+		}
+		srv.URL = ""
+		srv.Headers = nil
+	case "http", "sse":
+		if srv.URL == "" {
+			return MCPServer{}, errors.New("HTTP/SSE MCP 需要填写服务 URL")
+		}
+		srv.Command = ""
+		srv.Args = nil
+		srv.Env = nil
+	default:
+		return MCPServer{}, fmt.Errorf("不支持的传输方式: %s", srv.Transport)
 	}
-	if (srv.Transport == "http" || srv.Transport == "sse") && strings.TrimSpace(srv.URL) == "" {
-		return errors.New("HTTP/SSE MCP 需要填写服务 URL")
+	var cleanArgs []string
+	for _, a := range srv.Args {
+		if strings.TrimSpace(a) != "" {
+			cleanArgs = append(cleanArgs, a)
+		}
+	}
+	srv.Args = cleanArgs
+	srv.Env = cleanStringMap(srv.Env)
+	srv.Headers = cleanStringMap(srv.Headers)
+	srv.Agents = normalizeMCPAgents(srv.Agents)
+	// Strip runtime-only inspection fields before persistence.
+	srv.Managed = false
+	srv.SyncedTo = nil
+	srv.Source = ""
+	return srv, nil
+}
+
+func cleanStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// UpsertMCP adds or updates an MCP server (including adopting an existing native Harness MCP)
+// in ~/.aio/extensions.json and syncs all selected Agent CLI configs.
+func (m *Manager) UpsertMCP(srv MCPServer) error {
+	clean, err := normalizeMCPServerForStore(srv)
+	if err != nil {
+		return err
 	}
 
 	reg := m.loadRegistry()
 	replaced := false
 	for i := range reg.MCPServers {
-		if reg.MCPServers[i].Name == srv.Name {
-			reg.MCPServers[i] = srv
+		if reg.MCPServers[i].Name == clean.Name {
+			reg.MCPServers[i] = clean
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		if err := m.checkNewMCPName(srv.Name); err != nil {
-			return err
-		}
-		reg.MCPServers = append(reg.MCPServers, srv)
+		reg.MCPServers = append(reg.MCPServers, clean)
 	}
-	if !slices.Contains(reg.ManagedMCP, srv.Name) {
-		reg.ManagedMCP = append(reg.ManagedMCP, srv.Name)
+	if !slices.Contains(reg.ManagedMCP, clean.Name) {
+		reg.ManagedMCP = append(reg.ManagedMCP, clean.Name)
 	}
 	if err := m.saveRegistry(reg); err != nil {
 		return err
@@ -545,52 +737,100 @@ func (m *Manager) UpsertMCP(srv MCPServer) error {
 	return m.SyncMCP()
 }
 
-// ToggleMCP flips enabled state for a named MCP server and syncs all Agent configs.
+// ToggleMCP flips enabled state for a managed or native Harness MCP server and syncs configs.
+// When toggling a native Harness MCP for the first time, it is adopted into ~/.aio/extensions.json
+// so its full configuration is preserved when disabled and restored cleanly when re-enabled.
 func (m *Manager) ToggleMCP(name string) (bool, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false, errors.New("MCP 服务名称不能为空")
+	}
+
 	reg := m.loadRegistry()
-	found := false
-	enabled := false
 	for i := range reg.MCPServers {
 		if reg.MCPServers[i].Name == name {
 			reg.MCPServers[i].Enabled = !reg.MCPServers[i].Enabled
-			enabled = reg.MCPServers[i].Enabled
-			found = true
-			break
+			enabled := reg.MCPServers[i].Enabled
+			if !slices.Contains(reg.ManagedMCP, name) {
+				reg.ManagedMCP = append(reg.ManagedMCP, name)
+			}
+			if err := m.saveRegistry(reg); err != nil {
+				return false, err
+			}
+			return enabled, m.SyncMCP()
 		}
 	}
-	if !found {
+
+	// Not yet in AIO registry: look up in native Harness configs and adopt it.
+	discovered, ok := m.findNativeMCP(name)
+	if !ok {
 		return false, fmt.Errorf("未找到 MCP 服务: %s", name)
 	}
-	if err := m.saveRegistry(reg); err != nil {
-		return false, err
-	}
-	return enabled, m.SyncMCP()
-}
-
-// RemoveMCP removes an MCP server from registry and strips it from synced Agent configs.
-func (m *Manager) RemoveMCP(name string) error {
-	reg := m.loadRegistry()
-	before := len(reg.MCPServers)
-	reg.MCPServers = slices.DeleteFunc(reg.MCPServers, func(s MCPServer) bool { return s.Name == name })
-	if len(reg.MCPServers) == before {
-		return errors.New("未找到 AIO 管理的 MCP 服务")
-	}
+	adopted := cloneMCPServer(discovered)
+	adopted.Enabled = !discovered.Enabled
+	adopted.Managed = false
+	adopted.SyncedTo = nil
+	adopted.Source = ""
+	reg.MCPServers = append(reg.MCPServers, adopted)
 	if !slices.Contains(reg.ManagedMCP, name) {
 		reg.ManagedMCP = append(reg.ManagedMCP, name)
 	}
 	if err := m.saveRegistry(reg); err != nil {
+		return false, err
+	}
+	return adopted.Enabled, m.SyncMCP()
+}
+
+// RemoveMCP removes an AIO-managed or native Harness MCP server from registry and all Harness configs.
+func (m *Manager) RemoveMCP(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("MCP 服务名称不能为空")
+	}
+
+	reg := m.loadRegistry()
+	before := len(reg.MCPServers)
+	reg.MCPServers = slices.DeleteFunc(reg.MCPServers, func(s MCPServer) bool { return s.Name == name })
+	inRegistry := len(reg.MCPServers) != before
+	_, inNative := m.findNativeMCP(name)
+	if !inRegistry && !inNative {
+		return fmt.Errorf("未找到 MCP 服务: %s", name)
+	}
+
+	// Keep the name in ManagedMCP until SyncMCP succeeds, then prune it so future
+	// manually-added native servers with the same name are not accidentally wiped.
+	if err := m.syncMCPWithExtraCleanup(reg, []string{name}); err != nil {
 		return err
 	}
-	return m.SyncMCP()
+	reg.ManagedMCP = slices.DeleteFunc(reg.ManagedMCP, func(s string) bool { return s == name })
+	return m.saveRegistry(reg)
+}
+
+func (m *Manager) findNativeMCP(name string) (MCPServer, bool) {
+	all := m.inspectMCPServers(registryFile{})
+	for _, s := range all {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return MCPServer{}, false
 }
 
 // TestMCP checks whether a stdio command exists in PATH or an HTTP/SSE URL responds.
 func (m *Manager) TestMCP(ctx context.Context, srv MCPServer) MCPHealthResult {
 	start := time.Now()
-	if srv.Transport == "http" || srv.Transport == "sse" {
+	transport := strings.TrimSpace(strings.ToLower(srv.Transport))
+	if transport == "" {
+		if strings.TrimSpace(srv.URL) != "" {
+			transport = "http"
+		} else {
+			transport = "stdio"
+		}
+	}
+	if transport == "http" || transport == "sse" {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(cctx, http.MethodGet, srv.URL, nil)
+		req, err := http.NewRequestWithContext(cctx, http.MethodGet, strings.TrimSpace(srv.URL), nil)
 		if err != nil {
 			return MCPHealthResult{OK: false, Detail: err.Error()}
 		}
@@ -605,63 +845,243 @@ func (m *Manager) TestMCP(ctx context.Context, srv MCPServer) MCPHealthResult {
 		_ = resp.Body.Close()
 		return MCPHealthResult{OK: true, Detail: fmt.Sprintf("HTTP %d (%dms)", resp.StatusCode, ms), LatencyMs: ms}
 	}
-	p, err := exec.LookPath(srv.Command)
+	cmd := strings.TrimSpace(srv.Command)
+	if cmd == "" {
+		return MCPHealthResult{OK: false, Detail: "未填写启动命令"}
+	}
+	p, err := exec.LookPath(cmd)
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
-		return MCPHealthResult{OK: false, Detail: fmt.Sprintf("未在 PATH 中找到命令 %q", srv.Command), LatencyMs: ms}
+		return MCPHealthResult{OK: false, Detail: fmt.Sprintf("未在 PATH 中找到命令 %q", cmd), LatencyMs: ms}
 	}
 	return MCPHealthResult{OK: true, Detail: fmt.Sprintf("命令就绪: %s", p), LatencyMs: ms}
 }
 
 type mcpTarget struct {
-	agent string
-	path  string
+	agent      string
+	path       string
+	legacyOnly bool // read & clean managed entries if present, never write new entries
 }
 
 func (m *Manager) jsonMCPTargets() []mcpTarget {
 	return []mcpTarget{
-		{"claude", filepath.Join(m.userHome, ".claude.json")},
-		{"cursor", filepath.Join(m.userHome, ".cursor", "mcp.json")},
-		{"agy", filepath.Join(m.userHome, ".gemini", "antigravity-cli", "mcp_config.json")},
+		{agent: "agy", path: filepath.Join(m.userHome, ".gemini", "config", "mcp_config.json")},
+		{agent: "agy", path: filepath.Join(m.userHome, ".gemini", "antigravity-cli", "mcp_config.json"), legacyOnly: true},
+		{agent: "claude", path: filepath.Join(m.userHome, ".claude.json")},
+		{agent: "cursor", path: filepath.Join(m.userHome, ".cursor", "mcp.json")},
 	}
 }
 
-// A managed name is reconciled across all CLI configs, even on agents that
-// were not selected. Never claim a name already owned by a native config.
-func (m *Manager) checkNewMCPName(name string) error {
-	for _, target := range m.jsonMCPTargets() {
-		data, err := os.ReadFile(target.path)
-		if os.IsNotExist(err) {
+func (m *Manager) codexConfigPath() string {
+	return filepath.Join(m.userHome, ".codex", "config.toml")
+}
+
+func (m *Manager) discoverAllNativeMCP() []discoveredMCP {
+	var out []discoveredMCP
+	// Order follows harness priority: agy -> codex -> claude -> cursor.
+	for _, jt := range m.jsonMCPTargets() {
+		if jt.agent != "agy" {
 			continue
 		}
-		var config struct {
-			Servers map[string]json.RawMessage `json:"mcpServers"`
+		out = append(out, readJSONMCPFile(jt.agent, jt.path)...)
+	}
+	out = append(out, readCodexTOMLMCP(m.codexConfigPath())...)
+	for _, jt := range m.jsonMCPTargets() {
+		if jt.agent == "agy" {
+			continue
 		}
-		if err != nil || (len(bytesTrimSpace(data)) != 0 && json.Unmarshal(data, &config) != nil) {
-			return fmt.Errorf("无法读取 %s 的 MCP 配置", target.agent)
-		}
-		if _, exists := config.Servers[name]; exists {
-			return fmt.Errorf("%s 已有同名 MCP 服务，请更换名称", target.agent)
-		}
+		out = append(out, readJSONMCPFile(jt.agent, jt.path)...)
 	}
-	var config struct {
-		Servers map[string]toml.Primitive `toml:"mcp_servers"`
-	}
-	_, err := toml.DecodeFile(filepath.Join(m.userHome, ".codex", "config.toml"), &config)
-	if err != nil && !os.IsNotExist(err) {
-		return errors.New("无法读取 Codex 的 MCP 配置")
-	}
-	if _, exists := config.Servers[name]; exists {
-		return errors.New("Codex 已有同名 MCP 服务，请更换名称")
-	}
-	return nil
+	return out
 }
 
-// SyncMCP pushes all enabled AIO-managed MCP servers into Claude, Cursor, Antigravity (JSON)
+func readJSONMCPFile(agent, path string) []discoveredMCP {
+	data, err := os.ReadFile(path)
+	if err != nil || len(bytesTrimSpace(data)) == 0 {
+		return nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil
+	}
+	rawMap, ok := root["mcpServers"].(map[string]any)
+	if !ok || len(rawMap) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(rawMap))
+	for name := range rawMap {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var out []discoveredMCP
+	for _, name := range names {
+		cfg, ok := rawMap[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		srv := MCPServer{
+			Name:    name,
+			Command: asString(cfg["command"]),
+			Args:    asStringSlice(cfg["args"]),
+			URL:     firstNonEmpty(asString(cfg["url"]), asString(cfg["serverUrl"])),
+			Env:     asStringMap(cfg["env"]),
+			Headers: asStringMap(cfg["headers"]),
+		}
+		t := strings.ToLower(strings.TrimSpace(asString(cfg["type"])))
+		switch t {
+		case "http", "sse", "stdio":
+			srv.Transport = t
+		default:
+			if srv.URL != "" {
+				srv.Transport = "http"
+			} else {
+				srv.Transport = "stdio"
+			}
+		}
+		enabled := true
+		if disabled, ok := cfg["disabled"].(bool); ok && disabled {
+			enabled = false
+		}
+		if en, ok := cfg["enabled"].(bool); ok && !en {
+			enabled = false
+		}
+		srv.Enabled = enabled
+		out = append(out, discoveredMCP{
+			server:  srv,
+			agent:   agent,
+			path:    path,
+			enabled: enabled,
+		})
+	}
+	return out
+}
+
+func readCodexTOMLMCP(path string) []discoveredMCP {
+	data, err := os.ReadFile(path)
+	if err != nil || len(bytesTrimSpace(data)) == 0 {
+		return nil
+	}
+	var doc struct {
+		Servers map[string]struct {
+			Command     string            `toml:"command"`
+			Args        []string          `toml:"args"`
+			Env         map[string]string `toml:"env"`
+			URL         string            `toml:"url"`
+			HTTPHeaders map[string]string `toml:"http_headers"`
+			Headers     map[string]string `toml:"headers"`
+			Enabled     *bool             `toml:"enabled"`
+		} `toml:"mcp_servers"`
+	}
+	if _, err := toml.Decode(string(data), &doc); err != nil || len(doc.Servers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(doc.Servers))
+	for name := range doc.Servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	var out []discoveredMCP
+	for _, name := range names {
+		cfg := doc.Servers[name]
+		headers := cfg.HTTPHeaders
+		if len(headers) == 0 {
+			headers = cfg.Headers
+		}
+		transport := "stdio"
+		if strings.TrimSpace(cfg.URL) != "" {
+			transport = "http"
+		}
+		enabled := true
+		if cfg.Enabled != nil {
+			enabled = *cfg.Enabled
+		}
+		srv := MCPServer{
+			Name:      name,
+			Transport: transport,
+			Command:   cfg.Command,
+			Args:      slices.Clone(cfg.Args),
+			URL:       cfg.URL,
+			Env:       cleanStringMap(cfg.Env),
+			Headers:   cleanStringMap(headers),
+			Enabled:   enabled,
+		}
+		out = append(out, discoveredMCP{
+			server:  srv,
+			agent:   "codex",
+			path:    path,
+			enabled: enabled,
+		})
+	}
+	return out
+}
+
+func asString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func asStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func asStringMap(v any) map[string]string {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, val := range m {
+		if s, ok := val.(string); ok {
+			out[k] = s
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// SyncMCP pushes all enabled AIO-managed MCP servers into Antigravity, Claude, Cursor (JSON)
 // and Codex (TOML delimited block), preserving every unmanaged user setting.
 func (m *Manager) SyncMCP() error {
-	reg := m.loadRegistry()
-	managed := reg.ManagedMCP
+	return m.syncMCPWithExtraCleanup(m.loadRegistry(), nil)
+}
+
+func (m *Manager) syncMCPWithExtraCleanup(reg registryFile, extraCleanup []string) error {
+	managed := slices.Clone(reg.ManagedMCP)
+	for _, s := range reg.MCPServers {
+		if !slices.Contains(managed, s.Name) {
+			managed = append(managed, s.Name)
+		}
+	}
+	for _, n := range extraCleanup {
+		if !slices.Contains(managed, n) {
+			managed = append(managed, n)
+		}
+	}
 
 	serversFor := func(agent string) []MCPServer {
 		var out []MCPServer
@@ -676,47 +1096,68 @@ func (m *Manager) SyncMCP() error {
 		return out
 	}
 
-	// JSON-based agents (Claude Code ~/.claude.json, Cursor ~/.cursor/mcp.json, Antigravity ~/.gemini/antigravity-cli/mcp_config.json)
+	// JSON-based harnesses (Antigravity ~/.gemini/config/mcp_config.json, Claude ~/.claude.json, Cursor ~/.cursor/mcp.json)
 	for _, jt := range m.jsonMCPTargets() {
-		srvs := serversFor(jt.agent)
-		// Only create config file if user already has it OR has enabled servers to sync.
+		var srvs []MCPServer
+		if !jt.legacyOnly {
+			srvs = serversFor(jt.agent)
+		}
 		if _, err := os.Stat(jt.path); os.IsNotExist(err) && len(srvs) == 0 {
 			continue
 		}
-		if err := syncJSONMCPFile(jt.path, managed, srvs); err != nil {
+		if err := syncJSONMCPFile(jt.agent, jt.path, managed, srvs); err != nil {
 			return err
 		}
 	}
 
 	// Codex TOML (~/.codex/config.toml)
-	codexPath := filepath.Join(m.userHome, ".codex", "config.toml")
+	codexPath := m.codexConfigPath()
 	codexSrvs := serversFor("codex")
 	if _, err := os.Stat(codexPath); err == nil || len(codexSrvs) > 0 {
-		if err := syncCodexTOMLMCP(codexPath, codexSrvs); err != nil {
+		if err := syncCodexTOMLMCP(codexPath, managed, codexSrvs); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func syncJSONMCPFile(path string, managedNames []string, active []MCPServer) error {
+func syncJSONMCPFile(agent, path string, managedNames []string, active []MCPServer) error {
 	root := make(map[string]any)
-	if data, err := os.ReadFile(path); err == nil && len(bytesTrimSpace(data)) > 0 {
-		if err := json.Unmarshal(data, &root); err != nil {
-			return fmt.Errorf("解析 %s 失败: %w", path, err)
+	existed := false
+	if data, err := os.ReadFile(path); err == nil {
+		existed = true
+		if len(bytesTrimSpace(data)) > 0 {
+			if err := json.Unmarshal(data, &root); err != nil {
+				return fmt.Errorf("解析 %s 失败: %w", path, err)
+			}
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("读取 %s 失败: %w", path, err)
 	}
+
 	mcpMap, ok := root["mcpServers"].(map[string]any)
 	if !ok || mcpMap == nil {
 		mcpMap = make(map[string]any)
 	}
+
+	removedAny := false
 	for _, mn := range managedNames {
-		delete(mcpMap, mn)
+		if _, exists := mcpMap[mn]; exists {
+			delete(mcpMap, mn)
+			removedAny = true
+		}
 	}
+	// Avoid rewriting unrelated large JSON files (like ~/.claude.json) when nothing changed.
+	if existed && !removedAny && len(active) == 0 {
+		return nil
+	}
+
 	for _, s := range active {
 		entry := make(map[string]any)
 		if s.Transport == "http" || s.Transport == "sse" {
-			entry["type"] = s.Transport
+			if agent != "agy" || s.Transport == "sse" {
+				entry["type"] = s.Transport
+			}
 			entry["url"] = s.URL
 			if len(s.Headers) > 0 {
 				entry["headers"] = s.Headers
@@ -753,15 +1194,22 @@ const (
 	codexMCPEnd   = "# <<< aio-mcp-managed <<<"
 )
 
-func syncCodexTOMLMCP(path string, active []MCPServer) error {
+func syncCodexTOMLMCP(path string, managedNames []string, active []MCPServer) error {
 	orig := ""
+	existed := false
 	if data, err := os.ReadFile(path); err == nil {
 		orig = string(data)
+		existed = true
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("读取 %s 失败: %w", path, err)
 	}
-	// Strip previous managed block if present.
+
+	// 1. Strip previous managed block if present.
 	cleaned := orig
+	hadManagedBlock := false
 	if sIdx := strings.Index(cleaned, codexMCPBegin); sIdx >= 0 {
 		if eIdx := strings.Index(cleaned[sIdx:], codexMCPEnd); eIdx >= 0 {
+			hadManagedBlock = true
 			endPos := sIdx + eIdx + len(codexMCPEnd)
 			for endPos < len(cleaned) && (cleaned[endPos] == '\n' || cleaned[endPos] == '\r') {
 				endPos++
@@ -769,15 +1217,28 @@ func syncCodexTOMLMCP(path string, active []MCPServer) error {
 			cleaned = strings.TrimRight(cleaned[:sIdx], "\n") + "\n" + cleaned[endPos:]
 		}
 	}
+
+	// 2. Also strip any native [mcp_servers.<name>] tables (and their subtables) for managed/removed names
+	// so adopting, disabling, or deleting a pre-existing Codex MCP never leaves stale duplicates.
+	cleaned, strippedNative := stripCodexMCPTables(cleaned, managedNames)
+	if existed && !hadManagedBlock && !strippedNative && len(active) == 0 {
+		return nil
+	}
 	cleaned = strings.TrimRight(cleaned, "\n")
 
 	var block strings.Builder
 	if len(active) > 0 {
-		block.WriteString("\n\n" + codexMCPBegin + "\n")
+		if cleaned != "" {
+			block.WriteString("\n\n")
+		}
+		block.WriteString(codexMCPBegin + "\n")
 		for _, s := range active {
 			block.WriteString(fmt.Sprintf("[mcp_servers.%q]\n", s.Name))
 			if s.Transport == "http" || s.Transport == "sse" {
 				block.WriteString(fmt.Sprintf("url = %q\n", s.URL))
+				if len(s.Headers) > 0 {
+					block.WriteString("http_headers = { " + formatTOMLInlineTable(s.Headers) + " }\n")
+				}
 			} else {
 				block.WriteString(fmt.Sprintf("command = %q\n", s.Command))
 				if len(s.Args) > 0 {
@@ -788,16 +1249,7 @@ func syncCodexTOMLMCP(path string, active []MCPServer) error {
 					block.WriteString("args = [" + strings.Join(qa, ", ") + "]\n")
 				}
 				if len(s.Env) > 0 {
-					var keys []string
-					for k := range s.Env {
-						keys = append(keys, k)
-					}
-					sort.Strings(keys)
-					var kv []string
-					for _, k := range keys {
-						kv = append(kv, fmt.Sprintf("%s = %q", k, s.Env[k]))
-					}
-					block.WriteString("env = { " + strings.Join(kv, ", ") + " }\n")
+					block.WriteString("env = { " + formatTOMLInlineTable(s.Env) + " }\n")
 				}
 			}
 		}
@@ -814,6 +1266,160 @@ func syncCodexTOMLMCP(path string, active []MCPServer) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func formatTOMLInlineTable(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	kv := make([]string, 0, len(keys))
+	for _, k := range keys {
+		kv = append(kv, fmt.Sprintf("%s = %q", formatTOMLKey(k), m[k]))
+	}
+	return strings.Join(kv, ", ")
+}
+
+func formatTOMLKey(k string) string {
+	if k == "" {
+		return `""`
+	}
+	for _, r := range k {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return fmt.Sprintf("%q", k)
+		}
+	}
+	return k
+}
+
+func stripCodexMCPTables(content string, targetNames []string) (string, bool) {
+	if len(targetNames) == 0 || content == "" {
+		return content, false
+	}
+	targets := make(map[string]bool, len(targetNames))
+	for _, n := range targetNames {
+		targets[n] = true
+	}
+
+	lines := strings.Split(content, "\n")
+	out := make([]string, 0, len(lines))
+	skipping := false
+	stripped := false
+
+	for _, line := range lines {
+		if isTOMLTableHeader(line) {
+			if name, ok := parseCodexMCPHeaderName(line); ok && targets[name] {
+				skipping = true
+				stripped = true
+				continue
+			}
+			skipping = false
+		}
+		if skipping {
+			continue
+		}
+		out = append(out, line)
+	}
+	if !stripped {
+		return content, false
+	}
+	return strings.Join(out, "\n"), true
+}
+
+func isTOMLTableHeader(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "[")
+}
+
+// parseCodexMCPHeaderName extracts <name> from [mcp_servers.<name>] or [mcp_servers.<name>.<subtable>].
+func parseCodexMCPHeaderName(line string) (string, bool) {
+	s := strings.TrimSpace(line)
+	if !strings.HasPrefix(s, "[") || strings.HasPrefix(s, "[[") {
+		return "", false
+	}
+	// Strip trailing comment outside quotes.
+	inSingle, inDouble, escaped := false, false, false
+	endBracket := -1
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case ']':
+			endBracket = i
+		case '#':
+			goto doneScan
+		}
+		if endBracket >= 0 {
+			break
+		}
+	}
+doneScan:
+	if endBracket < 0 {
+		return "", false
+	}
+	inner := strings.TrimSpace(s[1:endBracket])
+	if !strings.HasPrefix(inner, "mcp_servers.") {
+		return "", false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(inner, "mcp_servers."))
+	if rest == "" {
+		return "", false
+	}
+	if strings.HasPrefix(rest, `"`) {
+		// Find closing quote for double-quoted TOML key.
+		esc := false
+		for i := 1; i < len(rest); i++ {
+			if esc {
+				esc = false
+				continue
+			}
+			if rest[i] == '\\' {
+				esc = true
+				continue
+			}
+			if rest[i] == '"' {
+				unquoted, err := strconv.Unquote(rest[:i+1])
+				if err != nil {
+					return "", false
+				}
+				return unquoted, true
+			}
+		}
+		return "", false
+	}
+	if strings.HasPrefix(rest, `'`) {
+		idx := strings.IndexByte(rest[1:], '\'')
+		if idx < 0 {
+			return "", false
+		}
+		return rest[1 : 1+idx], true
+	}
+	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+		return strings.TrimSpace(rest[:dot]), true
+	}
+	return rest, true
 }
 
 // --- Helpers ---

@@ -1,5 +1,6 @@
 import type {
   ExtensionOverview,
+  MCPHealthResult,
   MCPServer,
   AgentProtoEvent,
   DaemonEvent,
@@ -757,6 +758,10 @@ export class DaemonClient {
 
   async toggleMCP(name: string): Promise<unknown> {
     return this.request('POST', '/api/extensions/mcp/toggle', { name })
+  }
+
+  async testMCP(srv: MCPServer): Promise<MCPHealthResult> {
+    return this.request('POST', '/api/extensions/mcp/test', srv)
   }
 
   async removeMCP(name: string): Promise<unknown> {

@@ -11,6 +11,7 @@ import path from 'node:path'
 const ROOT = path.resolve(import.meta.dirname, '..')
 const CHECK_TARGETS = [
   'src/components/ui',
+  'src/components/ExtensionSettings.tsx',
   'src/components/ProjectTeamModal.tsx',
   'src/components/ProjectBoardView.tsx',
 ]

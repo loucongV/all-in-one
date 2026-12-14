@@ -30,6 +30,7 @@ func (s *Server) registerEcosystemRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/extensions/skills/{name}", s.handleExtensionsRemoveSkill)
 	mux.HandleFunc("POST /api/extensions/mcp", s.handleExtensionsUpsertMCP)
 	mux.HandleFunc("POST /api/extensions/mcp/toggle", s.handleExtensionsToggleMCP)
+	mux.HandleFunc("POST /api/extensions/mcp/test", s.handleExtensionsTestMCP)
 	mux.HandleFunc("DELETE /api/extensions/mcp/{name}", s.handleExtensionsRemoveMCP)
 
 	// Cross-Agent Handoff
@@ -153,7 +154,6 @@ func (s *Server) handleExtensionsUpsertMCP(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	_ = mgr.SyncMCP()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -171,8 +171,18 @@ func (s *Server) handleExtensionsToggleMCP(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	_ = mgr.SyncMCP()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": enabled})
+}
+
+func (s *Server) handleExtensionsTestMCP(w http.ResponseWriter, r *http.Request) {
+	var srv extensions.MCPServer
+	if err := json.NewDecoder(r.Body).Decode(&srv); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	mgr := s.extensionsMgr()
+	res := mgr.TestMCP(r.Context(), srv)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleExtensionsRemoveMCP(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +191,6 @@ func (s *Server) handleExtensionsRemoveMCP(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	_ = mgr.SyncMCP()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
