@@ -30,6 +30,9 @@ func (a *CodexAdapter) BuildLaunch(spec LaunchSpec) (CommandSpec, error) {
 	if spec.WorkDir != "" {
 		args = append(args, "-C", spec.WorkDir)
 	}
+	if spec.Effort != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", spec.Effort))
+	}
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
 	}
@@ -71,6 +74,9 @@ func (a *CodexAdapter) BuildResume(spec LaunchSpec) (CommandSpec, error) {
 	args := []string{"--no-alt-screen"}
 	if spec.WorkDir != "" {
 		args = append(args, "-C", spec.WorkDir)
+	}
+	if spec.Effort != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", spec.Effort))
 	}
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)

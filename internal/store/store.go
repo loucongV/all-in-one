@@ -30,9 +30,10 @@ type Config struct {
 }
 
 type stateFile struct {
-	Projects []protocol.Project `json:"projects"`
-	Tasks    []protocol.Task    `json:"tasks"`
-	Runs     []protocol.Run     `json:"runs"`
+	TaskGroups []protocol.TaskGroup `json:"task_groups,omitempty"`
+	Projects   []protocol.Project   `json:"projects"`
+	Tasks      []protocol.Task      `json:"tasks"`
+	Runs       []protocol.Run       `json:"runs"`
 }
 
 type Store struct {
@@ -227,10 +228,11 @@ func (s *Store) Snapshot(agents []protocol.AgentInfo) protocol.StateSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return protocol.StateSnapshot{
-		Projects: slices.Clone(s.state.Projects),
-		Tasks:    slices.Clone(s.state.Tasks),
-		Runs:     slices.Clone(s.state.Runs),
-		Agents:   agents,
+		TaskGroups: slices.Clone(s.state.TaskGroups),
+		Projects:   slices.Clone(s.state.Projects),
+		Tasks:      slices.Clone(s.state.Tasks),
+		Runs:       slices.Clone(s.state.Runs),
+		Agents:     agents,
 	}
 }
 
@@ -290,9 +292,17 @@ func (s *Store) DeleteProject(id string) error {
 func (s *Store) AddTask(t protocol.Task, runs []protocol.Run) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if t.GroupID != "" && s.groupIndex(t.GroupID) < 0 {
+		return ErrGroupNotFound
+	}
+	old := s.state
 	s.state.Tasks = append(s.state.Tasks, t)
 	s.state.Runs = append(s.state.Runs, runs...)
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.state = old
+		return err
+	}
+	return nil
 }
 
 func (s *Store) AddRuns(runs []protocol.Run) error {
@@ -327,6 +337,10 @@ func (s *Store) UpdateTask(t protocol.Task) error {
 	defer s.mu.Unlock()
 	for i := range s.state.Tasks {
 		if s.state.Tasks[i].ID == t.ID {
+			// Pipeline and run updates may have read the task before a sidebar edit.
+			// Only PatchTask and group operations own these two fields.
+			t.GroupID = s.state.Tasks[i].GroupID
+			t.PinnedAt = s.state.Tasks[i].PinnedAt
 			s.state.Tasks[i] = t
 			return s.saveLocked()
 		}
@@ -369,24 +383,51 @@ func (s *Store) RunsByTask(taskID string) []protocol.Run {
 	return out
 }
 
-func (s *Store) UpdateRun(r protocol.Run) error {
+// MutateRun applies a change to the latest saved run under the store lock.
+func (s *Store) MutateRun(id string, change func(*protocol.Run) error) (protocol.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Runs {
-		if s.state.Runs[i].ID == r.ID {
-			s.state.Runs[i] = r
-			return s.saveLocked()
+	for i, previous := range s.state.Runs {
+		if previous.ID != id {
+			continue
 		}
+		next := previous
+		if err := change(&next); err != nil {
+			return previous, err
+		}
+		s.state.Runs[i] = next
+		if err := s.saveLocked(); err != nil {
+			s.state.Runs[i] = previous
+			return previous, err
+		}
+		return next, nil
 	}
-	return fmt.Errorf("run not found: %s", r.ID)
+	return protocol.Run{}, fmt.Errorf("run not found: %s", id)
+}
+
+func (s *Store) UpdateRun(r protocol.Run) error {
+	_, err := s.MutateRun(r.ID, func(saved *protocol.Run) error {
+		*saved = r
+		return nil
+	})
+	return err
 }
 
 func (s *Store) MarkOrphanedRunsStopped() error {
+	return s.MarkOrphanedRunsStoppedExcept(nil)
+}
+
+// MarkOrphanedRunsStoppedExcept marks persisted in-flight runs as stopped EXCEPT
+// those whose detached pty-host was successfully reattached on daemon startup.
+func (s *Store) MarkOrphanedRunsStoppedExcept(aliveIDs map[string]bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := false
 	now := time.Now()
 	for i := range s.state.Runs {
+		if aliveIDs != nil && aliveIDs[s.state.Runs[i].ID] {
+			continue
+		}
 		st := s.state.Runs[i].Status
 		if st == protocol.StatusRunning || st == protocol.StatusStarting || st == protocol.StatusWaitingInput {
 			s.state.Runs[i].Status = protocol.StatusStopped

@@ -14,7 +14,7 @@ import (
 // InspectSubRepos scans up to 2 levels under root and returns all valid Git sub-repositories
 // (with an existing HEAD commit), sorted deterministically by relative path.
 func InspectSubRepos(root string) []protocol.SubRepoRef {
-	found := FindSubRepos(root, 2)
+	found := FindSubRepos(root, 3)
 	var out []protocol.SubRepoRef
 	for _, subPath := range found {
 		info, err := InspectRepo(subPath)
@@ -53,7 +53,10 @@ func CreateMultiRepo(rootDir string, subRepos []protocol.SubRepoRef, compositePa
 	if len(subRepos) == 0 {
 		return errors.New("no git sub-repositories found")
 	}
-	if err := os.MkdirAll(compositePath, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(compositePath), 0755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(compositePath, 0o755); err != nil {
 		return err
 	}
 
@@ -72,7 +75,7 @@ func CreateMultiRepo(rootDir string, subRepos []protocol.SubRepoRef, compositePa
 		for _, sr := range createdSubs {
 			_ = Remove(sr.RepoPath, filepath.Join(compositePath, filepath.FromSlash(sr.RelPath)), branchName)
 		}
-		_ = os.RemoveAll(compositePath)
+		_ = os.Remove(compositePath)
 	}
 
 	// 1. Create real Git worktrees for all sub-repositories.
@@ -134,7 +137,7 @@ func RemoveMultiRepo(subRepos []protocol.SubRepoRef, compositePath, branchName s
 			errs = append(errs, fmt.Sprintf("%s: %v", sr.RelPath, err))
 		}
 	}
-	if compositePath != "" {
+	if len(errs) == 0 && compositePath != "" {
 		if err := os.RemoveAll(compositePath); err != nil {
 			errs = append(errs, err.Error())
 		}
@@ -156,7 +159,7 @@ func DiffMultiRepo(subRepos []protocol.SubRepoRef, compositePath string) (files 
 		wt := filepath.Join(compositePath, filepath.FromSlash(sr.RelPath))
 		f, a, d, txt, dErr := DiffWorktree(wt, sr.BaseCommit)
 		if dErr != nil {
-			continue
+			return nil, 0, 0, "", dErr
 		}
 		if len(f) == 0 && strings.TrimSpace(txt) == "" {
 			continue
@@ -192,7 +195,7 @@ func AdoptMultiRepo(subRepos []protocol.SubRepoRef, winnerCompositePath, winnerB
 		wt := filepath.Join(winnerCompositePath, filepath.FromSlash(sr.RelPath))
 		f, _, _, txt, dErr := DiffWorktree(wt, sr.BaseCommit)
 		if dErr != nil {
-			continue
+			return 0, nil, nil, dErr
 		}
 		if len(f) > 0 || strings.TrimSpace(txt) != "" {
 			changedSubs = append(changedSubs, sr)

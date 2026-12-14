@@ -52,12 +52,17 @@ func NewClient(sockPath string) *Client {
 }
 
 type HealthResponse struct {
-	OK             bool   `json:"ok"`
-	PID            int    `json:"pid"`
-	Sock           string `json:"sock"`
-	Version        string `json:"version,omitempty"`
-	BinFingerprint string `json:"bin_fingerprint"`
-	ActiveRuns     int    `json:"active_runs"`
+	MemberModels         bool      `json:"member_models,omitempty"`
+	OK                   bool      `json:"ok"`
+	PID                  int       `json:"pid"`
+	Sock                 string    `json:"sock"`
+	Version              string    `json:"version,omitempty"`
+	BinFingerprint       string    `json:"bin_fingerprint"`
+	BinaryChanged        bool      `json:"binary_changed,omitempty"`
+	ActiveRuns           int       `json:"active_runs"`
+	ActiveStructuredRuns int       `json:"active_structured_runs,omitempty"`
+	PTYHostMode          bool      `json:"pty_host_mode,omitempty"`
+	StartedAt            time.Time `json:"started_at,omitempty"`
 }
 
 func BinFingerprint(exePath string) string {
@@ -111,9 +116,9 @@ func (c *Client) EnsureDaemon(homeDir string) error {
 	// Serialize concurrent daemon start/restart attempts across processes.
 	lockPath := filepath.Join(homeDir, "daemon.lock")
 	if lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644); err == nil {
-		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_EX)
+		flockExclusive(lf)
 		defer func() {
-			_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+			flockUnlock(lf)
 			_ = lf.Close()
 		}()
 	}
@@ -125,16 +130,24 @@ func (c *Client) EnsureDaemon(homeDir string) error {
 	wantFP := BinFingerprint(exe)
 
 	if info, err := c.HealthInfo(); err == nil {
-		// Daemon is running; if it's up-to-date or still has active agent runs, keep it running.
-		if info.BinFingerprint == wantFP || info.ActiveRuns > 0 {
+		// Daemon is running & already up-to-date.
+		if info.BinFingerprint == wantFP {
 			return nil
 		}
-		// Stale idle daemon: shut it down cleanly and wait for its PID to exit before spawning the new one.
+		// Legacy in-process daemon with active runs: never kill user sessions unprompted.
+		if info.ActiveRuns > 0 && !info.PTYHostMode {
+			return nil
+		}
+		// Either idle daemon, OR modern decoupled pty-host daemon (zero-kill hot reload!).
 		oldPID := info.PID
-		_ = c.Shutdown()
+		if info.PTYHostMode {
+			_ = c.ShutdownDetach()
+		} else {
+			_ = c.Shutdown()
+		}
 		waitDown := time.Now().Add(3 * time.Second)
 		for time.Now().Before(waitDown) {
-			alive := oldPID > 0 && syscall.Kill(oldPID, 0) == nil
+			alive := processAlive(oldPID)
 			if !alive && c.Health() != nil {
 				break
 			}
@@ -150,7 +163,7 @@ func (c *Client) EnsureDaemon(homeDir string) error {
 	cmd := exec.Command(exe, "daemon", "--sock", c.sockPath)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachDaemonCmd(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		return fmt.Errorf("start daemon: %w", err)
@@ -289,12 +302,6 @@ func (c *Client) AckRun(id string) error {
 	return c.doJSON(http.MethodPost, "/api/runs/"+id+"/ack", nil, nil)
 }
 
-func (c *Client) ProbeQuota(runID string) ([]protocol.AgentQuota, error) {
-	var out []protocol.AgentQuota
-	err := c.doJSON(http.MethodPost, "/api/quota/probe", map[string]string{"run_id": runID}, &out)
-	return out, err
-}
-
 func (c *Client) DeleteTask(id string, cleanSession ...bool) error {
 	path := "/api/tasks/" + id
 	if len(cleanSession) > 0 && cleanSession[0] {
@@ -315,38 +322,10 @@ func (c *Client) AdoptTask(id string, req protocol.AdoptTaskRequest) (protocol.A
 	return resp, err
 }
 
-func (c *Client) StopRun(id string) error {
-	return c.doJSON(http.MethodPost, "/api/runs/"+id+"/stop", nil, nil)
-}
-
-func (c *Client) RestartRun(id string, req protocol.RestartRunRequest) (protocol.Run, error) {
-	var run protocol.Run
-	err := c.doJSON(http.MethodPost, "/api/runs/"+id+"/restart", req, &run)
-	return run, err
-}
-
-func (c *Client) ListRunSessions(id string) ([]protocol.CLISessionInfo, error) {
-	var out []protocol.CLISessionInfo
-	err := c.doJSON(http.MethodGet, "/api/runs/"+id+"/sessions", nil, &out)
-	return out, err
-}
-
-func (c *Client) BindRunSession(id, sessionID string) (protocol.Run, error) {
-	var run protocol.Run
-	err := c.doJSON(http.MethodPatch, "/api/runs/"+id+"/session", protocol.BindSessionRequest{SessionID: sessionID}, &run)
-	return run, err
-}
-
 func (c *Client) EnsureShell(dir string) (protocol.EnsureShellResponse, error) {
-	return c.EnsureShellSized(dir, 0, 0)
-}
-
-func (c *Client) EnsureShellSized(dir string, cols, rows int) (protocol.EnsureShellResponse, error) {
 	var resp protocol.EnsureShellResponse
 	err := c.doJSON(http.MethodPost, "/api/shell/ensure", protocol.EnsureShellRequest{
-		Dir:  dir,
-		Cols: cols,
-		Rows: rows,
+		Dir: dir,
 	}, &resp)
 	return resp, err
 }
@@ -364,12 +343,6 @@ func (c *Client) UpdateProxyConfig(cfg protocol.ProxyConfig) (protocol.ProxyConf
 	return saved, err
 }
 
-func (c *Client) TestProxyConfig(cfg protocol.ProxyConfig) (protocol.ProxyTestResult, error) {
-	var res protocol.ProxyTestResult
-	err := c.doJSON(http.MethodPost, "/api/config/proxy/test", cfg, &res)
-	return res, err
-}
-
 func (c *Client) SetAgentBinary(name, binPath string) error {
 	return c.doJSON(http.MethodPost, "/api/agents/binary", protocol.SetAgentBinaryRequest{
 		Name: name,
@@ -377,70 +350,45 @@ func (c *Client) SetAgentBinary(name, binPath string) error {
 	}, nil)
 }
 
-func (c *Client) InstallAgent(name string) (protocol.InstallAgentResponse, error) {
-	var resp protocol.InstallAgentResponse
-	err := c.doJSON(http.MethodPost, "/api/agents/install", protocol.InstallAgentRequest{
-		Name: name,
-	}, &resp)
-	return resp, err
-}
-
-func (c *Client) AttachInstallAgent(name string) (protocol.InstallAgentResponse, error) {
-	var resp protocol.InstallAgentResponse
-	err := c.doJSON(http.MethodPost, "/api/agents/install", protocol.InstallAgentRequest{
-		Name:       name,
-		AttachOnly: true,
-	}, &resp)
-	return resp, err
-}
-
-func (c *Client) EnsureMagpieTUI() (protocol.EnsureShellResponse, error) {
-	var resp protocol.EnsureShellResponse
-	err := c.doJSON(http.MethodPost, "/api/magpie/tui", nil, &resp)
-	return resp, err
-}
-
-func (c *Client) MobileStatus() (protocol.MobileStatus, error) {
-	var st protocol.MobileStatus
-	err := c.doJSON(http.MethodGet, "/api/mobile/status", nil, &st)
-	return st, err
-}
-
-func (c *Client) MobileStart(port int, rotateToken bool, https bool) (protocol.MobileStatus, error) {
-	var st protocol.MobileStatus
-	err := c.doJSON(http.MethodPost, "/api/mobile/start", protocol.MobileStartRequest{
-		Port:        port,
-		RotateToken: rotateToken,
-		HTTPS:       https,
-	}, &st)
-	return st, err
-}
-
-func (c *Client) MobileStop() (protocol.MobileStatus, error) {
-	var st protocol.MobileStatus
-	err := c.doJSON(http.MethodPost, "/api/mobile/stop", nil, &st)
-	return st, err
-}
-
-func (c *Client) MobileSelectIP(ip string) (protocol.MobileStatus, error) {
-	var st protocol.MobileStatus
-	err := c.doJSON(http.MethodPost, "/api/mobile/select-ip", protocol.MobileSelectIPRequest{
-		IP: ip,
-	}, &st)
-	return st, err
-}
-
-func (c *Client) MobileRevokeSession(sessionID string, all bool) (protocol.MobileStatus, error) {
-	var st protocol.MobileStatus
-	err := c.doJSON(http.MethodPost, "/api/mobile/sessions/revoke", protocol.MobileRevokeSessionRequest{
-		SessionID: sessionID,
-		All:       all,
-	}, &st)
-	return st, err
-}
-
 func (c *Client) Shutdown() error {
 	return c.doJSON(http.MethodPost, "/api/shutdown", nil, nil)
+}
+
+// ShutdownDetach stops the daemon control plane while leaving all decoupled
+// `aio pty-host` Agent & Shell processes alive for seamless reattach.
+func (c *Client) ShutdownDetach() error {
+	return c.doJSON(http.MethodPost, "/api/shutdown?detach=1", nil, nil)
+}
+
+// ReloadDaemon performs a zero-kill control-plane upgrade/restart when the running
+// daemon uses decoupled pty-host mode, returning the new daemon's HealthResponse.
+func (c *Client) ReloadDaemon(homeDir string) (HealthResponse, error) {
+	if info, err := c.HealthInfo(); err == nil {
+		if info.ActiveRuns > 0 && !info.PTYHostMode {
+			return HealthResponse{}, fmt.Errorf("当前后台 daemon (pid %d) 为旧版单进程架构且有 %d 个活跃会话，无法无损热重启；请等待空闲后执行 `aio stop-daemon && aio web` 完成一次性升级，之后即可永久无损热重启", info.PID, info.ActiveRuns)
+		}
+		oldPID := info.PID
+		if info.PTYHostMode {
+			if err := c.ShutdownDetach(); err != nil {
+				return HealthResponse{}, err
+			}
+		} else {
+			if err := c.Shutdown(); err != nil {
+				return HealthResponse{}, err
+			}
+		}
+		waitDown := time.Now().Add(4 * time.Second)
+		for time.Now().Before(waitDown) {
+			if !processAlive(oldPID) && c.Health() != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if err := c.EnsureDaemon(homeDir); err != nil {
+		return HealthResponse{}, err
+	}
+	return c.HealthInfo()
 }
 
 func (c *Client) SendHook(req protocol.HookEventRequest) error {
@@ -463,18 +411,6 @@ func (c *Client) SendHook(req protocol.HookEventRequest) error {
 	}
 	defer resp.Body.Close()
 	return nil
-}
-
-func (c *Client) ConnectEvents() (*websocket.Conn, error) {
-	conn, _, err := c.dialer.Dial("ws://daemon/ws/events", nil)
-	if err != nil && isDaemonUnreachable(err) {
-		if hd := c.getHomeDir(); hd != "" {
-			if ensureErr := c.EnsureDaemon(hd); ensureErr == nil {
-				conn, _, err = c.dialer.Dial("ws://daemon/ws/events", nil)
-			}
-		}
-	}
-	return conn, err
 }
 
 func (c *Client) ConnectPTY(runID string, raw bool) (*websocket.Conn, error) {

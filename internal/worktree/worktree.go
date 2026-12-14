@@ -109,13 +109,9 @@ func Create(repoPath, baseCommit, worktreePath, branchName string) error {
 	if err := os.MkdirAll(filepath.Dir(worktreePath), 0o755); err != nil {
 		return err
 	}
-	// Clean stale path if it exists from an interrupted run.
-	if _, err := os.Stat(worktreePath); err == nil {
-		_, _ = runGit(repoPath, "worktree", "remove", "--force", worktreePath)
-		_ = os.RemoveAll(worktreePath)
+	if _, err := os.Lstat(worktreePath); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("工作区路径已存在或不可访问，已保留原目录 %s", worktreePath)
 	}
-	_, _ = runGit(repoPath, "worktree", "prune")
-
 	if _, err := runGit(repoPath, "worktree", "add", "-b", branchName, worktreePath, baseCommit); err != nil {
 		return err
 	}
@@ -225,9 +221,7 @@ func Remove(repoPath, worktreePath, branchName string) error {
 	var errs []string
 	if worktreePath != "" {
 		if _, err := runGit(repoPath, "worktree", "remove", "--force", worktreePath); err != nil {
-			if rmErr := os.RemoveAll(worktreePath); rmErr != nil {
-				errs = append(errs, err.Error())
-			}
+			return err
 		}
 	}
 	_, _ = runGit(repoPath, "worktree", "prune")
@@ -381,7 +375,7 @@ func DiffLocalWorkspace(dir string) (files []protocol.FileDiffStat, ins int, del
 		return f, a, d, txt, 1, dErr
 	}
 
-	subRepos := FindSubRepos(dir, 2)
+	subRepos := FindSubRepos(dir, 3)
 	if len(subRepos) == 0 {
 		return nil, 0, 0, "", 0, nil
 	}

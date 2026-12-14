@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20(amd64%20%2F%20arm64)-38BDF8?style=flat-square)](#快速安装与构建)
 
-简体中文 · [English](README_EN.md) · [详细使用指南](docs/USAGE.md) · [路线图](docs/ROADMAP.md) · [架构设计](docs/DESIGN.md)
+简体中文 · [English](README_EN.md) · [详细使用指南](docs/USAGE.md) · [工作台与跨项目协作](docs/WORKBOARD.md) · [路线图](docs/ROADMAP.md) · [架构设计](docs/DESIGN.md)
 
 </div>
 

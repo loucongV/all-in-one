@@ -24,6 +24,9 @@ func (a *ClaudeAdapter) BuildLaunch(spec LaunchSpec) (CommandSpec, error) {
 	}
 
 	var args []string
+	if spec.Effort != "" {
+		args = append(args, "--effort", spec.Effort)
+	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}
@@ -63,6 +66,9 @@ func (a *ClaudeAdapter) BuildResume(spec LaunchSpec) (CommandSpec, error) {
 		bin = a.Binary()
 	}
 	var args []string
+	if spec.Effort != "" {
+		args = append(args, "--effort", spec.Effort)
+	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
 	}

@@ -524,4 +524,16 @@ func TestDetectCodexTurnDoneFallback(t *testing.T) {
 	if detectCodexTurnDone(midTurnScreen) {
 		t.Fatalf("expected detectCodexTurnDone=false when newer prompt/tool output follows Worked for")
 	}
+
+	// 4. Active working indicator ("• Working (51s • esc to interrupt)") must flip Done -> Running.
+	if !detectCodexWorking(workingScreen) {
+		t.Fatalf("expected detectCodexWorking=true when esc to interrupt spinner is visible")
+	}
+	if detectCodexWorking(doneScreen) {
+		t.Fatalf("expected detectCodexWorking=false on idle finished Codex screen")
+	}
+	approvalScreen := "• Working (12s • esc to interrupt)\nWould you like to run `rm -rf build`?\nPress enter to confirm"
+	if !detectCodexWaitingApproval(approvalScreen) || detectCodexWorking(approvalScreen) {
+		t.Fatalf("expected approval prompt to classify as waiting approval, not working")
+	}
 }

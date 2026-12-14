@@ -20,43 +20,44 @@
 
 将以下 8 项核心能力按 4 个内部实施阶段逐步交付并合并至 `main`，全部完成后发布 `v0.2.0`：
 
-### Phase 1：终端体验打磨 & 生态配置统一
-- [ ] **1. UI 优化与各 SSH 终端深度适配**
-  - 内置 `dark` / `light`（浅色终端适配）/ `high-contrast`（16 色友好）多套主题
-  - 东亚模糊宽字符安全渲染模式（`safe_ascii` / 简框切换），彻底适配 MobaXterm / Xshell / FinalShell / PuTTY / WindTerm / iTerm2 / WezTerm / `tmux`
-  - 新增 `aio doctor` 一键终端诊断命令（色彩、宽字符、OSC 52 剪贴板、鼠标、Git、CLI 与 Hooks 健康检查）
-- [ ] **2. Magpie 可视化配置向导**
-  - 直接在控制中心读写 `~/.config/magpie/`，提供常用 Provider 模板（OpenRouter / DeepSeek / 硅基流动 / 火山方舟 / Anthropic / OpenAI Compatible）与一键连通性测试
-  - 新建任务时的 Magpie 路由升级为**下拉列表选择**已配置模型并支持保存 Preset
-  - 支持一键开关 Magpie 隐私脱敏（Secret Masking）
-- [ ] **3. Skill & MCP 统一管理**
-  - **Skill 统一库**：集中管理 `SKILL.md`（本地导入 / GitHub URL 一键安装 / 预览 / 开关），自动软链同步到各 Agent 对应目录
-  - **MCP 统一注册表**：一次配置 MCP Server（stdio / SSE / Streamable HTTP + Env），自动按各 Agent 方言（JSON / TOML）同步并支持健康探测与按项目启用
-  - 估算已启用 Skills + MCP 占用的基础 Context Token 开销
+### Phase 1：UI 视觉重塑、交互逻辑简化 & 生态配置统一（已完成）
+- [x] **1. UI 视觉重塑、交互简化与各 SSH 终端深度适配**
+  - **视觉与多主题**：全站统一现代圆角嵌标题边框（`╭─ 标题 ─╮`）、柔光选中态、弹窗背景暗化（Dim Backdrop）、运行态动态 Spinner；内置 `midnight`（精修深色）/ `catppuccin` / `tokyo-night` / `daylight`（浅色终端）/ `high-contrast`（SSH-16 色）5 套主题并支持实时切换持久化
+  - **交互逻辑简化**：
+    - 新建任务表单极简化（记住上次偏好 Sticky Defaults + 高级项折叠，回车秒开）与 `aio .` 一键打开当前目录
+    - 上下文动态可点击键帽底栏（随选中项目/任务/Agent 变化，支持鼠标直接点击）
+    - `Tab` 一键切焦点（左侧树 ↔ 右侧终端）、侧边栏 `/` 模糊筛选、可打字搜索的命令面板（`Ctrl+K` / `?`）、弹窗鼠标点选与危险单键防误触
+  - **SSH 终端兼容与自检**：东亚模糊宽字符安全模式（`safe_ascii`），彻底适配 MobaXterm / Xshell / FinalShell / PuTTY / WindTerm / iTerm2 / WezTerm / `tmux`；新增 `aio doctor` 一键终端诊断命令
+- [x] **2. Magpie 可视化配置向导**
+  - 直接集成 Magpie CLI，提供 11 个国内/全球常用供应商模板（DeepSeek / OpenRouter / 硅基流动 / 火山方舟 / Kimi / 智谱 / 通义千问 / Anthropic / OpenAI / Gemini / 自定义中转站）与一键连通性测试
+  - 支持可视化绑定各 Agent 默认路由模型，新建任务/追加 Agent 升级为**下拉模型选择器 + 常用 Preset 持久化**
+  - 支持一键开关 Magpie 敏感凭据与个人信息自动脱敏（`redact` / `redactPersonal`）
+- [x] **3. Skill & MCP 统一管理**
+  - **Skill 统一库**：集中管理 `SKILL.md`（本地目录导入 / GitHub 仓库一键克隆导入 / 内置预览 / 启停开关），安全软链同步到 Claude / Codex / Agy / Cursor / OpenCode
+  - **MCP 统一注册表**：内置常用模板与自定义 Stdio/HTTP/SSE 配置，自动按各 Agent 方言（JSON / Codex TOML 托管区块）无损同步并支持健康探测
+  - 实时估算已启用 Skills + MCP 占用的基础 Context Token 开销
 
-### Phase 2：类 iTerm2 多窗格自由分屏
-- [ ] **4. 内置类 iTerm2 递归分屏工作区**
-  - 右侧工作区支持二叉树递归水平（左右）/ 垂直（上下）切分，不依赖宿主终端
-  - 支持 **Agent + Shell 同屏**、**多 Shell 同屏**、**双 Agent 同屏赛跑**
-  - 鼠标点击直切焦点、激活窗格亮色边框、调整分屏比例、单窗格一键临时最大化/还原
-  - 后台 Daemon 支持单目录多 Shell 实例并发保活，断开 SSH 或重开 TUI 后分屏布局与进程原样恢复
+### Phase 2：类 iTerm2 多窗格自由分屏（已完成）
+- [x] **4. 内置类 iTerm2 递归分屏工作区**
+  - 右侧工作区支持二叉树递归水平（`|` 左右）/ 垂直（`-` 上下）切分，不依赖宿主终端
+  - 支持 **Agent + Shell 同屏**、**多 Shell 同屏**（Daemon 支持同目录多实例持久化 Shell）、**双 Agent 同屏赛跑（`V`）**
+  - 鼠标点击直切焦点与独立滚轮回看、`Alt+方向键` 窗格间跳转、激活窗格亮色边框、`[/]` 调整比例、`Shift+Z` 单窗格临时最大化/还原、`Shift+X` 关闭窗格
 
-### Phase 3：类 IDEA 代码变更审阅 & 公共资料库
-- [ ] **5. 类 IDEA 代码变更查看（Review 闭环）**
-  - TUI 升级为左侧可折叠变更文件树（`M`/`A`/`D`/`R` + `+N/-M`）+ 右侧 **Side-by-Side 左右双栏对比**（可切换 Unified），支持行号、词级差异高亮与 Hunk 跳转
-  - 支持选中文件/变更块一键填写**评审意见直发对应 Agent 修改**，以及单文件快速回滚（Revert）
-  - 新增本地浏览器富 Diff 视图（按 `o` 一键打开类 IDEA / GitHub 风格宽屏双栏 Diff，支持折叠、搜索与行内评论回发）
-- [ ] **6. 公共资料库管理**
-  - 全局维护公共资料库列表（本地目录 + 远程 Git 仓库一键/自动同步）
-  - 支持项目级 / 任务级一键关联，通过各 CLI 原生 `--add-dir` 或只读软链（自动写入 `.git/info/exclude` 零 Git 污染）注入上下文
-  - 支持 TUI 内置 Markdown 预览直接翻阅
+### Phase 3：类 IDEA 代码变更审阅 & 公共资料库（已完成）
+- [x] **5. 类 IDEA 代码变更查看（Review 闭环）**
+  - TUI 升级为左侧可折叠变更文件树（`M`/`A`/`D`/`R` + `+N/-M`，支持鼠标点击）+ 右侧 **Side-by-Side 左右双栏对比**（`s` 切换 Unified），支持双栏行号、行内词级差异高亮与 Hunk 跳转（`[/]`）
+  - 支持按 `c` 填写**评审意见直发对应 Agent 终端修改**，以及按 `Shift+R`（3 秒二次确认防误触）单文件快速回滚（Revert）
+  - 新增按 `o` 一键启动本地浏览器富 Diff 视图（类 IDEA / GitHub 宽屏双栏 Diff，支持搜索、切换双栏/单栏与行内评审意见回发 Agent）
+- [x] **6. 公共资料库管理**
+  - 全局维护公共资料库列表（本地目录 + 远程 Git 仓库浅克隆与一键拉取同步）
+  - 支持项目级一键挂载/卸载，自动创建 `.aio-docs/<id>` 只读软链并写入 `.git/info/exclude`（零 Git 污染，`git status` 保持干净）
+  - 支持 TUI 内置文档浏览列表 + Markdown 预览直接翻阅
 
-### Phase 4：多 Agent 深度接力 & 跨机远程工作台
-- [ ] **7. 跨 Agent 接力摘要（Handoff）**
-  - 共享 Worktree 模式下，一键汇总前序 Agent 的改动 Diff、测试状态与关键结论生成结构化交接上下文，无缝喂给下一个 Agent（如架构设计 → 编码实现 → Code Review）
-- [ ] **8. 消耗统计面板 & 跨机器远程 Daemon**
-  - 统计面板：按项目 / 按天 / 按 Agent 汇总任务耗时、频次与额度消耗趋势
-  - 跨机器远程 Daemon：本地一个 `aio` TUI 通过 SSH 隧道统一连接和管理多台开发服务器上的 `aio daemon`
+### Phase 4：多 Agent 深度接力 & 消耗统计（已完成）
+- [x] **7. 跨 Agent 接力摘要（Handoff）**
+  - 按 `Shift+H` 一键汇总前序 Agent 的 Git 改动统计、分支提交与终端最新结论，内置「无缝继续实现 / 交叉 Code Review / 排障与测试验收」3 套角色模板，支持自动复用共享 Worktree 启动下个 Agent 或直接注入同任务已有会话（也支持 `y` 一键复制摘要）
+- [x] **8. 消耗与活跃统计面板**
+  - 按 `Shift+S`（或 `,` → `s`）查看总览 KPI、近 7 天会话活跃柱状图、按 Agent 品牌色分布、按项目任务/耗时明细，以及联动 `magpie usage` 的 Token 费用与实时额度池视图
 
 ---
 
@@ -65,4 +66,5 @@
 - [ ] **数据库连接中心 & 只读 DB MCP**：统一管理项目数据库连接、内嵌拉起轻量数据库 TUI（如 `lazysql` / `usql`），并支持一键生成只读权限 Database MCP 给 Agent 排障查库
 - [ ] **外部通知与 Webhook 推送**：macOS / Linux 桌面系统通知，以及飞书 / 钉钉 / 企业微信 / Telegram / Slack Webhook 推送
 - [ ] **自动验收门禁（Verify Gate）**：按 `.aio.toml` 定义的测试/Lint 命令自动验收 Agent 改动，失败时自动将报错喂回给 Agent 修复
+- [ ] **跨机器 SSH 远程 Daemon 聚合（按需）**：在本地单一 TUI 中同时连接多台远程开发机的 `aio daemon`
 - [ ] **自定义 Agent Adapter 插件**：通过 TOML 配置接入任意新的 CLI Coding Agent

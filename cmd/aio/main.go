@@ -13,23 +13,31 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/term"
 	"github.com/loucongV/all-in-one/internal/adapter"
 	"github.com/loucongV/all-in-one/internal/daemon"
 	"github.com/loucongV/all-in-one/internal/protocol"
+	"github.com/loucongV/all-in-one/internal/ptymgr"
 	"github.com/loucongV/all-in-one/internal/quota"
 	"github.com/loucongV/all-in-one/internal/store"
-	"github.com/loucongV/all-in-one/internal/tui"
 	"github.com/loucongV/all-in-one/internal/version"
 )
 
 func main() {
-	noMouse := false
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "web", "ui", "open", "start":
+			runWeb(os.Args[2:])
+			return
 		case "daemon":
 			runDaemon(os.Args[2:])
+			return
+		case "pty-host":
+			if err := ptymgr.RunPTYHost(os.Args[2:]); err != nil {
+				fatalf("pty-host: %v", err)
+			}
+			return
+		case "reload-daemon", "restart-daemon":
+			runReloadDaemon()
 			return
 		case "hook":
 			runHook(os.Args[2:])
@@ -43,36 +51,47 @@ func main() {
 		case "quota":
 			runQuota(os.Args[2:])
 			return
-		case "stop-daemon":
+		case "doctor":
+			runDoctor()
+			return
+		case "stop", "stop-daemon":
 			runStopDaemon(os.Args[2:])
 			return
 		case "-v", "--version", "version":
 			runVersion()
 			return
-		case "--no-mouse":
-			noMouse = true
 		case "-h", "--help", "help":
 			printUsage()
 			return
+		default:
+			if strings.HasPrefix(os.Args[1], "-") {
+				runWeb(os.Args[1:])
+				return
+			}
+			fatalf("unknown command %q (run `aio --help` for usage)", os.Args[1])
 		}
 	}
 
-	runTUI(noMouse)
+	// Default entrypoint: ensure background daemon is running and open the Web UI.
+	runWeb(nil)
 }
 
 func printUsage() {
-	fmt.Printf(`aio %s - All-in-One Multi-Agent CLI Orchestrator (Codex / Claude Code / Antigravity / Cursor)
+	fmt.Printf(`aio %s - All-in-One Multi-Agent Orchestrator (Web / Desktop Cockpit)
 
 Usage:
-  aio                 Launch interactive TUI (auto-starts background daemon)
-  aio --no-mouse      Launch TUI with native terminal mouse (native right-click paste over SSH)
-  aio version         Print client & daemon version information (-v, --version)
-  aio daemon          Run background daemon in foreground
-  aio agents          List detected local Agent CLIs
-  aio status          Show summary of running / waiting tasks and quotas
-  aio quota [--probe] Show (and optionally live-probe) /usage & /status quotas
-  aio hook            Report lifecycle status event to daemon (used by agent hooks)
-  aio stop-daemon [-f] Gracefully stop the background daemon (prompts if runs are active)
+  aio                      Start daemon (if needed) and open the Web UI
+  aio web [--port N]       Launch Web UI (--no-open to only print URL)
+  aio start / open         Aliases for `+"`aio web`"+`
+  aio daemon               Run background daemon in foreground
+  aio status               Show summary of running / waiting tasks and quotas
+  aio agents               List detected local Agent CLIs
+  aio quota [--probe]      Show (and optionally live-probe) /usage & /status quotas
+  aio doctor               Diagnose daemon, Web UI bundle, Git & Agent CLIs
+  aio reload-daemon        Zero-downtime control-plane reload (keeps live sessions running)
+  aio stop [-f]            Gracefully stop the background daemon (alias: stop-daemon)
+  aio hook                 Report lifecycle status event to daemon (used by agent hooks)
+  aio version              Print client & daemon version information (-v, --version)
 `, version.Short())
 }
 
@@ -91,10 +110,18 @@ func runVersion() {
 	if dv == "" {
 		dv = "legacy"
 	}
-	fmt.Printf("daemon: %s (pid %d, active runs: %d)\n", dv, info.PID, info.ActiveRuns)
+	modeLabel := "legacy-inproc"
+	if info.PTYHostMode {
+		modeLabel = "pty-host (zero-kill reload)"
+	}
+	fmt.Printf("daemon: %s (pid %d, active runs: %d, mode: %s)\n", dv, info.PID, info.ActiveRuns, modeLabel)
 	if exe, err := os.Executable(); err == nil {
 		if fp := daemon.BinFingerprint(exe); fp != "" && info.BinFingerprint != "" && info.BinFingerprint != fp {
-			fmt.Println("note: 后台 daemon 为旧版本，空闲时可执行 `aio stop-daemon` 后重开升级")
+			if info.PTYHostMode {
+				fmt.Println("note: 后台 daemon 可无损热升级（不中断任何对话），可执行 `aio reload-daemon`")
+			} else {
+				fmt.Println("note: 后台 daemon 为旧版本，空闲时可执行 `aio stop-daemon` 后重开升级")
+			}
 		}
 	}
 }
@@ -102,6 +129,14 @@ func runVersion() {
 func runDaemon(args []string) {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
 	sockFlag := fs.String("sock", "", "Unix socket path (default ~/.aio/daemon.sock)")
+	defaultListen := strings.TrimSpace(os.Getenv("AIO_LISTEN"))
+	if defaultListen == "" {
+		// Prefer stable loopback port 18900 for persistent PWA/localStorage origin (auto-falls back to :0 if occupied).
+		defaultListen = "127.0.0.1:18900"
+	}
+	listenFlag := fs.String("listen", defaultListen, "Loopback HTTP/WS listen address (set 'none' to disable)")
+	tokenFlag := fs.String("token", os.Getenv("AIO_TOKEN"), "Optional bearer token for TCP listener (auto-generated if empty)")
+	printEndpoint := fs.Bool("print-endpoint", false, "Print AIO_ENDPOINT_JSON readiness line to stdout after TCP bind")
 	_ = fs.Parse(args)
 
 	homeDir, err := store.HomeDir()
@@ -118,6 +153,11 @@ func runDaemon(args []string) {
 	}
 
 	srv := daemon.NewServer(st, adapter.DefaultRegistry(), sockPath, "")
+	listenAddr := strings.TrimSpace(*listenFlag)
+	if listenAddr != "" && !strings.EqualFold(listenAddr, "none") && !strings.EqualFold(listenAddr, "off") {
+		srv.SetTCPListen(listenAddr, *tokenFlag)
+		srv.SetPrintEndpoint(*printEndpoint)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -342,12 +382,26 @@ func runQuota(args []string) {
 	}
 }
 
+func runReloadDaemon() {
+	homeDir, err := store.HomeDir()
+	if err != nil {
+		fatalf("%v", err)
+	}
+	client := daemon.NewClient(store.SocketPath(homeDir))
+	info, err := client.ReloadDaemon(homeDir)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	fmt.Printf("aio daemon 已完成热重载 (pid %d, 已无损接管 %d 个活跃会话)\n", info.PID, info.ActiveRuns)
+}
+
 func runStopDaemon(args []string) {
 	fs := flag.NewFlagSet("stop-daemon", flag.ExitOnError)
 	force := fs.Bool("force", false, "Force stop daemon without interactive confirmation")
 	forceShort := fs.Bool("f", false, "Shorthand for --force")
 	yes := fs.Bool("yes", false, "Shorthand for --force")
 	yesShort := fs.Bool("y", false, "Shorthand for --force")
+	detach := fs.Bool("detach", false, "Detach from pty-host sessions so running Agents/Shells stay alive")
 	_ = fs.Parse(args)
 
 	homeDir, err := store.HomeDir()
@@ -358,6 +412,17 @@ func runStopDaemon(args []string) {
 	info, err := client.HealthInfo()
 	if err != nil {
 		fmt.Println("aio daemon is not running.")
+		return
+	}
+
+	if *detach {
+		if !info.PTYHostMode && info.ActiveRuns > 0 {
+			fatalf("当前 daemon (pid %d) 为旧版单进程模式，不支持 --detach 保留会话", info.PID)
+		}
+		if err := client.ShutdownDetach(); err != nil {
+			fatalf("detach shutdown failed: %v", err)
+		}
+		fmt.Println("aio daemon已退出（所有 pty-host 会话继续在后台运行，重开 daemon 将自动接管）。")
 		return
 	}
 
@@ -429,7 +494,8 @@ func summarizeActiveRunsForStop(snap protocol.StateSnapshot, activePTYs int) (bu
 }
 
 func isInteractiveStdin() bool {
-	return term.IsTerminal(os.Stdin.Fd())
+	fi, err := os.Stdin.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
 func confirmStopPrompt(in io.Reader, out io.Writer) bool {
@@ -441,38 +507,6 @@ func confirmStopPrompt(in io.Reader, out io.Writer) bool {
 	}
 	ans := strings.ToLower(strings.TrimSpace(line))
 	return ans == "y" || ans == "yes"
-}
-
-func runTUI(noMouse bool) {
-	homeDir, err := store.HomeDir()
-	if err != nil {
-		fatalf("resolve home dir: %v", err)
-	}
-	sockPath := store.SocketPath(homeDir)
-	client := daemon.NewClient(sockPath)
-	if err := client.EnsureDaemon(homeDir); err != nil {
-		fatalf("failed to connect/start aio daemon: %v", err)
-	}
-	// Sync current shell's proxy environment variables (HTTP_PROXY/HTTPS_PROXY/NO_PROXY)
-	// into the background daemon so stopping/restarting runs or aio never loses proxy settings.
-	_ = client.SyncProxyEnv()
-
-	colorProf := tui.ConfigureColorProfile()
-	cursorSync := tui.NewCursorSyncWriter(os.Stdout)
-	defer cursorSync.Clear()
-
-	m := tui.NewModel(client, cursorSync)
-	m.SetColorProfile(colorProf)
-	opts := []tea.ProgramOption{tea.WithOutput(cursorSync), tea.WithAltScreen()}
-	if noMouse {
-		m.SetMouseDisabled(true)
-	} else {
-		opts = append(opts, tea.WithMouseCellMotion())
-	}
-	p := tea.NewProgram(m, opts...)
-	if _, err := p.Run(); err != nil {
-		fatalf("tui error: %v", err)
-	}
 }
 
 func fatalf(format string, args ...any) {

@@ -526,21 +526,21 @@ func (b *Bridge) handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Public, non-sensitive brand icons (fetched by iOS/Android without credentials
 	// when adding AIO to the home screen).
 	if r.Method == http.MethodGet {
-		iconSize := 0
+		var icon []byte
 		switch r.URL.Path {
 		case "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png":
-			iconSize = 180
+			icon = touchIcon
 		case "/icon-192.png":
-			iconSize = 192
+			icon = appIcon192
 		case "/icon-512.png":
-			iconSize = 512
+			icon = appIcon512
 		case "/favicon.ico":
-			iconSize = 64
+			icon = favicon
 		}
-		if iconSize > 0 {
+		if len(icon) > 0 {
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Cache-Control", "public, max-age=86400")
-			_, _ = w.Write(renderAppIconPNG(iconSize))
+			_, _ = w.Write(icon)
 			return
 		}
 	}

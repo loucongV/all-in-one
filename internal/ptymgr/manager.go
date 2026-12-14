@@ -6,19 +6,16 @@ import (
 	"image/color"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
-	"github.com/creack/pty"
 	"github.com/loucongV/all-in-one/internal/adapter"
 	"github.com/loucongV/all-in-one/internal/protocol"
 	"github.com/loucongV/all-in-one/internal/quota"
@@ -27,7 +24,7 @@ import (
 const (
 	defaultCols    = 120
 	defaultRows    = 36
-	maxRawRingSize = 256 * 1024
+	maxRawRingSize = 512 * 1024
 )
 
 type StatusCallback func(runID string, status protocol.RunStatus, detail string, exitCode *int)
@@ -55,8 +52,7 @@ type ScreenFrame struct {
 
 type Session struct {
 	runID       string
-	cmd         *exec.Cmd
-	ptmx        *os.File
+	ptmx        ptyHandle
 	emu         *vt.SafeEmulator
 	vtCompat    vtStreamCompat
 	onStatus    StatusCallback
@@ -81,6 +77,8 @@ type Session struct {
 	doneCh         chan struct{}
 	mouseModeMask  atomic.Uint32
 	bracketedPaste atomic.Bool
+	detached       atomic.Bool
+	replaying      atomic.Bool
 }
 
 func mouseModeBit(m ansi.Mode) uint32 {
@@ -105,6 +103,8 @@ type Manager struct {
 	sessions    map[string]*Session
 	defaultCols int
 	defaultRows int
+	hostDir     string
+	selfBin     string
 	onStatus    StatusCallback
 	onRateLimit func(runID, detail string)
 	onUsage     func(runID, plainScreen string)
@@ -117,6 +117,22 @@ func NewManager(onStatus StatusCallback) *Manager {
 		defaultRows: defaultRows,
 		onStatus:    onStatus,
 	}
+}
+
+// EnableHostMode configures out-of-process detached PTY hosting (`aio pty-host`),
+// decoupling Agent/Shell lifetimes from the `aio daemon` control plane so daemon
+// reloads/upgrades never kill live conversations or terminals.
+func (m *Manager) EnableHostMode(hostDir, selfBin string) {
+	m.mu.Lock()
+	m.hostDir = strings.TrimSpace(hostDir)
+	m.selfBin = strings.TrimSpace(selfBin)
+	m.mu.Unlock()
+}
+
+func (m *Manager) HostModeEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hostDir != "" && m.selfBin != ""
 }
 
 // SetDefaultSize records the active TUI viewport dimensions so newly spawned Agent and
@@ -156,6 +172,8 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 	m.mu.RLock()
 	initCols := m.defaultCols
 	initRows := m.defaultRows
+	hostDir := m.hostDir
+	selfBin := m.selfBin
 	rlCb := m.onRateLimit
 	usageCb := m.onUsage
 	m.mu.RUnlock()
@@ -166,8 +184,6 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 		initRows = defaultRows
 	}
 
-	cmd := exec.Command(spec.Binary, spec.Args...)
-	cmd.Dir = spec.Dir
 	// Strip inherited TMUX/TMUX_PANE so shells launched inside aio can attach to tmux cleanly
 	// without triggering nested-tmux warnings or broken inner terminal negotiation.
 	baseChildEnv := append([]string{
@@ -176,20 +192,64 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 		"-TMUX",
 		"-TMUX_PANE",
 	}, spec.Env...)
-	cmd.Env = mergeEnv(os.Environ(), baseChildEnv)
+	childEnv := mergeEnv(os.Environ(), baseChildEnv)
 
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
-		Cols: uint16(initCols),
-		Rows: uint16(initRows),
-	})
+	var (
+		ptmx   ptyHandle
+		replay []byte
+		err    error
+	)
+	if hostDir != "" && selfBin != "" {
+		var hello HostHello
+		ptmx, hello, replay, err = startDetachedHostPTY(hostDir, selfBin, runID, spec.Binary, spec.Args, spec.Dir, childEnv, initCols, initRows)
+		if err == nil && hello.Cols >= 10 && hello.Rows >= 4 {
+			initCols, initRows = hello.Cols, hello.Rows
+		}
+	} else {
+		ptmx, err = startPlatformPTY(spec.Binary, spec.Args, spec.Dir, childEnv, initCols, initRows)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("start pty %s: %w", spec.Binary, err)
+		return nil, err
 	}
 
+	return m.attachHandle(runID, ptmx, initCols, initRows, replay, rlCb, usageCb), nil
+}
+
+// Attach connects to an already-running detached `aio pty-host` session and reconstructs
+// its live terminal state & scrollback buffer seamlessly across daemon restarts.
+func (m *Manager) Attach(meta HostMeta) (*Session, error) {
+	m.mu.RLock()
+	if existing, ok := m.sessions[meta.ID]; ok && !existing.IsClosed() {
+		m.mu.RUnlock()
+		return existing, nil
+	}
+	hostDir := m.hostDir
+	rlCb := m.onRateLimit
+	usageCb := m.onUsage
+	m.mu.RUnlock()
+
+	metaPath := ""
+	if hostDir != "" {
+		metaPath = hostMetaPath(hostDir, meta.ID)
+	}
+	ptmx, hello, replay, err := attachDetachedHostPTY(meta.SockPath, metaPath)
+	if err != nil {
+		return nil, err
+	}
+	cols, rows := hello.Cols, hello.Rows
+	if cols < 10 {
+		cols = defaultCols
+	}
+	if rows < 4 {
+		rows = defaultRows
+	}
+	return m.attachHandle(meta.ID, ptmx, cols, rows, replay, rlCb, usageCb), nil
+}
+
+func (m *Manager) attachHandle(runID string, ptmx ptyHandle, initCols, initRows int, replay []byte, rlCb func(string, string), usageCb func(string, string)) *Session {
 	emu := vt.NewSafeEmulator(initCols, initRows)
 	sess := &Session{
 		runID:        runID,
-		cmd:          cmd,
 		ptmx:         ptmx,
 		emu:          emu,
 		onStatus:     m.onStatus,
@@ -205,12 +265,18 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 
 	emu.SetCallbacks(vt.Callbacks{
 		Bell: func() {
+			if sess.replaying.Load() {
+				return
+			}
 			sess.emitStatus(protocol.StatusWaitingInput, "terminal bell")
 		},
 		Title: func(title string) {
 			sess.mu.Lock()
 			sess.lastTitle = title
 			sess.mu.Unlock()
+			if sess.replaying.Load() {
+				return
+			}
 			if status, detail, ok := classifyTerminalTitle(title); ok {
 				sess.emitStatus(status, detail)
 			}
@@ -257,6 +323,9 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 	emu.Focus()
 	// Catch OSC 9 (iTerm/ConEmu notification) and OSC 777 (rxvt/desktop notification).
 	emu.RegisterOscHandler(9, func(data []byte) bool {
+		if sess.replaying.Load() {
+			return false
+		}
 		msg := strings.TrimSpace(string(data))
 		lower := strings.ToLower(msg)
 		if strings.Contains(lower, "ready for input") ||
@@ -271,11 +340,26 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 		return false
 	})
 	emu.RegisterOscHandler(777, func(data []byte) bool {
+		if sess.replaying.Load() {
+			return false
+		}
 		if strings.HasPrefix(string(data), "notify;") {
 			sess.emitStatus(protocol.StatusWaitingInput, "terminal notification")
 		}
 		return false
 	})
+
+	// Hydrate VT emulator & raw ring buffer silently from pty-host replay before streaming live chunks.
+	if len(replay) > 0 {
+		sess.replaying.Store(true)
+		sess.emuMu.Lock()
+		sess.vtCompat.Write(sess.emu, replay)
+		sess.emuMu.Unlock()
+		sess.mu.Lock()
+		sess.appendRawLocked(replay)
+		sess.mu.Unlock()
+		sess.replaying.Store(false)
+	}
 
 	m.mu.Lock()
 	m.sessions[runID] = sess
@@ -286,7 +370,7 @@ func (m *Manager) Start(runID string, spec adapter.CommandSpec) (*Session, error
 	go sess.screenBroadcastLoop()
 	go sess.waitLoop()
 
-	return sess, nil
+	return sess
 }
 
 func (m *Manager) Get(runID string) (*Session, bool) {
@@ -294,6 +378,20 @@ func (m *Manager) Get(runID string) (*Session, bool) {
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[runID]
 	return s, ok
+}
+
+// ListeningPorts returns sorted TCP ports currently being listened on by the session's
+// process subtree (used for live port pills and close-tab protection).
+func (m *Manager) ListeningPorts(sessionID string) []int {
+	s, ok := m.Get(sessionID)
+	if !ok || s.IsClosed() || s.ptmx == nil {
+		return nil
+	}
+	pid := s.ptmx.PID()
+	if pid <= 0 {
+		return nil
+	}
+	return scanProcessTreeListeningPorts(pid)
 }
 
 func (m *Manager) Stop(runID string) error {
@@ -328,6 +426,23 @@ func (m *Manager) StopAll() {
 	m.mu.RUnlock()
 	for _, s := range all {
 		_ = s.Stop()
+	}
+}
+
+// DetachAll disconnects every detached pty-host session WITHOUT terminating their
+// child processes (used during zero-kill `aio reload-daemon` upgrades).
+// Any legacy in-process sessions that cannot detach are stopped gracefully.
+func (m *Manager) DetachAll() {
+	m.mu.RLock()
+	all := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		all = append(all, s)
+	}
+	m.mu.RUnlock()
+	for _, s := range all {
+		if !s.Detach() {
+			_ = s.Stop()
+		}
 	}
 }
 
@@ -449,6 +564,21 @@ func (s *Session) readLoop() {
 		n, err := s.ptmx.Read(buf)
 		if n > 0 {
 			chunk := append([]byte(nil), buf[:n]...)
+			// Deliver raw PTY bytes to xterm.js WebSocket subscribers IMMEDIATELY before VT emulation
+			// or regex checks so interactive typing echoes with sub-millisecond latency.
+			s.mu.Lock()
+			s.lastOutputAt = time.Now()
+			s.appendRawLocked(chunk)
+			for sub := range s.subs {
+				if sub.Raw {
+					select {
+					case sub.Ch <- chunk:
+					default:
+					}
+				}
+			}
+			s.mu.Unlock()
+
 			s.emuMu.Lock()
 			wasSync := s.vtCompat.SyncActive()
 			s.vtCompat.Write(s.emu, chunk)
@@ -477,19 +607,6 @@ func (s *Session) readLoop() {
 				}
 			}
 
-			s.mu.Lock()
-			s.lastOutputAt = time.Now()
-			s.appendRawLocked(chunk)
-			for sub := range s.subs {
-				if sub.Raw {
-					select {
-					case sub.Ch <- chunk:
-					default:
-					}
-				}
-			}
-			s.mu.Unlock()
-
 			select {
 			case s.dirtyCh <- struct{}{}:
 			default:
@@ -505,25 +622,33 @@ func (s *Session) readLoop() {
 }
 
 func (s *Session) screenBroadcastLoop() {
-	ticker := time.NewTicker(33 * time.Millisecond)
+	ticker := time.NewTicker(16 * time.Millisecond)
 	defer ticker.Stop()
 
 	dirty := false
+	var dirtySince time.Time
 	for {
 		select {
 		case <-s.doneCh:
 			s.broadcastScreen()
 			return
 		case <-s.dirtyCh:
+			if !dirty {
+				dirtySince = time.Now()
+			}
 			dirty = true
 		case <-ticker.C:
 			if dirty {
-				// Avoid snapshotting mid-frame during a ?2026h ... ?2026l synchronized update,
-				// with a 150ms safety cap so a stuck app never freezes screen output.
+				// 1. Wait for ?2026h ... ?2026l synchronized update batches (capped at 150ms).
+				// 2. For CLIs that redraw output + input box across consecutive PTY pipe reads
+				//    without ?2026h, wait a brief 5ms settle window (capped at 45ms) so we never
+				//    snapshot a torn mid-redraw frame with the input box shifted up/missing.
+				now := time.Now()
 				s.mu.Lock()
-				holdForSync := !s.syncStartedAt.IsZero() && time.Since(s.syncStartedAt) < 150*time.Millisecond
+				holdForSync := !s.syncStartedAt.IsZero() && now.Sub(s.syncStartedAt) < 150*time.Millisecond
+				holdForBurst := now.Sub(s.lastOutputAt) < 5*time.Millisecond && now.Sub(dirtySince) < 45*time.Millisecond
 				s.mu.Unlock()
-				if holdForSync {
+				if holdForSync || holdForBurst {
 					continue
 				}
 				dirty = false
@@ -567,27 +692,26 @@ func (s *Session) broadcastScreen() {
 }
 
 func (s *Session) waitLoop() {
-	err := s.cmd.Wait()
-	code := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			code = exitErr.ExitCode()
-		} else {
-			code = 1
-		}
-	}
+	code, _ := s.ptmx.Wait()
 
+	wasDetached := s.detached.Load()
 	s.mu.Lock()
 	wasClosed := s.closed
 	s.closed = true
-	s.exitCode = &code
+	if !wasDetached {
+		s.exitCode = &code
+	}
 	s.mu.Unlock()
 
 	close(s.doneCh)
 	_ = s.ptmx.Close()
 	if closer, ok := s.emu.InputPipe().(io.Closer); ok {
 		_ = closer.Close()
+	}
+
+	if wasDetached {
+		// Control plane detached cleanly during daemon reload; hosted child is still alive!
+		return
 	}
 
 	if s.onStatus != nil {
@@ -768,10 +892,7 @@ func (s *Session) Resize(cols, rows int) error {
 	s.rows = rows
 	s.mu.Unlock()
 
-	if err := pty.Setsize(s.ptmx, &pty.Winsize{
-		Cols: uint16(cols),
-		Rows: uint16(rows),
-	}); err != nil {
+	if err := s.ptmx.Resize(cols, rows); err != nil {
 		return err
 	}
 	s.emuMu.Lock()
@@ -956,6 +1077,113 @@ func (s *Session) SnapshotFullScreen(maxHistoryLines int) ScreenFrame {
 	}
 }
 
+// SnapshotInitialRaw builds a clean, authoritative ANSI replay stream directly from the
+// server-side VT emulator (scrollback + active viewport + exact cursor/mode state).
+// Unlike replaying rawRing bytes directly, this guarantees zero cursor-up overshoot ghosts
+// (e.g. stale spinner fragments or blank voids) when an xterm.js client connects or switches tabs.
+func (s *Session) SnapshotInitialRaw(maxHistoryLines int) []byte {
+	s.emuMu.Lock()
+	defer s.emuMu.Unlock()
+
+	w := s.emu.Width()
+	h := s.emu.Height()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	pos := s.emu.CursorPosition()
+	hidden := s.emu.CursorHidden()
+	alt := s.emu.IsAltScreen()
+	sbLen := s.emu.ScrollbackLen()
+
+	var out strings.Builder
+	if alt {
+		out.WriteString("\x1b[?1049h\x1b[0m\x1b[2J\x1b[H")
+		buf := uv.NewScreenBuffer(w, h)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; {
+				step := 1
+				if cell := s.emu.CellAt(x, y); cell != nil && !cell.IsZero() {
+					if cell.Width > 1 {
+						step = cell.Width
+					}
+					buf.SetCell(x, y, cell.Clone())
+				}
+				x += step
+			}
+		}
+		out.WriteString(normalizeCRLF(buf.Render()))
+	} else {
+		out.WriteString("\x1b[0m\x1b[2J\x1b[H")
+		histCount := sbLen
+		if maxHistoryLines > 0 && histCount > maxHistoryLines {
+			histCount = maxHistoryLines
+		}
+		startLine := sbLen - histCount
+		totalH := histCount + h
+		buf := uv.NewScreenBuffer(w, totalH)
+		for y := 0; y < histCount; y++ {
+			sbY := startLine + y
+			for x := 0; x < w; {
+				step := 1
+				if cell := s.emu.ScrollbackCellAt(x, sbY); cell != nil && !cell.IsZero() {
+					if cell.Width > 1 {
+						step = cell.Width
+					}
+					buf.SetCell(x, y, cell.Clone())
+				}
+				x += step
+			}
+		}
+		for y := 0; y < h; y++ {
+			dstY := histCount + y
+			for x := 0; x < w; {
+				step := 1
+				if cell := s.emu.CellAt(x, y); cell != nil && !cell.IsZero() {
+					if cell.Width > 1 {
+						step = cell.Width
+					}
+					buf.SetCell(x, dstY, cell.Clone())
+				}
+				x += step
+			}
+		}
+		out.WriteString(normalizeCRLF(buf.Render()))
+	}
+
+	// Restore exact cursor position, visibility, and bracketed-paste mode.
+	row := pos.Y + 1
+	if row < 1 {
+		row = 1
+	}
+	if row > h {
+		row = h
+	}
+	col := pos.X + 1
+	if col < 1 {
+		col = 1
+	}
+	if col > w {
+		col = w
+	}
+	fmt.Fprintf(&out, "\x1b[0m\x1b[%d;%dH", row, col)
+	if hidden {
+		out.WriteString("\x1b[?25l")
+	} else {
+		out.WriteString("\x1b[?25h")
+	}
+	if s.bracketedPaste.Load() {
+		out.WriteString("\x1b[?2004h")
+	}
+	return []byte(out.String())
+}
+
+// normalizeCRLF converts bare LF line separators from uv.ScreenBuffer.Render() into
+// CRLF so xterm.js (with convertEol: false) always returns to column 0 on every line.
+func normalizeCRLF(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
 var plainURLRe = regexp.MustCompile(`https?://[^\s<>"'\)\]\},;]+`)
 
 // extractViewportLinks collects both OSC 8 terminal hyperlinks (e.g. markdown links like "商品页")
@@ -1078,7 +1306,7 @@ func (s *Session) Subscribe(raw bool) *Subscriber {
 		Raw: raw,
 	}
 	if raw {
-		sub.Ch = make(chan []byte, 64)
+		sub.Ch = make(chan []byte, 256)
 	} else {
 		sub.Screen = make(chan ScreenFrame, 2)
 	}
@@ -1094,6 +1322,34 @@ func (s *Session) Subscribe(raw bool) *Subscriber {
 	return sub
 }
 
+type detachablePTYHandle interface {
+	Detach() error
+}
+
+// Detach disconnects from an out-of-process pty-host without killing the child process.
+// Returns true if the handle supported detach, false for legacy in-process PTY handles.
+func (s *Session) Detach() bool {
+	dh, ok := s.ptmx.(detachablePTYHandle)
+	if !ok {
+		return false
+	}
+	s.detached.Store(true)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return true
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	_ = dh.Detach()
+	select {
+	case <-s.doneCh:
+	case <-time.After(1 * time.Second):
+	}
+	return true
+}
+
 func (s *Session) Stop() error {
 	s.mu.Lock()
 	if s.closed {
@@ -1101,25 +1357,9 @@ func (s *Session) Stop() error {
 		return nil
 	}
 	s.closed = true
-	proc := s.cmd.Process
 	s.mu.Unlock()
 
-	if proc != nil {
-		// Signal the entire descendant process tree (including detached MCP servers / subcommands)
-		// gracefully with SIGTERM, escalating to SIGKILL after 1.5s.
-		signalProcessTree(proc.Pid, syscall.SIGTERM)
-		select {
-		case <-s.doneCh:
-			// Sweep any lingering detached descendants after root exits.
-			signalProcessTree(proc.Pid, syscall.SIGKILL)
-			return nil
-		case <-time.After(1500 * time.Millisecond):
-			signalProcessTree(proc.Pid, syscall.SIGKILL)
-			_ = proc.Kill()
-			<-s.doneCh
-		}
-	}
-	return nil
+	return s.ptmx.Stop(s.doneCh)
 }
 
 // mergeEnv merges override entries on top of base environment variables.

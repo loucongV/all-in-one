@@ -7,15 +7,19 @@ import (
 )
 
 type LaunchSpec struct {
-	WorkDir    string
-	Prompt     string
-	Model      string
-	PermMode   protocol.PermMode
-	RunID      string
-	SockPath   string
-	SelfBin    string // path to aio binary for hook callbacks
-	ResumeMode string // picker | last | fresh | id
-	SessionID  string
+	WorkDir      string
+	Prompt       string
+	Model        string
+	Effort       string
+	PermMode     protocol.PermMode
+	RunID        string
+	TaskID       string
+	TaskDir      string
+	ArtifactsDir string
+	SockPath     string
+	SelfBin      string // path to aio binary for hook callbacks
+	ResumeMode   string // picker | last | fresh | id
+	SessionID    string
 }
 
 type CommandSpec struct {
@@ -95,14 +99,15 @@ func (r *Registry) ListInfo() []protocol.AgentInfo {
 		a := r.adapters[name]
 		pth, ok := a.ResolveBinary()
 		out = append(out, protocol.AgentInfo{
-			Name:           a.Name(),
-			Label:          a.Label(),
-			Binary:         a.Binary(),
-			Path:           pth,
-			CustomPath:     defaultResolver.Override(a.Name()),
-			Available:      ok,
-			InstallCmd:     DefaultInstallCommand(a.Name()),
-			SupportsMagpie: MagpieSupportsAgent(a.Name()),
+			Name:               a.Name(),
+			Label:              a.Label(),
+			Binary:             a.Binary(),
+			Path:               pth,
+			CustomPath:         defaultResolver.Override(a.Name()),
+			Available:          ok,
+			InstallCmd:         DefaultInstallCommand(a.Name()),
+			SupportsMagpie:     MagpieSupportsAgent(a.Name()),
+			SupportsStructured: a.Name() == "agy" || a.Name() == "codex",
 		})
 	}
 	return out
@@ -111,6 +116,15 @@ func (r *Registry) ListInfo() []protocol.AgentInfo {
 func baseEnv(spec LaunchSpec) []string {
 	env := []string{
 		"AIO_RUN_ID=" + spec.RunID,
+	}
+	if spec.TaskID != "" {
+		env = append(env, "AIO_TASK_ID="+spec.TaskID)
+	}
+	if spec.TaskDir != "" {
+		env = append(env, "AIO_TASK_DIR="+spec.TaskDir)
+	}
+	if spec.ArtifactsDir != "" {
+		env = append(env, "AIO_ARTIFACTS_DIR="+spec.ArtifactsDir)
 	}
 	if spec.SockPath != "" {
 		env = append(env, "AIO_SOCK_PATH="+spec.SockPath)
