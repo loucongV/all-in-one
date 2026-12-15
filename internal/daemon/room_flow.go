@@ -453,7 +453,7 @@ func (s *Server) advanceDiscussion(taskID string, f *roomFlow, ev agentproto.Eve
 		return 0
 	}
 	delete(d.Prompts, ev.RunID)
-	if ev.Status == "error" || ev.Status == "interrupted" || strings.TrimSpace(ev.Text) == "" {
+	if ev.Status != "success" || strings.TrimSpace(ev.Text) == "" {
 		f.discussion = nil
 		s.roomNotice(taskID, "有成员未完成回复，自动讨论已结束。")
 		return 0

@@ -291,7 +291,7 @@ func TestRoomDiscussionWaitsForPeersThenStops(t *testing.T) {
 }
 
 func TestRoomDiscussionCancellationAndFailures(t *testing.T) {
-	for _, stop := range []string{"error", "interrupted", "empty", "manual", "redirect"} {
+	for _, stop := range []string{"error", "interrupted", agentproto.TurnIncomplete, "empty", "manual", "redirect"} {
 		t.Run(stop, func(t *testing.T) {
 			f := newRoomFixture(t)
 			msg := f.post("messages", map[string]any{"content": "@所有人 design", "discuss": true})
@@ -308,6 +308,10 @@ func TestRoomDiscussionCancellationAndFailures(t *testing.T) {
 				f.codex.receive(t, "change")
 				f.agy.finish("first", "success")
 				n++
+			case agentproto.TurnIncomplete:
+				f.agy.emit(agentproto.Event{Type: agentproto.EventSessionInit, ExternalSessionID: "discussion-session"})
+				f.agy.finish("", agentproto.TurnIncomplete)
+				n++
 			case "empty":
 				f.agy.finish("", "success")
 			default:
@@ -315,6 +319,16 @@ func TestRoomDiscussionCancellationAndFailures(t *testing.T) {
 			}
 			f.codex.finish("answer", "success")
 			f.waitFor(n, 0, 0)
+			if stop == agentproto.TurnIncomplete {
+				f.server.roomMu.Lock()
+				messages := f.server.loadRoomMessagesLocked(f.taskID)
+				f.server.roomMu.Unlock()
+				for _, m := range messages {
+					if m.Kind == protocol.RoomMsgAgent && m.SenderAgent == "agy" && (m.CanResume || m.IncompleteReason == "") {
+						t.Fatalf("incomplete discussion should remain read-only: %+v", m)
+					}
+				}
+			}
 			if len(f.agy.requests)+len(f.codex.requests) != 0 {
 				t.Fatal("unexpected followup")
 			}
@@ -473,5 +487,49 @@ func TestQueuedMessageInterruptAndSendCommitsImmediately(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected urgent message committed on interrupt_and_send, got %+v", msgs)
+	}
+}
+
+func TestIncompleteTurnKeepsProgressWithoutAdvancingOrCompacting(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send("@agy 验证构建")
+	f.agy.receive(t, "验证构建")
+	emit := f.agy.emit
+	emit(agentproto.Event{Type: agentproto.EventSessionInit, ExternalSessionID: "session-to-resume"})
+	emit(agentproto.Event{Type: agentproto.EventToolUse, ItemID: "first", ToolName: "read_file"})
+	emit(agentproto.Event{Type: agentproto.EventToolResult, ItemID: "first", ToolName: "read_file"})
+	emit(agentproto.Event{Type: agentproto.EventToolUse, ItemID: "last", ToolName: "run_command", ToolSummary: "npm run build"})
+	reason := "未收到构建结果"
+	f.agy.busy.Store(false)
+	emit(agentproto.Event{Type: agentproto.EventTurnComplete, Text: "已完成前面的修改 [VERDICT: PASS]", Status: agentproto.TurnIncomplete, Error: reason, Usage: &agentproto.Usage{ContextTokens: 450000}})
+	f.waitFor(1, 0, 0)
+	s := f.server
+	s.roomMu.Lock()
+	msgs := s.loadRoomMessagesLocked(f.taskID)
+	s.roomMu.Unlock()
+	m := msgs[len(msgs)-1]
+	if m.IncompleteReason != reason || m.Kind != protocol.RoomMsgAgent || !strings.Contains(m.Content, "修改") || m.Verdict != "" || len(m.Artifacts) > 0 || len(m.Tools) != 2 || m.Tools[0].IsError || !m.Tools[1].IsError || m.Tools[1].Summary != "npm run build" {
+		t.Fatalf("unexpected partial reply: %+v", m)
+	}
+	run, _ := s.store.GetRun(m.SenderRunID)
+	if run.Status != protocol.StatusError || run.SessionID != "session-to-resume" || run.StatusDetail != reason {
+		t.Fatalf("session lost or incorrect status: %s %s %s", run.Status, run.StatusDetail, run.SessionID)
+	}
+	if !m.CanResume {
+		t.Fatal("direct conversation should support resuming")
+	}
+	req := map[string]any{"content": "继续验证", "target_run_ids": []string{m.SenderRunID}, "resume_message_id": m.ID}
+	f.post("messages", req)
+	f.agy.receive(t, "继续验证")
+	raw, _ := json.Marshal(req)
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/tasks/"+f.taskID+"/room/messages", bytes.NewReader(raw)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("repeated resume accepted: %d", rec.Code)
+	}
+	f.agy.finish("验证通过", "success")
+	f.waitFor(2, 0, 0)
+	if len(f.agy.requests) != 0 || len(f.codex.requests) != 0 {
+		t.Fatal("unexpected replay or hand-off")
 	}
 }

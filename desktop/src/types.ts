@@ -464,6 +464,8 @@ export interface RoomToolStep {
 }
 
 export interface RoomMessage {
+  incomplete_reason?: string
+  can_resume?: boolean
   work_task_id?: string
   questions?: InputQuestion[]
   reply_to?: string

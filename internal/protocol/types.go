@@ -475,6 +475,9 @@ type InputQuestion struct {
 }
 
 type RoomMessage struct {
+	IncompleteReason string `json:"incomplete_reason,omitempty"`
+	CanResume        bool   `json:"can_resume,omitempty"`
+
 	WorkTaskID      string          `json:"work_task_id,omitempty"`
 	Questions       []InputQuestion `json:"questions,omitempty"`
 	ReplyTo         string          `json:"reply_to,omitempty"`

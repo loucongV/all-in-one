@@ -11,6 +11,10 @@ import (
 // EventType enumerates every structured event emitted by native CLI protocol drivers.
 type EventType string
 
+// TurnIncomplete means the CLI ended without confirming completion. The
+// conversation can be resumed, but no success-only action may follow.
+const TurnIncomplete = "incomplete"
+
 const (
 	EventSessionInit      EventType = "session_init"
 	EventUserMessage      EventType = "user_message"

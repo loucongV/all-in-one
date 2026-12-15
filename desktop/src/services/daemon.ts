@@ -346,10 +346,20 @@ export class DaemonClient {
     return this.request('GET', `/api/tasks/${encodeURIComponent(taskId)}/room`)
   }
 
+  async resumeIncompleteTurn(message: RoomMessage) {
+    if (!message.can_resume || !message.sender_run_id) throw new Error('无法继续该回复')
+    return this.postRoomMessage(message.task_id, {
+      content: '继续上一轮未完成的任务。先核对实际进度，只处理剩余部分，沿用原任务范围和授权。',
+      target_run_ids: [message.sender_run_id],
+      resume_message_id: message.id,
+    })
+  }
+
   async postRoomMessage(
     taskId: string,
     req: {
       content: string
+      resume_message_id?: string
       images?: string[]
       target_run_ids?: string[]
       audience_run_ids?: string[]

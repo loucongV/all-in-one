@@ -51,3 +51,9 @@
 侧栏选择会话时恢复该会话的面板布局。只有明确跳转到聊天、代码或终端的操作才指定聚焦面板。终端复用原有进程和分屏，代码与文档保留选中项和阅读位置，返回时重新读取文件。状态仅在当前窗口内保留，同一项目下的会话也需相互独立。
 
 在 `desktop/` 下运行 `node scripts/check-session-restore.mjs`，检查会话隔离和终端延迟启动。
+
+## 6. 未完成的 Agent 回复
+
+当 `turn_complete.status` 为 `incomplete`，对话保留本轮进度和工具记录。持久化消息通过 `incomplete_reason` 显示警告标签和原因，工具调用次数只表示记录数。最新的普通对话回复满足 `can_resume` 且原成员空闲、没有待发消息时，展示「继续执行」。工作项和只读讨论沿用各自流程。
+
+在 `desktop/` 下运行 `node scripts/check-incomplete-turn.mjs`，检查流式状态、历史消息和续接对象。

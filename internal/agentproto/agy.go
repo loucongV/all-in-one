@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -207,103 +208,77 @@ func (s *agySession) streamTurn(
 	defer cancel()
 
 	reader := bufio.NewReaderSize(stdout, 64*1024)
-	var accText strings.Builder
-	var completion *Event
-	gotError := false
-	var lastUsage *Usage
-
+	var turn agyTurn
+	var readErr error
 	for {
-		lineBytes, err := reader.ReadBytes('\n')
-		if len(lineBytes) > 0 {
-			line := bytes.TrimSpace(lineBytes)
-			if len(line) > 0 {
-				res := s.handleAgyLine(line, turnID, &accText, &lastUsage)
-				if res.completion != nil {
-					completion = res.completion
-				}
-				if res.gotError {
-					gotError = true
-				}
-			}
+		line, err := reader.ReadBytes('\n')
+		if len(line) != 0 {
+			s.handleAgyLine(line, turnID, &turn)
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) && turnCtx.Err() == nil {
-				s.emit(Event{
-					RunID:     s.cfg.RunID,
-					TurnID:    turnID,
-					Type:      EventError,
-					Timestamp: time.Now(),
-					Agent:     "agy",
-					Error:     err.Error(),
-				})
-				gotError = true
+			if !errors.Is(err, io.EOF) {
+				readErr = err
 			}
 			break
 		}
 	}
 
 	waitErr := cmd.Wait()
-	// The CLI can emit "result" before it exits. Only publish completion when
-	// the conversation is actually free to accept the next queued prompt.
+	// A result may precede a failed exit. Only settle once stdout and the
+	// process have both finished, and never turn a user stop into a failure.
 	s.mu.Lock()
 	if s.activeCmd == cmd {
 		s.activeCmd, s.cancelTurn, s.busy = nil, nil, false
 	}
 	s.mu.Unlock()
-	if completion != nil && turnCtx.Err() == nil {
-		s.emit(*completion)
-		return
-	}
-	if turnCtx.Err() != nil {
-		s.emit(Event{
-			RunID:      s.cfg.RunID,
-			TurnID:     turnID,
-			Type:       EventTurnComplete,
-			Timestamp:  time.Now(),
-			Agent:      "agy",
-			Status:     "interrupted",
-			Text:       strings.TrimSpace(accText.String()),
-			DurationMs: time.Since(startedAt).Milliseconds(),
-			Usage:      lastUsage,
-		})
-		return
-	}
-	if waitErr != nil && !gotError {
-		errMsg := strings.TrimSpace(stderrBuf.String())
-		if errMsg == "" {
-			errMsg = waitErr.Error()
+	ev := turn.completion
+	if ev == nil {
+		ev = &Event{
+			RunID: s.cfg.RunID, TurnID: turnID, Type: EventTurnComplete, Agent: "agy",
+			Timestamp: time.Now(), DurationMs: time.Since(startedAt).Milliseconds(),
+			Text: strings.TrimSpace(turn.text.String()), Usage: turn.usage,
+			Status: TurnIncomplete, Error: "agy 已退出，未收到本轮结束信号。",
 		}
-		s.emit(Event{
-			RunID:     s.cfg.RunID,
-			TurnID:    turnID,
-			Type:      EventError,
-			Timestamp: time.Now(),
-			Agent:     "agy",
-			Error:     errMsg,
-		})
-		gotError = true
 	}
-	status := "success"
-	if gotError {
-		status = "error"
+	switch {
+	case turnCtx.Err() != nil:
+		ev.Status, ev.Error = "interrupted", ""
+	case ev.Status == "error":
+		// Keep the provider's specific error instead of a generic exit code.
+	case readErr != nil:
+		ev.Status, ev.Error = "error", readErr.Error()
+	case waitErr != nil:
+		ev.Status, ev.Error = "error", strings.TrimSpace(stderrBuf.String())
+		if ev.Error == "" {
+			ev.Error = waitErr.Error()
+		}
 	}
-	s.emit(Event{
-		RunID:      s.cfg.RunID,
-		TurnID:     turnID,
-		Type:       EventTurnComplete,
-		Timestamp:  time.Now(),
-		Agent:      "agy",
-		Status:     status,
-		Text:       strings.TrimSpace(accText.String()),
-		DurationMs: time.Since(startedAt).Milliseconds(),
-		Usage:      lastUsage,
-	})
+	if ev.Status == "error" && turn.sawTool {
+		// Do not publish raw stderr (possibly containing secrets) into shared chat.
+		ev.Status = TurnIncomplete
+		ev.Error = "agy 在执行期间异常退出，请核对工具记录后继续。"
+	}
+	if ev.Status == "error" {
+		s.emit(Event{RunID: ev.RunID, TurnID: turnID, Type: EventError, Timestamp: time.Now(), Agent: "agy", Error: ev.Error})
+	}
+	s.emit(*ev)
 }
 
-type agyLineOutcome struct {
+// Some agy versions omit intermediate tool receipts. A later model reply
+// closes that batch, but a result echoing earlier progress does not.
+type agyTurn struct {
+	text       strings.Builder
+	usage      *Usage
 	completion *Event
-	gotError   bool
+	pending    map[int]bool
+	sawTool    bool
+	afterTool  bool
+	denied     bool
 }
+
+// The CLI reports a completed command as DONE even for a nonzero exit.
+// Read only the status header, never the command's own output.
+var agyFailedCommand = regexp.MustCompile(`(?m)^Command exited with code -?[1-9][0-9]*\.\r?$`)
 
 type agyWireUsage struct {
 	InputTokens     int64 `json:"input_tokens"`
@@ -372,10 +347,10 @@ type agyWireEnvelope struct {
 	} `json:"result"`
 }
 
-func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.Builder, lastUsage **Usage) agyLineOutcome {
+func (s *agySession) handleAgyLine(line []byte, turnID string, turn *agyTurn) {
 	var env agyWireEnvelope
 	if err := json.Unmarshal(line, &env); err != nil {
-		return agyLineOutcome{}
+		return
 	}
 	now := time.Now()
 	runID := s.cfg.RunID
@@ -413,7 +388,7 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 	case "step_update":
 		su := env.StepUpdate
 		if su == nil {
-			return agyLineOutcome{}
+			return
 		}
 		itemID := fmt.Sprintf("step-%d", su.StepIndex)
 		switch su.StepType {
@@ -434,7 +409,11 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 				})
 			}
 			if su.TextDelta != "" {
-				accText.WriteString(su.TextDelta)
+				turn.text.WriteString(su.TextDelta)
+				if strings.TrimSpace(su.TextDelta) != "" {
+					clear(turn.pending)
+					turn.afterTool = false
+				}
 				s.emit(Event{
 					RunID:     runID,
 					TurnID:    turnID,
@@ -446,7 +425,7 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 				})
 			}
 			if u := su.Usage.toUsage(); u != nil {
-				*lastUsage = u
+				turn.usage = u
 				s.emit(Event{
 					RunID:     runID,
 					TurnID:    turnID,
@@ -474,7 +453,14 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 				toolName = "tool"
 			}
 			stateUpper := strings.ToUpper(strings.TrimSpace(su.State))
-			if stateUpper == "ACTIVE" || stateUpper == "RUNNING" || stateUpper == "PENDING" {
+			turn.sawTool = true
+			turn.afterTool = true
+			switch stateUpper {
+			case "ACTIVE", "RUNNING", "PENDING":
+				if turn.pending == nil {
+					turn.pending = make(map[int]bool)
+				}
+				turn.pending[su.StepIndex] = true
 				s.emit(Event{
 					RunID:       runID,
 					TurnID:      turnID,
@@ -486,8 +472,19 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 					ToolSummary: summarizeToolParams(params),
 					ToolInput:   params,
 				})
-			} else if stateUpper == "DONE" || stateUpper == "ERROR" || stateUpper == "FAILED" {
+			case "DONE", "ERROR", "FAILED", "DENIED", "REJECTED", "CANCELLED", "CANCELED", "ABORTED":
+				delete(turn.pending, su.StepIndex)
+				if stateUpper != "DONE" && stateUpper != "ERROR" && stateUpper != "FAILED" {
+					turn.denied = true
+					if toolErr == "" && su.Error == "" {
+						toolErr = "工具调用被拒绝或取消。"
+					}
+				}
 				isErr := stateUpper == "ERROR" || stateUpper == "FAILED" || toolErr != "" || su.Error != ""
+				if toolName == "run_command" {
+					header, _, _ := strings.Cut(output, "Command output:")
+					isErr = isErr || agyFailedCommand.MatchString(header)
+				}
 				if output == "" && toolErr != "" {
 					output = toolErr
 				}
@@ -512,10 +509,10 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 	case "result":
 		res := env.Result
 		if res == nil {
-			return agyLineOutcome{gotError: true}
+			return
 		}
 		if u := res.Usage.toUsage(); u != nil {
-			*lastUsage = u
+			turn.usage = u
 			s.emit(Event{
 				RunID:     runID,
 				TurnID:    turnID,
@@ -525,43 +522,24 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 				Usage:     u,
 			})
 		}
-		isErr := strings.EqualFold(res.Status, "ERROR") || strings.TrimSpace(res.Error) != ""
-		if isErr {
-			errMsg := strings.TrimSpace(res.Error)
-			if errMsg == "" {
-				errMsg = "agy returned status " + res.Status
+		finalText := strings.TrimSpace(turn.text.String())
+		response := strings.TrimSpace(res.Response)
+		// The final response may only be present in the result frame.
+		if response != "" && (finalText == "" || (turn.afterTool && !strings.HasSuffix(finalText, response))) {
+			delta := response
+			if finalText != "" {
+				delta = "\n\n" + strings.TrimPrefix(response, finalText)
 			}
-			s.emit(Event{
-				RunID:     runID,
-				TurnID:    turnID,
-				Type:      EventError,
-				Timestamp: now,
-				Agent:     "agy",
-				Error:     errMsg,
-			})
+			finalText += delta
+			turn.afterTool = false
+			s.emit(Event{RunID: runID, TurnID: turnID, ItemID: "result-final", Type: EventTextDelta, Timestamp: now, Agent: "agy", Text: delta})
 		}
-		finalText := strings.TrimSpace(accText.String())
-		if finalText == "" && strings.TrimSpace(res.Response) != "" {
-			finalText = strings.TrimSpace(res.Response)
-			s.emit(Event{
-				RunID:     runID,
-				TurnID:    turnID,
-				ItemID:    "result-final",
-				Type:      EventTextDelta,
-				Timestamp: now,
-				Agent:     "agy",
-				Text:      res.Response,
-			})
-		}
-		status := "success"
-		if isErr {
-			status = "error"
-		}
+		status, reason := turn.outcome(res.Status, res.Error, finalText)
 		durMs := int64(res.DurationSeconds * 1000)
 		if durMs < 0 || durMs > int64(time.Hour/time.Millisecond) {
 			durMs = 0
 		}
-		return agyLineOutcome{gotError: isErr, completion: &Event{
+		turn.completion = &Event{
 			RunID:             runID,
 			TurnID:            turnID,
 			Type:              EventTurnComplete,
@@ -570,12 +548,35 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, accText *strings.
 			ExternalSessionID: convID,
 			Status:            status,
 			Text:              finalText,
-			Error:             strings.TrimSpace(res.Error),
+			Error:             reason,
 			DurationMs:        durMs,
-			Usage:             *lastUsage,
-		}}
+			Usage:             turn.usage,
+		}
 	}
-	return agyLineOutcome{}
+}
+
+func (t *agyTurn) outcome(wireStatus, wireError, text string) (string, string) {
+	status := strings.ToUpper(strings.TrimSpace(wireStatus))
+	switch {
+	case t.denied || status == "DENIED" || status == "REJECTED":
+		return TurnIncomplete, "工具调用被拒绝或取消，请检查权限和执行记录。"
+	case len(t.pending) > 0:
+		return TurnIncomplete, "有工具未返回执行结果，请先核对进度。"
+	case status == "CANCELLED" || status == "CANCELED" || status == "ABORTED" || status == "INTERRUPTED":
+		return TurnIncomplete, "agy 提前中止了本轮执行。"
+	case strings.TrimSpace(wireError) != "":
+		return "error", strings.TrimSpace(wireError)
+	case status == "ERROR" || status == "FAILED":
+		return "error", "agy 执行失败"
+	case status != "SUCCESS":
+		return TurnIncomplete, "agy 未返回可确认的结束状态。"
+	case t.afterTool:
+		return TurnIncomplete, "agy 在工具调用后结束，未返回最终答复。请核对执行记录后继续。"
+	case text == "":
+		return TurnIncomplete, "agy 没有返回答复，请稍后继续。"
+	default:
+		return "success", ""
+	}
 }
 
 func (s *agySession) finishTurnWithError(turnID string, cancel context.CancelFunc, err error) {

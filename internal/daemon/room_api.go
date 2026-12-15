@@ -409,7 +409,8 @@ func (s *Server) projectLegacyTranscriptsToRoom(taskID string, runs []protocol.R
 }
 
 type roomMessageRequest struct {
-	seed string
+	ResumeMessageID string `json:"resume_message_id,omitempty"`
+	seed            string
 	workOptions
 	Content         string                   `json:"content"`
 	Images          []string                 `json:"images,omitempty"`
@@ -502,6 +503,20 @@ func (s *Server) postRoomMessage(ctx context.Context, taskID string, req roomMes
 	s.roomMu.Lock()
 	roomMsgsBefore := s.loadRoomMessagesLocked(taskID)
 	s.roomMu.Unlock()
+	// Check the persisted tail while holding the flow lock. Two tabs cannot
+	// resume the same partial reply or redirect it to a different member.
+	if req.ResumeMessageID != "" {
+		if len(roomMsgsBefore) == 0 || len(targetRuns) != 1 {
+			return roomPostResult{}, 409, errors.New("未找到可继续的回复")
+		}
+		last := roomMsgsBefore[len(roomMsgsBefore)-1]
+		run := targetRuns[0]
+		if last.ID != req.ResumeMessageID || !last.CanResume || last.SenderRunID != run.ID ||
+			run.Status != protocol.StatusError || run.SessionID == "" || s.proto.IsBusy(run.ID) ||
+			flow.first(run.ID) >= 0 || flow.discussion != nil {
+			return roomPostResult{}, 409, errors.New("会话状态已改变，请查看最新进度")
+		}
+	}
 	priorMsgs := s.mergePreRoomLegacyMessages(taskID, runs, roomMsgsBefore)
 
 	audience := roomAudience(task, runs, priorMsgs)
@@ -888,9 +903,11 @@ func (s *Server) handleReadTaskArtifact(w http.ResponseWriter, r *http.Request) 
 // --- Turn Completion Capture & User-Orchestrated Relay Engine ---
 
 type turnTraceInfo struct {
-	Thinking   string
-	Tools      []protocol.RoomToolStep
-	DurationMs int64
+	IncompleteReason string
+	CanResume        bool
+	Thinking         string
+	Tools            []protocol.RoomToolStep
+	DurationMs       int64
 }
 
 func trimTraceOutput(s string, maxChars int) string {
@@ -910,7 +927,8 @@ func latestTurnTrace(events []agentproto.Event) turnTraceInfo {
 		return turnTraceInfo{}
 	}
 	startIdx := 0
-	turnID := events[len(events)-1].TurnID
+	last := events[len(events)-1]
+	turnID := last.TurnID
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := events[i]
 		if ev.Type == agentproto.EventTurnComplete && i < len(events)-1 {
@@ -924,6 +942,10 @@ func latestTurnTrace(events []agentproto.Event) turnTraceInfo {
 	}
 	var think strings.Builder
 	var tools []protocol.RoomToolStep
+	var missing map[string]bool
+	if last.Status == agentproto.TurnIncomplete {
+		missing = make(map[string]bool)
+	}
 	toolIdx := make(map[string]int)
 	var durationMs int64
 	var startedAt time.Time
@@ -944,6 +966,9 @@ func latestTurnTrace(events []agentproto.Event) turnTraceInfo {
 			if key == "" {
 				key = fmt.Sprintf("seq-%d", ev.Seq)
 			}
+			if missing != nil {
+				missing[key] = true
+			}
 			if idx, ok := toolIdx[key]; ok {
 				if ev.ToolSummary != "" {
 					tools[idx].Summary = ev.ToolSummary
@@ -960,6 +985,7 @@ func latestTurnTrace(events []agentproto.Event) turnTraceInfo {
 			if key == "" {
 				key = fmt.Sprintf("seq-%d", ev.Seq)
 			}
+			delete(missing, key)
 			if idx, ok := toolIdx[key]; ok {
 				if ev.ToolSummary != "" && tools[idx].Summary == "" {
 					tools[idx].Summary = ev.ToolSummary
@@ -986,6 +1012,11 @@ func latestTurnTrace(events []agentproto.Event) turnTraceInfo {
 				durationMs = ev.DurationMs
 			}
 		}
+	}
+	for key := range missing {
+		step := &tools[toolIdx[key]]
+		step.IsError = true
+		step.Output = "未收到执行结果"
 	}
 	if durationMs <= 0 && !startedAt.IsZero() && !endedAt.IsZero() && endedAt.After(startedAt) {
 		durationMs = endedAt.Sub(startedAt).Milliseconds()
@@ -1034,8 +1065,18 @@ func (s *Server) onStructuredTurnFinished(ev agentproto.Event, prompt string) {
 	s.completeBoardTurn(run.ID, prompt, ev.Text, ev.Status == "success")
 	round := s.advanceDiscussion(task.ID, f, ev, prompt)
 	txt := strings.TrimSpace(ev.Text)
-	if txt != "" && ev.Status != "error" && ev.Status != "interrupted" {
-		s.recordTurnFinishedToRoom(run, txt, fmt.Sprintf("structured:%d", ev.Seq), latestTurnTrace(events), round)
+	if ev.Status == agentproto.TurnIncomplete || (ev.Status == "success" && txt != "") {
+		trace := latestTurnTrace(events)
+		if ev.Status == agentproto.TurnIncomplete {
+			// Only ordinary conversations can continue via a plain follow-up.
+			// Managed work and read-only discussions keep their own workflows.
+			trace.CanResume = run.SessionID != "" && !strings.HasPrefix(prompt, "[AIO ") && !strings.HasPrefix(prompt, "[自动讨论")
+			trace.IncompleteReason = strings.TrimSpace(ev.Error)
+			if trace.IncompleteReason == "" {
+				trace.IncompleteReason = "本轮执行提前结束。"
+			}
+		}
+		s.recordTurnFinishedToRoom(run, txt, fmt.Sprintf("structured:%d", ev.Seq), trace, round)
 	}
 	if round != 0 {
 		s.nextDiscussionRound(task.ID, f)
@@ -1126,7 +1167,7 @@ func (s *Server) onRunTurnFinished(run protocol.Run) {
 }
 
 func (s *Server) recordTurnFinishedToRoom(run protocol.Run, latestAssistant, turnKey string, trace turnTraceInfo, discussionRound int) {
-	if run.TaskID == "" || strings.TrimSpace(latestAssistant) == "" {
+	if run.TaskID == "" || (strings.TrimSpace(latestAssistant) == "" && trace.IncompleteReason == "") {
 		return
 	}
 	task, ok := s.store.GetTask(run.TaskID)
@@ -1146,6 +1187,19 @@ func (s *Server) recordTurnFinishedToRoom(run protocol.Run, latestAssistant, tur
 
 	relay := s.loadRelayConfigLocked(task.ID)
 	round := max(1, relay.Round)
+	// Keep partial work in the conversation, without creating a review
+	// verdict, publishing an artifact, or handing it off as a finished reply.
+	if trace.IncompleteReason != "" {
+		_, _ = s.appendRoomMessageLocked(task.ID, protocol.RoomMessage{
+			Round: round, Kind: protocol.RoomMsgAgent,
+			SenderRunID: run.ID, SenderAgent: run.Agent, SenderRole: run.Role, SenderLabel: runDisplayLabel(run),
+			Content: latestAssistant, IncompleteReason: trace.IncompleteReason, CanResume: trace.CanResume,
+			Thinking: trace.Thinking, Tools: trace.Tools, DurationMs: trace.DurationMs,
+			Summary: buildConciseSummary("本轮未完成。" + trace.IncompleteReason + " " + latestAssistant),
+		})
+		s.roomMu.Unlock()
+		return
+	}
 	verdict := detectVerdict(latestAssistant)
 	if run.Role == "qa" && task.Stage == protocol.StageReview {
 		task.Stage = protocol.StageBuild

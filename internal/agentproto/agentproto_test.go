@@ -33,19 +33,14 @@ func TestAgyWireParsingRealFixture(t *testing.T) {
 		`{"event":"result","result":{"conversation_id":"fe06b28e-8acf-4f67-aed0-49b7b7bb273f","status":"SUCCESS","response":"DONE\n","duration_seconds":7.6,"num_turns":1,"usage":{"input_tokens":4355,"output_tokens":101,"thinking_tokens":56,"cache_read_tokens":15251,"total_tokens":4456}}}`,
 	}
 
-	var acc strings.Builder
-	var lastUsage *Usage
-	gotResult := false
+	var turn agyTurn
 	for _, line := range fixtureLines {
-		res := sess.handleAgyLine([]byte(line), "turn-1", &acc, &lastUsage)
-		if res.completion != nil {
-			sess.emit(*res.completion)
-			gotResult = true
-		}
+		sess.handleAgyLine([]byte(line), "turn-1", &turn)
 	}
-	if !gotResult {
-		t.Fatalf("expected gotResult=true")
+	if turn.completion == nil {
+		t.Fatal("missing result")
 	}
+	sess.emit(*turn.completion)
 	if sess.ExternalSessionID() != "fe06b28e-8acf-4f67-aed0-49b7b7bb273f" {
 		t.Fatalf("unexpected conversation id: %q", sess.ExternalSessionID())
 	}

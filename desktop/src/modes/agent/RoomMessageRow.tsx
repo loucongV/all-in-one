@@ -9,6 +9,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { AgentAvatar } from '../../components/AgentAvatar'
+import { Badge, Button } from '../../components/ui'
 import { FormattedMarkdown } from '../../components/FormattedMarkdown'
 import type { DaemonClient } from '../../services/daemon'
 import { useAppStore } from '../../stores/appStore'
@@ -41,12 +42,14 @@ function findSuggestedHandoffs(content: string, candidates: Run[]): Run[] {
 
 const PersistedTrace = memo(function PersistedTrace({
   msgId,
+  incomplete,
   thinking,
   tools,
   durationMs,
   onExpand,
 }: {
   msgId: string
+  incomplete: boolean
   thinking?: string
   tools?: RoomMessage['tools']
   durationMs?: number
@@ -70,6 +73,7 @@ const PersistedTrace = memo(function PersistedTrace({
       thinking={thinking ?? ''}
       tools={mappedTools}
       running={false}
+      incomplete={incomplete}
       durationMs={durationMs}
       onExpand={onExpand}
     />
@@ -90,6 +94,7 @@ export interface RoomMessageRowProps {
   onManualForward: (msgId: string, targetRunId: string, label: string) => void
   onOpenArtifact: (name: string, replyDir?: string) => void
   onExpandTrace: () => void
+  onResume?: (message: RoomMessage) => Promise<void>
 }
 
 export const RoomMessageRow = memo(function RoomMessageRow({
@@ -106,7 +111,9 @@ export const RoomMessageRow = memo(function RoomMessageRow({
   onManualForward,
   onOpenArtifact,
   onExpandTrace,
+  onResume,
 }: RoomMessageRowProps) {
+  const [resuming, setResuming] = useState(false)
   const [copied, setCopied] = useState(false)
   const [savedMem, setSavedMem] = useState(false)
   const [showForward, setShowForward] = useState(false)
@@ -147,8 +154,8 @@ export const RoomMessageRow = memo(function RoomMessageRow({
   )
 
   const suggestedHandoffs = useMemo(
-    () => (isMultiAgent && m.kind === 'agent' ? findSuggestedHandoffs(m.content, otherRuns) : []),
-    [isMultiAgent, m.kind, m.content, otherRuns],
+    () => (isMultiAgent && m.kind === 'agent' && !m.incomplete_reason ? findSuggestedHandoffs(m.content, otherRuns) : []),
+    [isMultiAgent, m.kind, m.content, m.incomplete_reason, otherRuns],
   )
 
   if (m.kind === 'system' && m.work_task_id) {
@@ -265,6 +272,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
             >
               {m.sender_label}
             </button>
+            {m.incomplete_reason && <Badge tone="warning">未完成</Badge>}
             {m.discussion_round && (
               <span className="text-[11px] text-[var(--text-muted)]">
                 {m.discussion_round === 1 ? '独立观点 · 1/2' : '相互回应 · 2/2'}
@@ -276,6 +284,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
           {(m.thinking || (m.tools && m.tools.length > 0)) && (
             <PersistedTrace
               msgId={m.id}
+              incomplete={Boolean(m.incomplete_reason)}
               thinking={m.thinking}
               tools={m.tools}
               durationMs={m.duration_ms}
@@ -287,6 +296,29 @@ export const RoomMessageRow = memo(function RoomMessageRow({
           <div className="w-full">
             <FormattedMarkdown text={m.content} rootDir={effectiveWorkDir} onLightbox={onLightbox} />
           </div>
+
+          {m.incomplete_reason && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--text-secondary)]">
+              <span className="min-w-0 break-words">{m.incomplete_reason}</span>
+              {onResume && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={resuming}
+                  onClick={async () => {
+                    setResuming(true)
+                    try {
+                      await onResume(m)
+                    } finally {
+                      setResuming(false)
+                    }
+                  }}
+                >
+                  继续执行
+                </Button>
+              )}
+            </div>
+          )}
 
           {/* Suggested One-Click Handoffs + Artifacts & Hover Actions */}
           <div className="mt-2 flex flex-wrap items-center gap-2">

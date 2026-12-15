@@ -505,7 +505,7 @@ func (m *Manager) LatestAssistantText(runID string) (string, string) {
 	rec.loadFromDiskLocked()
 	for i := len(rec.events) - 1; i >= 0; i-- {
 		ev := rec.events[i]
-		if ev.Type == EventTurnComplete && strings.TrimSpace(ev.Text) != "" {
+		if ev.Type == EventTurnComplete && ev.Status == "success" && strings.TrimSpace(ev.Text) != "" {
 			return strings.TrimSpace(ev.Text), fmt.Sprintf("structured-%d", ev.Seq)
 		}
 	}
@@ -668,7 +668,7 @@ func (m *Manager) ingestEvent(rec *managedRun, ev Event) {
 		completedPrompt, rec.currentPrompt = rec.currentPrompt, ""
 		clear(rec.pendingApprovals)
 		switch ev.Status {
-		case "error":
+		case "error", TurnIncomplete:
 			st := protocol.StatusError
 			statusChange = &st
 			statusDetail = ev.Error

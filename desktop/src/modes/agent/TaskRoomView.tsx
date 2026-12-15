@@ -579,6 +579,21 @@ export function TaskRoomView({
     }
   }
 
+  const handleResume = useCallback(
+    async (message: RoomMessage) => {
+      try {
+        const result = await client.resumeIncompleteTurn(message)
+        if (result.warnings?.length) flashNotice(result.warnings.join('，'))
+        scrollToBottom()
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : String(err))
+      } finally {
+        await fetchRoom()
+      }
+    },
+    [client, fetchRoom, flashNotice, scrollToBottom],
+  )
+
   const handleManualForward = useCallback(
     (msgId: string, targetRunId: string, label: string) => {
       void client
@@ -741,6 +756,13 @@ export function TaskRoomView({
                   onInsertMention={handleInsertMention}
                   onLightbox={setLightboxURL}
                   onManualForward={handleManualForward}
+                  onResume={
+                    m.can_resume && m.id === messages.at(-1)?.id &&
+                    runs.some((run) => run.id === m.sender_run_id && run.status === 'error') &&
+                    !room?.queue?.some((item) => item.run_id === m.sender_run_id)
+                      ? handleResume
+                      : undefined
+                  }
                   onOpenArtifact={openArtifact}
                   onExpandTrace={pauseFollowing}
                 />
@@ -772,6 +794,7 @@ export function TaskRoomView({
                     thinking={thinkingText}
                     tools={toolsList}
                     running={isRunning}
+                    incomplete={Boolean(handoff?.incompleteReason)}
                     onExpand={pauseFollowing}
                   />
 
@@ -781,6 +804,9 @@ export function TaskRoomView({
                     </div>
                   )}
 
+                  {handoff?.incompleteReason && (
+                    <div className="mt-2 text-[13px] text-[var(--text-secondary)]">{handoff.incompleteReason}</div>
+                  )}
                   {st?.errors && st.errors.length > 0 && (
                     <div className="mt-2 rounded-xl border border-rose-500/30 bg-rose-500/8 px-3 py-2 text-xs text-rose-500">
                       {st.errors.map((err, i) => (

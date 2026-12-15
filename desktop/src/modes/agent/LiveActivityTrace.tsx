@@ -27,6 +27,7 @@ export interface LiveToolBlock {
 }
 
 export interface CompletedTurnSnapshot {
+  incompleteReason?: string
   seq: number
   turnSeq: number
   thinking: string
@@ -233,9 +234,9 @@ export function projectLiveRunState(events: AgentProtoEvent[], idleAtSeq?: numbe
         busy = false
         interrupted = false
         approvalMap.clear()
-        // If the turn completed cleanly, keep a handoff snapshot until room.jsonl commits
-        // so the live reply swaps 1-for-1 with zero disappear/reappear jitter.
-        if (ev.error) {
+        // Both complete and partial replies are persisted. Keep one snapshot
+        // during the handoff instead of duplicating the reason in a live error.
+        if (ev.error && ev.status !== 'incomplete') {
           errors = [ev.error]
           streamingText = ''
           thinking = ''
@@ -244,8 +245,9 @@ export function projectLiveRunState(events: AgentProtoEvent[], idleAtSeq?: numbe
         } else {
           if (isRouteSignal(ev.text || streamingText)) {
             lastCompleted = undefined
-          } else if (streamingText || thinking || tools.length > 0) {
+          } else if (streamingText || thinking || tools.length > 0 || ev.status === 'incomplete') {
             lastCompleted = {
+              incompleteReason: ev.status === 'incomplete' ? ev.error : undefined,
               seq: ev.seq,
               turnSeq,
               thinking,
@@ -405,6 +407,7 @@ export const LiveActivityTrace = memo(function LiveActivityTrace({
   thinking,
   tools,
   running,
+  incomplete = false,
   defaultOpen = false,
   autoCollapse = false,
   durationMs,
@@ -413,6 +416,7 @@ export const LiveActivityTrace = memo(function LiveActivityTrace({
   thinking: string
   tools: LiveToolBlock[]
   running: boolean
+  incomplete?: boolean
   defaultOpen?: boolean
   autoCollapse?: boolean
   durationMs?: number
@@ -477,17 +481,19 @@ export const LiveActivityTrace = memo(function LiveActivityTrace({
     durationMs && durationMs >= 1000 && durationMs <= 3_600_000
       ? `（用时 ${Math.round(durationMs / 1000)} 秒）`
       : ''
-  const summaryText = activeTool
-    ? `正在${friendlyToolName(activeTool.name)}${activeTool.summary ? ` · ${activeTool.summary}` : '…'}${liveElapsedText}`
-    : running
-      ? tools.length > 0
-        ? `思考中 · 已执行 ${tools.length} 步${liveElapsedText}…`
-        : `正在深度思考${liveElapsedText}…`
-      : tools.length > 0 && hasThinking
-        ? `已深度思考并执行 ${tools.length} 步${durLabel}`
-        : tools.length > 0
-          ? `已执行 ${tools.length} 个步骤 · ${summarizeToolGroup(tools)}${durLabel}`
-          : `已深度思考${durLabel}`
+  const summaryText = incomplete
+    ? `执行记录 · ${tools.length} 次工具调用${durLabel}`
+    : activeTool
+      ? `正在${friendlyToolName(activeTool.name)}${activeTool.summary ? ` · ${activeTool.summary}` : '…'}${liveElapsedText}`
+      : running
+        ? tools.length > 0
+          ? `思考中 · 已执行 ${tools.length} 步${liveElapsedText}…`
+          : `正在深度思考${liveElapsedText}…`
+        : tools.length > 0 && hasThinking
+          ? `已深度思考并执行 ${tools.length} 步${durLabel}`
+          : tools.length > 0
+            ? `已执行 ${tools.length} 个步骤 · ${summarizeToolGroup(tools)}${durLabel}`
+            : `已深度思考${durLabel}`
 
   return (
     <div className="mb-2.5">
@@ -506,7 +512,9 @@ export const LiveActivityTrace = memo(function LiveActivityTrace({
           color: 'var(--text-secondary)',
         }}
       >
-        {running || activeTool ? (
+        {incomplete ? (
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+        ) : running || activeTool ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: 'var(--accent)' }} />
         ) : hasThinking ? (
           <Brain className="h-3.5 w-3.5 shrink-0 opacity-75" style={{ color: 'var(--text-secondary)' }} />
