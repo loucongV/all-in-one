@@ -387,7 +387,7 @@ export function AgentPanel({ context }: AgentPanelProps) {
                               <Square className="h-3 w-3 fill-current" />
                             </button>
                           )}
-                          {!isWorking && (r.agent === 'codex' || r.agent === 'agy') && (
+                          {!isWorking && r.agent === 'codex' && (
                             <button
                               type="button"
                               disabled={busyAction}

@@ -201,6 +201,12 @@ func roomReplay(events []agentproto.Event) []agentproto.Event {
 	replay := make([]agentproto.Event, 0, len(events)-last)
 	for i, ev := range events[:last+1] {
 		if i == last {
+			// Older agy drivers could report empty success, leaving no room
+			// message at all. Show the latest missing reply until the next turn.
+			if ev.Agent == "agy" && ev.Status == "success" && strings.TrimSpace(ev.Text) == "" {
+				ev.Status = "error"
+				ev.Error = "agy 上一轮没有返回答复。部分操作可能已执行，请先核对结果。"
+			}
 			ev.Text = ""
 		} else if ev.Usage != nil || ev.Model != "" || (ev.Type == agentproto.EventStatus && ev.Status == "compacted") {
 			if ev.Type != agentproto.EventStatus {
@@ -266,56 +272,35 @@ func (s *Server) handleInterruptRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) compactRunInternal(ctx context.Context, run protocol.Run, auto bool) (string, string, error) {
-	if s.proto == nil || !s.proto.Supports(run.Agent) {
-		return "", "", errors.New("当前 Agent 暂不支持上下文压缩")
+// Only Codex exposes in-place context compaction. In particular, agy's
+// on-disk conversation cleanup is unrelated to the model context window.
+func (s *Server) canCompactRun(run protocol.Run) bool {
+	return run.Agent == "codex" && s.proto != nil && s.proto.Supports(run.Agent)
+}
+
+var errCLIManagedContext = errors.New("该成员由 CLI 管理上下文，已保留原会话")
+
+func (s *Server) compactRunInternal(ctx context.Context, run protocol.Run, auto bool) (string, error) {
+	if !s.canCompactRun(run) {
+		return "", errCLIManagedContext
 	}
 	run, err := s.ensureStructuredRun(run)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	cfg, err := s.buildStructuredLaunchConfig(run)
 	if err != nil {
-		return "", "", err
+		return "", err
+	}
+	if err := s.proto.Compact(ctx, cfg); err != nil {
+		return "", err
 	}
 
-	nativeOK, err := s.proto.Compact(ctx, cfg)
-	if err != nil {
-		return "", "", err
-	}
-
-	mode := "native"
-	label := runDisplayLabel(run)
 	prefix := "已压缩"
 	if auto {
 		prefix = "已自动压缩"
 	}
-	sysText := fmt.Sprintf("%s %s 上下文（原生摘要压缩），聊天记录完整保留", prefix, label)
-
-	if !nativeOK {
-		mode = "fresh_with_brief"
-		_ = s.proto.ResetSession(run.ID)
-		run.SessionID = ""
-		run.UpdatedAt = time.Now()
-		_ = s.store.UpdateRun(run)
-
-		s.roomMu.Lock()
-		if s.needsBriefSeed == nil {
-			s.needsBriefSeed = make(map[string]bool)
-		}
-		s.needsBriefSeed[run.ID] = true
-		if s.lastRosterHash != nil {
-			delete(s.lastRosterHash, run.ID)
-		}
-		if s.lastMemoryHash != nil {
-			delete(s.lastMemoryHash, run.ID)
-		}
-		if s.lastStandardsHash != nil {
-			delete(s.lastStandardsHash, run.ID)
-		}
-		s.roomMu.Unlock()
-		sysText = fmt.Sprintf("%s %s 上下文（下次对话将携精简纪要开启轻量窗口），历史记录完整保留", prefix, label)
-	}
+	sysText := fmt.Sprintf("%s %s 上下文（原生摘要压缩），聊天记录完整保留", prefix, runDisplayLabel(run))
 
 	if run.TaskID != "" {
 		s.roomMu.Lock()
@@ -331,26 +316,21 @@ func (s *Server) compactRunInternal(ctx context.Context, run protocol.Run, auto 
 		s.broadcast(protocol.DaemonEvent{Type: "room_updated", Msg: run.TaskID, At: time.Now()})
 	}
 	s.broadcast(protocol.DaemonEvent{Type: "state_changed", At: time.Now()})
-	return mode, sysText, nil
+	return sysText, nil
 }
 
 // maybeAutoCompactRun triggers background compaction automatically when a run's current
 // context-window occupancy crosses 80% (or >=160k tokens when window size is unknown).
 func (s *Server) maybeAutoCompactRun(run protocol.Run) {
-	if s.proto == nil || !s.proto.Supports(run.Agent) {
+	if !s.canCompactRun(run) {
 		return
 	}
 	snap := s.proto.Snapshot(run, 0)
 	if snap.Usage == nil || snap.Busy {
 		return
 	}
+	// Session totals grow across turns, even when the current context is small.
 	tokens := snap.Usage.ContextTokens
-	if tokens <= 0 {
-		tokens = snap.Usage.InputTokens
-	}
-	if tokens <= 0 {
-		tokens = snap.Usage.TotalTokens
-	}
 	win := snap.Usage.ContextWindow
 	shouldCompact := (win > 0 && float64(tokens)/float64(win) >= 0.80) || (win == 0 && tokens >= 160_000)
 	if !shouldCompact {
@@ -376,7 +356,7 @@ func (s *Server) maybeAutoCompactRun(run protocol.Run) {
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		_, _, _ = s.compactRunInternal(ctx, rn, true)
+		_, _ = s.compactRunInternal(ctx, rn, true)
 	}(run)
 }
 
@@ -391,14 +371,18 @@ func (s *Server) handleCompactRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, errors.New("当前正在回复中，请等待完成或停止后再压缩上下文"))
 		return
 	}
-	mode, sysText, err := s.compactRunInternal(r.Context(), run, false)
+	sysText, err := s.compactRunInternal(r.Context(), run, false)
+	if errors.Is(err, errCLIManagedContext) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
-		"mode":    mode,
+		"mode":    "native",
 		"message": sysText,
 	})
 }

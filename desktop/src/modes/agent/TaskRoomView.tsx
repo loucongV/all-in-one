@@ -277,10 +277,7 @@ export function TaskRoomView({
         for (const ev of incoming) {
           lastSeq = Math.max(lastSeq, ev.seq)
           if (ev.usage && (!lastUsageEv || ev.seq > lastUsageEv.seq)) {
-            const isAgySummary = ev.agent === 'agy' && !ev.item_id && !ev.usage.context_tokens && !ev.usage.context_window
-            if (!isAgySummary || !lastUsageEv) {
-              lastUsageEv = ev
-            }
+            lastUsageEv = ev
           }
           if (ev.type === 'turn_start' && ev.seq > resetBoundary) {
             resetBoundary = ev.seq

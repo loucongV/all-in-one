@@ -90,30 +90,8 @@ export function projectLiveRunState(events: AgentProtoEvent[], idleAtSeq?: numbe
 
   for (const ev of events) {
     if (ev.model) model = ev.model
-    if (ev.usage) {
-      const next = ev.usage
-      const isAgySummary = ev.agent === 'agy' && !ev.item_id && !next.context_tokens && !next.context_window
-      if (isAgySummary && usage) {
-        // Preserve per-step context_tokens/context_window; AGY's empty-item_id result event carries cumulative session totals
-        usage = {
-          ...next,
-          context_tokens: usage.context_tokens || usage.input_tokens,
-          context_window: usage.context_window,
-        }
-      } else if (!isAgySummary) {
-        usage = {
-          ...next,
-          context_tokens:
-            next.context_tokens ||
-            ((next.input_tokens || 0) + (next.cached_tokens || 0) > 0
-              ? (next.input_tokens || 0) + (next.cached_tokens || 0)
-              : usage?.context_tokens),
-          context_window: next.context_window || usage?.context_window || (ev.agent === 'agy' ? 1_000_000 : undefined),
-        }
-      } else {
-        usage = next
-      }
-    }
+    // The daemon separates cumulative consumption from the last model call.
+    if (ev.usage) usage = ev.usage
     switch (ev.type) {
       case 'user_message':
       case 'turn_start':

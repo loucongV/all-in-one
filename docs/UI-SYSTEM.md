@@ -57,3 +57,7 @@
 当 `turn_complete.status` 为 `incomplete`，对话保留本轮进度和工具记录。持久化消息通过 `incomplete_reason` 显示警告标签和原因，工具调用次数只表示记录数。最新的普通对话回复满足 `can_resume` 且原成员空闲、没有待发消息时，展示「继续执行」。工作项和只读讨论沿用各自流程。
 
 在 `desktop/` 下运行 `node scripts/check-incomplete-turn.mjs`，检查流式状态、历史消息和续接对象。
+
+## 7. 成员上下文
+
+同一对话中的 agy 成员沿用已绑定的原生会话。成员菜单和用量详情仅为 Codex 提供原地压缩入口。上下文读 `context_tokens`，累计用量读 `total_tokens`。agy 的上下文按最近一次模型调用估算，缺少窗口容量时只展示数量，不推算百分比。

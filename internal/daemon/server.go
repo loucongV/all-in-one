@@ -70,7 +70,6 @@ type Server struct {
 	lastRosterHash    map[string]string
 	lastMemoryHash    map[string]string
 	lastStandardsHash map[string]string
-	needsBriefSeed    map[string]bool
 	autoCompacting    map[string]bool
 
 	modelCatalogs sync.Map // agent name -> *cachedModelCatalog

@@ -146,6 +146,7 @@ func (rec *managedRun) loadFromDiskLocked() {
 	defer f.Close()
 
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var lastAgyStep *Event
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 0 {
@@ -158,6 +159,18 @@ func (rec *managedRun) loadFromDiskLocked() {
 					rec.externalSession = ev.ExternalSessionID
 				}
 				if ev.Usage != nil {
+					// Older logs recorded cumulative agy totals as context. Rebuild
+					// the estimate from this turn's final step, without rewriting history.
+					if ev.Agent == "agy" {
+						if ev.ItemID != "" {
+							ev.Usage.ContextTokens = agyStepContext(ev.Usage)
+							lastAgyStep = &ev
+						} else if lastAgyStep != nil && lastAgyStep.TurnID == ev.TurnID {
+							ev.Usage.ContextTokens = lastAgyStep.Usage.ContextTokens
+						} else {
+							ev.Usage.ContextTokens = 0
+						}
+					}
 					u := *ev.Usage
 					rec.usage = &u
 				}
@@ -287,55 +300,20 @@ func (m *Manager) UpdateConfig(runID string, permMode protocol.PermMode, model s
 	}
 }
 
-// Compact invokes native context compaction if the underlying driver supports it.
-// Returns (true, nil) when native compaction succeeded, or (false, nil) when the caller
-// should perform a clean fresh-session-with-brief fallback.
-func (m *Manager) Compact(ctx context.Context, cfg LaunchConfig) (bool, error) {
-	if err := m.Open(cfg); err != nil {
-		return false, err
+// Compact must operate in-place. Reopening a driver here can interrupt a
+// subsequent turn that started while the compaction request was queued.
+func (m *Manager) Compact(ctx context.Context, cfg LaunchConfig) error {
+	if err := m.EnsureOpen(cfg); err != nil {
+		return err
 	}
-	m.mu.Lock()
-	rec, ok := m.runs[cfg.RunID]
-	m.mu.Unlock()
-	if !ok {
-		return false, errors.New("structured run not found")
-	}
+	rec := m.getOrCreateRecord(cfg.RunID, cfg.Agent)
 	rec.mu.Lock()
-	sess := rec.session
+	sess, ok := rec.session.(CompactableSession)
 	rec.mu.Unlock()
-	if sess == nil {
-		return false, errors.New("structured session not active")
-	}
-	cs, ok := sess.(CompactableSession)
 	if !ok {
-		return false, nil
+		return errors.New("当前 Agent 不支持原会话压缩")
 	}
-	if err := cs.Compact(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// ResetSession closes the active driver session and clears its bound external session & token usage
-// so the next turn opens a clean low-token window while preserving the persisted event log.
-func (m *Manager) ResetSession(runID string) error {
-	m.mu.Lock()
-	rec, ok := m.runs[runID]
-	m.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	rec.mu.Lock()
-	sess := rec.session
-	rec.session = nil
-	rec.externalSession = ""
-	rec.usage = nil
-	clear(rec.pendingApprovals)
-	rec.mu.Unlock()
-	if sess != nil {
-		return sess.Close()
-	}
-	return nil
+	return sess.Compact(ctx)
 }
 
 // Close stops the active driver session for a run while preserving its persisted event log.
@@ -618,7 +596,9 @@ func (m *Manager) ingestEvent(rec *managedRun, ev Event) {
 	rec.nextSeq++
 	ev.Seq = rec.nextSeq
 
-	if ev.ExternalSessionID != "" && ev.ExternalSessionID != rec.externalSession {
+	// A legacy auto-reset could leave the run unbound even though the event
+	// log still has the ID. Let the daemon reconcile it on the next agy init.
+	if ev.ExternalSessionID != "" && (ev.ExternalSessionID != rec.externalSession || ev.Agent == "agy" && ev.Type == EventSessionInit) {
 		rec.externalSession = ev.ExternalSessionID
 		notifySessionID = ev.ExternalSessionID
 	}

@@ -70,6 +70,9 @@ func TestAgyWireParsingRealFixture(t *testing.T) {
 			if ev.Status != "success" || ev.Text != "DONE" || ev.Usage == nil || ev.Usage.CachedTokens != 15251 {
 				t.Fatalf("unexpected turn complete: %+v", ev)
 			}
+			if ev.Usage.TotalTokens != 4456 || ev.Usage.ContextTokens != 2177+7686+18 {
+				t.Fatalf("session total overwrote last step context: %+v", ev.Usage)
+			}
 		}
 	}
 	if !sawInit || !sawToolUse || !sawToolRes || !sawThink || !sawComplete {

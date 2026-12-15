@@ -279,8 +279,8 @@ function quotaPriority(quota: AgentQuota): number {
 
 function contextUsage(state?: LiveRunState) {
   const usage = state?.usage
-  const cTok = usage?.context_tokens || usage?.input_tokens || usage?.total_tokens || 0
-  const cWin = usage?.context_window || 0
+  const cTok = usage?.context_tokens ?? 0
+  const cWin = cTok > 0 ? usage?.context_window ?? 0 : 0
   const pct = cWin > 0 ? Math.min(100, Math.round((cTok / cWin) * 100)) : 0
   return { cTok, cWin, pct }
 }
@@ -533,9 +533,11 @@ export const SessionTelemetryBar = memo(function SessionTelemetryBar({
                   <span className="text-[12px] font-semibold" style={{ color: 'var(--text-primary)' }}>
                     {runs.length} 位成员 · 共 {fmtTokens(sessionTotalTokens)} tokens
                   </span>
-                  <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    上下文达 80% 将自动压缩
-                  </span>
+                  {runs.some((run) => run.agent === 'codex') && (
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Codex 上下文达 80% 时自动压缩
+                    </span>
+                  )}
                 </div>
 
                 {runs.length > MEMBER_PAGE_SIZE && (
@@ -593,7 +595,7 @@ export const SessionTelemetryBar = memo(function SessionTelemetryBar({
                             </div>
                           </div>
 
-                          {!isWorking && (r.agent === 'codex' || r.agent === 'agy') && (
+                          {!isWorking && r.agent === 'codex' && (
                             <button
                               type="button"
                               disabled={compactingId !== null}
@@ -614,24 +616,25 @@ export const SessionTelemetryBar = memo(function SessionTelemetryBar({
                         {/* Context Window Bar */}
                         <div className="mb-2.5">
                           <div className="mb-1 flex items-center justify-between text-[11.5px]">
-                            <span style={{ color: 'var(--text-secondary)' }}>当前上下文</span>
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {r.agent === 'agy' ? '上下文估算 · agy 自主管理' : '当前上下文'}
+                            </span>
                             <span className="font-mono font-semibold tabular-nums" style={{ color: 'var(--text-primary)' }}>
                               {cTok > 0
                                 ? cWin > 0
                                   ? `${fmtTokens(cTok)} / ${fmtTokens(cWin)} · ${pct}%`
                                   : `${fmtTokens(cTok)} tokens`
-                                : '暂无占用'}
+                                : '暂无数据'}
                             </span>
                           </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
-                            <div
-                              className="h-full rounded-full transition-all duration-300"
-                              style={{
-                                width: cWin > 0 ? `${Math.max(cTok > 0 ? 3 : 0, pct)}%` : cTok > 0 ? '16%' : '0%',
-                                backgroundColor: cWin > 0 ? contextBarColor(pct) : 'var(--accent)',
-                              }}
-                            />
-                          </div>
+                          {cWin > 0 && (
+                            <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--bg-surface)' }}>
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{ width: `${Math.max(3, pct)}%`, backgroundColor: contextBarColor(pct) }}
+                              />
+                            </div>
+                          )}
                         </div>
 
                         <dl className="grid grid-cols-4 gap-2 tabular-nums">

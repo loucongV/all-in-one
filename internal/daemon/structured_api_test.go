@@ -279,3 +279,94 @@ func TestRoomReplayPreservesUnfinishedTurn(t *testing.T) {
 		t.Fatalf("unexpected replay: %#v", got)
 	}
 }
+
+func TestAgyHighUsageAndManualCompactionKeepConversation(t *testing.T) {
+	f := newRoomFixture(t)
+	f.send("@agy 第一条")
+	f.agy.receive(t, "第一条")
+	f.agy.emit(agentproto.Event{Type: agentproto.EventSessionInit, ExternalSessionID: "original"})
+	f.agy.busy.Store(false)
+	f.agy.emit(agentproto.Event{
+		Type: agentproto.EventTurnComplete, Status: "success", Text: "收到",
+		Usage: &agentproto.Usage{TotalTokens: 2_000_000, ContextTokens: 900_000, ContextWindow: 1_000_000},
+	})
+	f.waitFor(1, 0, 0)
+	s := f.server
+	run, _ := s.store.GetRun("run-qa")
+	s.roomMu.Lock()
+	scheduled := s.autoCompacting[run.ID]
+	s.roomMu.Unlock()
+	if scheduled || run.SessionID != "original" {
+		t.Fatalf("unexpected auto-compaction: scheduled=%v id=%q", scheduled, run.SessionID)
+	}
+	// Old clients can still call the endpoint after the action disappears.
+	rec := httptest.NewRecorder()
+	f.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/runs/run-qa/compact", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("manual compaction: %d %s", rec.Code, rec.Body.String())
+	}
+	run, _ = s.store.GetRun(run.ID)
+	if run.SessionID != "original" || !s.proto.HasSession(run.ID) {
+		t.Fatalf("lost session %q", run.SessionID)
+	}
+	f.send("@agy 第二条")
+	if opts := f.agy.receive(t, "第二条"); strings.Contains(opts.Prompt, "上下文已压缩") {
+		t.Fatalf("unexpected fresh-session summary: %s", opts.Prompt)
+	}
+	f.agy.finish("完成", "success")
+	f.waitFor(2, 0, 0)
+}
+
+type compactDriver struct {
+	opens, compacts int
+}
+
+func (*compactDriver) Name() string { return "codex" }
+func (d *compactDriver) Open(cfg agentproto.LaunchConfig, emit agentproto.EventSink) (agentproto.Session, error) {
+	d.opens++
+	return &compactSession{stubStructuredSession: stubStructuredSession{cfg: cfg, emit: emit, sid: cfg.SessionID}, driver: d}, nil
+}
+
+type compactSession struct {
+	stubStructuredSession
+	driver *compactDriver
+}
+
+func (s *compactSession) Compact(context.Context) error {
+	s.driver.compacts++
+	return nil
+}
+
+func TestCodexCompactionUsesOpenThread(t *testing.T) {
+	f := newRoomFixture(t)
+	d := &compactDriver{}
+	f.server.proto.RegisterDriver(d)
+	run, _ := f.server.store.GetRun("run-dev")
+	run.SessionID = "original-thread"
+	if err := f.server.store.UpdateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rec := httptest.NewRecorder()
+		f.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/runs/run-dev/compact", nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "native") {
+			t.Fatalf("manual compaction: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if d.opens != 1 || d.compacts != 2 || f.server.proto.Snapshot(run, 0).ExternalSession != run.SessionID {
+		t.Fatalf("compaction did not reuse open session: %+v", d)
+	}
+}
+
+func TestRoomReplayReportsOnlyTheLatestLegacyEmptyAgyReply(t *testing.T) {
+	events := []agentproto.Event{{Seq: 1, Type: agentproto.EventTurnComplete, Agent: "agy", Status: "success", Text: " "}}
+	got := roomReplay(events)
+	if len(got) != 1 || got[0].Status != "error" || got[0].Error == "" || events[0].Status != "success" {
+		t.Fatalf("silent or mutated legacy turn: %+v", got)
+	}
+	events = append(events, agentproto.Event{Seq: 2, Type: agentproto.EventTurnComplete, Agent: "agy", Status: "success", Text: "已核对"})
+	got = roomReplay(events)
+	if len(got) != 1 || got[0].Seq != 2 || got[0].Error != "" || got[0].Status != "success" {
+		t.Fatalf("stale warning after reply: %+v", got)
+	}
+}

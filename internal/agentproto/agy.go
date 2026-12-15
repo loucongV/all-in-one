@@ -214,6 +214,11 @@ func (s *agySession) streamTurn(
 		line, err := reader.ReadBytes('\n')
 		if len(line) != 0 {
 			s.handleAgyLine(line, turnID, &turn)
+			if turn.wrongConversation {
+				// Never continue work in, or bind the run to, an unexpected conversation.
+				_ = cmd.Process.Kill()
+				break
+			}
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -243,6 +248,8 @@ func (s *agySession) streamTurn(
 	switch {
 	case turnCtx.Err() != nil:
 		ev.Status, ev.Error = "interrupted", ""
+	case turn.wrongConversation:
+		ev.Status, ev.Error = TurnIncomplete, "agy 返回了不同的会话 ID，已停止本轮并保留原会话。"
 	case ev.Status == "error":
 		// Keep the provider's specific error instead of a generic exit code.
 	case readErr != nil:
@@ -267,13 +274,14 @@ func (s *agySession) streamTurn(
 // Some agy versions omit intermediate tool receipts. A later model reply
 // closes that batch, but a result echoing earlier progress does not.
 type agyTurn struct {
-	text       strings.Builder
-	usage      *Usage
-	completion *Event
-	pending    map[int]bool
-	sawTool    bool
-	afterTool  bool
-	denied     bool
+	wrongConversation bool
+	text              strings.Builder
+	usage             *Usage
+	completion        *Event
+	pending           map[int]bool
+	sawTool           bool
+	afterTool         bool
+	denied            bool
 }
 
 // The CLI reports a completed command as DONE even for a nonzero exit.
@@ -295,18 +303,23 @@ func (u *agyWireUsage) toUsage() *Usage {
 	if u.InputTokens == 0 && u.OutputTokens == 0 && u.TotalTokens == 0 && u.CacheReadTokens == 0 && u.ThinkingTokens == 0 {
 		return nil
 	}
-	ctxTokens := u.InputTokens + u.OutputTokens
-	if ctxTokens <= 0 {
-		ctxTokens = u.TotalTokens
-	}
 	return &Usage{
 		InputTokens:    u.InputTokens,
 		OutputTokens:   u.OutputTokens,
 		CachedTokens:   u.CacheReadTokens,
 		ThinkingTokens: u.ThinkingTokens,
 		TotalTokens:    u.TotalTokens,
-		ContextTokens:  ctxTokens,
 	}
+}
+
+// Only a step describes a single model call. agy reports cached input
+// separately and the final result sums usage over the entire conversation.
+func agyStepContext(u *Usage) int64 {
+	tokens := u.InputTokens + u.OutputTokens
+	if tokens == 0 {
+		tokens = u.TotalTokens
+	}
+	return tokens + u.CachedTokens
 }
 
 type agyWireEnvelope struct {
@@ -364,10 +377,15 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, turn *agyTurn) {
 	}
 	if convID != "" {
 		s.mu.Lock()
-		changed := s.sessionID != convID
+		if s.sessionID != "" && s.sessionID != convID {
+			s.mu.Unlock()
+			turn.wrongConversation = true
+			return
+		}
+		first := s.sessionID == ""
 		s.sessionID = convID
 		s.mu.Unlock()
-		if changed || env.Event == "init" {
+		if first || env.Event == "init" {
 			model := ""
 			if env.Init != nil {
 				model = env.Init.Model
@@ -425,6 +443,7 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, turn *agyTurn) {
 				})
 			}
 			if u := su.Usage.toUsage(); u != nil {
+				u.ContextTokens = agyStepContext(u)
 				turn.usage = u
 				s.emit(Event{
 					RunID:     runID,
@@ -512,6 +531,9 @@ func (s *agySession) handleAgyLine(line []byte, turnID string, turn *agyTurn) {
 			return
 		}
 		if u := res.Usage.toUsage(); u != nil {
+			if turn.usage != nil {
+				u.ContextTokens = turn.usage.ContextTokens
+			}
 			turn.usage = u
 			s.emit(Event{
 				RunID:     runID,

@@ -33,7 +33,6 @@ type roomDelivery struct {
 	Prompt     string                `json:"prompt"`
 	Images     []string              `json:"images,omitempty"`
 	Held       bool                  `json:"held,omitempty"`
-	HasSeed    bool                  `json:"has_seed,omitempty"`
 	HasLegacy  bool                  `json:"has_legacy,omitempty"`
 	PendingMsg *protocol.RoomMessage `json:"pending_msg,omitempty"`
 }
@@ -278,18 +277,13 @@ func (s *Server) markRoomDelivery(f *roomFlow, q roomDelivery) {
 	if d := f.discussion; d != nil && d.MessageID == q.MessageID {
 		d.Prompts[q.RunID] = q.Prompt
 	}
-	if q.HasSeed || q.HasLegacy {
+	if q.HasLegacy {
 		s.roomMu.Lock()
 		defer s.roomMu.Unlock()
-		if q.HasSeed {
-			delete(s.needsBriefSeed, q.RunID)
+		if s.legacySyncedRuns == nil {
+			s.legacySyncedRuns = make(map[string]bool)
 		}
-		if q.HasLegacy {
-			if s.legacySyncedRuns == nil {
-				s.legacySyncedRuns = make(map[string]bool)
-			}
-			s.legacySyncedRuns[q.RunID] = true
-		}
+		s.legacySyncedRuns[q.RunID] = true
 	}
 }
 

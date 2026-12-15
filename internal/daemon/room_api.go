@@ -680,13 +680,12 @@ func (s *Server) postRoomMessage(ctx context.Context, taskID string, req roomMes
 			}
 			s.roomMu.Lock()
 			includeLegacy := !s.legacySyncedRuns[tr.ID]
-			needSeed := s.needsBriefSeed != nil && s.needsBriefSeed[tr.ID]
 			s.roomMu.Unlock()
 
 			// A fresh CLI has no native conversation to resolve a short follow-up.
 			isPrimary := plan.auto != nil && plan.auto.RunID == tr.ID || plan.operation != nil && plan.operation.RunID == tr.ID
 			unseenCtx := ""
-			if needSeed || isPrimary && tr.SessionID == "" && len(priorMsgs) > 0 {
+			if isPrimary && tr.SessionID == "" && len(priorMsgs) > 0 {
 				unseenCtx = buildCompactMemoryBrief(task, priorMsgs, artDir)
 			} else if len(runs) > 1 {
 				unseenCtx = buildUnseenRoomContext(tr, priorMsgs, msg.ID, includeLegacy, artDir)
@@ -702,7 +701,7 @@ func (s *Server) postRoomMessage(ctx context.Context, taskID string, req roomMes
 				}
 				prompt = fmt.Sprintf("[自动讨论 · 第 1/%d 轮 · %s] 请先独立给出观点和依据。只讨论，不执行操作。所有人答完后会收到其他成员的观点。\n\n%s", maxRounds, msg.ID, prompt)
 			}
-			q := roomDelivery{RunID: tr.ID, MessageID: msg.ID, Prompt: prompt, Images: req.Images, HasSeed: needSeed, HasLegacy: includeLegacy && unseenCtx != ""}
+			q := roomDelivery{RunID: tr.ID, MessageID: msg.ID, Prompt: prompt, Images: req.Images, HasLegacy: includeLegacy && unseenCtx != ""}
 			if isPrimary {
 				q.Auto = plan.auto
 				q.Operation = plan.operation
