@@ -10,12 +10,14 @@ import * as Stream from "effect/Stream";
 import * as AcpErrors from "effect-acp/errors";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
+import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   ANTIGRAVITY_AUTH_BROWSER_MARKER,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
   type AntigravityProfile,
+  antigravityUsageEnvironment,
   buildAntigravityAcpSpawnInput,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
@@ -23,6 +25,7 @@ import {
   antigravityLoginResponse,
   parseAntigravityAuthorizationUrl,
   prepareAntigravityProfile,
+  usesLocalAntigravityCliProfile,
 } from "./antigravityAuthSupport.ts";
 
 const authorizationUrl =
@@ -145,6 +148,72 @@ describe("Antigravity process environment", () => {
       spawnFor({ authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" })
         .SSH_CONNECTION,
     ).toBe("127.0.0.1 0 127.0.0.1 0");
+  });
+
+  it("reuses the local agy CLI profile only for the default personal Google instance", () => {
+    expect(
+      usesLocalAntigravityCliProfile(ProviderInstanceId.make("antigravity"), "oauth-personal"),
+    ).toBe(true);
+    expect(
+      usesLocalAntigravityCliProfile(ProviderInstanceId.make("antigravity-work"), "oauth-personal"),
+    ).toBe(false);
+    expect(
+      usesLocalAntigravityCliProfile(ProviderInstanceId.make("antigravity"), "oauth-business"),
+    ).toBe(false);
+    expect(
+      usesLocalAntigravityCliProfile(ProviderInstanceId.make("antigravity"), "gemini-api-key"),
+    ).toBe(false);
+    expect(
+      usesLocalAntigravityCliProfile(ProviderInstanceId.make("antigravity"), "agent-platform"),
+    ).toBe(false);
+  });
+
+  it("runs `agy acp` and `agy usage` with native CLI credentials when reusing local CLI profile", () => {
+    const localProfile: AntigravityProfile = {
+      platform: "linux",
+      geminiHome: "/home/developer/.gemini",
+      acpDirectory: "/home/developer/.gemini/antigravity-cli",
+      tokenPath: "/home/developer/.gemini/antigravity-cli/acp_token.json",
+      browserCommand: "managed-browser-helper",
+      appDataDirName: "antigravity-cli",
+      useLocalCliProfile: true,
+    };
+    const baseEnv = {
+      HOME: "/home/developer",
+      PATH: "/usr/bin",
+      GEMINI_API_KEY: "strip-ambient-api-key",
+      CUSTOM_SETTING: "keep-this",
+    };
+
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile: localProfile,
+      cwd: "/project",
+      baseEnv,
+    });
+    expect(spawn).toEqual({
+      command: "/usr/bin/agy",
+      args: ["acp"],
+      cwd: "/project",
+      extendEnv: false,
+      env: {
+        HOME: "/home/developer",
+        PATH: "/usr/bin",
+        CUSTOM_SETTING: "keep-this",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        BROWSER: localProfile.browserCommand,
+        PYTHONUNBUFFERED: "1",
+        ELECTRON_RUN_AS_NODE: "1",
+      },
+    });
+
+    const usageEnv: NodeJS.ProcessEnv = antigravityUsageEnvironment(baseEnv, undefined, undefined, {
+      useLocalCliProfile: true,
+    });
+    expect(usageEnv.SSH_CONNECTION).toBeUndefined();
+    expect(usageEnv.AGY_ACP_FORCE_FILE_STORAGE).toBeUndefined();
+    expect(usageEnv.GEMINI_API_KEY).toBeUndefined();
+    expect(usageEnv.HOME).toBe("/home/developer");
   });
 });
 
@@ -596,5 +665,32 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         auth: { type: "oauth-personal" },
       });
     }),
+  );
+
+  it.effect(
+    "does not overwrite the user's ~/.gemini/antigravity-cli/settings.json when reusing local CLI profile",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const cliDir = path.join(userHome, ".gemini", "antigravity-cli");
+        const cliSettings = path.join(cliDir, "settings.json");
+        yield* fs.makeDirectory(cliDir, { recursive: true });
+        yield* fs.writeFileString(cliSettings, '{"theme":"dark","custom":true}\n');
+
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory: path.join(root, "isolated"),
+          userHome,
+          useLocalCliProfile: true,
+        });
+
+        expect(profile.useLocalCliProfile).toBe(true);
+        expect(profile.geminiHome).toBe(path.join(userHome, ".gemini"));
+        expect(profile.acpDirectory).toBe(cliDir);
+        expect(yield* fs.readFileString(cliSettings)).toBe('{"theme":"dark","custom":true}\n');
+        expect(yield* fs.exists(path.join(root, "isolated"))).toBe(false);
+      }),
   );
 });

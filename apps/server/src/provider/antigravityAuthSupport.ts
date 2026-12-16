@@ -20,9 +20,27 @@ import * as AcpErrors from "effect-acp/errors";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
+  DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  LOCAL_CLI_ANTIGRAVITY_APP_DATA_DIR,
+} from "./acp/AntigravityProfilePaths.ts";
+import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
+
+export const DEFAULT_ANTIGRAVITY_INSTANCE_ID = "antigravity";
+
+/**
+ * The default Antigravity instance with personal Google sign-in reuses the user's local `agy` CLI
+ * profile (`~/.gemini` + `antigravity-cli` / OS keyring), matching Codex and Claude Code.
+ * Extra instances and non-personal auth methods keep isolated profiles for multi-account support.
+ */
+export function usesLocalAntigravityCliProfile(
+  instanceId: ProviderInstanceId,
+  authMethod: AntigravityAuthMethod,
+): boolean {
+  return instanceId === DEFAULT_ANTIGRAVITY_INSTANCE_ID && authMethod === "oauth-personal";
+}
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -88,6 +106,8 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
+  readonly appDataDirName?: string;
+  readonly useLocalCliProfile?: boolean;
 }
 
 export interface AntigravityAuthConfig {
@@ -223,13 +243,17 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and keeps Google sign-ins in one OS keyring
-    // entry for every profile, unless it believes it runs over SSH. Sign-in then uses `--login`.
-    ...(auth.authMethod === "oauth-personal"
-      ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
-      : {}),
-    GEMINI_HOME: profile.geminiHome,
-    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    ...(profile.useLocalCliProfile === true
+      ? {}
+      : {
+          // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and keeps Google sign-ins in one OS keyring
+          // entry for every profile, unless it believes it runs over SSH. Sign-in then uses `--login`.
+          ...(auth.authMethod === "oauth-personal"
+            ? { SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }
+            : {}),
+          GEMINI_HOME: profile.geminiHome,
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+        }),
     // agy's troubleshooting docs specify "true"; the interactive CLI keeps self-updating with "1".
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     BROWSER: profile.browserCommand,
@@ -274,11 +298,13 @@ export function antigravityUsageEnvironment(
   baseEnv: NodeJS.ProcessEnv,
   home: string | undefined,
   caBundlePath: string | undefined,
+  options?: { readonly useLocalCliProfile?: boolean },
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
   }
+  const reuseLocalCli = options?.useLocalCliProfile === true && home === undefined;
   return {
     ...environment,
     ...(caBundlePath !== undefined &&
@@ -289,9 +315,13 @@ export function antigravityUsageEnvironment(
     ...(home === undefined
       ? {}
       : { HOME: home, USERPROFILE: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" }),
-    // Keep the older storage hint for runtimes that predate AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
-    SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
-    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    ...(reuseLocalCli
+      ? {}
+      : {
+          // Keep the older storage hint for runtimes that predate AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+        }),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }
@@ -459,6 +489,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly useLocalCliProfile?: boolean;
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
   const fs = yield* FileSystem.FileSystem;
@@ -499,8 +530,14 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     );
   }
 
-  const geminiHome = path.resolve(input.profileDirectory);
-  const acpDirectory = path.join(geminiHome, "antigravity-acp");
+  const useLocalCliProfile = input.useLocalCliProfile === true;
+  const appDataDirName = useLocalCliProfile
+    ? LOCAL_CLI_ANTIGRAVITY_APP_DATA_DIR
+    : DEFAULT_ANTIGRAVITY_APP_DATA_DIR;
+  const geminiHome = useLocalCliProfile
+    ? path.join(userHome, ".gemini")
+    : path.resolve(input.profileDirectory);
+  const acpDirectory = path.join(geminiHome, appDataDirName);
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
   const profile: AntigravityProfile = {
     platform,
@@ -508,6 +545,8 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     acpDirectory,
     tokenPath: path.join(acpDirectory, "acp_token.json"),
     browserCommand,
+    appDataDirName,
+    ...(useLocalCliProfile ? { useLocalCliProfile: true } : {}),
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
@@ -550,6 +589,12 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ),
   );
 
+  if (useLocalCliProfile) {
+    // Reusing the user's real ~/.gemini CLI profile must not overwrite their CLI settings.json
+    // or mutate ~/.gemini with symlinks.
+    return profile;
+  }
+
   for (const directory of [geminiHome, acpDirectory]) {
     yield* fs
       .makeDirectory(directory, { recursive: true, mode: 0o700 })
@@ -590,17 +635,20 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly auth?: AntigravityAuthConfig;
   readonly logFile?: string | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
+  const args = input.profile.useLocalCliProfile
+    ? ["acp", ...(input.logFile === undefined ? [] : ["--log-file", input.logFile])]
+    : [
+        "acp",
+        "--gemini-dir",
+        input.profile.geminiHome,
+        "--app-data-dir",
+        // The CLI joins this beneath gemini-dir, including when the value is absolute.
+        input.profile.appDataDirName ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+        ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
+      ];
   return {
     command: input.installation.executablePath,
-    args: [
-      "acp",
-      "--gemini-dir",
-      input.profile.geminiHome,
-      "--app-data-dir",
-      // The CLI joins this beneath gemini-dir, including when the value is absolute.
-      "antigravity-acp",
-      ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
-    ],
+    args,
     cwd: input.cwd,
     env: antigravityEnvironment(
       input.profile,

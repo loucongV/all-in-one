@@ -58,6 +58,7 @@ type AntigravityTextRuntime = Pick<
 
 export interface AntigravityTextGenerationOptions {
   readonly profileDirectory: string;
+  readonly appDataDirName?: string;
   readonly defaultModel?: Effect.Effect<string | undefined>;
   readonly makeRuntime: (
     cwd: string,
@@ -161,6 +162,9 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
         yield* Effect.addFinalizer(() =>
           removeAntigravitySessionFiles({
             profileDirectory: options.profileDirectory,
+            ...(options.appDataDirName === undefined
+              ? {}
+              : { appDataDirName: options.appDataDirName }),
             sessionId,
             cwd,
           }).pipe(

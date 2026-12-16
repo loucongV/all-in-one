@@ -33,5 +33,8 @@ export async function antigravityManagedPath(
     : undefined;
 }
 
+export const DEFAULT_ANTIGRAVITY_APP_DATA_DIR = "antigravity-acp";
+export const LOCAL_CLI_ANTIGRAVITY_APP_DATA_DIR = "antigravity-cli";
+
 export const antigravityProfileRoot = (profileDirectory: string) =>
   NodeFSP.realpath(profileDirectory).catch(() => undefined);

@@ -63,8 +63,13 @@ import {
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
+  usesLocalAntigravityCliProfile,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
+import {
+  DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  LOCAL_CLI_ANTIGRAVITY_APP_DATA_DIR,
+} from "../acp/AntigravityProfilePaths.ts";
 import {
   antigravityModelOptions,
   antigravityExpandsSkillsConfigHome,
@@ -447,6 +452,13 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
+    const useLocalCliProfile = usesLocalAntigravityCliProfile(instanceId, auth.authMethod);
+    const appDataDirName = useLocalCliProfile
+      ? LOCAL_CLI_ANTIGRAVITY_APP_DATA_DIR
+      : DEFAULT_ANTIGRAVITY_APP_DATA_DIR;
+    const activeProfileDirectory = useLocalCliProfile
+      ? path.join(userHome, ".gemini")
+      : profileDirectory;
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -641,6 +653,7 @@ export const AntigravityDriver: ProviderDriver<
         baseEnv: processEnvironment,
         auth,
         userHome,
+        useLocalCliProfile,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -657,7 +670,7 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
-      const profileMcpNames = yield* readAntigravityProfileMcpNames(profileDirectory).pipe(
+      const profileMcpNames = yield* readAntigravityProfileMcpNames(activeProfileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
@@ -818,7 +831,8 @@ export const AntigravityDriver: ProviderDriver<
       let sessionId: string | undefined;
       yield* Effect.addFinalizer(() =>
         removeAntigravitySessionFiles({
-          profileDirectory,
+          profileDirectory: activeProfileDirectory,
+          appDataDirName,
           sessionId,
           cwd,
         }).pipe(
@@ -970,6 +984,26 @@ export const AntigravityDriver: ProviderDriver<
       codeLogin,
     });
 
+    const autoRefreshLocalCli = yield* Deferred.make<Effect.Effect<void>>();
+    let localCliAutoRefreshStarted = false;
+    const hasCachedAuthenticatedModels =
+      cachedStatus?.instanceId === instanceId &&
+      cachedStatus.driver === DRIVER &&
+      cachedStatus.auth.status === "authenticated" &&
+      cachedStatus.models.length > 0;
+    const hasLocalCliCredential = Effect.gen(function* () {
+      if (hostPlatform === "darwin" || hostPlatform === "win32") return true;
+      const cliDir = path.join(activeProfileDirectory, appDataDirName);
+      for (const file of ["antigravity-oauth-token", "antigravity-oauth-token-unified-session"]) {
+        if (
+          yield* fileSystem.exists(path.join(cliDir, file)).pipe(Effect.orElseSucceed(() => false))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+
     // Health checks must not open an ACP session; PATH agy only runs a cached --version / acp --help probe.
     const probe = Effect.gen(function* () {
       yield* modelCatalog.refreshInBackground;
@@ -1070,6 +1104,20 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      if (
+        useLocalCliProfile &&
+        settings.enabled &&
+        !localCliAutoRefreshStarted &&
+        !hasCachedAuthenticatedModels &&
+        (yield* hasLocalCliCredential)
+      ) {
+        localCliAutoRefreshStarted = true;
+        yield* Deferred.await(autoRefreshLocalCli).pipe(
+          Effect.flatten,
+          Effect.ignore,
+          Effect.forkIn(driverScope),
+        );
+      }
       return {
         protocolVersion: 1,
         ...(invalidatedVersion === undefined ? {} : { invalidatedVersion }),
@@ -1088,7 +1136,9 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const usage = yield* makeAntigravityUsageProbe({
-      profileDirectory,
+      profileDirectory: activeProfileDirectory,
+      appDataDirName,
+      useLocalCliProfile,
       authMethod: auth.authMethod,
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
@@ -1148,7 +1198,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
-      supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
+      supportsTextGeneration: isAntigravityTextGenerationAvailable(activeProfileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.orElseSucceed(() => false),
@@ -1184,7 +1234,8 @@ export const AntigravityDriver: ProviderDriver<
           (snapshot) => snapshot.slashCommands?.some((command) => command.name === "goal") === true,
         ),
       ),
-      profileDirectory,
+      profileDirectory: activeProfileDirectory,
+      appDataDirName,
       onSessionStarted: (started, cwd, session) =>
         provider
           .onSessionStarted(started, cwd, session)
@@ -1206,7 +1257,8 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
     const textGeneration = yield* makeAntigravityTextGeneration({
-      profileDirectory,
+      profileDirectory: activeProfileDirectory,
+      appDataDirName,
       defaultModel,
       withProcess: authFlow.withProcess,
       makeRuntime: (cwd) =>
@@ -1273,6 +1325,7 @@ export const AntigravityDriver: ProviderDriver<
             }),
       ),
     );
+    yield* Deferred.succeed(autoRefreshLocalCli, refreshModels().pipe(Effect.ignore));
 
     return {
       instanceId,
@@ -1288,7 +1341,8 @@ export const AntigravityDriver: ProviderDriver<
           : discoverAntigravitySkills({
               cwd,
               userHome,
-              profileDirectory,
+              profileDirectory: activeProfileDirectory,
+              appDataDirName,
               // Only the version the last health check read from this executable counts: the
               // cached status may describe a binary that has since been replaced.
               expandsHome: antigravityExpandsSkillsConfigHome(

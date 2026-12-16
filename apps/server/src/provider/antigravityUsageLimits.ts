@@ -26,6 +26,7 @@ import {
   makeUnavailableUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
+import { DEFAULT_ANTIGRAVITY_APP_DATA_DIR } from "./acp/AntigravityProfilePaths.ts";
 import {
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
@@ -133,6 +134,8 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
+  readonly appDataDirName?: string;
+  readonly useLocalCliProfile?: boolean;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly environment: NodeJS.ProcessEnv;
   /** The executable sessions use, held for the duration of the read. */
@@ -150,7 +153,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* HostProcess.Platform,
     input.environment,
   );
-  const profile = path.join(input.profileDirectory, "antigravity-acp");
+  const useLocalCliProfile = input.useLocalCliProfile === true;
+  const profile = path.join(
+    input.profileDirectory,
+    input.appDataDirName ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR,
+  );
   const legacy = "antigravity-oauth-token";
   const unified = `${legacy}-unified`;
   const marker = `${unified}-session`;
@@ -221,7 +228,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
     const logFile = path.join(usageHome, "usage.log");
     let copy: string | undefined;
-    if (token) {
+    if (token && !useLocalCliProfile) {
       const dir = path.join(usageHome, ".gemini", "antigravity-cli");
       yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
       copy = path.join(dir, token);
@@ -229,11 +236,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       yield* fs.chmod(copy, 0o600);
       if (token === unified) yield* fs.writeFileString(path.join(dir, marker), "");
     }
-    const stored = copy ? yield* tokenIdentity(copy) : undefined;
+    const stored = copy
+      ? yield* tokenIdentity(copy)
+      : token
+        ? yield* tokenIdentity(path.join(profile, token)).pipe(
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
     const env = antigravityUsageEnvironment(
       input.environment,
-      token ? usageHome : undefined,
+      copy ? usageHome : undefined,
       caBundlePath,
+      { useLocalCliProfile },
     );
     const args = ["--log-file", logFile, "usage", "--json"];
     const resolved = yield* resolveSpawnCommand(executable.executablePath, args, { env });

@@ -43,6 +43,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import { DEFAULT_ANTIGRAVITY_APP_DATA_DIR } from "../../provider/acp/AntigravityProfilePaths.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -122,6 +123,8 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  /** App data subdirectory under profileDirectory (`antigravity-acp` or `antigravity-cli`). */
+  readonly appDataDirName?: string;
 }
 
 /**
@@ -165,6 +168,7 @@ export function makeAntigravityAcpAdapterFlavor(
   options: AntigravityAdapterOptions & AntigravityFlavorServices,
 ): AcpAdapterFlavor {
   const { profileDirectory } = options;
+  const appDataDirName = options.appDataDirName ?? DEFAULT_ANTIGRAVITY_APP_DATA_DIR;
   const antigravityClientFileRoots = (cwd: string | null, extraRoots: ReadonlyArray<string>) => [
     ...(cwd === null ? [] : [cwd]),
     ...extraRoots,
@@ -178,7 +182,7 @@ export function makeAntigravityAcpAdapterFlavor(
           ? undefined
           : options.path.join(
               profileDirectory,
-              "antigravity-acp",
+              appDataDirName,
               "log",
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
@@ -395,7 +399,7 @@ export function makeAntigravityAcpAdapterFlavor(
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart, appDataDirName),
           subagentsOutlivingPrompt: ({
             sessionId,
             nativeTaskIds,
@@ -405,6 +409,7 @@ export function makeAntigravityAcpAdapterFlavor(
           }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,
+              appDataDirName,
               rootSessionId: sessionId,
               toolCallIds: nativeTaskIds,
               ...(childSessionIds === undefined ? {} : { childSessionIds }),
@@ -413,7 +418,11 @@ export function makeAntigravityAcpAdapterFlavor(
             }),
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           outlivingSubagentsAtWork: ({ sessionId }) =>
-            readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
+            readAntigravityDetachedChildrenAtWork({
+              profileDirectory,
+              appDataDirName,
+              rootSessionId: sessionId,
+            }),
           readSubagentTranscript: ({
             sessionId,
             nativeTaskId,
@@ -424,6 +433,7 @@ export function makeAntigravityAcpAdapterFlavor(
           }) =>
             readAntigravitySubagentTranscript({
               profileDirectory,
+              appDataDirName,
               rootSessionId: sessionId,
               nativeTaskId,
               childSessionId,
@@ -434,16 +444,18 @@ export function makeAntigravityAcpAdapterFlavor(
           hasPendingReply: (sessionId: string) =>
             readAntigravityPendingReply({
               profileDirectory,
+              appDataDirName,
               sessionId,
             }),
           readPromptBackgroundActivity: (sessionId: string, agentStartedAt: number) =>
             readAntigravityPromptBackgroundActivity({
               profileDirectory,
+              appDataDirName,
               rootSessionId: sessionId,
               agentStartedAt,
             }),
           executedModel: (sessionId: string) =>
-            readAntigravityExecutedModel({ profileDirectory, sessionId }),
+            readAntigravityExecutedModel({ profileDirectory, appDataDirName, sessionId }),
         }),
   };
 }
