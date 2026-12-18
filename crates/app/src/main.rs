@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use aio_platform::{Database, ExecutionEnv, logging};
 use aio_workbench::WorkbenchService;
-use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Application, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size,
+};
 use gpui_component::Root;
 use gpui_component::theme::{Theme, ThemeMode};
 
@@ -35,8 +37,15 @@ fn main() -> anyhow::Result<()> {
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.0), px(600.0))),
+            is_movable: true,
+            is_resizable: true,
+            is_minimizable: true,
+            app_id: Some("all-in-one".to_string()),
+            window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("All-in-One".into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()

@@ -10,12 +10,13 @@ use aio_workbench::{
     WorkbenchService, is_image_path,
 };
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, img,
-    prelude::FluentBuilder as _, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowControlArea, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::text::TextView;
+use gpui_component::window_border;
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_CYAN, ACCENT_GREEN, ACCENT_INDIGO, ACCENT_ROSE, BG_CARD, BG_ELEVATED,
@@ -456,7 +457,9 @@ impl AioApp {
         .detach();
     }
 
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_top_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_maximized = window.is_maximized();
+        let is_fullscreen = window.is_fullscreen();
         let health = self.service.cli_health();
         let quota = self.service.quota();
         let project_name = self
@@ -486,6 +489,7 @@ impl AioApp {
             .unwrap_or_else(|| "配额加载中...".to_string());
 
         div()
+            .id("aio-titlebar")
             .h(px(44.0))
             .w_full()
             .bg(c(BG_SURFACE))
@@ -495,6 +499,14 @@ impl AioApp {
             .flex()
             .items_center()
             .justify_between()
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |ev, window, _cx| {
+                if ev.click_count >= 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -560,6 +572,7 @@ impl AioApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .text_color(c(ACCENT_CYAN))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let env = this.current_project_env();
                                 this.service.spawn_refresh_quota(env);
@@ -590,6 +603,7 @@ impl AioApp {
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .text_xs()
                             .text_color(c(TEXT_PRIMARY))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.drawer_open = !this.drawer_open;
                                 if this.drawer_open {
@@ -602,6 +616,109 @@ impl AioApp {
                             } else {
                                 "预览 / Diff"
                             }),
+                    )
+                    .child(
+                        div()
+                            .ml_1()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("win-minimize-btn")
+                                    .w(px(28.0))
+                                    .h(px(26.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .window_control_area(WindowControlArea::Min)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, window, _| {
+                                        window.minimize_window();
+                                    })
+                                    .child("─"),
+                            )
+                            .child(
+                                div()
+                                    .id("win-maximize-btn")
+                                    .w(px(28.0))
+                                    .h(px(26.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .window_control_area(WindowControlArea::Max)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, window, _| {
+                                        window.zoom_window();
+                                    })
+                                    .child(if is_maximized { "❐" } else { "□" }),
+                            )
+                            .child(
+                                div()
+                                    .id("win-fullscreen-btn")
+                                    .w(px(28.0))
+                                    .h(px(26.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(if is_fullscreen {
+                                        c(BG_SELECTED)
+                                    } else {
+                                        c(BG_SURFACE)
+                                    })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .text_xs()
+                                    .text_color(if is_fullscreen {
+                                        c(ACCENT_CYAN)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, window, _| {
+                                        window.toggle_fullscreen();
+                                    })
+                                    .child("⛶"),
+                            )
+                            .child(
+                                div()
+                                    .id("win-close-btn")
+                                    .w(px(28.0))
+                                    .h(px(26.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(DIFF_DEL_BG)).text_color(c(ACCENT_ROSE)))
+                                    .text_sm()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .window_control_area(WindowControlArea::Close)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, window, _| {
+                                        window.remove_window();
+                                    })
+                                    .child("×"),
+                            ),
                     ),
             )
     }
@@ -2239,52 +2356,59 @@ impl AioApp {
 }
 
 impl Render for AioApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(c(BG_VOID))
-            .text_color(c(TEXT_PRIMARY))
-            .flex()
-            .flex_col()
-            .child(self.render_top_bar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .child(self.render_activity_rail(cx))
-                    .child(match self.domain {
-                        DomainTab::Agent => div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .child(self.render_sidebar(cx))
-                            .child(self.render_agent_stage(cx))
-                            .when(self.drawer_open, |d| d.child(self.render_right_drawer(cx)))
-                            .into_any_element(),
-                        DomainTab::Terminal => self
-                            .render_roadmap_placeholder(
-                                "本地 / WSL 原生终端（Phase 2）",
-                                "将基于 alacritty_terminal + portable-pty 落地，并支持报错一键发给 Agy。",
-                            )
-                            .into_any_element(),
-                        DomainTab::Ssh => self
-                            .render_roadmap_placeholder(
-                                "SSH / SFTP / 隧道工作区（Phase 3）",
-                                "参考 iShell：基于纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
-                            )
-                            .into_any_element(),
-                        DomainTab::Sql => self
-                            .render_roadmap_placeholder(
-                                "SQL 数据库工作区（Phase 4）",
-                                "参考 iShell：支持 MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
-                            )
-                            .into_any_element(),
-                        DomainTab::Settings => self.render_settings_view(cx).into_any_element(),
-                    }),
-            )
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window_border().child(
+            div()
+                .size_full()
+                .bg(c(BG_VOID))
+                .text_color(c(TEXT_PRIMARY))
+                .flex()
+                .flex_col()
+                .on_key_down(|ev: &KeyDownEvent, window, _cx| {
+                    if ev.keystroke.key == "f11" {
+                        window.toggle_fullscreen();
+                    }
+                })
+                .child(self.render_top_bar(window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .child(self.render_activity_rail(cx))
+                        .child(match self.domain {
+                            DomainTab::Agent => div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .child(self.render_sidebar(cx))
+                                .child(self.render_agent_stage(cx))
+                                .when(self.drawer_open, |d| d.child(self.render_right_drawer(cx)))
+                                .into_any_element(),
+                            DomainTab::Terminal => self
+                                .render_roadmap_placeholder(
+                                    "本地 / WSL 原生终端（Phase 2）",
+                                    "将基于 alacritty_terminal + portable-pty 落地，并支持报错一键发给 Agy。",
+                                )
+                                .into_any_element(),
+                            DomainTab::Ssh => self
+                                .render_roadmap_placeholder(
+                                    "SSH / SFTP / 隧道工作区（Phase 3）",
+                                    "参考 iShell：基于纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
+                                )
+                                .into_any_element(),
+                            DomainTab::Sql => self
+                                .render_roadmap_placeholder(
+                                    "SQL 数据库工作区（Phase 4）",
+                                    "参考 iShell：支持 MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
+                                )
+                                .into_any_element(),
+                            DomainTab::Settings => self.render_settings_view(cx).into_any_element(),
+                        }),
+                ),
+        )
     }
 }
 
