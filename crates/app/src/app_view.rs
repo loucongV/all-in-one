@@ -840,19 +840,6 @@ impl Render for AioApp {
                                                         .when(self.sidebar_seam_hovered, |d| {
                                                             d.child(
                                                                 div()
-                                                                    .absolute()
-                                                                    .top_0()
-                                                                    .bottom_0()
-                                                                    .left(if self.sidebar_open {
-                                                                        px(1.0)
-                                                                    } else {
-                                                                        px(0.0)
-                                                                    })
-                                                                    .w(px(2.0))
-                                                                    .bg(c(ACCENT_BLUE)),
-                                                            )
-                                                            .child(
-                                                                div()
                                                                     .id("sidebar-seam-toggle-btn")
                                                                     .relative()
                                                                     .w(px(18.0))
