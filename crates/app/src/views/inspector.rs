@@ -1,16 +1,15 @@
 use aio_workbench::PreviewContent;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::input::Input;
 
-use crate::app_view::{AioApp, DomainTab, InspectorTab};
+use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
-    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_WIDTH,
-    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct,
-    format_pct_int, format_tokens, icon,
+    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, INSPECTOR_WIDTH, IconName,
+    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct, format_pct_int,
+    format_tokens, icon,
 };
 use crate::views::agent_stage::render_diff_block;
 
@@ -779,136 +778,6 @@ impl AioApp {
                                     .child(format!("/{}", cmd.name))
                             })),
                     ),
-            )
-    }
-
-    pub fn render_command_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.search_input.read(cx).value().to_lowercase();
-        let sessions: Vec<_> = self
-            .service
-            .list_sessions(None)
-            .into_iter()
-            .filter(|s| query.is_empty() || s.title.to_lowercase().contains(&query))
-            .take(8)
-            .collect();
-
-        div()
-            .id("cmd-palette-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.55))
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(72.0))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.show_command_palette = false;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .w(px(520.0))
-                    .rounded_lg()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&self.search_input))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("快速操作"),
-                            )
-                            .child(
-                                div()
-                                    .id("pal-new-session")
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(c(BG_CARD))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .text_xs()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_command_palette = false;
-                                        this.domain = DomainTab::Agent;
-                                        this.create_new_session(cx);
-                                    }))
-                                    .child("+ 新建 Agy 会话"),
-                            )
-                            .child(
-                                div()
-                                    .id("pal-settings")
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(c(BG_CARD))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .text_xs()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_command_palette = false;
-                                        this.domain = DomainTab::Settings;
-                                        cx.notify();
-                                    }))
-                                    .child("⚙ 打开环境健康与配额设置"),
-                            ),
-                    )
-                    .when(!sessions.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("切换会话"),
-                                )
-                                .children(sessions.into_iter().map(|s| {
-                                    let sid = s.id.clone();
-                                    let pid = s.project_id.clone();
-                                    div()
-                                        .id(SharedString::from(format!("pal-sess-{}", s.id)))
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(c(BG_CARD))
-                                        .cursor_pointer()
-                                        .hover(|st| st.bg(c(BG_HOVER)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_xs()
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.show_command_palette = false;
-                                            this.domain = DomainTab::Agent;
-                                            this.selected_project_id = Some(pid.clone());
-                                            this.select_session(sid.clone(), cx);
-                                        }))
-                                        .child(s.title)
-                                        .child(
-                                            div()
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(s.status.display_zh()),
-                                        )
-                                })),
-                        )
-                    }),
             )
     }
 }

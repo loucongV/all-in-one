@@ -101,10 +101,10 @@ impl AioApp {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.create_new_session(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_session_modal_for_current(window, cx);
                                     }))
-                                    .child("+ 立即新建 Agy 会话"),
+                                    .child("+ 新建 Agy 会话"),
                             ),
                     )
                     .into_any_element(),

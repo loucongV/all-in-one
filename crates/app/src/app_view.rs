@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,25 +31,37 @@ pub enum InspectorTab {
     Changes,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveModal {
+    AddProject,
+    NewSession { project_id: String },
+    ImportNative { project_id: String },
+    CommandPalette,
+}
+
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
     pub selected_project_id: Option<String>,
     pub selected_session_id: Option<String>,
+    pub expanded_projects: HashSet<String>,
 
     pub composer: Entity<TextareaState>,
     pub project_path_input: Entity<InputState>,
+    pub project_name_input: Entity<InputState>,
+    pub session_title_input: Entity<InputState>,
+    pub worktree_branch_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 
     pub sidebar_open: bool,
-    pub show_add_project: bool,
+    pub active_modal: Option<ActiveModal>,
+    pub modal_error: Option<String>,
+    pub new_project_env: ExecutionEnv,
+    pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
-    pub show_native_import: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
     pub native_loading: bool,
-
-    pub show_command_palette: bool,
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
@@ -67,6 +80,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let projects = service.list_projects();
+        let expanded_projects: HashSet<String> = projects.iter().map(|p| p.id.clone()).collect();
         let selected_project_id = projects.first().map(|p| p.id.clone());
         let selected_session_id = selected_project_id
             .as_deref()
@@ -79,7 +93,16 @@ impl AioApp {
                 .placeholder("输入任务或斜杠命令（Ctrl+Enter 发送 · 支持 /plan /compact 等）...")
         });
         let project_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("本地或 WSL 项目路径，如 /home/user/repo")
+            InputState::new(window, cx).placeholder("输入或点选工作空间目录，如 /home/user/repo")
+        });
+        let project_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("留空默认使用目录名")
+        });
+        let session_title_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("留空由 Agy 自动生成会话标题")
+        });
+        let worktree_branch_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("如 feat/auth-refactor（留空自动生成）")
         });
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入关键词筛选会话或快捷操作...")
@@ -94,13 +117,18 @@ impl AioApp {
                 }
             },
         );
-        let sub_project = cx.subscribe_in(
+        let sub_project_path = cx.subscribe_in(
             &project_path_input,
             window,
-            |this, _state, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.modal_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
                     this.confirm_add_project(window, cx);
                 }
+                _ => {}
             },
         );
         let sub_search = cx.subscribe_in(
@@ -112,6 +140,23 @@ impl AioApp {
                 }
             },
         );
+
+        // Discover WSL distros asynchronously for the Add Workspace modal
+        let svc_wsl = Arc::clone(&service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc_wsl.runtime().clone();
+            let distros = rt
+                .spawn(async move { ExecutionEnv::discover_wsl_distros().await })
+                .await
+                .unwrap_or_default();
+            if !distros.is_empty() {
+                let _ = this.update(cx, |app, cx| {
+                    app.wsl_distros = distros;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
 
         let mut rx = service.subscribe();
         cx.spawn(async move |this, cx| {
@@ -148,17 +193,22 @@ impl AioApp {
             domain: DomainTab::Agent,
             selected_project_id,
             selected_session_id,
+            expanded_projects,
             composer,
             project_path_input,
+            project_name_input,
+            session_title_input,
+            worktree_branch_input,
             search_input,
-            _subscriptions: vec![sub_composer, sub_project, sub_search],
+            _subscriptions: vec![sub_composer, sub_project_path, sub_search],
             sidebar_open: true,
-            show_add_project: false,
+            active_modal: None,
+            modal_error: None,
+            new_project_env: ExecutionEnv::Local,
+            wsl_distros: Vec::new(),
             use_worktree_for_new: false,
-            show_native_import: false,
             native_sessions: Vec::new(),
             native_loading: false,
-            show_command_palette: false,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             inspector_open: true,
@@ -189,11 +239,289 @@ impl AioApp {
             .and_then(|sid| self.service.session_snapshot(sid))
     }
 
+    pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.active_modal = None;
+        self.modal_error = None;
+        cx.notify();
+    }
+
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_command_palette = true;
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::CommandPalette);
         self.search_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
+        cx.notify();
+    }
+
+    pub fn open_add_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start_dir = self
+            .selected_project_id
+            .as_deref()
+            .and_then(|pid| self.service.get_project(pid))
+            .and_then(|p| Path::new(&p.root_path).parent().map(|d| d.to_string_lossy().into_owned()))
+            .or_else(|| std::env::var("HOME").ok())
+            .unwrap_or_else(|| "/".to_string());
+
+        self.modal_error = None;
+        self.new_project_env = ExecutionEnv::Local;
+        self.active_modal = Some(ActiveModal::AddProject);
+        self.project_path_input.update(cx, |st, cx| {
+            st.set_value(start_dir, window, cx);
+        });
+        self.project_name_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn set_browse_dir(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.project_path_input.update(cx, |st, cx| {
+            st.set_value(path, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn browse_home_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        self.set_browse_dir(home, window, cx);
+    }
+
+    pub fn browse_parent_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.project_path_input.read(cx).value().to_string();
+        let parent = Path::new(cur.trim())
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/".to_string());
+        self.set_browse_dir(parent, window, cx);
+    }
+
+    pub fn open_new_session_modal(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_project_id = Some(project_id.clone());
+        self.expanded_projects.insert(project_id.clone());
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::NewSession { project_id });
+        self.session_title_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.worktree_branch_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_new_session_modal_for_current(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = self.selected_project_id.clone() {
+            self.open_new_session_modal(pid, window, cx);
+        } else {
+            self.open_add_project_modal(window, cx);
+        }
+    }
+
+    pub fn open_import_native_modal(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.selected_project_id = Some(project_id.clone());
+        self.expanded_projects.insert(project_id.clone());
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::ImportNative {
+            project_id: project_id.clone(),
+        });
+        self.native_loading = true;
+        self.native_sessions.clear();
+        cx.notify();
+
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let res = rt
+                .spawn(async move { svc.list_native_sessions(&project_id).await })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.native_loading = false;
+                match res {
+                    Ok(Ok(list)) => app.native_sessions = list,
+                    Ok(Err(err)) => {
+                        app.modal_error = Some(format!("读取原生会话失败: {err}"));
+                    }
+                    Err(err) => {
+                        app.modal_error = Some(format!("读取原生会话异常: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.project_path_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            self.modal_error = Some("请输入或选择工作空间目录路径".to_string());
+            cx.notify();
+            return;
+        }
+        if matches!(self.new_project_env, ExecutionEnv::Local) && !Path::new(&path).is_dir() {
+            self.modal_error = Some(format!("目录不存在或不是有效文件夹: {path}"));
+            cx.notify();
+            return;
+        }
+        let custom_name = self.project_name_input.read(cx).value().trim().to_string();
+        let name = if !custom_name.is_empty() {
+            custom_name
+        } else {
+            Path::new(&path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("workspace")
+                .to_string()
+        };
+
+        match self
+            .service
+            .add_project(name, path, self.new_project_env.clone())
+        {
+            Ok(proj) => {
+                self.selected_project_id = Some(proj.id.clone());
+                self.expanded_projects.insert(proj.id);
+                self.active_modal = None;
+                self.modal_error = None;
+                self.project_name_input.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+            }
+            Err(err) => {
+                self.modal_error = Some(format!("添加工作空间失败: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_create_session(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title_raw = self.session_title_input.read(cx).value().trim().to_string();
+        let branch_raw = self
+            .worktree_branch_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let title = if title_raw.is_empty() {
+            None
+        } else {
+            Some(title_raw)
+        };
+        let branch = if branch_raw.is_empty() {
+            None
+        } else {
+            Some(branch_raw)
+        };
+        let use_wt = self.use_worktree_for_new;
+
+        let svc = Arc::clone(&self.service);
+        self.modal_error = None;
+        self.session_title_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.worktree_branch_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let pid_inner = project_id.clone();
+            let handle = rt.spawn(async move {
+                let rec = svc.create_session(&pid_inner, title, use_wt, branch).await?;
+                let sid = rec.id.clone();
+                let svc_conn = Arc::clone(&svc);
+                svc.runtime().spawn(async move {
+                    let _ = svc_conn.ensure_connected(&sid).await;
+                });
+                Ok::<_, anyhow::Error>(rec)
+            });
+            match handle.await {
+                Ok(Ok(rec)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.active_modal = None;
+                        app.modal_error = None;
+                        app.domain = DomainTab::Agent;
+                        app.selected_project_id = Some(project_id);
+                        app.selected_session_id = Some(rec.id);
+                        app.refresh_changed_files(cx);
+                        cx.notify();
+                    });
+                }
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.modal_error = Some(format!("创建会话失败: {err}"));
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.modal_error = Some(format!("创建会话任务异常: {err}"));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_native_session(
+        &mut self,
+        project_id: &str,
+        item: NativeSessionSummary,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.import_native_session(project_id, item) {
+            Ok(rec) => {
+                self.active_modal = None;
+                self.modal_error = None;
+                self.domain = DomainTab::Agent;
+                self.selected_project_id = Some(project_id.to_string());
+                self.expanded_projects.insert(project_id.to_string());
+                self.select_session(rec.id, cx);
+            }
+            Err(err) => {
+                self.modal_error = Some(format!("导入原生会话失败: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn delete_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.delete_project(&project_id) {
+            self.banner_message = Some(format!("移除工作空间失败: {err}"));
+        } else {
+            self.expanded_projects.remove(&project_id);
+            if self.selected_project_id.as_deref() == Some(&project_id) {
+                self.selected_project_id = self
+                    .service
+                    .list_projects()
+                    .into_iter()
+                    .next()
+                    .map(|p| p.id);
+                self.selected_session_id = self
+                    .selected_project_id
+                    .as_deref()
+                    .and_then(|pid| self.service.list_sessions(Some(pid)).into_iter().next())
+                    .map(|s| s.id);
+            }
+        }
         cx.notify();
     }
 
@@ -231,133 +559,6 @@ impl AioApp {
         self.service.runtime().spawn(async move {
             let _ = svc.ensure_connected(&session_id).await;
         });
-        cx.notify();
-    }
-
-    pub fn create_new_session(&mut self, cx: &mut Context<Self>) {
-        let Some(pid) = self.selected_project_id.clone() else {
-            self.banner_message = Some("请先选择一个项目".to_string());
-            cx.notify();
-            return;
-        };
-        let use_wt = self.use_worktree_for_new;
-        let svc = Arc::clone(&self.service);
-        self.banner_message = None;
-
-        cx.spawn(async move |this, cx| {
-            let rt = svc.runtime().clone();
-            let handle = rt.spawn(async move {
-                let rec = svc.create_session(&pid, None, use_wt, None).await?;
-                let sid = rec.id.clone();
-                let svc_conn = Arc::clone(&svc);
-                svc.runtime().spawn(async move {
-                    let _ = svc_conn.ensure_connected(&sid).await;
-                });
-                Ok::<_, anyhow::Error>(rec)
-            });
-            match handle.await {
-                Ok(Ok(rec)) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.selected_session_id = Some(rec.id);
-                        app.banner_message = None;
-                        app.refresh_changed_files(cx);
-                        cx.notify();
-                    });
-                }
-                Ok(Err(err)) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.banner_message = Some(format!("创建会话失败: {err}"));
-                        cx.notify();
-                    });
-                }
-                Err(err) => {
-                    let _ = this.update(cx, |app, cx| {
-                        app.banner_message = Some(format!("创建会话任务异常: {err}"));
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    pub fn toggle_native_import(&mut self, cx: &mut Context<Self>) {
-        if self.show_native_import {
-            self.show_native_import = false;
-            cx.notify();
-            return;
-        }
-        let Some(pid) = self.selected_project_id.clone() else {
-            return;
-        };
-        self.show_native_import = true;
-        self.native_loading = true;
-        self.native_sessions.clear();
-        cx.notify();
-
-        let svc = Arc::clone(&self.service);
-        cx.spawn(async move |this, cx| {
-            let rt = svc.runtime().clone();
-            let res = rt
-                .spawn(async move { svc.list_native_sessions(&pid).await })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                app.native_loading = false;
-                match res {
-                    Ok(Ok(list)) => app.native_sessions = list,
-                    Ok(Err(err)) => {
-                        app.banner_message = Some(format!("读取原生会话失败: {err}"));
-                    }
-                    Err(err) => {
-                        app.banner_message = Some(format!("读取原生会话异常: {err}"));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn import_native_session(&mut self, item: NativeSessionSummary, cx: &mut Context<Self>) {
-        let Some(pid) = self.selected_project_id.clone() else {
-            return;
-        };
-        match self.service.import_native_session(&pid, item) {
-            Ok(rec) => {
-                self.show_native_import = false;
-                self.select_session(rec.id, cx);
-            }
-            Err(err) => {
-                self.banner_message = Some(format!("导入原生会话失败: {err}"));
-                cx.notify();
-            }
-        }
-    }
-
-    pub fn confirm_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.project_path_input.read(cx).value().trim().to_string();
-        if path.is_empty() {
-            return;
-        }
-        let name = std::path::Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("project")
-            .to_string();
-        match self.service.add_project(name, path, ExecutionEnv::Local) {
-            Ok(proj) => {
-                self.selected_project_id = Some(proj.id);
-                self.selected_session_id = None;
-                self.show_add_project = false;
-                self.project_path_input.update(cx, |st, cx| {
-                    st.set_value("", window, cx);
-                });
-                self.banner_message = None;
-            }
-            Err(err) => {
-                self.banner_message = Some(format!("添加项目失败: {err}"));
-            }
-        }
         cx.notify();
     }
 
@@ -518,90 +719,89 @@ impl Render for AioApp {
             .shadow_size(px(0.0))
             .resize_hit_size(px(5.0))
             .child(
-            div()
-                .relative()
-                .size_full()
-                .bg(c(BG_CANVAS))
-                .text_color(c(TEXT_PRIMARY))
-                .flex()
-                .flex_col()
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "f11" {
-                        window.toggle_fullscreen();
-                    } else if ev.keystroke.key == "k"
-                        && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                    {
-                        this.open_command_palette(window, cx);
-                    } else if ev.keystroke.key == "escape" && this.show_command_palette {
-                        this.show_command_palette = false;
-                        cx.notify();
-                    }
-                }))
-                .child(self.render_titlebar(window, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .child(self.render_activity_rail(cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .flex()
-                                .flex_col()
-                                .child(self.render_workspace_tab_strip(cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .w_full()
-                                        .flex()
-                                        .child(match self.domain {
-                                            DomainTab::Agent => div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h_full()
-                                                .flex()
-                                                .when(self.sidebar_open, |d| {
-                                                    d.child(self.render_sidebar(cx))
-                                                })
-                                                .child(self.render_agent_stage(cx))
-                                                .when(self.inspector_open, |d| {
-                                                    d.child(self.render_inspector(cx))
-                                                })
-                                                .into_any_element(),
-                                            DomainTab::Terminal => self
-                                                .render_roadmap_placeholder(
-                                                    "本地 / WSL 原生终端（Phase 2）",
-                                                    "基于 alacritty_terminal + portable-pty，支持分屏与报错一键发给 Agy。",
-                                                )
-                                                .into_any_element(),
-                                            DomainTab::Ssh => self
-                                                .render_roadmap_placeholder(
-                                                    "SSH / SFTP / 隧道工作区（Phase 3）",
-                                                    "纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
-                                                )
-                                                .into_any_element(),
-                                            DomainTab::Sql => self
-                                                .render_roadmap_placeholder(
-                                                    "SQL 数据库工作区（Phase 4）",
-                                                    "MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
-                                                )
-                                                .into_any_element(),
-                                            DomainTab::Settings => {
-                                                self.render_settings_view(cx).into_any_element()
-                                            }
-                                        }),
-                                ),
-                        ),
-                )
-                .child(self.render_status_bar(cx))
-                .when(self.show_command_palette, |d| {
-                    d.child(self.render_command_palette(cx))
-                }),
-        )
+                div()
+                    .relative()
+                    .size_full()
+                    .bg(c(BG_CANVAS))
+                    .text_color(c(TEXT_PRIMARY))
+                    .flex()
+                    .flex_col()
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "f11" {
+                            window.toggle_fullscreen();
+                        } else if ev.keystroke.key == "k"
+                            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                        {
+                            this.open_command_palette(window, cx);
+                        } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
+                            this.close_modal(cx);
+                        }
+                    }))
+                    .child(self.render_titlebar(window, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .child(self.render_activity_rail(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.render_workspace_tab_strip(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .flex()
+                                            .child(match self.domain {
+                                                DomainTab::Agent => div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h_full()
+                                                    .flex()
+                                                    .when(self.sidebar_open, |d| {
+                                                        d.child(self.render_sidebar(cx))
+                                                    })
+                                                    .child(self.render_agent_stage(cx))
+                                                    .when(self.inspector_open, |d| {
+                                                        d.child(self.render_inspector(cx))
+                                                    })
+                                                    .into_any_element(),
+                                                DomainTab::Terminal => self
+                                                    .render_roadmap_placeholder(
+                                                        "本地 / WSL 原生终端（Phase 2）",
+                                                        "基于 alacritty_terminal + portable-pty，支持分屏与报错一键发给 Agy。",
+                                                    )
+                                                    .into_any_element(),
+                                                DomainTab::Ssh => self
+                                                    .render_roadmap_placeholder(
+                                                        "SSH / SFTP / 隧道工作区（Phase 3）",
+                                                        "纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
+                                                    )
+                                                    .into_any_element(),
+                                                DomainTab::Sql => self
+                                                    .render_roadmap_placeholder(
+                                                        "SQL 数据库工作区（Phase 4）",
+                                                        "MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
+                                                    )
+                                                    .into_any_element(),
+                                                DomainTab::Settings => {
+                                                    self.render_settings_view(cx).into_any_element()
+                                                }
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(self.render_status_bar(cx))
+                    .when(self.active_modal.is_some(), |d| {
+                        d.child(self.render_active_modal(cx))
+                    }),
+            )
     }
 }

@@ -526,9 +526,9 @@ impl AioApp {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.domain = DomainTab::Agent;
-                                this.create_new_session(cx);
+                                this.open_new_session_modal_for_current(window, cx);
                             }))
                             .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_MUTED))),
                     ),
@@ -866,36 +866,6 @@ impl AioApp {
                                 this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
                             }))
                             .child("遥测"),
-                    )
-                    .child(
-                        div()
-                            .id("status-pill-worktree")
-                            .px_2()
-                            .h(px(19.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .bg(if self.use_worktree_for_new {
-                                c(ACCENT_BLUE_BG)
-                            } else {
-                                c(BG_CANVAS)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_color(if self.use_worktree_for_new {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.use_worktree_for_new = !this.use_worktree_for_new;
-                                cx.notify();
-                            }))
-                            .child(if self.use_worktree_for_new {
-                                "Worktree: 开"
-                            } else {
-                                "Worktree: 关"
-                            }),
                     ),
             )
     }
