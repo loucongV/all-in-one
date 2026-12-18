@@ -111,7 +111,8 @@ impl AioApp {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 7)
-                .placeholder("输入任务或 / 命令，Ctrl+Enter 发送...")
+                .submit_on_enter(true)
+                .placeholder("输入任务或 / 命令，Enter 发送 · Shift+Enter 换行")
         });
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
@@ -134,7 +135,7 @@ impl AioApp {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { secondary: true, .. } => {
+                InputEvent::PressEnter { shift: false, .. } => {
                     this.submit_prompt(window, cx);
                 }
                 _ => {}

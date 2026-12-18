@@ -242,7 +242,7 @@ impl AioApp {
                     .gap_4()
                     .child(kbd("Ctrl K", "快捷检索"))
                     .child(kbd("Ctrl B", "切换侧栏"))
-                    .child(kbd("Ctrl Enter", "发送消息")),
+                    .child(kbd("Enter", "发送消息")),
             )
     }
 
@@ -476,20 +476,28 @@ impl AioApp {
                     ),
             )
             .child(
-                // Scrollable rich conversation canvas (deep pure carbon #0E0F12)
+                // Scrollable rich conversation canvas aligned to the same 860px centered column as composer
                 div()
                     .flex_1()
                     .id("timeline-scroll")
                     .overflow_y_scroll()
                     .px_5()
-                    .py_4()
+                    .py_5()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .children(snap.timeline.iter().enumerate().map(|(idx, item)| {
-                        self.render_timeline_item(idx, item, &snap.record.cwd, cx)
-                            .into_any_element()
-                    })),
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(860.0))
+                            .flex()
+                            .flex_col()
+                            .gap_5()
+                            .children(snap.timeline.iter().enumerate().map(|(idx, item)| {
+                                self.render_timeline_item(idx, item, &snap.record.cwd, cx)
+                                    .into_any_element()
+                            })),
+                    ),
             )
             .child(
                 // Floating Codex-style rounded composer card + slash command popup above it
@@ -1196,7 +1204,7 @@ impl AioApp {
                                                     })
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.9))
-                                                    .tooltip(tip("发送消息 (Ctrl+Enter)"))
+                                                    .tooltip(tip("发送消息 (Enter · Shift+Enter 换行)"))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -1230,48 +1238,41 @@ impl AioApp {
             TimelineItem::UserMessage {
                 text, image_paths, ..
             } => div()
-                .px_3p5()
-                .py_2p5()
-                .rounded_lg()
-                .bg(c(BG_CARD))
-                .border_1()
-                .border_color(c(BORDER_STRONG))
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap_1p5()
+                .justify_end()
                 .child(
                     div()
+                        .max_w(px(640.0))
+                        .px_4()
+                        .py_2p5()
+                        .rounded_2xl()
+                        .bg(c(BG_CARD))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
                         .flex()
-                        .items_center()
-                        .gap_1p5()
+                        .flex_col()
+                        .gap_2()
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(c(ACCENT_BLUE))
-                                .child("❯"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_sm()
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(text.clone()),
-                        ),
+                        )
+                        .when(!image_paths.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(image_paths.iter().map(|p| {
+                                        img(PathBuf::from(p))
+                                            .max_h(px(160.0))
+                                            .rounded_md()
+                                    })),
+                            )
+                        }),
                 )
-                .when(!image_paths.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(image_paths.iter().map(|p| {
-                                img(PathBuf::from(p))
-                                    .max_h(px(160.0))
-                                    .rounded_md()
-                            })),
-                    )
-                })
                 .into_any_element(),
 
             TimelineItem::Thought { id, text } => {
@@ -1281,22 +1282,22 @@ impl AioApp {
                 let preview: String = text.lines().next().unwrap_or("").chars().take(88).collect();
 
                 div()
-                    .px_3()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
                             .id(SharedString::from(format!("thought-{key}")))
                             .cursor_pointer()
+                            .px_1()
+                            .py_0p5()
+                            .rounded_md()
+                            .hover(|s| s.bg(c(BG_PANEL)))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .text_xs()
                             .text_color(c(TEXT_MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1307,24 +1308,40 @@ impl AioApp {
                             }))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_MUTED)))
-                                    .child(format!("思考 · {preview}")),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(format!("已思考 · {preview}")),
+                                    ),
                             )
-                            .child(icon(
-                                if expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                },
-                                13.0,
-                            ).text_color(c(TEXT_MUTED))),
+                            .child(
+                                icon(
+                                    if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    13.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            ),
                     )
                     .when(expanded, |d| {
                         d.child(
                             div()
+                                .ml_1p5()
+                                .pl_3()
+                                .py_1()
+                                .border_l_2()
+                                .border_color(c(BORDER_STRONG))
                                 .text_xs()
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(text.clone()),
@@ -1337,16 +1354,14 @@ impl AioApp {
                 let inline_images = extract_existing_image_paths(text, cwd);
                 let weak_app = cx.entity().downgrade();
 
+                // Clean borderless editorial column directly on canvas
                 div()
-                    .px_3p5()
-                    .py_3()
-                    .rounded_lg()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .w_full()
+                    .px_1()
+                    .py_0p5()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_2p5()
                     .child(
                         TextView::markdown(
                             SharedString::from(format!("md-{idx}")),
@@ -1378,18 +1393,19 @@ impl AioApp {
                                     div()
                                         .id(SharedString::from(format!("inline-img-{idx}-{i}")))
                                         .cursor_pointer()
-                                        .rounded_md()
+                                        .rounded_lg()
                                         .border_1()
-                                        .border_color(c(BORDER_STRONG))
+                                        .border_color(c(BORDER_SUBTLE))
                                         .p_1()
-                                        .bg(c(BG_CARD))
+                                        .bg(c(BG_PANEL))
+                                        .hover(|s| s.border_color(c(BORDER_STRONG)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_preview(click_p.clone(), false, cx);
                                         }))
                                         .child(
                                             img(PathBuf::from(p))
-                                                .max_h(px(220.0))
-                                                .rounded_sm(),
+                                                .max_h(px(240.0))
+                                                .rounded_md(),
                                         )
                                 })),
                         )
