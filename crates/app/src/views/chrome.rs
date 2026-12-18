@@ -370,7 +370,7 @@ impl AioApp {
         let health = self.service.cli_health();
         let snap = self.current_snapshot();
 
-        let (conn_dot, conn_text, mode_lbl, model_lbl, thought_lbl, ctx_lbl) = match &snap {
+        let (conn_dot, conn_text, ctx_lbl) = match &snap {
             Some(s) => {
                 let dot = if s.connected {
                     status_color(s.record.status)
@@ -382,24 +382,6 @@ impl AioApp {
                 } else {
                     format!("未连接 · {}", s.record.status.display_zh())
                 };
-                let mode = s
-                    .config
-                    .mode
-                    .clone()
-                    .or_else(|| s.record.mode_id.clone())
-                    .unwrap_or_else(|| "default".to_string());
-                let model = s
-                    .config
-                    .model
-                    .clone()
-                    .or_else(|| s.record.model_id.clone())
-                    .unwrap_or_else(|| "--".to_string());
-                let thought = s
-                    .config
-                    .thought_level
-                    .clone()
-                    .or_else(|| s.record.thought_level.clone())
-                    .unwrap_or_else(|| "high".to_string());
                 let ctx = if s.record.context_size > 0 {
                     let pct = ((s.record.context_used as f64 / s.record.context_size as f64)
                         * 100.0)
@@ -413,7 +395,7 @@ impl AioApp {
                 } else {
                     "CTX --".to_string()
                 };
-                (dot, label, mode, model, thought, ctx)
+                (dot, label, ctx)
             }
             None => (
                 if health.installed {
@@ -426,9 +408,6 @@ impl AioApp {
                 } else {
                     "未检测到 Agent".to_string()
                 },
-                "--".to_string(),
-                "--".to_string(),
-                "--".to_string(),
                 "CTX --".to_string(),
             ),
         };
@@ -475,45 +454,6 @@ impl AioApp {
                             .child(div().text_color(c(TEXT_SECONDARY)).child(conn_text)),
                     )
                     .child(div().text_color(c(TEXT_MUTED)).child(agent_ver))
-                    .child(
-                        div()
-                            .id("status-cycle-mode")
-                            .px_1p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_color(c(ACCENT_AMBER))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_config("mode", cx);
-                            }))
-                            .child(mode_lbl),
-                    )
-                    .child(
-                        div()
-                            .id("status-cycle-model")
-                            .px_1p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_config("model", cx);
-                            }))
-                            .child(model_lbl),
-                    )
-                    .child(
-                        div()
-                            .id("status-cycle-thought")
-                            .px_1p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_config("thought_level", cx);
-                            }))
-                            .child(thought_lbl),
-                    )
                     .child(div().text_color(c(TEXT_MUTED)).child(ctx_lbl))
                     .when(pending_perms > 0, |d| {
                         d.child(
