@@ -1,6 +1,7 @@
 use aio_workbench::SessionStatus;
-use gpui::{Hsla, Styled, px, rgb};
+use gpui::{AnyView, App, Hsla, Styled, Window, px, rgb};
 use gpui_component::Icon;
+use gpui_component::tooltip::Tooltip;
 pub use gpui_kit_assets::IconName;
 
 // Neutral Carbon Surface Hierarchy (Single Source of Truth)
@@ -46,6 +47,10 @@ pub fn c(hex: u32) -> Hsla {
 
 pub fn icon(name: IconName, size_px: f32) -> Icon {
     Icon::new(name).size(px(size_px))
+}
+
+pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| Tooltip::new(text).build(window, cx)
 }
 
 pub fn status_color(status: SessionStatus) -> Hsla {

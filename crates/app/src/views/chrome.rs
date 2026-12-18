@@ -9,7 +9,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, RAIL_WIDTH,
     STATUSBAR_HEIGHT, TABBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c,
-    format_tokens, icon, status_color,
+    format_tokens, icon, status_color, tip,
 };
 
 impl AioApp {
@@ -276,10 +276,10 @@ impl AioApp {
             .len();
 
         let top_items = [
-            (DomainTab::Agent, "agent", IconName::Bot, true),
-            (DomainTab::Terminal, "terminal", IconName::Terminal, false),
-            (DomainTab::Ssh, "ssh", IconName::Server, false),
-            (DomainTab::Sql, "sql", IconName::Database, false),
+            (DomainTab::Agent, "agent", IconName::Bot, "Agent 工作台", true),
+            (DomainTab::Terminal, "terminal", IconName::Terminal, "本地 / WSL 终端 (Phase 2)", false),
+            (DomainTab::Ssh, "ssh", IconName::Server, "SSH / SFTP (Phase 3)", false),
+            (DomainTab::Sql, "sql", IconName::Database, "SQL 工作区 (Phase 4)", false),
         ];
 
         div()
@@ -316,6 +316,7 @@ impl AioApp {
                                 c(BG_CHROME)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("展开 / 收起工作空间侧栏"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_open = !this.sidebar_open;
                                 cx.notify();
@@ -329,7 +330,7 @@ impl AioApp {
                             )),
                     )
                     .child(div().w(px(22.0)).h(px(1.0)).bg(c(BORDER_SUBTLE)).my_0p5())
-                    .children(top_items.into_iter().map(|(tab, key, ic, show_badge)| {
+                    .children(top_items.into_iter().map(|(tab, key, ic, label, show_badge)| {
                         let active = self.domain == tab;
                         div()
                             .id(SharedString::from(format!("rail-{key}")))
@@ -349,6 +350,7 @@ impl AioApp {
                                 c(BG_CHROME)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.domain = tab;
                                 cx.notify();
@@ -392,6 +394,7 @@ impl AioApp {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("全局快捷检索 (Ctrl+K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
@@ -413,6 +416,7 @@ impl AioApp {
                                 c(BG_CHROME)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("环境健康、配额与设置"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.domain = DomainTab::Settings;
                                 cx.notify();
@@ -526,6 +530,7 @@ impl AioApp {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("新建会话"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.domain = DomainTab::Agent;
                                 this.open_new_session_modal_for_current(window, cx);
@@ -559,6 +564,7 @@ impl AioApp {
                                 },
                             )
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("监控与遥测面板"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
                             }))
@@ -592,6 +598,7 @@ impl AioApp {
                                 },
                             )
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("文件与图片预览"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_inspector_tab(InspectorTab::Preview, cx);
                             }))
@@ -625,6 +632,7 @@ impl AioApp {
                                 },
                             )
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("工作区变更 Diff"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_inspector_tab(InspectorTab::Changes, cx);
                             }))

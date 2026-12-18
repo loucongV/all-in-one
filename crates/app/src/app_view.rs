@@ -55,6 +55,7 @@ pub struct AioApp {
     _subscriptions: Vec<Subscription>,
 
     pub sidebar_open: bool,
+    pub open_project_menu_id: Option<String>,
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<String>,
     pub new_project_env: ExecutionEnv,
@@ -202,6 +203,7 @@ impl AioApp {
             search_input,
             _subscriptions: vec![sub_composer, sub_project_path, sub_search],
             sidebar_open: true,
+            open_project_menu_id: None,
             active_modal: None,
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
@@ -733,8 +735,13 @@ impl Render for AioApp {
                             && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                         {
                             this.open_command_palette(window, cx);
-                        } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
-                            this.close_modal(cx);
+                        } else if ev.keystroke.key == "escape" {
+                            if this.active_modal.is_some() {
+                                this.close_modal(cx);
+                            } else if this.open_project_menu_id.is_some() {
+                                this.open_project_menu_id = None;
+                                cx.notify();
+                            }
                         }
                     }))
                     .child(self.render_titlebar(window, cx))
