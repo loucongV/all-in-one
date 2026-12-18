@@ -1,28 +1,42 @@
 use aio_workbench::SessionStatus;
 use gpui::{Hsla, rgb};
 
-pub const BG_VOID: u32 = 0x070B12;
-pub const BG_SURFACE: u32 = 0x0C121D;
-pub const BG_ELEVATED: u32 = 0x111927;
-pub const BG_CARD: u32 = 0x141E2E;
-pub const BG_HOVER: u32 = 0x1A273B;
-pub const BG_SELECTED: u32 = 0x1B2B44;
+// Neutral Carbon Surface Hierarchy (Single Source of Truth)
+pub const BG_CANVAS: u32 = 0x0E0F12;
+pub const BG_CHROME: u32 = 0x121316;
+pub const BG_PANEL: u32 = 0x15161A;
+pub const BG_CARD: u32 = 0x1C1E23;
+pub const BG_INPUT: u32 = 0x181A1F;
+pub const BG_HOVER: u32 = 0x23262D;
+pub const BG_ACTIVE: u32 = 0x2A2E37;
 
-pub const BORDER_SUBTLE: u32 = 0x1F2D42;
-pub const BORDER_STRONG: u32 = 0x2E425F;
+// Hairline Borders
+pub const BORDER_SUBTLE: u32 = 0x24262C;
+pub const BORDER_STRONG: u32 = 0x323640;
 
-pub const TEXT_PRIMARY: u32 = 0xE6EEF8;
-pub const TEXT_SECONDARY: u32 = 0x9FB0C7;
-pub const TEXT_MUTED: u32 = 0x677992;
+// Typography Hierarchy
+pub const TEXT_PRIMARY: u32 = 0xECEEF2;
+pub const TEXT_SECONDARY: u32 = 0x9CA3AF;
+pub const TEXT_MUTED: u32 = 0x6B7280;
 
-pub const ACCENT_CYAN: u32 = 0x38BDF8;
-pub const ACCENT_GREEN: u32 = 0x34D399;
-pub const ACCENT_AMBER: u32 = 0xF59E0B;
-pub const ACCENT_ROSE: u32 = 0xFB7185;
-pub const ACCENT_INDIGO: u32 = 0x818CF8;
+// Restrained Semantic Accents
+pub const ACCENT_BLUE: u32 = 0x3B82F6;
+pub const ACCENT_BLUE_BG: u32 = 0x17253B;
+pub const ACCENT_GREEN: u32 = 0x22C55E;
+pub const ACCENT_GREEN_BG: u32 = 0x12291D;
+pub const ACCENT_AMBER: u32 = 0xEAB308;
+pub const ACCENT_AMBER_BG: u32 = 0x2B2311;
+pub const ACCENT_RED: u32 = 0xEF4444;
+pub const ACCENT_RED_BG: u32 = 0x2C1518;
 
-pub const DIFF_ADD_BG: u32 = 0x102822;
-pub const DIFF_DEL_BG: u32 = 0x2D141C;
+// Layout Metrics
+pub const TITLEBAR_HEIGHT: f32 = 38.0;
+pub const TABBAR_HEIGHT: f32 = 34.0;
+pub const SUBBAR_HEIGHT: f32 = 34.0;
+pub const STATUSBAR_HEIGHT: f32 = 26.0;
+pub const RAIL_WIDTH: f32 = 46.0;
+pub const SIDEBAR_WIDTH: f32 = 252.0;
+pub const INSPECTOR_WIDTH: f32 = 328.0;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
@@ -30,12 +44,12 @@ pub fn c(hex: u32) -> Hsla {
 
 pub fn status_color(status: SessionStatus) -> Hsla {
     match status {
-        SessionStatus::Idle => c(TEXT_MUTED),
-        SessionStatus::Connecting => c(ACCENT_INDIGO),
-        SessionStatus::Running => c(ACCENT_CYAN),
+        SessionStatus::Idle => c(ACCENT_GREEN),
+        SessionStatus::Connecting => c(ACCENT_BLUE),
+        SessionStatus::Running => c(ACCENT_BLUE),
         SessionStatus::WaitingPermission => c(ACCENT_AMBER),
         SessionStatus::Interrupted => c(ACCENT_AMBER),
-        SessionStatus::Error => c(ACCENT_ROSE),
+        SessionStatus::Error => c(ACCENT_RED),
     }
 }
 
@@ -50,5 +64,9 @@ pub fn format_tokens(count: u64) -> String {
 }
 
 pub fn format_pct(fraction: f64) -> String {
+    format!("{:.1}%", fraction.clamp(0.0, 1.0) * 100.0)
+}
+
+pub fn format_pct_int(fraction: f64) -> String {
     format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
