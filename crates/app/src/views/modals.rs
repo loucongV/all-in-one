@@ -712,7 +712,7 @@ impl AioApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(format!("导入本机 agy 历史会话 · {proj_name}")),
+                                    .child(format!("导入历史对话 · {proj_name}")),
                             ),
                     )
                     .child(
@@ -883,7 +883,7 @@ impl AioApp {
                                 this.open_new_session_modal_for_current(window, cx);
                             }))
                             .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child("新建 Agy 会话（支持 Worktree）"),
+                            .child("新建会话"),
                     )
                     .child(
                         div()
