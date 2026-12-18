@@ -35,9 +35,9 @@ impl AioApp {
             .inset_0()
             .bg(gpui::hsla(0.0, 0.0, 0.0, 0.58))
             .flex()
-            .items_start()
+            .items_center()
             .justify_center()
-            .pt(px(64.0))
+            .p_6()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.close_modal(cx);
             }))
