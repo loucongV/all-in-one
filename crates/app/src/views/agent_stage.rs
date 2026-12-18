@@ -388,23 +388,6 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .when(snap.timeline.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_3p5()
-                                .rounded_lg()
-                                .bg(c(BG_PANEL))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child(if snap.connected {
-                                    "会话已连接，直接输入任务即可开始。对话中返回的文件路径与图片支持点击直览与内联显示。"
-                                } else {
-                                    "正在建立 Agent 会话连接..."
-                                }),
-                        )
-                    })
                     .children(snap.timeline.iter().enumerate().map(|(idx, item)| {
                         self.render_timeline_item(idx, item, &snap.record.cwd, cx)
                             .into_any_element()
