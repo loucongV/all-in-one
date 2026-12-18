@@ -43,7 +43,7 @@ impl AioApp {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_SECONDARY))
-                            .child("工作空间"),
+                            .child("项目"),
                     )
                     .child(
                         div()
@@ -56,7 +56,7 @@ impl AioApp {
                             .border_color(c(BORDER_SUBTLE))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                            .tooltip(tip("添加工作空间"))
+                            .tooltip(tip("添加项目"))
                             .flex()
                             .items_center()
                             .gap_1()
@@ -95,7 +95,7 @@ impl AioApp {
                                     div()
                                         .text_xs()
                                         .text_color(c(TEXT_MUTED))
-                                        .child("还没有工作空间，点击下方添加一个项目目录。"),
+                                        .child("还没有项目，点击下方添加一个项目。"),
                                 )
                                 .child(
                                     div()
@@ -118,7 +118,7 @@ impl AioApp {
                                             icon(IconName::FolderPlus, 12.0)
                                                 .text_color(c(TEXT_PRIMARY)),
                                         )
-                                        .child("添加工作空间"),
+                                        .child("添加项目"),
                                 ),
                         )
                     })
@@ -396,7 +396,7 @@ impl AioApp {
                                                                     icon(IconName::X, 13.0)
                                                                         .text_color(c(ACCENT_RED)),
                                                                 )
-                                                                .child("移除工作空间"),
+                                                                .child("移除项目"),
                                                         )
                                                 }),
                                             ),
@@ -613,7 +613,7 @@ impl AioApp {
                     .justify_between()
                     .text_size(px(10.0))
                     .text_color(c(TEXT_MUTED))
-                    .child("工作空间 → 会话")
+                    .child("项目 → 会话")
                     .child(
                         div()
                             .px_1p5()

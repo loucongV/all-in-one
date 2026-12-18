@@ -316,7 +316,7 @@ impl AioApp {
                                 c(BG_CHROME)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("展开 / 收起工作空间侧栏"))
+                            .tooltip(tip("展开 / 收起项目侧栏"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_open = !this.sidebar_open;
                                 cx.notify();

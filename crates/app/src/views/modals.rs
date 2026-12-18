@@ -80,7 +80,7 @@ impl AioApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("添加工作空间"),
+                                    .child("添加项目"),
                             )
                             .when(self.wsl_distros.is_empty(), |d| {
                                 d.child(
@@ -131,6 +131,24 @@ impl AioApp {
                                 .child(err),
                         )
                     })
+                    .child(
+                        // Project name first (required)
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("项目名称")
+                                    .child(div().text_color(c(ACCENT_RED)).child("*")),
+                            )
+                            .child(Input::new(&self.project_name_input)),
+                    )
                     .when(!self.wsl_distros.is_empty(), |d| {
                         let local_label = ExecutionEnv::current_local_label();
                         d.child(
@@ -170,9 +188,13 @@ impl AioApp {
                                     .justify_between()
                                     .child(
                                         div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
                                             .text_xs()
                                             .text_color(c(TEXT_SECONDARY))
-                                            .child("工作空间目录路径"),
+                                            .child("工作空间目录")
+                                            .child(div().text_color(c(ACCENT_RED)).child("*")),
                                     )
                                     .child(
                                         div()
@@ -303,20 +325,6 @@ impl AioApp {
                                         )
                                     })
                             })),
-                    )
-                    .child(
-                        // Optional display name
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("工作空间名称（可选，留空自动使用目录名）"),
-                            )
-                            .child(Input::new(&self.project_name_input)),
                     ),
             )
             .child(
@@ -360,7 +368,7 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_add_project(window, cx);
                             }))
-                            .child("添加此工作空间"),
+                            .child("添加项目"),
                     ),
             )
     }
@@ -881,7 +889,7 @@ impl AioApp {
                                 this.open_add_project_modal(window, cx);
                             }))
                             .child(icon(IconName::FolderPlus, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child("添加工作空间（项目）"),
+                            .child("添加项目"),
                     )
                     .child(
                         div()
