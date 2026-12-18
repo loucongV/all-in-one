@@ -202,7 +202,17 @@ impl ExecutionEnv {
         Ok(env_file)
     }
 
-    /// Discovers installed WSL distributions via `wsl.exe -l -q` when available.
+    pub fn current_local_label() -> String {
+        if let Ok(distro) = std::env::var("WSL_DISTRO_NAME")
+            && !distro.trim().is_empty()
+        {
+            return format!("当前 WSL · {distro}");
+        }
+        "本机（Local）".to_string()
+    }
+
+    /// Discovers other installed WSL distributions via `wsl.exe -l -q`, excluding the
+    /// distro the current process is already running inside (if any).
     pub async fn discover_wsl_distros() -> Vec<String> {
         let mut cmd = Command::new("wsl.exe");
         cmd.args(["-l", "-q"])
@@ -216,7 +226,8 @@ impl ExecutionEnv {
         if !out.status.success() {
             return Vec::new();
         }
-        parse_wsl_list_output(&out.stdout)
+        let current = std::env::var("WSL_DISTRO_NAME").ok();
+        filter_other_wsl_distros(parse_wsl_list_output(&out.stdout), current.as_deref())
     }
 
     fn build_command(&self, program: &str, args: &[&str], cwd: Option<&str>) -> Command {
@@ -296,6 +307,13 @@ pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {
         .collect()
 }
 
+pub fn filter_other_wsl_distros(distros: Vec<String>, current_distro: Option<&str>) -> Vec<String> {
+    distros
+        .into_iter()
+        .filter(|d| current_distro.is_none_or(|cur| !d.eq_ignore_ascii_case(cur.trim())))
+        .collect()
+}
+
 fn shell_single_quote(input: &str) -> String {
     format!("'{}'", input.replace('\'', "'\\''"))
 }
@@ -325,6 +343,11 @@ mod tests {
     fn parses_utf16le_wsl_distro_list() {
         let text = "\u{feff}Ubuntu-24.04\r\nDebian\r\n";
         let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(parse_wsl_list_output(&bytes), vec!["Ubuntu-24.04", "Debian"]);
+        let parsed = parse_wsl_list_output(&bytes);
+        assert_eq!(parsed, vec!["Ubuntu-24.04", "Debian"]);
+        assert_eq!(
+            filter_other_wsl_distros(parsed, Some("Ubuntu-24.04")),
+            vec!["Debian"]
+        );
     }
 }

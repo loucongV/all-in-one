@@ -80,8 +80,20 @@ impl AioApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("添加工作空间（项目）"),
-                            ),
+                                    .child("添加工作空间"),
+                            )
+                            .when(self.wsl_distros.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(c(BG_CARD))
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(ExecutionEnv::current_local_label()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -119,30 +131,32 @@ impl AioApp {
                                 .child(err),
                         )
                     })
-                    .child(
-                        // Environment selector
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("执行环境"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_1p5()
-                                    .child(self.env_pill(ExecutionEnv::Local, "Local（本机 / 当前 WSL）", cx))
-                                    .children(self.wsl_distros.iter().cloned().map(|distro| {
-                                        let label = format!("WSL: {distro}");
-                                        self.env_pill(ExecutionEnv::Wsl { distro }, &label, cx)
-                                    })),
-                            ),
-                    )
+                    .when(!self.wsl_distros.is_empty(), |d| {
+                        let local_label = ExecutionEnv::current_local_label();
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("执行环境"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_1p5()
+                                        .child(self.env_pill(ExecutionEnv::Local, &local_label, cx))
+                                        .children(self.wsl_distros.iter().cloned().map(|distro| {
+                                            let label = format!("WSL: {distro}");
+                                            self.env_pill(ExecutionEnv::Wsl { distro }, &label, cx)
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         // Path input + quick navigation buttons
                         div()
