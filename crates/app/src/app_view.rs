@@ -12,7 +12,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::window_border;
+use gpui_component::{window_border, window_corner_radii};
 
 use crate::theme::{
     ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, IconName, SIDEBAR_WIDTH,
@@ -99,19 +99,19 @@ impl AioApp {
                 .placeholder("输入任务或斜杠命令（Ctrl+Enter 发送 · 支持 /plan /compact 等）...")
         });
         let project_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("选择或输入工作空间目录，如 /home/user/repo")
+            InputState::new(window, cx).placeholder("/home/user/repo")
         });
         let project_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("请输入项目名称")
+            InputState::new(window, cx).placeholder("例如 all-in-one")
         });
         let session_title_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("留空自动生成会话标题")
+            InputState::new(window, cx).placeholder("自动生成")
         });
         let worktree_branch_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("如 feat/auth-refactor（留空自动生成）")
+            InputState::new(window, cx).placeholder("feat/auth-refactor")
         });
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入关键词筛选会话或快捷操作...")
+            InputState::new(window, cx).placeholder("搜索会话或快速操作...")
         });
 
         let sub_composer = cx.subscribe_in(
@@ -746,6 +746,7 @@ impl AioApp {
 
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let radii = window_corner_radii(window, cx);
         window_border()
             .shadow_size(px(0.0))
             .resize_hit_size(px(5.0))
@@ -753,6 +754,11 @@ impl Render for AioApp {
                 div()
                     .relative()
                     .size_full()
+                    .overflow_hidden()
+                    .rounded_tl(radii.top_left)
+                    .rounded_tr(radii.top_right)
+                    .rounded_bl(radii.bottom_left)
+                    .rounded_br(radii.bottom_right)
                     .bg(c(BG_CANVAS))
                     .text_color(c(TEXT_PRIMARY))
                     .flex()
@@ -903,7 +909,7 @@ impl Render for AioApp {
                                     }),
                             ),
                     )
-                    .child(self.render_status_bar(cx))
+                    .child(self.render_status_bar(window, cx))
                     .when(self.active_modal.is_some(), |d| {
                         d.child(self.render_active_modal(cx))
                     }),

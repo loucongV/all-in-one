@@ -1,16 +1,19 @@
 use aio_agent_agy::{RepoKind, worktree::detect_repo_kind_local};
 use aio_platform::ExecutionEnv;
 use gpui::{
-    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px,
+    BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::Input;
+use gpui_component::Sizable as _;
+use gpui_component::input::{Input, InputState};
 
 use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
-    IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    c, icon,
 };
 
 impl AioApp {
@@ -21,20 +24,22 @@ impl AioApp {
 
         let body = match modal {
             ActiveModal::AddProject => self.render_add_project_modal(cx).into_any_element(),
-            ActiveModal::NewSession { project_id } => {
-                self.render_new_session_modal(&project_id, cx).into_any_element()
+            ActiveModal::NewSession { project_id } => self
+                .render_new_session_modal(&project_id, cx)
+                .into_any_element(),
+            ActiveModal::ImportNative { project_id } => self
+                .render_import_native_modal(&project_id, cx)
+                .into_any_element(),
+            ActiveModal::CommandPalette => {
+                self.render_command_palette_modal(cx).into_any_element()
             }
-            ActiveModal::ImportNative { project_id } => {
-                self.render_import_native_modal(&project_id, cx).into_any_element()
-            }
-            ActiveModal::CommandPalette => self.render_command_palette_modal(cx).into_any_element(),
         };
 
         div()
             .id("aio-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.58))
+            .bg(hsla(0.0, 0.0, 0.0, 0.56))
             .flex()
             .items_center()
             .justify_center()
@@ -46,9 +51,69 @@ impl AioApp {
             .into_any_element()
     }
 
+    fn render_modal_header(
+        &self,
+        title: &'static str,
+        subtitle: Option<String>,
+        close_id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .px_5()
+            .py_4()
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(title),
+                    )
+                    .when_some(subtitle, |d, sub| {
+                        d.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .truncate()
+                                .child(sub),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id(close_id)
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_HOVER)))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                    .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
+            )
+    }
+
     fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current_dir = self.project_path_input.read(cx).value().to_string();
         let subdirs = list_subdirectories(&current_dir);
+        let subtitle = if self.wsl_distros.is_empty() {
+            Some(ExecutionEnv::current_local_label())
+        } else {
+            Some("选择本地或 WSL 项目目录".to_string())
+        };
 
         div()
             .w(px(ModalSize::Lg.width_px()))
@@ -60,95 +125,23 @@ impl AioApp {
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header("添加项目", subtitle, "modal-close-add-proj", cx))
             .child(
-                // Header
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(IconName::FolderPlus, 15.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("添加项目"),
-                            )
-                            .when(self.wsl_distros.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(c(BG_CARD))
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(ExecutionEnv::current_local_label()),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("modal-close-add-proj")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .child(
-                // Body
                 div()
                     .p_5()
                     .flex()
                     .flex_col()
                     .gap_4()
                     .when_some(self.modal_error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(c(ACCENT_RED_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_RED))
-                                .text_xs()
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(err),
-                        )
+                        d.child(error_banner(err))
                     })
                     .child(
-                        // Project name first (required)
                         div()
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("项目名称")
-                                    .child(div().text_color(c(ACCENT_RED)).child("*")),
-                            )
-                            .child(Input::new(&self.project_name_input)),
+                            .child(field_label("项目名称", None, true))
+                            .child(form_input(&self.project_name_input)),
                     )
                     .when(!self.wsl_distros.is_empty(), |d| {
                         let local_label = ExecutionEnv::current_local_label();
@@ -157,12 +150,7 @@ impl AioApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child("执行环境"),
-                                )
+                                .child(field_label("执行环境", None, false))
                                 .child(
                                     div()
                                         .flex()
@@ -177,7 +165,6 @@ impl AioApp {
                         )
                     })
                     .child(
-                        // Path input + quick navigation buttons
                         div()
                             .flex()
                             .flex_col()
@@ -187,16 +174,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_xs()
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child("工作空间目录")
-                                            .child(div().text_color(c(ACCENT_RED)).child("*")),
-                                    )
+                                    .child(field_label("项目目录", None, true))
                                     .child(
                                         div()
                                             .flex()
@@ -205,14 +183,17 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .id("browse-home-btn")
+                                                    .h(px(22.0))
                                                     .px_2()
-                                                    .py_0p5()
                                                     .rounded_sm()
-                                                    .bg(c(BG_CARD))
+                                                    .bg(c(BG_CHROME))
                                                     .border_1()
                                                     .border_color(c(BORDER_SUBTLE))
                                                     .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_CARD))
+                                                            .border_color(c(BORDER_STRONG))
+                                                    })
                                                     .flex()
                                                     .items_center()
                                                     .gap_1()
@@ -221,20 +202,26 @@ impl AioApp {
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.browse_home_dir(window, cx);
                                                     }))
-                                                    .child(icon(IconName::House, 11.0).text_color(c(TEXT_MUTED)))
+                                                    .child(
+                                                        icon(IconName::House, 11.0)
+                                                            .text_color(c(TEXT_MUTED)),
+                                                    )
                                                     .child("主目录"),
                                             )
                                             .child(
                                                 div()
                                                     .id("browse-parent-btn")
+                                                    .h(px(22.0))
                                                     .px_2()
-                                                    .py_0p5()
                                                     .rounded_sm()
-                                                    .bg(c(BG_CARD))
+                                                    .bg(c(BG_CHROME))
                                                     .border_1()
                                                     .border_color(c(BORDER_SUBTLE))
                                                     .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_CARD))
+                                                            .border_color(c(BORDER_STRONG))
+                                                    })
                                                     .flex()
                                                     .items_center()
                                                     .gap_1()
@@ -243,21 +230,24 @@ impl AioApp {
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.browse_parent_dir(window, cx);
                                                     }))
-                                                    .child(icon(IconName::ArrowUp, 11.0).text_color(c(TEXT_MUTED)))
+                                                    .child(
+                                                        icon(IconName::ArrowUp, 11.0)
+                                                            .text_color(c(TEXT_MUTED)),
+                                                    )
                                                     .child("上级"),
                                             ),
                                     ),
                             )
-                            .child(Input::new(&self.project_path_input)),
+                            .child(form_input(&self.project_path_input)),
                     )
                     .child(
-                        // Built-in Directory Picker list (works cleanly on WSLg/Linux/macOS/Windows)
+                        // Fixed-height directory picker
                         div()
-                            .h(px(280.0))
+                            .h(px(268.0))
                             .id("folder-browser-scroll")
                             .overflow_y_scroll()
-                            .rounded_md()
-                            .bg(c(BG_CANVAS))
+                            .rounded_lg()
+                            .bg(c(BG_CHROME))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .p_1p5()
@@ -267,88 +257,93 @@ impl AioApp {
                             .when(subdirs.is_empty(), |d| {
                                 d.child(
                                     div()
-                                        .p_3()
+                                        .flex_1()
+                                        .h(px(240.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .text_xs()
                                         .text_color(c(TEXT_MUTED))
-                                        .child("当前路径下无可进入的子目录，或路径不存在。"),
+                                        .child("当前路径下无可进入的子目录"),
                                 )
                             })
-                            .children(subdirs.into_iter().enumerate().map(|(i, (name, full_path, repo_kind))| {
-                                let is_single = matches!(repo_kind, RepoKind::SingleGit);
-                                let multi_count = match &repo_kind {
-                                    RepoKind::MultiRepo(list) => Some(list.len()),
-                                    _ => None,
-                                };
-                                let is_git_like = is_single || multi_count.is_some();
-                                div()
-                                    .id(SharedString::from(format!("dir-entry-{i}")))
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set_browse_dir(full_path.clone(), window, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                icon(
-                                                    if is_git_like {
-                                                        IconName::FolderGit2
+                            .children(subdirs.into_iter().enumerate().map(
+                                |(i, (name, full_path, repo_kind))| {
+                                    let is_single = matches!(repo_kind, RepoKind::SingleGit);
+                                    let multi_count = match &repo_kind {
+                                        RepoKind::MultiRepo(list) => Some(list.len()),
+                                        _ => None,
+                                    };
+                                    let is_git_like = is_single || multi_count.is_some();
+                                    div()
+                                        .id(SharedString::from(format!("dir-entry-{i}")))
+                                        .h(px(30.0))
+                                        .px_2p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_CARD)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_browse_dir(full_path.clone(), window, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    icon(
+                                                        if is_git_like {
+                                                            IconName::FolderGit2
+                                                        } else {
+                                                            IconName::Folder
+                                                        },
+                                                        13.0,
+                                                    )
+                                                    .text_color(if is_git_like {
+                                                        c(TEXT_SECONDARY)
                                                     } else {
-                                                        IconName::Folder
-                                                    },
-                                                    13.0,
+                                                        c(TEXT_MUTED)
+                                                    }),
                                                 )
-                                                .text_color(if is_single {
-                                                    c(ACCENT_BLUE)
-                                                } else if multi_count.is_some() {
-                                                    c(ACCENT_AMBER)
-                                                } else {
-                                                    c(TEXT_MUTED)
-                                                }),
-                                            )
-                                            .child(
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(name),
+                                                ),
+                                        )
+                                        .when(is_single, |d| {
+                                            d.child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(name),
-                                            ),
-                                    )
-                                    .when(is_single, |d| {
-                                        d.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .bg(c(ACCENT_BLUE_BG))
-                                                .text_size(px(10.0))
-                                                .text_color(c(ACCENT_BLUE))
-                                                .child("Git"),
-                                        )
-                                    })
-                                    .when_some(multi_count, |d, count| {
-                                        d.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .bg(c(ACCENT_AMBER_BG))
-                                                .text_size(px(10.0))
-                                                .text_color(c(ACCENT_AMBER))
-                                                .child(format!("多仓 · {count}")),
-                                        )
-                                    })
-                            })),
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(c(ACCENT_BLUE_BG))
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .child("Git"),
+                                            )
+                                        })
+                                        .when_some(multi_count, |d, count| {
+                                            d.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(c(ACCENT_AMBER_BG))
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(ACCENT_AMBER))
+                                                    .child(format!("多仓 · {count}")),
+                                            )
+                                        })
+                                },
+                            )),
                     ),
             )
             .child(
-                // Footer buttons
                 div()
                     .px_5()
                     .py_3p5()
@@ -361,14 +356,13 @@ impl AioApp {
                     .child(
                         div()
                             .id("modal-cancel-add-proj")
+                            .h(px(32.0))
                             .px_3()
-                            .py_1p5()
                             .rounded_md()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
@@ -377,11 +371,14 @@ impl AioApp {
                     .child(
                         div()
                             .id("modal-confirm-add-proj")
-                            .px_3p5()
-                            .py_1p5()
+                            .h(px(32.0))
+                            .px_4()
                             .rounded_md()
                             .bg(c(ACCENT_BLUE))
+                            .hover(|s| s.opacity(0.92))
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
@@ -402,21 +399,24 @@ impl AioApp {
         let active = self.new_project_env == env;
         div()
             .id(SharedString::from(format!("env-pill-{label}")))
-            .px_2p5()
-            .py_1()
+            .h(px(30.0))
+            .px_3()
             .rounded_md()
             .cursor_pointer()
-            .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
+            .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
             .border_1()
             .border_color(if active {
-                c(ACCENT_BLUE)
+                c(TEXT_MUTED)
             } else {
                 c(BORDER_SUBTLE)
             })
-            .hover(|s| s.bg(c(BG_HOVER)))
+            .hover(|s| s.bg(c(BG_CARD)))
+            .flex()
+            .items_center()
+            .gap_1p5()
             .text_xs()
             .text_color(if active {
-                c(ACCENT_BLUE)
+                c(TEXT_PRIMARY)
             } else {
                 c(TEXT_SECONDARY)
             })
@@ -425,6 +425,9 @@ impl AioApp {
                 cx.notify();
             }))
             .child(label.to_string())
+            .when(active, |d| {
+                d.child(icon(IconName::Check, 11.0).text_color(c(TEXT_SECONDARY)))
+            })
     }
 
     fn render_new_session_modal(
@@ -441,12 +444,25 @@ impl AioApp {
             .as_ref()
             .map(|p| p.root_path.clone())
             .unwrap_or_default();
+        let subtitle = if proj_path.is_empty() {
+            Some(proj_name)
+        } else {
+            Some(format!("{proj_name}  ·  {proj_path}"))
+        };
+
         let health = self.service.cli_health();
         let agy_ver = health
             .version
             .as_deref()
             .map(|v| format!("v{v}"))
-            .unwrap_or_else(|| if health.installed { "已就绪".to_string() } else { "未检测到".to_string() });
+            .unwrap_or_else(|| {
+                if health.installed {
+                    "已就绪".to_string()
+                } else {
+                    "未检测到".to_string()
+                }
+            });
+
         let repo_kind = self.service.project_repo_kind(project_id);
         let multi_repos: Vec<String> = match &repo_kind {
             RepoKind::MultiRepo(list) => list.clone(),
@@ -470,44 +486,12 @@ impl AioApp {
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Bot, 15.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(format!("新建会话 · {proj_name}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("modal-close-new-sess")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
+            .child(self.render_modal_header(
+                "新建会话",
+                subtitle,
+                "modal-close-new-sess",
+                cx,
+            ))
             .child(
                 div()
                     .p_5()
@@ -515,49 +499,15 @@ impl AioApp {
                     .flex_col()
                     .gap_4()
                     .when_some(self.modal_error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(c(ACCENT_RED_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_RED))
-                                .text_xs()
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(err),
-                        )
+                        d.child(error_banner(err))
                     })
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("项目目录: {proj_path}")),
-                    )
-                    .child(
-                        // Agent provider selector (extensible for multi-Agent support)
+                        // Monochrome Agent selector
                         div()
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child("选择 Agent"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("后续将支持 Codex / Claude Code 等多 Agent"),
-                                    ),
-                            )
+                            .child(field_label("Agent", None, false))
                             .child(
                                 div()
                                     .flex()
@@ -566,12 +516,12 @@ impl AioApp {
                                     .child(
                                         div()
                                             .id("agent-provider-agy")
+                                            .h(px(34.0))
                                             .px_3()
-                                            .py_1p5()
                                             .rounded_md()
-                                            .bg(c(ACCENT_BLUE_BG))
+                                            .bg(c(BG_ACTIVE))
                                             .border_1()
-                                            .border_color(c(ACCENT_BLUE))
+                                            .border_color(c(TEXT_MUTED))
                                             .flex()
                                             .items_center()
                                             .gap_2()
@@ -595,9 +545,13 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(10.0))
-                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .text_size(px(11.0))
+                                                    .text_color(c(TEXT_MUTED))
                                                     .child(agy_ver),
+                                            )
+                                            .child(
+                                                icon(IconName::Check, 12.0)
+                                                    .text_color(c(TEXT_SECONDARY)),
                                             ),
                                     ),
                             ),
@@ -607,47 +561,45 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("会话标题（可选，留空自动生成）"),
-                            )
-                            .child(Input::new(&self.session_title_input)),
+                            .child(field_label("标题", Some("可选"), false))
+                            .child(form_input(&self.session_title_input)),
                     )
                     .child(
-                        // Workspace isolation mode selector (Main dir vs Git Worktree)
+                        // Monochrome 2-option workdir cards
                         div()
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("工作目录模式"),
-                            )
+                            .child(field_label("工作目录", None, false))
                             .child(
                                 div()
                                     .flex()
-                                    .gap_2()
+                                    .gap_2p5()
                                     .child(
                                         div()
                                             .id("mode-main-dir")
                                             .flex_1()
-                                            .p_2p5()
-                                            .rounded_md()
+                                            .px_3p5()
+                                            .py_3()
+                                            .rounded_lg()
                                             .cursor_pointer()
                                             .bg(if !self.use_worktree_for_new {
-                                                c(ACCENT_BLUE_BG)
+                                                c(BG_ACTIVE)
                                             } else {
-                                                c(BG_CARD)
+                                                c(BG_CHROME)
                                             })
                                             .border_1()
                                             .border_color(if !self.use_worktree_for_new {
-                                                c(ACCENT_BLUE)
+                                                c(TEXT_MUTED)
                                             } else {
                                                 c(BORDER_SUBTLE)
+                                            })
+                                            .hover(|s| {
+                                                s.bg(if !self.use_worktree_for_new {
+                                                    c(BG_ACTIVE)
+                                                } else {
+                                                    c(BG_CARD)
+                                                })
                                             })
                                             .flex()
                                             .flex_col()
@@ -660,46 +612,79 @@ impl AioApp {
                                                 div()
                                                     .flex()
                                                     .items_center()
-                                                    .gap_1p5()
-                                                    .child(icon(IconName::Folder, 13.0).text_color(
-                                                        if !self.use_worktree_for_new {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(TEXT_SECONDARY)
-                                                        },
-                                                    ))
+                                                    .justify_between()
                                                     .child(
                                                         div()
-                                                            .text_xs()
-                                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child("项目主目录"),
-                                                    ),
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                icon(IconName::Folder, 13.0)
+                                                                    .text_color(
+                                                                        if !self.use_worktree_for_new
+                                                                        {
+                                                                            c(TEXT_PRIMARY)
+                                                                        } else {
+                                                                            c(TEXT_MUTED)
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::MEDIUM,
+                                                                    )
+                                                                    .text_color(
+                                                                        if !self.use_worktree_for_new
+                                                                        {
+                                                                            c(TEXT_PRIMARY)
+                                                                        } else {
+                                                                            c(TEXT_SECONDARY)
+                                                                        },
+                                                                    )
+                                                                    .child("项目主目录"),
+                                                            ),
+                                                    )
+                                                    .when(!self.use_worktree_for_new, |d| {
+                                                        d.child(
+                                                            icon(IconName::Check, 13.0)
+                                                                .text_color(c(TEXT_PRIMARY)),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("直接在项目目录中执行"),
+                                                    .child("直接在当前目录执行"),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .id("mode-git-worktree")
                                             .flex_1()
-                                            .p_2p5()
-                                            .rounded_md()
+                                            .px_3p5()
+                                            .py_3()
+                                            .rounded_lg()
                                             .cursor_pointer()
                                             .bg(if self.use_worktree_for_new {
-                                                c(ACCENT_AMBER_BG)
+                                                c(BG_ACTIVE)
                                             } else {
-                                                c(BG_CARD)
+                                                c(BG_CHROME)
                                             })
                                             .border_1()
                                             .border_color(if self.use_worktree_for_new {
-                                                c(ACCENT_AMBER)
+                                                c(TEXT_MUTED)
                                             } else {
                                                 c(BORDER_SUBTLE)
+                                            })
+                                            .hover(|s| {
+                                                s.bg(if self.use_worktree_for_new {
+                                                    c(BG_ACTIVE)
+                                                } else {
+                                                    c(BG_CARD)
+                                                })
                                             })
                                             .flex()
                                             .flex_col()
@@ -712,29 +697,52 @@ impl AioApp {
                                                 div()
                                                     .flex()
                                                     .items_center()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        icon(IconName::GitBranch, 13.0).text_color(
-                                                            if self.use_worktree_for_new {
-                                                                c(ACCENT_AMBER)
-                                                            } else {
-                                                                c(TEXT_SECONDARY)
-                                                            },
-                                                        ),
-                                                    )
+                                                    .justify_between()
                                                     .child(
                                                         div()
-                                                            .text_xs()
-                                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child("Git Worktree 隔离"),
-                                                    ),
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                icon(IconName::GitBranch, 13.0)
+                                                                    .text_color(
+                                                                        if self.use_worktree_for_new
+                                                                        {
+                                                                            c(TEXT_PRIMARY)
+                                                                        } else {
+                                                                            c(TEXT_MUTED)
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::MEDIUM,
+                                                                    )
+                                                                    .text_color(
+                                                                        if self.use_worktree_for_new
+                                                                        {
+                                                                            c(TEXT_PRIMARY)
+                                                                        } else {
+                                                                            c(TEXT_SECONDARY)
+                                                                        },
+                                                                    )
+                                                                    .child("Git Worktree"),
+                                                            ),
+                                                    )
+                                                    .when(self.use_worktree_for_new, |d| {
+                                                        d.child(
+                                                            icon(IconName::Check, 13.0)
+                                                                .text_color(c(TEXT_PRIMARY)),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("独立分支与目录，多任务并行互不干扰"),
+                                                    .child("独立分支与目录，多任务并行隔离"),
                                             ),
                                     ),
                             ),
@@ -744,7 +752,13 @@ impl AioApp {
                         let selected_count = self.selected_worktree_repos.len();
                         let total_count = multi_repos.len();
                         d.child(
+                            // Recessed nested container for Worktree-specific options
                             div()
+                                .p_3p5()
+                                .rounded_lg()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .flex_col()
                                 .gap_3()
@@ -753,13 +767,8 @@ impl AioApp {
                                         .flex()
                                         .flex_col()
                                         .gap_1p5()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(c(TEXT_SECONDARY))
-                                                .child("Worktree 分支名（可选，留空自动生成 aio/session-xxx）"),
-                                        )
-                                        .child(Input::new(&self.worktree_branch_input)),
+                                        .child(field_label("分支名", Some("留空自动生成"), false))
+                                        .child(form_input(&self.worktree_branch_input)),
                                 )
                                 .when(is_multi_repo, |inner| {
                                     inner.child(
@@ -775,27 +784,37 @@ impl AioApp {
                                                     .child(
                                                         div()
                                                             .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child(format!(
-                                                                "选择本次要建 Worktree 的子仓库（已选 {selected_count} / {total_count}）"
+                                                                "子仓库（已选 {selected_count} / {total_count}）"
                                                             )),
                                                     )
                                                     .child(
                                                         div()
                                                             .flex()
                                                             .items_center()
-                                                            .gap_2()
+                                                            .gap_2p5()
                                                             .child(
                                                                 div()
                                                                     .id("wt-select-all")
                                                                     .cursor_pointer()
                                                                     .text_size(px(11.0))
-                                                                    .text_color(c(ACCENT_BLUE))
+                                                                    .text_color(c(TEXT_SECONDARY))
+                                                                    .hover(|s| {
+                                                                        s.text_color(c(
+                                                                            TEXT_PRIMARY,
+                                                                        ))
+                                                                    })
                                                                     .on_click(cx.listener(
                                                                         move |this, _, _, cx| {
-                                                                            for r in &all_repos_for_select {
+                                                                            for r in
+                                                                                &all_repos_for_select
+                                                                            {
                                                                                 this.selected_worktree_repos
-                                                                                    .insert(r.clone());
+                                                                                    .insert(
+                                                                                        r.clone(),
+                                                                                    );
                                                                             }
                                                                             this.modal_error = None;
                                                                             cx.notify();
@@ -809,6 +828,11 @@ impl AioApp {
                                                                     .cursor_pointer()
                                                                     .text_size(px(11.0))
                                                                     .text_color(c(TEXT_MUTED))
+                                                                    .hover(|s| {
+                                                                        s.text_color(c(
+                                                                            TEXT_SECONDARY,
+                                                                        ))
+                                                                    })
                                                                     .on_click(cx.listener(
                                                                         |this, _, _, cx| {
                                                                             this.selected_worktree_repos
@@ -822,7 +846,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .max_h(px(160.0))
+                                                    .max_h(px(152.0))
                                                     .id("wt-subrepo-scroll")
                                                     .overflow_y_scroll()
                                                     .p_2()
@@ -842,18 +866,18 @@ impl AioApp {
                                                             .id(SharedString::from(format!(
                                                                 "wt-repo-{repo}"
                                                             )))
+                                                            .h(px(28.0))
                                                             .px_2p5()
-                                                            .py_1()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .bg(if checked {
-                                                                c(ACCENT_AMBER_BG)
+                                                                c(BG_ACTIVE)
                                                             } else {
-                                                                c(BG_CARD)
+                                                                c(BG_PANEL)
                                                             })
                                                             .border_1()
                                                             .border_color(if checked {
-                                                                c(ACCENT_AMBER)
+                                                                c(TEXT_MUTED)
                                                             } else {
                                                                 c(BORDER_SUBTLE)
                                                             })
@@ -863,7 +887,7 @@ impl AioApp {
                                                             .gap_1p5()
                                                             .text_xs()
                                                             .text_color(if checked {
-                                                                c(ACCENT_AMBER)
+                                                                c(TEXT_PRIMARY)
                                                             } else {
                                                                 c(TEXT_SECONDARY)
                                                             })
@@ -874,19 +898,28 @@ impl AioApp {
                                                                         .remove(&r_click)
                                                                     {
                                                                         this.selected_worktree_repos
-                                                                            .insert(r_click.clone());
+                                                                            .insert(
+                                                                                r_click.clone(),
+                                                                            );
                                                                     }
                                                                     this.modal_error = None;
                                                                     cx.notify();
                                                                 },
                                                             ))
                                                             .child(
-                                                                icon(IconName::GitBranch, 11.0)
-                                                                    .text_color(if checked {
-                                                                        c(ACCENT_AMBER)
+                                                                icon(
+                                                                    if checked {
+                                                                        IconName::Check
                                                                     } else {
-                                                                        c(TEXT_MUTED)
-                                                                    }),
+                                                                        IconName::GitBranch
+                                                                    },
+                                                                    11.0,
+                                                                )
+                                                                .text_color(if checked {
+                                                                    c(TEXT_PRIMARY)
+                                                                } else {
+                                                                    c(TEXT_MUTED)
+                                                                }),
                                                             )
                                                             .child(repo)
                                                     })),
@@ -895,7 +928,7 @@ impl AioApp {
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("未勾选的目录将以只读软链挂载到聚合工作区，秒级就绪且不拷贝原仓库。"),
+                                                    .child("未勾选目录以只读软链挂载，保持项目结构完整"),
                                             ),
                                     )
                                 }),
@@ -915,14 +948,13 @@ impl AioApp {
                     .child(
                         div()
                             .id("modal-cancel-new-sess")
+                            .h(px(32.0))
                             .px_3()
-                            .py_1p5()
                             .rounded_md()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
@@ -931,18 +963,21 @@ impl AioApp {
                     .child(
                         div()
                             .id("modal-confirm-new-sess")
-                            .px_3p5()
-                            .py_1p5()
+                            .h(px(32.0))
+                            .px_4()
                             .rounded_md()
                             .bg(c(ACCENT_BLUE))
+                            .hover(|s| s.opacity(0.92))
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_create_session(pid_confirm.clone(), window, cx);
                             }))
-                            .child("创建并连接"),
+                            .child("创建会话"),
                     ),
             )
     }
@@ -952,12 +987,26 @@ impl AioApp {
         project_id: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let proj_name = self
-            .service
-            .get_project(project_id)
-            .map(|p| p.name)
-            .unwrap_or_else(|| "工作空间".to_string());
+        let proj = self.service.get_project(project_id);
+        let proj_name = proj
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "未知项目".to_string());
+        let proj_path = proj
+            .as_ref()
+            .map(|p| p.root_path.clone())
+            .unwrap_or_default();
+        let subtitle = if proj_path.is_empty() {
+            Some(proj_name)
+        } else {
+            Some(format!("{proj_name}  ·  {proj_path}"))
+        };
         let pid = project_id.to_string();
+        let footer_status = if self.native_loading {
+            "正在查询本机历史对话...".to_string()
+        } else {
+            format!("共 {} 条可导入对话", self.native_sessions.len())
+        };
 
         div()
             .w(px(ModalSize::Lg.width_px()))
@@ -969,123 +1018,201 @@ impl AioApp {
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header(
+                "导入历史对话",
+                subtitle,
+                "modal-close-import",
+                cx,
+            ))
+            .child(
+                // Fixed-height body so loading, empty, and loaded states have identical geometry (zero jump)
+                div()
+                    .h(px(400.0))
+                    .id("modal-import-scroll")
+                    .overflow_y_scroll()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(self.native_loading, |d| {
+                        d.children((0..5).map(|i| {
+                            let title_w = match i {
+                                0 => 240.0,
+                                1 => 310.0,
+                                2 => 190.0,
+                                3 => 270.0,
+                                _ => 220.0,
+                            };
+                            div()
+                                .h(px(56.0))
+                                .px_3p5()
+                                .rounded_lg()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(title_w))
+                                                .h(px(10.0))
+                                                .rounded_sm()
+                                                .bg(c(BG_CARD)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(140.0))
+                                                .h(px(8.0))
+                                                .rounded_sm()
+                                                .bg(c(BG_PANEL)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(52.0))
+                                        .h(px(22.0))
+                                        .rounded_sm()
+                                        .bg(c(BG_PANEL)),
+                                )
+                        }))
+                    })
+                    .when(!self.native_loading && self.native_sessions.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .h(px(360.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .rounded_lg()
+                                        .bg(c(BG_CHROME))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            icon(IconName::Download, 16.0)
+                                                .text_color(c(TEXT_MUTED)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("暂无可导入的历史对话"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("当前项目目录下还没有已记录的原生对话"),
+                                ),
+                        )
+                    })
+                    .when(!self.native_loading, |d| {
+                        d.children(self.native_sessions.iter().cloned().map(|item| {
+                            let sid_key = item.session_id.clone();
+                            let title = item.title.clone();
+                            let short_id: String = item.session_id.chars().take(8).collect();
+                            let updated = item.updated_at.clone().unwrap_or_default();
+                            let pid_item = pid.clone();
+                            div()
+                                .id(SharedString::from(format!("imp-{sid_key}")))
+                                .px_3p5()
+                                .py_2p5()
+                                .rounded_lg()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.import_native_session(&pid_item, item.clone(), cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .truncate()
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(format!("{short_id}  ·  {updated}")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(c(BG_CARD))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("导入"),
+                                )
+                        }))
+                    }),
+            )
             .child(
                 div()
                     .px_5()
-                    .py_3p5()
-                    .border_b_1()
+                    .py_3()
+                    .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Download, 15.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(format!("导入历史对话 · {proj_name}")),
-                            ),
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(footer_status),
                     )
                     .child(
                         div()
-                            .id("modal-close-import")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .child(
-                div()
-                    .max_h(px(460.0))
-                    .id("modal-import-scroll")
-                    .overflow_y_scroll()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .when(self.native_loading, |d| {
-                        d.child(
-                            div()
-                                .p_4()
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child("正在查询该项目的本机历史对话..."),
-                        )
-                    })
-                    .when(!self.native_loading && self.native_sessions.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_4()
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child("当前项目目录下暂无可导入的历史对话。"),
-                        )
-                    })
-                    .children(self.native_sessions.iter().cloned().map(|item| {
-                        let sid_key = item.session_id.clone();
-                        let title = item.title.clone();
-                        let short_id: String = item.session_id.chars().take(8).collect();
-                        let updated = item.updated_at.clone().unwrap_or_default();
-                        let pid_item = pid.clone();
-                        div()
-                            .id(SharedString::from(format!("imp-{sid_key}")))
+                            .id("modal-close-import-footer")
+                            .h(px(30.0))
                             .px_3()
-                            .py_2()
                             .rounded_md()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.import_native_session(&pid_item, item.clone(), cx);
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(title),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("ID: {short_id}  ·  {updated}")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(c(BG_ACTIVE))
-                                    .text_size(px(11.0))
-                                    .text_color(c(ACCENT_BLUE))
-                                    .child("导入续接"),
-                            )
-                    })),
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("关闭"),
+                    ),
             )
     }
 
@@ -1106,138 +1233,236 @@ impl AioApp {
             .border_1()
             .border_color(c(BORDER_STRONG))
             .shadow(modal_shadow())
-            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Input::new(&self.search_input))
             .child(
                 div()
+                    .px_4()
+                    .h(px(46.0))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_center()
+                    .gap_2p5()
+                    .child(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.search_input).small().appearance(false)),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(c(BG_CHROME))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .text_size(px(10.0))
                             .text_color(c(TEXT_MUTED))
-                            .child("快速操作"),
-                    )
-                    .child(
-                        div()
-                            .id("pal-add-project")
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_md()
-                            .bg(c(BG_CARD))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_project_modal(window, cx);
-                            }))
-                            .child(icon(IconName::FolderPlus, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child("添加项目"),
-                    )
-                    .child(
-                        div()
-                            .id("pal-new-session")
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_md()
-                            .bg(c(BG_CARD))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_session_modal_for_current(window, cx);
-                            }))
-                            .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child("新建会话"),
-                    )
-                    .child(
-                        div()
-                            .id("pal-settings")
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_md()
-                            .bg(c(BG_CARD))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_modal(cx);
-                                this.domain = DomainTab::Settings;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::Settings, 13.0).text_color(c(TEXT_SECONDARY)))
-                            .child("打开环境健康与配额设置"),
+                            .child("Esc"),
                     ),
             )
-            .when(!sessions.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
+            .child(
+                // Fixed-height palette list so typing never bounces modal height
+                div()
+                    .h(px(340.0))
+                    .id("modal-palette-scroll")
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("快速操作"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-add-project")
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_add_project_modal(window, cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::FolderPlus, 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child("添加项目"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-new-session")
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_session_modal_for_current(window, cx);
+                                    }))
+                                    .child(icon(IconName::Plus, 13.0).text_color(c(TEXT_SECONDARY)))
+                                    .child("新建会话"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-settings")
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_modal(cx);
+                                        this.domain = DomainTab::Settings;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(IconName::Settings, 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child("打开环境健康与配额设置"),
+                            ),
+                    )
+                    .when(!sessions.is_empty(), |d| {
+                        d.child(
                             div()
-                                .text_size(px(11.0))
-                                .text_color(c(TEXT_MUTED))
-                                .child("切换会话"),
-                        )
-                        .children(sessions.into_iter().map(|s| {
-                            let sid = s.id.clone();
-                            let pid = s.project_id.clone();
-                            div()
-                                .id(SharedString::from(format!("pal-sess-{}", s.id)))
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(c(BG_CARD))
-                                .cursor_pointer()
-                                .hover(|st| st.bg(c(BG_HOVER)))
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_xs()
-                                .text_color(c(TEXT_PRIMARY))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.close_modal(cx);
-                                    this.domain = DomainTab::Agent;
-                                    this.selected_project_id = Some(pid.clone());
-                                    this.expanded_projects.insert(pid.clone());
-                                    this.select_session(sid.clone(), cx);
-                                }))
-                                .child(s.title)
+                                .flex_col()
+                                .gap_1()
                                 .child(
                                     div()
+                                        .px_2()
+                                        .text_size(px(11.0))
                                         .text_color(c(TEXT_MUTED))
-                                        .child(s.status.display_zh()),
+                                        .child("切换会话"),
                                 )
-                        })),
-                )
-            })
+                                .children(sessions.into_iter().map(|s| {
+                                    let sid = s.id.clone();
+                                    let pid = s.project_id.clone();
+                                    div()
+                                        .id(SharedString::from(format!("pal-sess-{}", s.id)))
+                                        .h(px(32.0))
+                                        .px_2p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(|st| st.bg(c(BG_CARD)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_xs()
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.close_modal(cx);
+                                            this.domain = DomainTab::Agent;
+                                            this.selected_project_id = Some(pid.clone());
+                                            this.expanded_projects.insert(pid.clone());
+                                            this.select_session(sid.clone(), cx);
+                                        }))
+                                        .child(s.title)
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(s.status.display_zh()),
+                                        )
+                                })),
+                        )
+                    }),
+            )
     }
+}
+
+fn form_input(state: &Entity<InputState>) -> impl IntoElement {
+    div()
+        .h(px(34.0))
+        .w_full()
+        .px_2p5()
+        .rounded_md()
+        .bg(c(BG_INPUT))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .hover(|s| s.border_color(c(BORDER_STRONG)))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(state).small().appearance(false)),
+        )
+}
+
+fn field_label(label: &'static str, hint: Option<&'static str>, required: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(c(TEXT_SECONDARY))
+                .child(label)
+                .when(required, |d| {
+                    d.child(div().text_color(c(ACCENT_RED)).child("*"))
+                }),
+        )
+        .when_some(hint, |d, h| {
+            d.child(div().text_size(px(11.0)).text_color(c(TEXT_MUTED)).child(h))
+        })
+}
+
+fn error_banner(err: String) -> impl IntoElement {
+    div()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(c(ACCENT_RED_BG))
+        .border_1()
+        .border_color(c(ACCENT_RED))
+        .text_xs()
+        .text_color(c(TEXT_PRIMARY))
+        .child(err)
 }
 
 fn modal_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.52),
-        offset: point(px(0.0), px(12.0)),
-        blur_radius: px(28.0),
+        color: hsla(0.0, 0.0, 0.0, 0.56),
+        offset: point(px(0.0), px(14.0)),
+        blur_radius: px(32.0),
         spread_radius: px(0.0),
         inset: false,
     }]

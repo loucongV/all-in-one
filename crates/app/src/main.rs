@@ -7,12 +7,14 @@ use std::sync::Arc;
 use aio_platform::{Database, ExecutionEnv, logging};
 use aio_workbench::WorkbenchService;
 use gpui::{
-    AppContext, Application, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    AppContext, Application, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, px, size,
 };
 use gpui_component::Root;
 use gpui_component::theme::{Theme, ThemeMode};
 
 use crate::app_view::AioApp;
+use crate::theme::{BORDER_SUBTLE, c};
 
 fn main() -> anyhow::Result<()> {
     logging::init_logging();
@@ -34,6 +36,11 @@ fn main() -> anyhow::Result<()> {
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.window_radius = px(10.0);
+            theme.colors.window_border = c(BORDER_SUBTLE);
+        }
 
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let opts = WindowOptions {
@@ -43,6 +50,7 @@ fn main() -> anyhow::Result<()> {
             is_resizable: true,
             is_minimizable: true,
             app_id: Some("all-in-one".to_string()),
+            window_background: WindowBackgroundAppearance::Transparent,
             window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("All-in-One".into()),

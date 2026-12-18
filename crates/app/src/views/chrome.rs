@@ -3,6 +3,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::window_corner_radii;
 
 use crate::app_view::{AioApp, DomainTab, InspectorTab};
 use crate::theme::{
@@ -16,6 +17,7 @@ impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
         let is_fullscreen = window.is_fullscreen();
+        let radii = window_corner_radii(window, cx);
         let health = self.service.cli_health();
         let tier = health.tier_name.unwrap_or_else(|| "Local".to_string());
 
@@ -23,6 +25,8 @@ impl AioApp {
             .id("aio-titlebar")
             .h(px(TITLEBAR_HEIGHT))
             .w_full()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
             .bg(c(BG_CHROME))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
@@ -401,7 +405,8 @@ impl AioApp {
             )
     }
 
-    pub fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let radii = window_corner_radii(window, cx);
         let health = self.service.cli_health();
         let snap = self.current_snapshot();
 
@@ -485,6 +490,8 @@ impl AioApp {
         div()
             .h(px(STATUSBAR_HEIGHT))
             .w_full()
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .bg(c(BG_CHROME))
             .border_t_1()
             .border_color(c(BORDER_SUBTLE))
