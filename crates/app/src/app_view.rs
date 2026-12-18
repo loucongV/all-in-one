@@ -58,7 +58,6 @@ pub struct AioApp {
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<String>,
     pub new_project_env: ExecutionEnv,
-    pub project_name_touched: bool,
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
@@ -97,7 +96,7 @@ impl AioApp {
             InputState::new(window, cx).placeholder("选择或输入工作空间目录，如 /home/user/repo")
         });
         let project_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入项目名称（点选目录时自动预填）")
+            InputState::new(window, cx).placeholder("请输入项目名称")
         });
         let session_title_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("留空由 Agy 自动生成会话标题")
@@ -135,9 +134,8 @@ impl AioApp {
         let sub_project_name = cx.subscribe_in(
             &project_name_input,
             window,
-            |this, state, event: &InputEvent, _window, cx| {
+            |this, _state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.project_name_touched = !state.read(cx).value().trim().is_empty();
                     this.modal_error = None;
                     cx.notify();
                 }
@@ -217,7 +215,6 @@ impl AioApp {
             active_modal: None,
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
-            project_name_touched: false,
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
             native_sessions: Vec::new(),
@@ -278,40 +275,21 @@ impl AioApp {
 
         self.modal_error = None;
         self.new_project_env = ExecutionEnv::Local;
-        self.project_name_touched = false;
         self.active_modal = Some(ActiveModal::AddProject);
-        let suggested_name = Path::new(&start_dir)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
         self.project_path_input.update(cx, |st, cx| {
             st.set_value(start_dir, window, cx);
         });
         self.project_name_input.update(cx, |st, cx| {
-            st.set_value(suggested_name, window, cx);
+            st.set_value("", window, cx);
         });
-        self.project_name_touched = false;
         cx.notify();
     }
 
     pub fn set_browse_dir(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.modal_error = None;
-        let auto_name = Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let should_sync_name = !self.project_name_touched;
         self.project_path_input.update(cx, |st, cx| {
             st.set_value(path, window, cx);
         });
-        if should_sync_name && !auto_name.is_empty() {
-            self.project_name_input.update(cx, |st, cx| {
-                st.set_value(auto_name, window, cx);
-            });
-            self.project_name_touched = false;
-        }
         cx.notify();
     }
 
@@ -423,7 +401,6 @@ impl AioApp {
                 self.expanded_projects.insert(proj.id);
                 self.active_modal = None;
                 self.modal_error = None;
-                self.project_name_touched = false;
                 self.project_name_input.update(cx, |st, cx| {
                     st.set_value("", window, cx);
                 });
