@@ -58,57 +58,188 @@ impl AioApp {
             })
             .child(match snap {
                 Some(snap) => self.render_active_session(snap, cx).into_any_element(),
-                None => div()
-                    .flex_1()
+                None => self.render_empty_stage(cx).into_any_element(),
+            })
+    }
+
+    fn render_empty_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project = self
+            .selected_project_id
+            .as_deref()
+            .and_then(|pid| self.service.get_project(pid));
+
+        let (title, subtitle, proj_id) = match project {
+            Some(p) => (p.name, shorten_path(&p.root_path), Some(p.id)),
+            None => (
+                "All-in-One".to_string(),
+                "添加一个项目目录，开始多 Agent 对话与工作区协作".to_string(),
+                None,
+            ),
+        };
+
+        let kbd = |keys: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .text_size(px(10.0))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(keys),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(c(TEXT_MUTED))
+                        .child(label),
+                )
+        };
+
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .pb_8()
+            .gap_5()
+            .child(
+                // Minimal borderless header lockup directly on the canvas
+                div()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
-                    .gap_3()
+                    .gap_2p5()
                     .child(
                         div()
-                            .p_5()
-                            .rounded_lg()
+                            .w(px(44.0))
+                            .h(px(44.0))
+                            .rounded_xl()
                             .bg(c(BG_PANEL))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
-                            .flex_col()
                             .items_center()
-                            .gap_2p5()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("All-in-One · Agent 工作台"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("点击「+ 新建会话」开启实时对话，或按 Ctrl+K 快速检索会话与命令。"),
-                            )
-                            .child(
-                                div()
-                                    .id("empty-new-session")
-                                    .mt_1()
-                                    .px_3p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(c(ACCENT_BLUE))
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_session_modal_for_current(window, cx);
-                                    }))
-                                    .child("+ 新建会话"),
-                            ),
+                            .justify_center()
+                            .child(icon(IconName::Sparkles, 20.0).text_color(c(TEXT_SECONDARY))),
                     )
-                    .into_any_element(),
-            })
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(TEXT_MUTED))
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                // Restrained icon action row
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .when_some(proj_id.clone(), |d, pid| {
+                        d.child(
+                            div()
+                                .id("empty-new-session")
+                                .h(px(34.0))
+                                .px_4()
+                                .rounded_md()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .border_1()
+                                .border_color(c(ACCENT_BLUE))
+                                .hover(|s| s.bg(c(ACCENT_BLUE)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_session_modal_for_current(window, cx);
+                                }))
+                                .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_PRIMARY)))
+                                .child("新建会话"),
+                        )
+                        .child(
+                            div()
+                                .id("empty-import-history")
+                                .h(px(34.0))
+                                .px_4()
+                                .rounded_md()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(c(TEXT_SECONDARY))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_import_native_modal(pid.clone(), cx);
+                                }))
+                                .child(
+                                    icon(IconName::Download, 13.0).text_color(c(TEXT_SECONDARY)),
+                                )
+                                .child("导入历史对话"),
+                        )
+                    })
+                    .when(proj_id.is_none(), |d| {
+                        d.child(
+                            div()
+                                .id("empty-add-project")
+                                .h(px(34.0))
+                                .px_4()
+                                .rounded_md()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .border_1()
+                                .border_color(c(ACCENT_BLUE))
+                                .hover(|s| s.bg(c(ACCENT_BLUE)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_project_modal(window, cx);
+                                }))
+                                .child(
+                                    icon(IconName::FolderPlus, 14.0).text_color(c(TEXT_PRIMARY)),
+                                )
+                                .child("添加项目"),
+                        )
+                    }),
+            )
+            .child(
+                // Subtle shortcut hints
+                div()
+                    .mt_2()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(kbd("Ctrl K", "快捷检索"))
+                    .child(kbd("Ctrl B", "切换侧栏"))
+                    .child(kbd("Ctrl Enter", "发送消息")),
+            )
     }
 
     fn render_active_session(
