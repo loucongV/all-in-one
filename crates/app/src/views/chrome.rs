@@ -8,8 +8,8 @@ use crate::app_view::{AioApp, DomainTab, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, RAIL_WIDTH,
-    STATUSBAR_HEIGHT, TABBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c,
-    format_tokens, icon, status_color, tip,
+    STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c, format_tokens,
+    icon, status_color, tip,
 };
 
 impl AioApp {
@@ -299,37 +299,6 @@ impl AioApp {
                     .flex_col()
                     .items_center()
                     .gap_1p5()
-                    .child(
-                        // Sidebar explorer toggle
-                        div()
-                            .id("rail-sidebar-toggle")
-                            .w(px(34.0))
-                            .h(px(34.0))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if self.sidebar_open && self.domain == DomainTab::Agent {
-                                c(BG_ACTIVE)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("展开 / 收起项目侧栏"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sidebar_open = !this.sidebar_open;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::PanelLeft, 16.0).text_color(
-                                if self.sidebar_open {
-                                    c(TEXT_PRIMARY)
-                                } else {
-                                    c(TEXT_MUTED)
-                                },
-                            )),
-                    )
-                    .child(div().w(px(22.0)).h(px(1.0)).bg(c(BORDER_SUBTLE)).my_0p5())
                     .children(top_items.into_iter().map(|(tab, key, ic, label, show_badge)| {
                         let active = self.domain == tab;
                         div()
@@ -432,223 +401,6 @@ impl AioApp {
             )
     }
 
-    pub fn render_workspace_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = self
-            .service
-            .list_sessions(self.selected_project_id.as_deref());
-
-        div()
-            .h(px(TABBAR_HEIGHT))
-            .w_full()
-            .bg(c(BG_CHROME))
-            .border_b_1()
-            .border_color(c(BORDER_SUBTLE))
-            .px_2()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                // Session tabs + quick '+' button (iShell Pro style)
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .children(sessions.into_iter().take(8).map(|sess| {
-                        let active = self.domain == DomainTab::Agent
-                            && self.selected_session_id.as_deref() == Some(&sess.id);
-                        let sid = sess.id.clone();
-                        let sid_close = sess.id.clone();
-                        let has_wt = sess.worktree_branch.is_some();
-                        let title: String = sess.title.chars().take(20).collect();
-
-                        div()
-                            .id(SharedString::from(format!("tab-{}", sess.id)))
-                            .h(px(26.0))
-                            .px_2p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if active { c(BG_CARD) } else { c(BG_CHROME) })
-                            .border_1()
-                            .border_color(if active {
-                                c(BORDER_SUBTLE)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.domain = DomainTab::Agent;
-                                this.select_session(sid.clone(), cx);
-                            }))
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(status_color(sess.status)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(if active {
-                                        gpui::FontWeight::MEDIUM
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(if active {
-                                        c(TEXT_PRIMARY)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("tab-close-{}", sess.id)))
-                                    .text_xs()
-                                    .text_color(c(TEXT_MUTED))
-                                    .hover(|s| s.text_color(c(TEXT_PRIMARY)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.delete_session(sid_close.clone(), has_wt, cx);
-                                    }))
-                                    .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
-                            )
-                    }))
-                    .child(
-                        div()
-                            .id("tab-add-session")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("新建会话"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.domain = DomainTab::Agent;
-                                this.open_new_session_modal_for_current(window, cx);
-                            }))
-                            .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .child(
-                // Right quick panel icon toggles (iShell Pro style)
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("top-toggle-telemetry")
-                            .w(px(26.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_CHROME)
-                                },
-                            )
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("监控与遥测面板"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
-                            }))
-                            .child(icon(IconName::Activity, 14.0).text_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("top-toggle-preview")
-                            .w(px(26.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Preview
-                                {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_CHROME)
-                                },
-                            )
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("文件与图片预览"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Preview, cx);
-                            }))
-                            .child(icon(IconName::Eye, 14.0).text_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Preview
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("top-toggle-changes")
-                            .w(px(26.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Changes
-                                {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_CHROME)
-                                },
-                            )
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("工作区变更 Diff"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Changes, cx);
-                            }))
-                            .child(icon(IconName::FileDiff, 14.0).text_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Changes
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            )),
-                    ),
-            )
-    }
-
     pub fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let health = self.service.cli_health();
         let snap = self.current_snapshot();
@@ -676,7 +428,7 @@ impl AioApp {
                     .model
                     .clone()
                     .or_else(|| s.record.model_id.clone())
-                    .unwrap_or_else(|| "agy".to_string());
+                    .unwrap_or_else(|| "--".to_string());
                 let thought = s
                     .config
                     .thought_level
@@ -707,7 +459,7 @@ impl AioApp {
                 if health.installed {
                     "就绪".to_string()
                 } else {
-                    "未检测到 agy".to_string()
+                    "未检测到 Agent".to_string()
                 },
                 "--".to_string(),
                 "--".to_string(),
@@ -716,11 +468,15 @@ impl AioApp {
             ),
         };
 
-        let acp_ver = health
-            .version
-            .as_deref()
-            .map(|v| format!("ACP {v}"))
-            .unwrap_or_else(|| "ACP".to_string());
+        let agent_ver = if snap.is_some() {
+            health
+                .version
+                .as_deref()
+                .map(|v| format!("Agy {v}"))
+                .unwrap_or_else(|| "Agy".to_string())
+        } else {
+            "Agent".to_string()
+        };
         let pending_perms = snap
             .as_ref()
             .map(|s| s.pending_permissions.len())
@@ -751,7 +507,7 @@ impl AioApp {
                             .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(conn_dot))
                             .child(div().text_color(c(TEXT_SECONDARY)).child(conn_text)),
                     )
-                    .child(div().text_color(c(TEXT_MUTED)).child(acp_ver))
+                    .child(div().text_color(c(TEXT_MUTED)).child(agent_ver))
                     .child(
                         div()
                             .id("status-cycle-mode")
@@ -804,11 +560,55 @@ impl AioApp {
                     }),
             )
             .child(
-                // Right blue-accent pill switches (modeled on iShell Pro's SFTP / Docker / AI pills)
+                // Right inspector panel toggles (single unified location)
                 div()
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .child(
+                        div()
+                            .id("status-pill-preview")
+                            .px_2()
+                            .h(px(19.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .bg(
+                                if self.inspector_open
+                                    && self.inspector_tab == InspectorTab::Preview
+                                {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_CANVAS)
+                                },
+                            )
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("文件与图片预览"))
+                            .text_color(
+                                if self.inspector_open
+                                    && self.inspector_tab == InspectorTab::Preview
+                                {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector_tab(InspectorTab::Preview, cx);
+                            }))
+                            .child(icon(IconName::Eye, 11.0).text_color(
+                                if self.inspector_open
+                                    && self.inspector_tab == InspectorTab::Preview
+                                {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
+                            .child("预览"),
+                    )
                     .child(
                         div()
                             .id("status-pill-changes")
@@ -817,6 +617,7 @@ impl AioApp {
                             .rounded_sm()
                             .flex()
                             .items_center()
+                            .gap_1()
                             .cursor_pointer()
                             .bg(
                                 if self.inspector_open
@@ -828,6 +629,7 @@ impl AioApp {
                                 },
                             )
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("工作区变更 Diff"))
                             .text_color(
                                 if self.inspector_open
                                     && self.inspector_tab == InspectorTab::Changes
@@ -840,6 +642,15 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_inspector_tab(InspectorTab::Changes, cx);
                             }))
+                            .child(icon(IconName::FileDiff, 11.0).text_color(
+                                if self.inspector_open
+                                    && self.inspector_tab == InspectorTab::Changes
+                                {
+                                    c(TEXT_PRIMARY)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
                             .child(format!("Diff · {}", self.changed_files.len())),
                     )
                     .child(
@@ -850,6 +661,7 @@ impl AioApp {
                             .rounded_sm()
                             .flex()
                             .items_center()
+                            .gap_1()
                             .cursor_pointer()
                             .bg(
                                 if self.inspector_open
@@ -861,6 +673,7 @@ impl AioApp {
                                 },
                             )
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("监控与遥测面板"))
                             .text_color(
                                 if self.inspector_open
                                     && self.inspector_tab == InspectorTab::Telemetry
@@ -873,6 +686,15 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
                             }))
+                            .child(icon(IconName::Activity, 11.0).text_color(
+                                if self.inspector_open
+                                    && self.inspector_tab == InspectorTab::Telemetry
+                                {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
                             .child("遥测"),
                     ),
             )

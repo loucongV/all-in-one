@@ -633,7 +633,7 @@ impl AioApp {
                     .text_base()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
-                    .child("环境健康、配额与原生配置概览"),
+                    .child("已接入 Agent、配额与配置概览"),
             )
             .child(
                 div()
@@ -655,7 +655,7 @@ impl AioApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("Agy CLI 与登录态"),
+                                    .child("已接入 Agent · Agy CLI"),
                             )
                             .child(
                                 div()

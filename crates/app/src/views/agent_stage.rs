@@ -81,7 +81,7 @@ impl AioApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("All-in-One · Agy ACP 原生工作台"),
+                                    .child("All-in-One · Agent 工作台"),
                             )
                             .child(
                                 div()
@@ -104,7 +104,7 @@ impl AioApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_new_session_modal_for_current(window, cx);
                                     }))
-                                    .child("+ 新建 Agy 会话"),
+                                    .child("+ 新建会话"),
                             ),
                     )
                     .into_any_element(),
@@ -268,9 +268,9 @@ impl AioApp {
                                 .text_xs()
                                 .text_color(c(TEXT_MUTED))
                                 .child(if snap.connected {
-                                    "已连接 Agy ACP，直接输入任务即可开始。对话中返回的文件路径与图片支持点击直览与内联显示。"
+                                    "会话已连接，直接输入任务即可开始。对话中返回的文件路径与图片支持点击直览与内联显示。"
                                 } else {
-                                    "正在建立 Agy ACP 会话连接..."
+                                    "正在建立 Agent 会话连接..."
                                 }),
                         )
                     })

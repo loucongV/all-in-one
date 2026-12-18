@@ -8,9 +8,9 @@ use gpui_component::input::Input;
 
 use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
-    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
 };
 
 impl AioApp {
@@ -436,11 +436,17 @@ impl AioApp {
         let proj_name = proj
             .as_ref()
             .map(|p| p.name.clone())
-            .unwrap_or_else(|| "未知工作空间".to_string());
+            .unwrap_or_else(|| "未知项目".to_string());
         let proj_path = proj
             .as_ref()
             .map(|p| p.root_path.clone())
             .unwrap_or_default();
+        let health = self.service.cli_health();
+        let agy_ver = health
+            .version
+            .as_deref()
+            .map(|v| format!("v{v}"))
+            .unwrap_or_else(|| if health.installed { "已就绪".to_string() } else { "未检测到".to_string() });
         let repo_kind = self.service.project_repo_kind(project_id);
         let multi_repos: Vec<String> = match &repo_kind {
             RepoKind::MultiRepo(list) => list.clone(),
@@ -526,7 +532,75 @@ impl AioApp {
                         div()
                             .text_xs()
                             .text_color(c(TEXT_MUTED))
-                            .child(format!("工作空间目录: {proj_path}")),
+                            .child(format!("项目目录: {proj_path}")),
+                    )
+                    .child(
+                        // Agent provider selector (extensible for multi-Agent support)
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child("选择 Agent"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("后续将支持 Codex / Claude Code 等多 Agent"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("agent-provider-agy")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(c(ACCENT_BLUE_BG))
+                                            .border_1()
+                                            .border_color(c(ACCENT_BLUE))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(6.0))
+                                                    .h(px(6.0))
+                                                    .rounded_full()
+                                                    .bg(if health.installed {
+                                                        c(ACCENT_GREEN)
+                                                    } else {
+                                                        c(ACCENT_RED)
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child("Agy"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child(agy_ver),
+                                            ),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -537,7 +611,7 @@ impl AioApp {
                                 div()
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
-                                    .child("会话标题（可选，留空由 Agy 自动生成）"),
+                                    .child("会话标题（可选，留空自动生成）"),
                             )
                             .child(Input::new(&self.session_title_input)),
                     )
@@ -606,7 +680,7 @@ impl AioApp {
                                                 div()
                                                     .text_size(px(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("直接在工作空间目录中执行"),
+                                                    .child("直接在项目目录中执行"),
                                             ),
                                     )
                                     .child(
@@ -948,7 +1022,7 @@ impl AioApp {
                                 .p_4()
                                 .text_xs()
                                 .text_color(c(TEXT_MUTED))
-                                .child("正在通过 ACP 查询该工作空间下的本机 agy 历史会话..."),
+                                .child("正在查询该项目的本机历史对话..."),
                         )
                     })
                     .when(!self.native_loading && self.native_sessions.is_empty(), |d| {
@@ -957,7 +1031,7 @@ impl AioApp {
                                 .p_4()
                                 .text_xs()
                                 .text_color(c(TEXT_MUTED))
-                                .child("当前工作空间目录下暂无可导入的原生 agy 历史会话。"),
+                                .child("当前项目目录下暂无可导入的历史对话。"),
                         )
                     })
                     .children(self.native_sessions.iter().cloned().map(|item| {

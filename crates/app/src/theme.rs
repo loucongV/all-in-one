@@ -34,7 +34,6 @@ pub const ACCENT_RED_BG: u32 = 0x2C1518;
 
 // Layout Metrics
 pub const TITLEBAR_HEIGHT: f32 = 38.0;
-pub const TABBAR_HEIGHT: f32 = 34.0;
 pub const SUBBAR_HEIGHT: f32 = 34.0;
 pub const STATUSBAR_HEIGHT: f32 = 26.0;
 pub const RAIL_WIDTH: f32 = 46.0;

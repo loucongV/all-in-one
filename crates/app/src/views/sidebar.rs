@@ -9,9 +9,9 @@ use gpui_component::popover::Popover;
 
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG, BG_CARD,
-    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SIDEBAR_WIDTH, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SIDEBAR_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon, status_color, tip,
 };
 
 impl AioApp {
@@ -614,14 +614,7 @@ impl AioApp {
                     .text_size(px(10.0))
                     .text_color(c(TEXT_MUTED))
                     .child("项目 → 会话")
-                    .child(
-                        div()
-                            .px_1p5()
-                            .rounded_sm()
-                            .bg(c(ACCENT_BLUE_BG))
-                            .text_color(c(ACCENT_BLUE))
-                            .child("ACP"),
-                    ),
+                    .child("Ctrl+B 折叠"),
             )
     }
 }

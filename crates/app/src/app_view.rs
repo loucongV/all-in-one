@@ -8,12 +8,16 @@ use aio_platform::ExecutionEnv;
 use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::window_border;
 
-use crate::theme::{BG_CANVAS, TEXT_PRIMARY, c};
+use crate::theme::{
+    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, IconName, SIDEBAR_WIDTH,
+    TEXT_PRIMARY, c, icon, tip,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
@@ -55,6 +59,7 @@ pub struct AioApp {
     _subscriptions: Vec<Subscription>,
 
     pub sidebar_open: bool,
+    pub sidebar_seam_hovered: bool,
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<String>,
     pub new_project_env: ExecutionEnv,
@@ -100,7 +105,7 @@ impl AioApp {
             InputState::new(window, cx).placeholder("请输入项目名称")
         });
         let session_title_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("留空由 Agy 自动生成会话标题")
+            InputState::new(window, cx).placeholder("留空自动生成会话标题")
         });
         let worktree_branch_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("如 feat/auth-refactor（留空自动生成）")
@@ -213,6 +218,7 @@ impl AioApp {
             search_input,
             _subscriptions: vec![sub_composer, sub_project_path, sub_project_name, sub_search],
             sidebar_open: true,
+            sidebar_seam_hovered: false,
             active_modal: None,
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
@@ -223,7 +229,7 @@ impl AioApp {
             native_loading: false,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
-            inspector_open: true,
+            inspector_open: false,
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
             changed_files: Vec::new(),
@@ -758,6 +764,13 @@ impl Render for AioApp {
                             && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                         {
                             this.open_command_palette(window, cx);
+                        } else if ev.keystroke.key == "b"
+                            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                            && this.domain == DomainTab::Agent
+                        {
+                            this.sidebar_open = !this.sidebar_open;
+                            this.sidebar_seam_hovered = false;
+                            cx.notify();
                         } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                             this.close_modal(cx);
                         }
@@ -776,51 +789,131 @@ impl Render for AioApp {
                                     .min_w_0()
                                     .h_full()
                                     .flex()
-                                    .flex_col()
-                                    .child(self.render_workspace_tab_strip(cx))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .w_full()
-                                            .flex()
-                                            .child(match self.domain {
-                                                DomainTab::Agent => div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .h_full()
-                                                    .flex()
-                                                    .when(self.sidebar_open, |d| {
-                                                        d.child(self.render_sidebar(cx))
-                                                    })
-                                                    .child(self.render_agent_stage(cx))
-                                                    .when(self.inspector_open, |d| {
-                                                        d.child(self.render_inspector(cx))
-                                                    })
-                                                    .into_any_element(),
-                                                DomainTab::Terminal => self
-                                                    .render_roadmap_placeholder(
-                                                        "本地 / WSL 原生终端（Phase 2）",
-                                                        "基于 alacritty_terminal + portable-pty，支持分屏与报错一键发给 Agy。",
-                                                    )
-                                                    .into_any_element(),
-                                                DomainTab::Ssh => self
-                                                    .render_roadmap_placeholder(
-                                                        "SSH / SFTP / 隧道工作区（Phase 3）",
-                                                        "纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
-                                                    )
-                                                    .into_any_element(),
-                                                DomainTab::Sql => self
-                                                    .render_roadmap_placeholder(
-                                                        "SQL 数据库工作区（Phase 4）",
-                                                        "MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
-                                                    )
-                                                    .into_any_element(),
-                                                DomainTab::Settings => {
-                                                    self.render_settings_view(cx).into_any_element()
-                                                }
-                                            }),
-                                    ),
+                                    .child(match self.domain {
+                                        DomainTab::Agent => {
+                                            let seam_left = if self.sidebar_open {
+                                                SIDEBAR_WIDTH - 2.0
+                                            } else {
+                                                0.0
+                                            };
+                                            let toggle_tip = if self.sidebar_open {
+                                                "收起项目侧栏 (Ctrl+B)"
+                                            } else {
+                                                "展开项目侧栏 (Ctrl+B)"
+                                            };
+                                            let toggle_icon = if self.sidebar_open {
+                                                IconName::ChevronLeft
+                                            } else {
+                                                IconName::ChevronRight
+                                            };
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h_full()
+                                                .flex()
+                                                .when(self.sidebar_open, |d| {
+                                                    d.child(self.render_sidebar(cx))
+                                                })
+                                                .child(self.render_agent_stage(cx))
+                                                .when(self.inspector_open, |d| {
+                                                    d.child(self.render_inspector(cx))
+                                                })
+                                                .child(
+                                                    // Hidden-by-default sidebar collapse/expand handle on the seam
+                                                    div()
+                                                        .id("sidebar-seam-trigger")
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .left(px(seam_left))
+                                                        .w(px(14.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                                                            if this.sidebar_seam_hovered != *hovered {
+                                                                this.sidebar_seam_hovered = *hovered;
+                                                                cx.notify();
+                                                            }
+                                                        }))
+                                                        .when(self.sidebar_seam_hovered, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .top_0()
+                                                                    .bottom_0()
+                                                                    .left(if self.sidebar_open {
+                                                                        px(1.0)
+                                                                    } else {
+                                                                        px(0.0)
+                                                                    })
+                                                                    .w(px(2.0))
+                                                                    .bg(c(ACCENT_BLUE)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("sidebar-seam-toggle-btn")
+                                                                    .relative()
+                                                                    .w(px(18.0))
+                                                                    .h(px(36.0))
+                                                                    .rounded_md()
+                                                                    .bg(c(BG_CARD))
+                                                                    .border_1()
+                                                                    .border_color(c(BORDER_STRONG))
+                                                                    .hover(|s| {
+                                                                        s.bg(c(BG_HOVER))
+                                                                            .border_color(c(
+                                                                                ACCENT_BLUE,
+                                                                            ))
+                                                                    })
+                                                                    .cursor_pointer()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .tooltip(tip(toggle_tip))
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.sidebar_open =
+                                                                                !this.sidebar_open;
+                                                                            this.sidebar_seam_hovered =
+                                                                                false;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        icon(toggle_icon, 13.0)
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            )),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .into_any_element()
+                                        }
+                                        DomainTab::Terminal => self
+                                            .render_roadmap_placeholder(
+                                                "本地 / WSL 原生终端（Phase 2）",
+                                                "基于 alacritty_terminal + portable-pty，支持分屏与报错一键发给 Agent。",
+                                            )
+                                            .into_any_element(),
+                                        DomainTab::Ssh => self
+                                            .render_roadmap_placeholder(
+                                                "SSH / SFTP / 隧道工作区（Phase 3）",
+                                                "纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
+                                            )
+                                            .into_any_element(),
+                                        DomainTab::Sql => self
+                                            .render_roadmap_placeholder(
+                                                "SQL 数据库工作区（Phase 4）",
+                                                "MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
+                                            )
+                                            .into_any_element(),
+                                        DomainTab::Settings => {
+                                            self.render_settings_view(cx).into_any_element()
+                                        }
+                                    }),
                             ),
                     )
                     .child(self.render_status_bar(cx))
