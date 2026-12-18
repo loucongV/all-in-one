@@ -16,7 +16,6 @@ use crate::theme::{
 impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
-        let is_fullscreen = window.is_fullscreen();
         let radii = window_corner_radii(window, cx);
         let health = self.service.cli_health();
         let tier = health.tier_name.unwrap_or_else(|| "Local".to_string());
@@ -171,6 +170,7 @@ impl AioApp {
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
                                     .window_control_area(WindowControlArea::Min)
+                                    .tooltip(tip("最小化"))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -191,6 +191,7 @@ impl AioApp {
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
                                     .window_control_area(WindowControlArea::Max)
+                                    .tooltip(tip(if is_maximized { "还原" } else { "最大化" }))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -209,48 +210,6 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .id("win-fullscreen-btn")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
-                                    .rounded_sm()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .bg(if is_fullscreen {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CHROME)
-                                    })
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .text_xs()
-                                    .text_color(if is_fullscreen {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(|_, window, _| window.toggle_fullscreen())
-                                    .child(
-                                        icon(
-                                            if is_fullscreen {
-                                                IconName::Minimize
-                                            } else {
-                                                IconName::Maximize
-                                            },
-                                            12.0,
-                                        )
-                                        .text_color(if is_fullscreen {
-                                            c(ACCENT_BLUE)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
                                     .id("win-close-btn")
                                     .w(px(28.0))
                                     .h(px(24.0))
@@ -263,6 +222,7 @@ impl AioApp {
                                     .text_sm()
                                     .text_color(c(TEXT_SECONDARY))
                                     .window_control_area(WindowControlArea::Close)
+                                    .tooltip(tip("关闭"))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
