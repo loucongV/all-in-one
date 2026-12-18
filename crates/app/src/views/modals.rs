@@ -13,7 +13,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    c, icon,
+    c, icon, tip,
 };
 
 impl AioApp {
@@ -108,7 +108,7 @@ impl AioApp {
 
     fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current_dir = self.project_path_input.read(cx).value().to_string();
-        let subdirs = list_subdirectories(&current_dir);
+        let subdirs = list_subdirectories(&current_dir, self.show_hidden_dirs);
         let subtitle = if self.wsl_distros.is_empty() {
             Some(ExecutionEnv::current_local_label())
         } else {
@@ -180,6 +180,60 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
+                                            .child(
+                                                div()
+                                                    .id("browse-toggle-hidden-btn")
+                                                    .h(px(22.0))
+                                                    .px_2()
+                                                    .rounded_sm()
+                                                    .bg(if self.show_hidden_dirs {
+                                                        c(BG_ACTIVE)
+                                                    } else {
+                                                        c(BG_CHROME)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if self.show_hidden_dirs {
+                                                        c(TEXT_MUTED)
+                                                    } else {
+                                                        c(BORDER_SUBTLE)
+                                                    })
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_CARD))
+                                                            .border_color(c(BORDER_STRONG))
+                                                    })
+                                                    .tooltip(tip("显示 / 隐藏以 . 开头的目录"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_size(px(11.0))
+                                                    .text_color(if self.show_hidden_dirs {
+                                                        c(TEXT_PRIMARY)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_hidden_dirs =
+                                                            !this.show_hidden_dirs;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        icon(
+                                                            if self.show_hidden_dirs {
+                                                                IconName::Eye
+                                                            } else {
+                                                                IconName::EyeOff
+                                                            },
+                                                            11.0,
+                                                        )
+                                                        .text_color(if self.show_hidden_dirs {
+                                                            c(TEXT_PRIMARY)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        }),
+                                                    )
+                                                    .child("隐藏目录"),
+                                            )
                                             .child(
                                                 div()
                                                     .id("browse-home-btn")
@@ -1468,8 +1522,8 @@ fn modal_shadow() -> Vec<BoxShadow> {
     }]
 }
 
-/// Lists non-hidden child directories of `dir_path` classified as SingleGit, MultiRepo, or Plain.
-fn list_subdirectories(dir_path: &str) -> Vec<(String, String, RepoKind)> {
+/// Lists child directories of `dir_path` classified as SingleGit, MultiRepo, or Plain.
+fn list_subdirectories(dir_path: &str, include_hidden: bool) -> Vec<(String, String, RepoKind)> {
     let trimmed = dir_path.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -1486,7 +1540,7 @@ fn list_subdirectories(dir_path: &str) -> Vec<(String, String, RepoKind)> {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if name.starts_with('.') {
+        if name == ".git" || (!include_hidden && name.starts_with('.')) {
             continue;
         }
         let kind = detect_repo_kind_local(&path);
@@ -1500,8 +1554,9 @@ fn list_subdirectories(dir_path: &str) -> Vec<(String, String, RepoKind)> {
     dirs.sort_by(|a, b| {
         rank(&a.2)
             .cmp(&rank(&b.2))
+            .then_with(|| a.0.starts_with('.').cmp(&b.0.starts_with('.')))
             .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
     });
-    dirs.truncate(60);
+    dirs.truncate(200);
     dirs
 }
