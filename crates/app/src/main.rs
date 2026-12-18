@@ -55,10 +55,18 @@ fn main() -> anyhow::Result<()> {
             theme.colors.window_border = c(BORDER_SUBTLE);
         }
 
-        let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
+        let default_size = if let Some(display) = cx.primary_display() {
+            let db = display.bounds().size;
+            let w = (f32::from(db.width) * 0.88).clamp(840.0, 1280.0);
+            let h = (f32::from(db.height) * 0.86).clamp(580.0, 820.0);
+            size(px(w), px(h))
+        } else {
+            size(px(1200.0), px(780.0))
+        };
+        let bounds = Bounds::centered(None, default_size, cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.0), px(600.0))),
+            window_min_size: Some(size(px(760.0), px(520.0))),
             is_movable: true,
             is_resizable: true,
             is_minimizable: true,

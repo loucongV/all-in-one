@@ -835,6 +835,7 @@ impl Render for AioApp {
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .overflow_hidden()
                             .flex()
                             .child(self.render_activity_rail(cx))
                             .child(
@@ -842,6 +843,7 @@ impl Render for AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
+                                    .overflow_hidden()
                                     .flex()
                                     .child(match self.domain {
                                         DomainTab::Agent => {

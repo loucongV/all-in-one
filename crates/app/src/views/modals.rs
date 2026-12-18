@@ -126,6 +126,7 @@ impl AioApp {
 
         div()
             .w(px(ModalSize::Lg.width_px()))
+            .max_w_full()
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
@@ -535,6 +536,7 @@ impl AioApp {
 
         div()
             .w(px(modal_size.width_px()))
+            .max_w_full()
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
@@ -1100,6 +1102,7 @@ impl AioApp {
 
         div()
             .w(px(ModalSize::Lg.width_px()))
+            .max_w_full()
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
@@ -1318,6 +1321,7 @@ impl AioApp {
 
         div()
             .w(px(ModalSize::Md.width_px()))
+            .max_w_full()
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()

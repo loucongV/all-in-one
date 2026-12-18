@@ -22,7 +22,9 @@ impl AioApp {
 
         div()
             .w(px(SIDEBAR_WIDTH))
+            .flex_shrink_0()
             .h_full()
+            .overflow_hidden()
             .bg(c(BG_PANEL))
             .border_r_1()
             .border_color(c(BORDER_SUBTLE))

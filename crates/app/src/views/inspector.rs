@@ -17,7 +17,9 @@ impl AioApp {
     pub fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(px(INSPECTOR_WIDTH))
+            .flex_shrink_0()
             .h_full()
+            .overflow_hidden()
             .bg(c(BG_PANEL))
             .border_l_1()
             .border_color(c(BORDER_SUBTLE))

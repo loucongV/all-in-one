@@ -47,6 +47,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_shrink_0()
                     .child(
                         div()
                             .w(px(20.0))
@@ -69,10 +70,13 @@ impl AioApp {
                     ),
             )
             .child(
-                // Center global command/search trigger (Ctrl+K)
+                // Center global command/search trigger (Ctrl+K) — responsive width on low-res screens
                 div()
                     .id("global-search-trigger")
-                    .w(px(360.0))
+                    .flex_1()
+                    .min_w(px(140.0))
+                    .max_w(px(360.0))
+                    .mx_4()
                     .h(px(25.0))
                     .px_2p5()
                     .rounded_md()
@@ -81,25 +85,36 @@ impl AioApp {
                     .border_color(c(BORDER_SUBTLE))
                     .hover(|s| s.border_color(c(BORDER_STRONG)).bg(c(BG_HOVER)))
                     .cursor_pointer()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_command_palette(window, cx);
                     }))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_1p5()
                             .text_xs()
                             .text_color(c(TEXT_MUTED))
                             .child(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED)))
-                            .child("搜索会话、项目、斜杠命令、设置..."),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child("搜索会话、项目、斜杠命令、设置..."),
+                            ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_1p5()
                             .py_0p5()
                             .rounded_sm()
@@ -117,6 +132,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_shrink_0()
                     .child(
                         div()
                             .id("titlebar-tier-pill")
@@ -248,6 +264,7 @@ impl AioApp {
 
         div()
             .w(px(RAIL_WIDTH))
+            .flex_shrink_0()
             .h_full()
             .bg(c(BG_CHROME))
             .border_r_1()
@@ -440,8 +457,11 @@ impl AioApp {
             .justify_between()
             .text_size(px(11.0))
             .child(
-                // Left telemetry strip (iShell Pro style: status | protocol | clickable mode/model/effort)
+                // Left telemetry strip
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_3()
@@ -469,6 +489,7 @@ impl AioApp {
             .child(
                 // Right inspector panel toggles (single unified location)
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_1p5()

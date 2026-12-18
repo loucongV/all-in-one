@@ -26,6 +26,7 @@ impl AioApp {
             .flex_1()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
@@ -304,27 +305,36 @@ impl AioApp {
 
         div()
             .flex_1()
+            .min_w_0()
             .h_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .child(
                 // iShell Pro style sub-toolbar: dot + title + env pill + cwd pill + right controls
                 div()
                     .h(px(SUBBAR_HEIGHT))
+                    .w_full()
                     .px_3()
                     .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .w(px(7.0))
                                     .h(px(7.0))
                                     .rounded_full()
@@ -332,6 +342,9 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .max_w(px(200.0))
+                                    .truncate()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
@@ -339,6 +352,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded_sm()
@@ -358,6 +372,8 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded_sm()
@@ -369,6 +385,7 @@ impl AioApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -439,6 +456,7 @@ impl AioApp {
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .max_w(px(860.0))
                             .rounded_2xl()
                             .bg(c(BG_PANEL))
@@ -541,6 +559,7 @@ impl AioApp {
                                                         div()
                                                             .id("composer-cycle-model")
                                                             .h(px(26.0))
+                                                            .max_w(px(180.0))
                                                             .px_2()
                                                             .rounded_md()
                                                             .cursor_pointer()
@@ -555,7 +574,9 @@ impl AioApp {
                                                                     this.cycle_config("model", cx);
                                                                 },
                                                             ))
-                                                            .child(model_label),
+                                                            .child(
+                                                                div().truncate().child(model_label),
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
