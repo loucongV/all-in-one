@@ -9,8 +9,8 @@ use crate::app_view::{AioApp, DomainTab, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
     BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_WIDTH,
-    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct, format_pct_int,
-    format_tokens,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct,
+    format_pct_int, format_tokens, icon,
 };
 use crate::views::agent_stage::render_diff_block;
 
@@ -62,7 +62,7 @@ impl AioApp {
                                 this.inspector_open = false;
                                 cx.notify();
                             }))
-                            .child("×"),
+                            .child(icon(IconName::X, 13.0).text_color(c(TEXT_MUTED))),
                     ),
             )
             .child(
@@ -192,10 +192,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("AG"),
+                                    .child(icon(IconName::Bot, 16.0).text_color(c(TEXT_PRIMARY))),
                             )
                             .child(
                                 div()
@@ -340,7 +337,7 @@ impl AioApp {
                                         this.service.spawn_refresh_quota(env);
                                         cx.notify();
                                     }))
-                                    .child("刷新"),
+                                    .child(icon(IconName::RefreshCw, 12.0).text_color(c(ACCENT_BLUE))),
                             ),
                     )
                     .when(quota.is_none(), |d| {

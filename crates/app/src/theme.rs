@@ -1,5 +1,7 @@
 use aio_workbench::SessionStatus;
-use gpui::{Hsla, rgb};
+use gpui::{Hsla, Styled, px, rgb};
+use gpui_component::Icon;
+pub use gpui_kit_assets::IconName;
 
 // Neutral Carbon Surface Hierarchy (Single Source of Truth)
 pub const BG_CANVAS: u32 = 0x0E0F12;
@@ -40,6 +42,10 @@ pub const INSPECTOR_WIDTH: f32 = 328.0;
 
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
+}
+
+pub fn icon(name: IconName, size_px: f32) -> Icon {
+    Icon::new(name).size(px(size_px))
 }
 
 pub fn status_color(status: SessionStatus) -> Hsla {

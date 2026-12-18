@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     service.spawn_refresh_cli_health(ExecutionEnv::Local);
 
     let service_for_ui = Arc::clone(&service);
-    let app: Application = gpui_platform::application();
+    let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);

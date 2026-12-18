@@ -7,9 +7,9 @@ use gpui::{
 use crate::app_view::{AioApp, DomainTab, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
-    BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, RAIL_WIDTH,
+    BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, RAIL_WIDTH,
     STATUSBAR_HEIGHT, TABBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c,
-    format_tokens, status_color,
+    format_tokens, icon, status_color,
 };
 
 impl AioApp {
@@ -55,10 +55,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("◈"),
+                            .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_PRIMARY))),
                     )
                     .child(
                         div()
@@ -90,9 +87,13 @@ impl AioApp {
                     }))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
                             .text_xs()
                             .text_color(c(TEXT_MUTED))
-                            .child("⌕  搜索会话、项目、斜杠命令、设置..."),
+                            .child(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED)))
+                            .child("搜索会话、项目、斜杠命令、设置..."),
                     )
                     .child(
                         div()
@@ -170,7 +171,7 @@ impl AioApp {
                                         cx.stop_propagation();
                                     })
                                     .on_click(|_, window, _| window.minimize_window())
-                                    .child("─"),
+                                    .child(icon(IconName::Minus, 13.0).text_color(c(TEXT_SECONDARY))),
                             )
                             .child(
                                 div()
@@ -190,7 +191,17 @@ impl AioApp {
                                         cx.stop_propagation();
                                     })
                                     .on_click(|_, window, _| window.zoom_window())
-                                    .child(if is_maximized { "❐" } else { "□" }),
+                                    .child(
+                                        icon(
+                                            if is_maximized {
+                                                IconName::Copy
+                                            } else {
+                                                IconName::Square
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(c(TEXT_SECONDARY)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -218,7 +229,21 @@ impl AioApp {
                                         cx.stop_propagation();
                                     })
                                     .on_click(|_, window, _| window.toggle_fullscreen())
-                                    .child("⛶"),
+                                    .child(
+                                        icon(
+                                            if is_fullscreen {
+                                                IconName::Minimize
+                                            } else {
+                                                IconName::Maximize
+                                            },
+                                            12.0,
+                                        )
+                                        .text_color(if is_fullscreen {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        }),
+                                    ),
                             )
                             .child(
                                 div()
@@ -238,7 +263,7 @@ impl AioApp {
                                         cx.stop_propagation();
                                     })
                                     .on_click(|_, window, _| window.remove_window())
-                                    .child("×"),
+                                    .child(icon(IconName::X, 13.0).text_color(c(TEXT_SECONDARY))),
                             ),
                     ),
             )
@@ -251,10 +276,10 @@ impl AioApp {
             .len();
 
         let top_items = [
-            (DomainTab::Agent, "AG", true),
-            (DomainTab::Terminal, ">_", false),
-            (DomainTab::Ssh, "SH", false),
-            (DomainTab::Sql, "DB", false),
+            (DomainTab::Agent, "agent", IconName::Bot, true),
+            (DomainTab::Terminal, "terminal", IconName::Terminal, false),
+            (DomainTab::Ssh, "ssh", IconName::Server, false),
+            (DomainTab::Sql, "sql", IconName::Database, false),
         ];
 
         div()
@@ -278,8 +303,8 @@ impl AioApp {
                         // Sidebar explorer toggle
                         div()
                             .id("rail-sidebar-toggle")
-                            .w(px(32.0))
-                            .h(px(32.0))
+                            .w(px(34.0))
+                            .h(px(34.0))
                             .rounded_md()
                             .flex()
                             .items_center()
@@ -290,24 +315,24 @@ impl AioApp {
                             } else {
                                 c(BG_CHROME)
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_xs()
-                            .text_color(if self.sidebar_open {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sidebar_open = !this.sidebar_open;
                                 cx.notify();
                             }))
-                            .child("☰"),
+                            .child(icon(IconName::PanelLeft, 16.0).text_color(
+                                if self.sidebar_open {
+                                    c(TEXT_PRIMARY)
+                                } else {
+                                    c(TEXT_MUTED)
+                                },
+                            )),
                     )
                     .child(div().w(px(22.0)).h(px(1.0)).bg(c(BORDER_SUBTLE)).my_0p5())
-                    .children(top_items.into_iter().map(|(tab, glyph, show_badge)| {
+                    .children(top_items.into_iter().map(|(tab, key, ic, show_badge)| {
                         let active = self.domain == tab;
                         div()
-                            .id(SharedString::from(format!("rail-{glyph}")))
+                            .id(SharedString::from(format!("rail-{key}")))
                             .relative()
                             .w(px(34.0))
                             .h(px(34.0))
@@ -323,19 +348,16 @@ impl AioApp {
                             } else {
                                 c(BG_CHROME)
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(if active {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.domain = tab;
                                 cx.notify();
                             }))
-                            .child(glyph)
+                            .child(icon(ic, 16.0).text_color(if active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            }))
                             .when(show_badge && session_count > 0, |d| {
                                 d.child(
                                     div()
@@ -362,26 +384,24 @@ impl AioApp {
                     .child(
                         div()
                             .id("rail-search-btn")
-                            .w(px(32.0))
-                            .h(px(32.0))
+                            .w(px(34.0))
+                            .h(px(34.0))
                             .rounded_md()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
+                            .hover(|s| s.bg(c(BG_HOVER)))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child("⌕"),
+                            .child(icon(IconName::Search, 16.0).text_color(c(TEXT_MUTED))),
                     )
                     .child(
                         div()
                             .id("rail-settings-btn")
-                            .w(px(32.0))
-                            .h(px(32.0))
+                            .w(px(34.0))
+                            .h(px(34.0))
                             .rounded_md()
                             .flex()
                             .items_center()
@@ -392,18 +412,18 @@ impl AioApp {
                             } else {
                                 c(BG_CHROME)
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_sm()
-                            .text_color(if self.domain == DomainTab::Settings {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.domain = DomainTab::Settings;
                                 cx.notify();
                             }))
-                            .child("⚙"),
+                            .child(icon(IconName::Settings, 16.0).text_color(
+                                if self.domain == DomainTab::Settings {
+                                    c(TEXT_PRIMARY)
+                                } else {
+                                    c(TEXT_MUTED)
+                                },
+                            )),
                     ),
             )
     }
@@ -492,7 +512,7 @@ impl AioApp {
                                         cx.stop_propagation();
                                         this.delete_session(sid_close.clone(), has_wt, cx);
                                     }))
-                                    .child("×"),
+                                    .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
                             )
                     }))
                     .child(
@@ -505,18 +525,16 @@ impl AioApp {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_sm()
-                            .text_color(c(TEXT_MUTED))
+                            .hover(|s| s.bg(c(BG_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.domain = DomainTab::Agent;
                                 this.create_new_session(cx);
                             }))
-                            .child("+"),
+                            .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_MUTED))),
                     ),
             )
             .child(
-                // Right quick panel toggles (iShell Pro top-right icon cluster)
+                // Right quick panel icon toggles (iShell Pro style)
                 div()
                     .flex()
                     .items_center()
@@ -524,11 +542,12 @@ impl AioApp {
                     .child(
                         div()
                             .id("top-toggle-telemetry")
-                            .px_2()
+                            .w(px(26.0))
                             .h(px(24.0))
                             .rounded_sm()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .cursor_pointer()
                             .bg(
                                 if self.inspector_open
@@ -539,19 +558,11 @@ impl AioApp {
                                     c(BG_CHROME)
                                 },
                             )
-                            .border_1()
-                            .border_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                },
-                            )
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_xs()
-                            .text_color(
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
+                            }))
+                            .child(icon(IconName::Activity, 14.0).text_color(
                                 if self.inspector_open
                                     && self.inspector_tab == InspectorTab::Telemetry
                                 {
@@ -559,20 +570,17 @@ impl AioApp {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
-                            }))
-                            .child("监控"),
+                            )),
                     )
                     .child(
                         div()
                             .id("top-toggle-preview")
-                            .px_2()
+                            .w(px(26.0))
                             .h(px(24.0))
                             .rounded_sm()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .cursor_pointer()
                             .bg(
                                 if self.inspector_open
@@ -583,19 +591,11 @@ impl AioApp {
                                     c(BG_CHROME)
                                 },
                             )
-                            .border_1()
-                            .border_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Preview
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                },
-                            )
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_xs()
-                            .text_color(
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector_tab(InspectorTab::Preview, cx);
+                            }))
+                            .child(icon(IconName::Eye, 14.0).text_color(
                                 if self.inspector_open
                                     && self.inspector_tab == InspectorTab::Preview
                                 {
@@ -603,20 +603,17 @@ impl AioApp {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Preview, cx);
-                            }))
-                            .child("预览"),
+                            )),
                     )
                     .child(
                         div()
                             .id("top-toggle-changes")
-                            .px_2()
+                            .w(px(26.0))
                             .h(px(24.0))
                             .rounded_sm()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .cursor_pointer()
                             .bg(
                                 if self.inspector_open
@@ -627,19 +624,11 @@ impl AioApp {
                                     c(BG_CHROME)
                                 },
                             )
-                            .border_1()
-                            .border_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Changes
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                },
-                            )
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_xs()
-                            .text_color(
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_inspector_tab(InspectorTab::Changes, cx);
+                            }))
+                            .child(icon(IconName::FileDiff, 14.0).text_color(
                                 if self.inspector_open
                                     && self.inspector_tab == InspectorTab::Changes
                                 {
@@ -647,11 +636,7 @@ impl AioApp {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Changes, cx);
-                            }))
-                            .child(format!("变更 · {}", self.changed_files.len())),
+                            )),
                     ),
             )
     }

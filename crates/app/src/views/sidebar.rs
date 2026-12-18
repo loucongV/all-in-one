@@ -7,8 +7,8 @@ use gpui_component::input::Input;
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CARD,
-    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, SIDEBAR_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, status_color,
+    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SIDEBAR_WIDTH, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color,
 };
 
 impl AioApp {
@@ -132,18 +132,31 @@ impl AioApp {
                             }))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(if selected {
-                                        gpui::FontWeight::MEDIUM
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(if selected {
-                                        c(TEXT_PRIMARY)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .child(proj.name),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        icon(IconName::FolderGit2, 13.0).text_color(if selected {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(if selected {
+                                                gpui::FontWeight::MEDIUM
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected {
+                                                c(TEXT_PRIMARY)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .child(proj.name),
+                                    ),
                             )
                             .child(
                                 div()

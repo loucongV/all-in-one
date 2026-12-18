@@ -13,7 +13,8 @@ use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, status_color,
+    BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    status_color,
 };
 
 impl AioApp {
@@ -436,8 +437,22 @@ impl AioApp {
                                 }
                                 cx.notify();
                             }))
-                            .child(format!("◆ 思考 · {preview}"))
-                            .child(if expanded { "收起" } else { "展开" }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_MUTED)))
+                                    .child(format!("思考 · {preview}")),
+                            )
+                            .child(icon(
+                                if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                                13.0,
+                            ).text_color(c(TEXT_MUTED))),
                     )
                     .when(expanded, |d| {
                         d.child(
