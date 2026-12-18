@@ -11,9 +11,8 @@ use gpui_component::input::{Input, InputState};
 use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    c, icon, tip,
+    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 
 impl AioApp {
@@ -132,9 +131,6 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .when_some(self.modal_error.clone(), |d, err| {
-                        d.child(error_banner(err))
-                    })
                     .child(
                         div()
                             .flex()
@@ -405,41 +401,48 @@ impl AioApp {
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .gap_2()
+                    .justify_between()
+                    .gap_3()
+                    .child(inline_error(self.modal_error.clone()))
                     .child(
                         div()
-                            .id("modal-cancel-add-proj")
-                            .h(px(32.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                             .flex()
                             .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
-                    )
-                    .child(
-                        div()
-                            .id("modal-confirm-add-proj")
-                            .h(px(32.0))
-                            .px_4()
-                            .rounded_md()
-                            .bg(c(ACCENT_BLUE))
-                            .hover(|s| s.opacity(0.92))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_add_project(window, cx);
-                            }))
-                            .child("添加项目"),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("modal-cancel-add-proj")
+                                    .h(px(32.0))
+                                    .px_3()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-add-proj")
+                                    .h(px(32.0))
+                                    .px_4()
+                                    .rounded_md()
+                                    .bg(c(ACCENT_BLUE))
+                                    .hover(|s| s.opacity(0.92))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_add_project(window, cx);
+                                    }))
+                                    .child("添加项目"),
+                            ),
                     ),
             )
     }
@@ -552,9 +555,6 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .when_some(self.modal_error.clone(), |d, err| {
-                        d.child(error_banner(err))
-                    })
                     .child(
                         // Monochrome Agent selector
                         div()
@@ -997,41 +997,52 @@ impl AioApp {
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .gap_2()
+                    .justify_between()
+                    .gap_3()
+                    .child(inline_error(self.modal_error.clone()))
                     .child(
                         div()
-                            .id("modal-cancel-new-sess")
-                            .h(px(32.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                             .flex()
                             .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
-                    )
-                    .child(
-                        div()
-                            .id("modal-confirm-new-sess")
-                            .h(px(32.0))
-                            .px_4()
-                            .rounded_md()
-                            .bg(c(ACCENT_BLUE))
-                            .hover(|s| s.opacity(0.92))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_create_session(pid_confirm.clone(), window, cx);
-                            }))
-                            .child("创建会话"),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("modal-cancel-new-sess")
+                                    .h(px(32.0))
+                                    .px_3()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("modal-confirm-new-sess")
+                                    .h(px(32.0))
+                                    .px_4()
+                                    .rounded_md()
+                                    .bg(c(ACCENT_BLUE))
+                                    .hover(|s| s.opacity(0.92))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_create_session(
+                                            pid_confirm.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child("创建会话"),
+                            ),
                     ),
             )
     }
@@ -1499,17 +1510,29 @@ fn field_label(label: &'static str, hint: Option<&'static str>, required: bool) 
         })
 }
 
-fn error_banner(err: String) -> impl IntoElement {
+fn inline_error(err: Option<String>) -> impl IntoElement {
     div()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .bg(c(ACCENT_RED_BG))
-        .border_1()
-        .border_color(c(ACCENT_RED))
-        .text_xs()
-        .text_color(c(TEXT_PRIMARY))
-        .child(err)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .when_some(err, |d, msg| {
+            d.child(
+                div()
+                    .w(px(5.0))
+                    .h(px(5.0))
+                    .rounded_full()
+                    .bg(c(ACCENT_RED)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(c(ACCENT_RED))
+                    .truncate()
+                    .child(msg),
+            )
+        })
 }
 
 fn modal_shadow() -> Vec<BoxShadow> {
