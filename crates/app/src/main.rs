@@ -35,12 +35,27 @@ fn main() -> anyhow::Result<()> {
         let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("All-in-One".into()),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let svc = Arc::clone(&service_for_ui);
-        cx.open_window(opts, move |window, cx| {
-            let view = cx.new(|cx| AioApp::new(svc, window, cx));
-            cx.new(|cx| Root::new(view, window, cx))
+        cx.spawn(async move |cx| {
+            let res = cx
+                .open_window(opts, move |window, cx| {
+                    let view = cx.new(|cx| AioApp::new(svc, window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .await;
+            match res {
+                Ok(_) => tracing::info!("All-in-One GPUI window opened successfully"),
+                Err(err) => {
+                    tracing::error!(%err, "failed to open All-in-One GPUI window");
+                    eprintln!("ERROR: failed to open GPUI window: {err:#}");
+                }
+            }
         })
         .detach();
         cx.activate(true);
