@@ -37,7 +37,20 @@ fn main() -> anyhow::Result<()> {
         gpui_component::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         {
+            let installed = cx.text_system().all_font_names();
+            let preferred_ui_font = [
+                "PingFang SC",
+                "Noto Sans SC",
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+            ]
+            .into_iter()
+            .find(|name| installed.iter().any(|f| f == name));
+
             let theme = Theme::global_mut(cx);
+            if let Some(font) = preferred_ui_font {
+                theme.font_family = font.into();
+            }
             theme.window_radius = px(10.0);
             theme.colors.window_border = c(BORDER_SUBTLE);
         }
