@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 
 use aio_agent_agy::{
     AgyAcpClient, ChangedFile, CliHealth, ImageAttachment, NativeSessionSummary, PromptInput,
-    QuotaSnapshot, RpcId, SessionConfigState, fetch_quota, probe_cli_health, worktree,
+    QuotaSnapshot, RepoKind, RpcId, SessionConfigState, fetch_quota, probe_cli_health, worktree,
 };
 use aio_platform::{Database, ExecutionEnv};
 use anyhow::{Context, Result, anyhow, bail};
@@ -235,21 +235,26 @@ impl WorkbenchService {
         }
     }
 
+    pub fn project_repo_kind(&self, project_id: &str) -> RepoKind {
+        let Some(project) = self.get_project(project_id) else {
+            return RepoKind::Plain;
+        };
+        worktree::detect_repo_kind(&project.env, &project.root_path)
+    }
+
     pub async fn create_session(
         self: &Arc<Self>,
         project_id: &str,
         title: Option<String>,
         use_worktree: bool,
         branch_name: Option<String>,
+        selected_repos: Vec<String>,
     ) -> Result<SessionRecord> {
         let project = self
             .get_project(project_id)
             .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
 
         let (cwd, worktree_branch) = if use_worktree {
-            if !worktree::is_git_repo(&project.env, &project.root_path).await {
-                bail!("项目目录不是 Git 仓库，无法创建隔离 Worktree");
-            }
             let short_id = &uuid::Uuid::new_v4().to_string()[..6];
             let branch = branch_name
                 .filter(|b| !b.trim().is_empty())
@@ -264,10 +269,33 @@ impl WorkbenchService {
                 .join(&project.name)
                 .join(&safe_branch);
             let target_str = project.env.to_env_path(&target_dir);
-            let wt =
-                worktree::create_worktree(&project.env, &project.root_path, &branch, &target_str)
+
+            match worktree::detect_repo_kind(&project.env, &project.root_path) {
+                RepoKind::SingleGit => {
+                    let wt = worktree::create_worktree(
+                        &project.env,
+                        &project.root_path,
+                        &branch,
+                        &target_str,
+                    )
                     .await?;
-            (wt.path, wt.branch)
+                    (wt.path, wt.branch)
+                }
+                RepoKind::MultiRepo(_) => {
+                    let wt = worktree::create_multi_repo_worktree(
+                        &project.env,
+                        &project.root_path,
+                        &selected_repos,
+                        &branch,
+                        &target_str,
+                    )
+                    .await?;
+                    (wt.path, wt.branch)
+                }
+                RepoKind::Plain => {
+                    bail!("项目目录不是 Git 仓库，也未发现子 Git 仓库，无法创建隔离 Worktree");
+                }
+            }
         } else {
             (project.root_path.clone(), None)
         };
@@ -751,7 +779,13 @@ impl WorkbenchService {
             && snap.record.worktree_branch.is_some()
             && let Some(project) = self.get_project(&snap.record.project_id)
         {
-            let _ = worktree::remove_worktree(&project.env, &project.root_path, &snap.record.cwd, true).await;
+            let _ = worktree::remove_worktree_auto(
+                &project.env,
+                &project.root_path,
+                &snap.record.cwd,
+                true,
+            )
+            .await;
         }
         self.repo.delete_session(session_id)?;
         self.sessions
@@ -866,7 +900,7 @@ mod tests {
             .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
             .expect("add project");
         let session = svc
-            .create_session(&project.id, Some("测试会话".into()), false, None)
+            .create_session(&project.id, Some("测试会话".into()), false, None, Vec::new())
             .await
             .expect("create session");
 
@@ -922,7 +956,7 @@ mod tests {
             .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
             .expect("add project");
         let session = svc
-            .create_session(&project.id, None, false, None)
+            .create_session(&project.id, None, false, None, Vec::new())
             .await
             .expect("create");
 

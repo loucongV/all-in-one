@@ -60,6 +60,7 @@ pub struct AioApp {
     pub new_project_env: ExecutionEnv,
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
+    pub selected_worktree_repos: HashSet<String>,
     pub native_sessions: Vec<NativeSessionSummary>,
     pub native_loading: bool,
 
@@ -217,6 +218,7 @@ impl AioApp {
             new_project_env: ExecutionEnv::Local,
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
+            selected_worktree_repos: HashSet::new(),
             native_sessions: Vec::new(),
             native_loading: false,
             expanded_thoughts: HashSet::new(),
@@ -317,6 +319,7 @@ impl AioApp {
         self.selected_project_id = Some(project_id.clone());
         self.expanded_projects.insert(project_id.clone());
         self.modal_error = None;
+        self.selected_worktree_repos.clear();
         self.active_modal = Some(ActiveModal::NewSession { project_id });
         self.session_title_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -436,6 +439,20 @@ impl AioApp {
             Some(branch_raw)
         };
         let use_wt = self.use_worktree_for_new;
+        let mut selected_repos: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
+        selected_repos.sort();
+
+        if use_wt
+            && matches!(
+                self.service.project_repo_kind(&project_id),
+                aio_agent_agy::RepoKind::MultiRepo(_)
+            )
+            && selected_repos.is_empty()
+        {
+            self.modal_error = Some("多仓库项目开启 Worktree 时，请至少勾选一个子仓库".to_string());
+            cx.notify();
+            return;
+        }
 
         let svc = Arc::clone(&self.service);
         self.modal_error = None;
@@ -450,7 +467,9 @@ impl AioApp {
             let rt = svc.runtime().clone();
             let pid_inner = project_id.clone();
             let handle = rt.spawn(async move {
-                let rec = svc.create_session(&pid_inner, title, use_wt, branch).await?;
+                let rec = svc
+                    .create_session(&pid_inner, title, use_wt, branch, selected_repos)
+                    .await?;
                 let sid = rec.id.clone();
                 let svc_conn = Arc::clone(&svc);
                 svc.runtime().spawn(async move {

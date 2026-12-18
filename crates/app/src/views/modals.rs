@@ -1,3 +1,4 @@
+use aio_agent_agy::{RepoKind, worktree::detect_repo_kind_local};
 use aio_platform::ExecutionEnv;
 use gpui::{
     BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -272,7 +273,13 @@ impl AioApp {
                                         .child("当前路径下无可进入的子目录，或路径不存在。"),
                                 )
                             })
-                            .children(subdirs.into_iter().enumerate().map(|(i, (name, full_path, is_git))| {
+                            .children(subdirs.into_iter().enumerate().map(|(i, (name, full_path, repo_kind))| {
+                                let is_single = matches!(repo_kind, RepoKind::SingleGit);
+                                let multi_count = match &repo_kind {
+                                    RepoKind::MultiRepo(list) => Some(list.len()),
+                                    _ => None,
+                                };
+                                let is_git_like = is_single || multi_count.is_some();
                                 div()
                                     .id(SharedString::from(format!("dir-entry-{i}")))
                                     .px_2()
@@ -293,15 +300,17 @@ impl AioApp {
                                             .gap_2()
                                             .child(
                                                 icon(
-                                                    if is_git {
+                                                    if is_git_like {
                                                         IconName::FolderGit2
                                                     } else {
                                                         IconName::Folder
                                                     },
                                                     13.0,
                                                 )
-                                                .text_color(if is_git {
+                                                .text_color(if is_single {
                                                     c(ACCENT_BLUE)
+                                                } else if multi_count.is_some() {
+                                                    c(ACCENT_AMBER)
                                                 } else {
                                                     c(TEXT_MUTED)
                                                 }),
@@ -313,7 +322,7 @@ impl AioApp {
                                                     .child(name),
                                             ),
                                     )
-                                    .when(is_git, |d| {
+                                    .when(is_single, |d| {
                                         d.child(
                                             div()
                                                 .px_1p5()
@@ -322,6 +331,17 @@ impl AioApp {
                                                 .text_size(px(10.0))
                                                 .text_color(c(ACCENT_BLUE))
                                                 .child("Git"),
+                                        )
+                                    })
+                                    .when_some(multi_count, |d, count| {
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .bg(c(ACCENT_AMBER_BG))
+                                                .text_size(px(10.0))
+                                                .text_color(c(ACCENT_AMBER))
+                                                .child(format!("多仓 · {count}")),
                                         )
                                     })
                             })),
@@ -421,10 +441,21 @@ impl AioApp {
             .as_ref()
             .map(|p| p.root_path.clone())
             .unwrap_or_default();
+        let repo_kind = self.service.project_repo_kind(project_id);
+        let multi_repos: Vec<String> = match &repo_kind {
+            RepoKind::MultiRepo(list) => list.clone(),
+            _ => Vec::new(),
+        };
+        let is_multi_repo = !multi_repos.is_empty();
+        let modal_size = if is_multi_repo && self.use_worktree_for_new {
+            ModalSize::Lg
+        } else {
+            ModalSize::Md
+        };
         let pid_confirm = project_id.to_string();
 
         div()
-            .w(px(ModalSize::Md.width_px()))
+            .w(px(modal_size.width_px()))
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
@@ -635,18 +666,165 @@ impl AioApp {
                             ),
                     )
                     .when(self.use_worktree_for_new, |d| {
+                        let all_repos_for_select = multi_repos.clone();
+                        let selected_count = self.selected_worktree_repos.len();
+                        let total_count = multi_repos.len();
                         d.child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap_1p5()
+                                .gap_3()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child("Worktree 分支名（可选，留空自动生成 aio/session-xxx）"),
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .child("Worktree 分支名（可选，留空自动生成 aio/session-xxx）"),
+                                        )
+                                        .child(Input::new(&self.worktree_branch_input)),
                                 )
-                                .child(Input::new(&self.worktree_branch_input)),
+                                .when(is_multi_repo, |inner| {
+                                    inner.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(format!(
+                                                                "选择本次要建 Worktree 的子仓库（已选 {selected_count} / {total_count}）"
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .id("wt-select-all")
+                                                                    .cursor_pointer()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(c(ACCENT_BLUE))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            for r in &all_repos_for_select {
+                                                                                this.selected_worktree_repos
+                                                                                    .insert(r.clone());
+                                                                            }
+                                                                            this.modal_error = None;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child("全选"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("wt-clear-all")
+                                                                    .cursor_pointer()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.selected_worktree_repos
+                                                                                .clear();
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child("清空"),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .max_h(px(160.0))
+                                                    .id("wt-subrepo-scroll")
+                                                    .overflow_y_scroll()
+                                                    .p_2()
+                                                    .rounded_md()
+                                                    .bg(c(BG_CANVAS))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .gap_1p5()
+                                                    .children(multi_repos.into_iter().map(|repo| {
+                                                        let checked = self
+                                                            .selected_worktree_repos
+                                                            .contains(&repo);
+                                                        let r_click = repo.clone();
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "wt-repo-{repo}"
+                                                            )))
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(if checked {
+                                                                c(ACCENT_AMBER_BG)
+                                                            } else {
+                                                                c(BG_CARD)
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if checked {
+                                                                c(ACCENT_AMBER)
+                                                            } else {
+                                                                c(BORDER_SUBTLE)
+                                                            })
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .text_xs()
+                                                            .text_color(if checked {
+                                                                c(ACCENT_AMBER)
+                                                            } else {
+                                                                c(TEXT_SECONDARY)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    if !this
+                                                                        .selected_worktree_repos
+                                                                        .remove(&r_click)
+                                                                    {
+                                                                        this.selected_worktree_repos
+                                                                            .insert(r_click.clone());
+                                                                    }
+                                                                    this.modal_error = None;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::GitBranch, 11.0)
+                                                                    .text_color(if checked {
+                                                                        c(ACCENT_AMBER)
+                                                                    } else {
+                                                                        c(TEXT_MUTED)
+                                                                    }),
+                                                            )
+                                                            .child(repo)
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("未勾选的目录将以只读软链挂载到聚合工作区，秒级就绪且不拷贝原仓库。"),
+                                            ),
+                                    )
+                                }),
                         )
                     }),
             )
@@ -991,8 +1169,8 @@ fn modal_shadow() -> Vec<BoxShadow> {
     }]
 }
 
-/// Lists non-hidden child directories of `dir_path` (plus whether each is a Git repository).
-fn list_subdirectories(dir_path: &str) -> Vec<(String, String, bool)> {
+/// Lists non-hidden child directories of `dir_path` classified as SingleGit, MultiRepo, or Plain.
+fn list_subdirectories(dir_path: &str) -> Vec<(String, String, RepoKind)> {
     let trimmed = dir_path.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -1012,10 +1190,19 @@ fn list_subdirectories(dir_path: &str) -> Vec<(String, String, bool)> {
         if name.starts_with('.') {
             continue;
         }
-        let is_git = path.join(".git").exists();
-        dirs.push((name.to_string(), path.to_string_lossy().into_owned(), is_git));
+        let kind = detect_repo_kind_local(&path);
+        dirs.push((name.to_string(), path.to_string_lossy().into_owned(), kind));
     }
-    dirs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    let rank = |k: &RepoKind| match k {
+        RepoKind::SingleGit => 0u8,
+        RepoKind::MultiRepo(_) => 1u8,
+        RepoKind::Plain => 2u8,
+    };
+    dirs.sort_by(|a, b| {
+        rank(&a.2)
+            .cmp(&rank(&b.2))
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
     dirs.truncate(60);
     dirs
 }
