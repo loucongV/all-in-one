@@ -1,18 +1,21 @@
 use std::path::PathBuf;
 
-use aio_agent_agy::ToolCallState;
+use aio_agent_agy::{SelectOption, SlashCommandInfo, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
-    BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, hsla, img, point, prelude::FluentBuilder as _, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
+use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
 use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
     BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
     status_color, tip,
 };
@@ -291,7 +294,7 @@ impl AioApp {
                     .find(|o| o.value == val)
                     .map(|o| o.name.clone())
             })
-            .or(model_raw)
+            .or_else(|| model_raw.clone())
             .unwrap_or_else(|| "默认模型".to_string());
 
         let thought_raw = snap
@@ -301,7 +304,51 @@ impl AioApp {
             .or_else(|| snap.record.thought_level.clone())
             .unwrap_or_else(|| "high".to_string());
         let thought_label = display_thought_zh(&thought_raw);
-        let has_draft = !self.composer.read(cx).value().trim().is_empty();
+
+        let draft = self.composer.read(cx).value().to_string();
+        let has_draft = !draft.trim().is_empty();
+
+        // Filter slash commands when composer starts with '/' (without whitespace yet)
+        let slash_suggestions: Vec<SlashCommandInfo> = draft
+            .trim_start()
+            .strip_prefix('/')
+            .filter(|rest| !rest.contains(char::is_whitespace))
+            .map(|prefix| {
+                let q = prefix.to_lowercase();
+                let source: Vec<SlashCommandInfo> = if snap.commands.is_empty() {
+                    fallback_slash_commands()
+                } else {
+                    snap.commands.clone()
+                };
+                source
+                    .into_iter()
+                    .filter(|cmd| {
+                        q.is_empty()
+                            || cmd.name.to_lowercase().contains(&q)
+                            || cmd.description.to_lowercase().contains(&q)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mode_options: Vec<SelectOption> = if snap.config.available_modes.is_empty() {
+            fallback_mode_options()
+        } else {
+            snap.config.available_modes.clone()
+        };
+        let model_options: Vec<SelectOption> = snap.config.available_models.clone();
+        let thought_options: Vec<SelectOption> = if snap.config.available_thought_levels.is_empty() {
+            fallback_thought_options()
+        } else {
+            snap.config.available_thought_levels.clone()
+        };
+
+        let weak_mode = cx.entity().downgrade();
+        let weak_model = cx.entity().downgrade();
+        let weak_thought = cx.entity().downgrade();
+        let cur_mode_val = mode_raw.clone();
+        let cur_model_val = model_raw.clone().unwrap_or_default();
+        let cur_thought_val = thought_raw.clone();
 
         div()
             .flex_1()
@@ -445,14 +492,88 @@ impl AioApp {
                     })),
             )
             .child(
-                // Floating Codex-style rounded composer card on pure carbon canvas
+                // Floating Codex-style rounded composer card + slash command popup above it
                 div()
                     .w_full()
                     .px_5()
                     .pt_2()
                     .pb_4()
                     .flex()
-                    .justify_center()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .when(!slash_suggestions.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(px(860.0))
+                                .max_h(px(268.0))
+                                .id("composer-slash-popup")
+                                .overflow_y_scroll()
+                                .rounded_xl()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .shadow(popover_shadow())
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .children(slash_suggestions.into_iter().map(|cmd| {
+                                    let cmd_name = cmd.name.clone();
+                                    let cmd_name_click = cmd.name.clone();
+                                    let desc = cmd.description.clone();
+                                    div()
+                                        .id(SharedString::from(format!("slash-cmd-{cmd_name}")))
+                                        .h(px(34.0))
+                                        .px_3()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_CARD)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_slash_command(&cmd_name_click, window, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2p5()
+                                                .child(
+                                                    icon(IconName::Terminal, 13.0)
+                                                        .text_color(c(TEXT_MUTED)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(format!("/{cmd_name}")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(desc),
+                                                ),
+                                        )
+                                        .child(
+                                            icon(IconName::ChevronRight, 12.0)
+                                                .text_color(c(TEXT_MUTED)),
+                                        )
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
@@ -483,14 +604,14 @@ impl AioApp {
                                     .child(Textarea::new(&self.composer).appearance(false)),
                             )
                             .child(
-                                // Compact integrated composer toolbar
+                                // Compact integrated composer toolbar with upward Popover pickers
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
                                     .child(
-                                        // Left: quick '+' command trigger + approval mode switcher
+                                        // Left: '+' slash trigger + upward Mode Popover
                                         div()
                                             .flex()
                                             .items_center()
@@ -503,7 +624,7 @@ impl AioApp {
                                                     .rounded_md()
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(c(BG_HOVER)))
-                                                    .tooltip(tip("插入斜杠命令 /"))
+                                                    .tooltip(tip("查看斜杠命令 /"))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -513,6 +634,7 @@ impl AioApp {
                                                             if cur.trim().is_empty() {
                                                                 st.set_value("/", window, cx);
                                                             }
+                                                            st.focus(window, cx);
                                                         });
                                                         cx.notify();
                                                     }))
@@ -522,92 +644,519 @@ impl AioApp {
                                                     ),
                                             )
                                             .child(
-                                                div()
-                                                    .id("composer-cycle-mode")
-                                                    .h(px(26.0))
-                                                    .px_2()
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_HOVER))
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                    })
-                                                    .tooltip(tip("切换执行权限模式"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_xs()
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.cycle_config("mode", cx);
-                                                    }))
-                                                    .child(mode_label),
+                                                Popover::new("composer-mode-popover")
+                                                    .anchor(Anchor::BottomLeft)
+                                                    .appearance(false)
+                                                    .trigger(
+                                                        Button::new("composer-mode-trigger")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .compact()
+                                                            .tooltip("选择执行权限模式")
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .text_xs()
+                                                                    .text_color(
+                                                                        if cur_mode_val == "auto" {
+                                                                            c(ACCENT_AMBER)
+                                                                        } else {
+                                                                            c(TEXT_SECONDARY)
+                                                                        },
+                                                                    )
+                                                                    .child(mode_label)
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::ChevronDown,
+                                                                            11.0,
+                                                                        )
+                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .content(move |_, _, cx| {
+                                                        let pop = cx.entity();
+                                                        let app = weak_mode.clone();
+                                                        let cur = cur_mode_val.clone();
+                                                        div()
+                                                            .w(px(292.0))
+                                                            .p_1p5()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .shadow(popover_shadow())
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .child(
+                                                                div()
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("执行权限模式"),
+                                                            )
+                                                            .children(
+                                                                mode_options.iter().map(
+                                                                    move |opt| {
+                                                                        let selected =
+                                                                            opt.value == cur;
+                                                                        let is_danger =
+                                                                            opt.value == "auto";
+                                                                        let title =
+                                                                            display_mode_zh(
+                                                                                &opt.value,
+                                                                            );
+                                                                        let desc =
+                                                                            display_mode_desc_zh(
+                                                                                &opt.value,
+                                                                                opt.description
+                                                                                    .as_deref(),
+                                                                            );
+                                                                        let val = opt.value.clone();
+                                                                        let pop_c = pop.clone();
+                                                                        let app_c = app.clone();
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "mode-opt-{val}"
+                                                                                ),
+                                                                            ))
+                                                                            .px_2p5()
+                                                                            .py_2()
+                                                                            .rounded_lg()
+                                                                            .cursor_pointer()
+                                                                            .bg(if selected {
+                                                                                c(BG_ACTIVE)
+                                                                            } else {
+                                                                                c(BG_CARD)
+                                                                            })
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_2()
+                                                                            .on_click(
+                                                                                move |_, window, cx| {
+                                                                                    let v =
+                                                                                        val.clone();
+                                                                                    pop_c.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                    let _ = app_c
+                                                                                        .update(
+                                                                                            cx,
+                                                                                            |a, cx| {
+                                                                                                a.set_config(
+                                                                                                    "mode",
+                                                                                                    v,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .flex()
+                                                                                    .flex_col()
+                                                                                    .gap_0p5()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_xs()
+                                                                                            .font_weight(
+                                                                                                gpui::FontWeight::MEDIUM,
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                if is_danger {
+                                                                                                    c(ACCENT_AMBER)
+                                                                                                } else {
+                                                                                                    c(TEXT_PRIMARY)
+                                                                                                },
+                                                                                            )
+                                                                                            .child(title),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(c(TEXT_MUTED))
+                                                                                            .child(desc),
+                                                                                    ),
+                                                                            )
+                                                                            .when(selected, |d| {
+                                                                                d.child(
+                                                                                    icon(
+                                                                                        IconName::Check,
+                                                                                        13.0,
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        TEXT_PRIMARY,
+                                                                                    )),
+                                                                                )
+                                                                            })
+                                                                    },
+                                                                ),
+                                                            )
+                                                    }),
                                             ),
                                     )
                                     .child(
-                                        // Right: model + reasoning effort + circular Send/Stop action
+                                        // Right: upward Model Popover + Thought Level Popover + circular Send/Stop
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap_1p5()
                                             .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .id("composer-cycle-model")
-                                                            .h(px(26.0))
-                                                            .max_w(px(180.0))
-                                                            .px_2()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                                            .tooltip(tip("切换模型"))
-                                                            .flex()
-                                                            .items_center()
-                                                            .text_xs()
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.cycle_config("model", cx);
-                                                                },
-                                                            ))
+                                                Popover::new("composer-model-popover")
+                                                    .anchor(Anchor::BottomRight)
+                                                    .appearance(false)
+                                                    .trigger(
+                                                        Button::new("composer-model-trigger")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .compact()
+                                                            .tooltip("选择模型")
                                                             .child(
-                                                                div().truncate().child(model_label),
+                                                                div()
+                                                                    .max_w(px(180.0))
+                                                                    .px_1p5()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .text_xs()
+                                                                    .text_color(c(TEXT_PRIMARY))
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .child(model_label),
+                                                                    )
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::ChevronDown,
+                                                                            11.0,
+                                                                        )
+                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    ),
                                                             ),
                                                     )
-                                                    .child(
+                                                    .content(move |_, _, cx| {
+                                                        let pop = cx.entity();
+                                                        let app = weak_model.clone();
+                                                        let cur = cur_model_val.clone();
                                                         div()
-                                                            .id("composer-cycle-thought")
-                                                            .h(px(26.0))
-                                                            .px_1p5()
-                                                            .rounded_md()
-                                                            .cursor_pointer()
-                                                            .hover(|s| {
-                                                                s.bg(c(BG_HOVER))
-                                                                    .text_color(c(TEXT_PRIMARY))
-                                                            })
-                                                            .tooltip(tip("切换思考深度"))
+                                                            .w(px(276.0))
+                                                            .max_h(px(300.0))
+                                                            .id("model-popover-scroll")
+                                                            .overflow_y_scroll()
+                                                            .p_1p5()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .shadow(popover_shadow())
                                                             .flex()
-                                                            .items_center()
-                                                            .text_xs()
-                                                            .text_color(c(TEXT_MUTED))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _, cx| {
-                                                                    this.cycle_config(
-                                                                        "thought_level",
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                            .child(thought_label),
-                                                    ),
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .child(
+                                                                div()
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("选择模型"),
+                                                            )
+                                                            .when(model_options.is_empty(), |d| {
+                                                                d.child(
+                                                                    div()
+                                                                        .px_2p5()
+                                                                        .py_2()
+                                                                        .text_xs()
+                                                                        .text_color(c(TEXT_MUTED))
+                                                                        .child("正在获取可用模型..."),
+                                                                )
+                                                            })
+                                                            .children(
+                                                                model_options.iter().map(
+                                                                    move |opt| {
+                                                                        let selected =
+                                                                            opt.value == cur;
+                                                                        let val = opt.value.clone();
+                                                                        let name = opt.name.clone();
+                                                                        let sub = opt
+                                                                            .description
+                                                                            .clone()
+                                                                            .filter(|s| !s.is_empty())
+                                                                            .or_else(|| {
+                                                                                (opt.value
+                                                                                    != opt.name)
+                                                                                    .then(|| {
+                                                                                        opt.value
+                                                                                            .clone()
+                                                                                    })
+                                                                            });
+                                                                        let pop_c = pop.clone();
+                                                                        let app_c = app.clone();
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "model-opt-{val}"
+                                                                                ),
+                                                                            ))
+                                                                            .px_2p5()
+                                                                            .py_1p5()
+                                                                            .rounded_lg()
+                                                                            .cursor_pointer()
+                                                                            .bg(if selected {
+                                                                                c(BG_ACTIVE)
+                                                                            } else {
+                                                                                c(BG_CARD)
+                                                                            })
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_2()
+                                                                            .on_click(
+                                                                                move |_, window, cx| {
+                                                                                    let v =
+                                                                                        val.clone();
+                                                                                    pop_c.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                    let _ = app_c
+                                                                                        .update(
+                                                                                            cx,
+                                                                                            |a, cx| {
+                                                                                                a.set_config(
+                                                                                                    "model",
+                                                                                                    v,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .flex()
+                                                                                    .flex_col()
+                                                                                    .gap_0p5()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_xs()
+                                                                                            .font_weight(
+                                                                                                gpui::FontWeight::MEDIUM,
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                c(TEXT_PRIMARY),
+                                                                                            )
+                                                                                            .truncate()
+                                                                                            .child(name),
+                                                                                    )
+                                                                                    .when_some(
+                                                                                        sub,
+                                                                                        |d, s| {
+                                                                                            d.child(
+                                                                                                div()
+                                                                                                    .text_size(px(10.0))
+                                                                                                    .text_color(c(TEXT_MUTED))
+                                                                                                    .truncate()
+                                                                                                    .child(s),
+                                                                                            )
+                                                                                        },
+                                                                                    ),
+                                                                            )
+                                                                            .when(selected, |d| {
+                                                                                d.child(
+                                                                                    icon(
+                                                                                        IconName::Check,
+                                                                                        13.0,
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        TEXT_PRIMARY,
+                                                                                    )),
+                                                                                )
+                                                                            })
+                                                                    },
+                                                                ),
+                                                            )
+                                                    }),
+                                            )
+                                            .child(
+                                                Popover::new("composer-thought-popover")
+                                                    .anchor(Anchor::BottomRight)
+                                                    .appearance(false)
+                                                    .trigger(
+                                                        Button::new("composer-thought-trigger")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .compact()
+                                                            .tooltip("选择思考深度")
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_0p5()
+                                                                    .text_xs()
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child(thought_label),
+                                                            ),
+                                                    )
+                                                    .content(move |_, _, cx| {
+                                                        let pop = cx.entity();
+                                                        let app = weak_thought.clone();
+                                                        let cur = cur_thought_val.clone();
+                                                        div()
+                                                            .w(px(196.0))
+                                                            .p_1p5()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .shadow(popover_shadow())
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .child(
+                                                                div()
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("思考深度"),
+                                                            )
+                                                            .children(
+                                                                thought_options
+                                                                    .iter()
+                                                                    .map(move |opt| {
+                                                                        let selected =
+                                                                            opt.value == cur;
+                                                                        let val = opt.value.clone();
+                                                                        let title =
+                                                                            display_thought_zh(
+                                                                                &opt.value,
+                                                                            );
+                                                                        let desc =
+                                                                            display_thought_desc_zh(
+                                                                                &opt.value,
+                                                                            );
+                                                                        let pop_c = pop.clone();
+                                                                        let app_c = app.clone();
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "thought-opt-{val}"
+                                                                                ),
+                                                                            ))
+                                                                            .px_2p5()
+                                                                            .py_1p5()
+                                                                            .rounded_lg()
+                                                                            .cursor_pointer()
+                                                                            .bg(if selected {
+                                                                                c(BG_ACTIVE)
+                                                                            } else {
+                                                                                c(BG_CARD)
+                                                                            })
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_2()
+                                                                            .on_click(
+                                                                                move |_, window, cx| {
+                                                                                    let v =
+                                                                                        val.clone();
+                                                                                    pop_c.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                    let _ = app_c
+                                                                                        .update(
+                                                                                            cx,
+                                                                                            |a, cx| {
+                                                                                                a.set_config(
+                                                                                                    "thought_level",
+                                                                                                    v,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .flex_col()
+                                                                                    .gap_0p5()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_xs()
+                                                                                            .font_weight(
+                                                                                                gpui::FontWeight::MEDIUM,
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                c(TEXT_PRIMARY),
+                                                                                            )
+                                                                                            .child(title),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_size(px(10.0))
+                                                                                            .text_color(c(TEXT_MUTED))
+                                                                                            .child(desc),
+                                                                                    ),
+                                                                            )
+                                                                            .when(selected, |d| {
+                                                                                d.child(
+                                                                                    icon(
+                                                                                        IconName::Check,
+                                                                                        13.0,
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        TEXT_PRIMARY,
+                                                                                    )),
+                                                                                )
+                                                                            })
+                                                                    }),
+                                                            )
+                                                    }),
                                             )
                                             .child(if is_running {
                                                 div()
                                                     .id("cancel-turn-btn")
+                                                    .ml_1()
                                                     .w(px(30.0))
                                                     .h(px(30.0))
                                                     .rounded_full()
@@ -630,6 +1179,7 @@ impl AioApp {
                                             } else {
                                                 div()
                                                     .id("send-prompt-btn")
+                                                    .ml_1()
                                                     .w(px(30.0))
                                                     .h(px(30.0))
                                                     .rounded_full()
@@ -1170,9 +1720,19 @@ fn display_mode_zh(mode: &str) -> &'static str {
     match mode {
         "default" => "请求批准",
         "accept-edits" => "自动编辑",
-        "auto" => "全自动",
+        "auto" => "完全访问权限",
         "plan" => "规划模式",
         _ => "请求批准",
+    }
+}
+
+fn display_mode_desc_zh(mode: &str, raw_desc: Option<&str>) -> String {
+    match mode {
+        "default" => "编辑文件与执行命令前始终询问".to_string(),
+        "accept-edits" => "自动批准文件修改，终端命令仍需确认".to_string(),
+        "auto" => "自动执行文件修改与命令，不再逐项确认".to_string(),
+        "plan" => "仅分析与制定计划，不直接改动文件".to_string(),
+        _ => raw_desc.unwrap_or("自定义权限模式").to_string(),
     }
 }
 
@@ -1184,4 +1744,63 @@ fn display_thought_zh(level: &str) -> &'static str {
         "xhigh" => "极高",
         _ => "高",
     }
+}
+
+fn display_thought_desc_zh(level: &str) -> &'static str {
+    match level {
+        "low" => "快速响应，轻量推理",
+        "medium" => "均衡速度与分析深度",
+        "high" => "深度推理，适合复杂编码",
+        "xhigh" => "极限推理，适合疑难架构",
+        _ => "标准推理档位",
+    }
+}
+
+fn fallback_mode_options() -> Vec<SelectOption> {
+    ["default", "accept-edits", "auto", "plan"]
+        .into_iter()
+        .map(|v| SelectOption {
+            value: v.to_string(),
+            name: display_mode_zh(v).to_string(),
+            description: None,
+        })
+        .collect()
+}
+
+fn fallback_thought_options() -> Vec<SelectOption> {
+    ["low", "medium", "high", "xhigh"]
+        .into_iter()
+        .map(|v| SelectOption {
+            value: v.to_string(),
+            name: display_thought_zh(v).to_string(),
+            description: None,
+        })
+        .collect()
+}
+
+fn fallback_slash_commands() -> Vec<SlashCommandInfo> {
+    [
+        ("plan", "先拆解步骤与设计方案，再动手实现"),
+        ("compact", "压缩并总结当前对话上下文以释放空间"),
+        ("grill-me", "通过交互式追问对齐方案细节与边界"),
+        ("learn", "将本次经验或规则沉淀为长期记忆"),
+        ("boost", "开启深度思考、多视角与严格验证模式"),
+        ("goal", "设定长程目标，持续推进直至完全达标"),
+    ]
+    .into_iter()
+    .map(|(name, desc)| SlashCommandInfo {
+        name: name.to_string(),
+        description: desc.to_string(),
+    })
+    .collect()
+}
+
+fn popover_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.48),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(24.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
 }

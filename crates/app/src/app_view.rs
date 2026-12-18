@@ -682,31 +682,26 @@ impl AioApp {
         }
     }
 
-    pub fn cycle_config(&mut self, config_id: &str, cx: &mut Context<Self>) {
-        let Some(snap) = self.current_snapshot() else {
+    pub fn set_config(&mut self, config_id: &str, value: String, cx: &mut Context<Self>) {
+        let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
-        let (options, current) = match config_id {
-            "mode" => (&snap.config.available_modes, snap.config.mode.as_deref()),
-            "model" => (&snap.config.available_models, snap.config.model.as_deref()),
-            "thought_level" => (
-                &snap.config.available_thought_levels,
-                snap.config.thought_level.as_deref(),
-            ),
-            _ => return,
-        };
-        if options.is_empty() {
-            return;
-        }
-        let cur_idx = current
-            .and_then(|val| options.iter().position(|o| o.value == val))
-            .unwrap_or(0);
-        let next = &options[(cur_idx + 1) % options.len()];
-        self.service.spawn_set_config_option(
-            snap.record.id,
-            config_id.to_string(),
-            next.value.clone(),
-        );
+        self.service
+            .spawn_set_config_option(sid, config_id.to_string(), value);
+        cx.notify();
+    }
+
+    pub fn apply_slash_command(
+        &mut self,
+        cmd_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = format!("/{cmd_name} ");
+        self.composer.update(cx, |st, cx| {
+            st.set_value(text, window, cx);
+            st.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -827,6 +822,13 @@ impl Render for AioApp {
                             cx.notify();
                         } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                             this.close_modal(cx);
+                        } else if ev.keystroke.key == "escape"
+                            && this.composer.read(cx).value().trim_start().starts_with('/')
+                        {
+                            this.composer.update(cx, |st, cx| {
+                                st.set_value("", window, cx);
+                            });
+                            cx.notify();
                         }
                     }))
                     .child(self.render_titlebar(window, cx))
