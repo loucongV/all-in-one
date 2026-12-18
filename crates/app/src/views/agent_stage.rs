@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use aio_agent_agy::ToolCallState;
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
+    BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, hsla, img, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
@@ -12,9 +12,9 @@ use gpui_component::text::TextView;
 use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
+    ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
     BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
-    status_color,
+    status_color, tip,
 };
 
 impl AioApp {
@@ -268,6 +268,40 @@ impl AioApp {
 
         let short_cwd = shorten_path(&snap.record.cwd);
 
+        let mode_raw = snap
+            .config
+            .mode
+            .clone()
+            .or_else(|| snap.record.mode_id.clone())
+            .unwrap_or_else(|| "default".to_string());
+        let mode_label = display_mode_zh(&mode_raw);
+
+        let model_raw = snap
+            .config
+            .model
+            .clone()
+            .or_else(|| snap.record.model_id.clone());
+        let model_label = model_raw
+            .as_deref()
+            .and_then(|val| {
+                snap.config
+                    .available_models
+                    .iter()
+                    .find(|o| o.value == val)
+                    .map(|o| o.name.clone())
+            })
+            .or(model_raw)
+            .unwrap_or_else(|| "默认模型".to_string());
+
+        let thought_raw = snap
+            .config
+            .thought_level
+            .clone()
+            .or_else(|| snap.record.thought_level.clone())
+            .unwrap_or_else(|| "high".to_string());
+        let thought_label = display_thought_zh(&thought_raw);
+        let has_draft = !self.composer.read(cx).value().trim().is_empty();
+
         div()
             .flex_1()
             .h_full()
@@ -394,72 +428,221 @@ impl AioApp {
                     })),
             )
             .child(
-                // Grounded carbon composer bar
+                // Floating Codex-style rounded composer card on pure carbon canvas
                 div()
-                    .bg(c(BG_PANEL))
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .px_4()
-                    .py_2p5()
+                    .w_full()
+                    .px_5()
+                    .pt_2()
+                    .pb_4()
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .justify_center()
                     .child(
                         div()
-                            .p_1p5()
-                            .rounded_lg()
-                            .bg(c(BG_INPUT))
+                            .w_full()
+                            .max_w(px(860.0))
+                            .rounded_2xl()
+                            .bg(c(BG_PANEL))
                             .border_1()
-                            .border_color(c(BORDER_SUBTLE))
+                            .border_color(c(BORDER_STRONG))
+                            .shadow(vec![BoxShadow {
+                                color: hsla(0.0, 0.0, 0.0, 0.32),
+                                offset: point(px(0.0), px(6.0)),
+                                blur_radius: px(18.0),
+                                spread_radius: px(0.0),
+                                inset: false,
+                            }])
+                            .px_4()
+                            .pt_3()
+                            .pb_2p5()
                             .flex()
-                            .items_end()
+                            .flex_col()
                             .gap_2()
-                            .child(div().flex_1().child(Textarea::new(&self.composer)))
-                            .when(is_running, |d| {
-                                d.child(
-                                    div()
-                                        .id("cancel-turn-btn")
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_md()
-                                        .bg(c(ACCENT_RED_BG))
-                                        .border_1()
-                                        .border_color(c(ACCENT_RED))
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(c(ACCENT_RED))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_current_turn(cx);
-                                        }))
-                                        .child("中断"),
-                                )
-                            })
                             .child(
+                                // Borderless multi-line input area
                                 div()
-                                    .id("send-prompt-btn")
-                                    .px_3p5()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .bg(if is_running {
-                                        c(BG_CARD)
-                                    } else {
-                                        c(ACCENT_BLUE)
-                                    })
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(if is_running {
-                                        c(TEXT_MUTED)
-                                    } else {
-                                        c(TEXT_PRIMARY)
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if !is_running {
-                                            this.submit_prompt(window, cx);
-                                        }
-                                    }))
-                                    .child("发送"),
+                                    .w_full()
+                                    .min_h(px(44.0))
+                                    .child(Textarea::new(&self.composer).appearance(false)),
+                            )
+                            .child(
+                                // Compact integrated composer toolbar
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        // Left: quick '+' command trigger + approval mode switcher
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .id("composer-slash-btn")
+                                                    .w(px(26.0))
+                                                    .h(px(26.0))
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip("插入斜杠命令 /"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.composer.update(cx, |st, cx| {
+                                                            let cur = st.value().to_string();
+                                                            if cur.trim().is_empty() {
+                                                                st.set_value("/", window, cx);
+                                                            }
+                                                        });
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::Plus, 14.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("composer-cycle-mode")
+                                                    .h(px(26.0))
+                                                    .px_2()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                    })
+                                                    .tooltip(tip("切换执行权限模式"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_xs()
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cycle_config("mode", cx);
+                                                    }))
+                                                    .child(mode_label),
+                                            ),
+                                    )
+                                    .child(
+                                        // Right: model + reasoning effort + circular Send/Stop action
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .id("composer-cycle-model")
+                                                            .h(px(26.0))
+                                                            .px_2()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .tooltip(tip("切换模型"))
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_xs()
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.cycle_config("model", cx);
+                                                                },
+                                                            ))
+                                                            .child(model_label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("composer-cycle-thought")
+                                                            .h(px(26.0))
+                                                            .px_1p5()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .hover(|s| {
+                                                                s.bg(c(BG_HOVER))
+                                                                    .text_color(c(TEXT_PRIMARY))
+                                                            })
+                                                            .tooltip(tip("切换思考深度"))
+                                                            .flex()
+                                                            .items_center()
+                                                            .text_xs()
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.cycle_config(
+                                                                        "thought_level",
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(thought_label),
+                                                    ),
+                                            )
+                                            .child(if is_running {
+                                                div()
+                                                    .id("cancel-turn-btn")
+                                                    .w(px(30.0))
+                                                    .h(px(30.0))
+                                                    .rounded_full()
+                                                    .bg(c(ACCENT_RED_BG))
+                                                    .border_1()
+                                                    .border_color(c(ACCENT_RED))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .tooltip(tip("中断当前生成"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.cancel_current_turn(cx);
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::Square, 11.0)
+                                                            .text_color(c(ACCENT_RED)),
+                                                    )
+                                            } else {
+                                                div()
+                                                    .id("send-prompt-btn")
+                                                    .w(px(30.0))
+                                                    .h(px(30.0))
+                                                    .rounded_full()
+                                                    .bg(if has_draft {
+                                                        c(TEXT_PRIMARY)
+                                                    } else {
+                                                        c(BG_CARD)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if has_draft {
+                                                        c(TEXT_PRIMARY)
+                                                    } else {
+                                                        c(BORDER_SUBTLE)
+                                                    })
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .tooltip(tip("发送消息 (Ctrl+Enter)"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.submit_prompt(window, cx);
+                                                        },
+                                                    ))
+                                                    .child(icon(IconName::ArrowUp, 14.0).text_color(
+                                                        if has_draft {
+                                                            c(BG_CANVAS)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        },
+                                                    ))
+                                            }),
+                                    ),
                             ),
                     ),
             )
@@ -960,4 +1143,24 @@ fn shorten_path(path: &str) -> String {
         return format!("~{rest}");
     }
     path.to_string()
+}
+
+fn display_mode_zh(mode: &str) -> &'static str {
+    match mode {
+        "default" => "请求批准",
+        "accept-edits" => "自动编辑",
+        "auto" => "全自动",
+        "plan" => "规划模式",
+        _ => "请求批准",
+    }
+}
+
+fn display_thought_zh(level: &str) -> &'static str {
+    match level {
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "极高",
+        _ => "高",
+    }
 }

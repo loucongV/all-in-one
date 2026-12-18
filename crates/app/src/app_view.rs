@@ -110,8 +110,8 @@ impl AioApp {
 
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 6)
-                .placeholder("输入任务或斜杠命令（Ctrl+Enter 发送 · 支持 /plan /compact 等）...")
+                .auto_grow(2, 7)
+                .placeholder("输入任务或 / 命令，Ctrl+Enter 发送...")
         });
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
@@ -132,10 +132,12 @@ impl AioApp {
         let sub_composer = cx.subscribe_in(
             &composer,
             window,
-            |this, _state, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: true, .. } = event {
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { secondary: true, .. } => {
                     this.submit_prompt(window, cx);
                 }
+                _ => {}
             },
         );
         let sub_project_path = cx.subscribe_in(

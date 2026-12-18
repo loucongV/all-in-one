@@ -40,9 +40,9 @@ fn main() -> anyhow::Result<()> {
             let installed = cx.text_system().all_font_names();
             let preferred_ui_font = [
                 "PingFang SC",
-                "Noto Sans SC",
                 "Microsoft YaHei UI",
                 "Microsoft YaHei",
+                "Noto Sans SC",
             ]
             .into_iter()
             .find(|name| installed.iter().any(|f| f == name));
