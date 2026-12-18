@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::Sizable as _;
 use gpui_component::input::{Input, InputState};
 
-use crate::app_view::{ActiveModal, AioApp, DomainTab};
+use crate::app_view::{ActiveModal, AioApp, DomainTab, ModalErrorField};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
@@ -105,9 +105,19 @@ impl AioApp {
             )
     }
 
+    fn field_error(&self, field: ModalErrorField) -> Option<String> {
+        self.modal_error
+            .as_ref()
+            .filter(|e| e.field == field)
+            .map(|e| e.message.clone())
+    }
+
     fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current_dir = self.project_path_input.read(cx).value().to_string();
         let subdirs = list_subdirectories(&current_dir, self.show_hidden_dirs);
+        let name_err = self.field_error(ModalErrorField::ProjectName);
+        let path_err = self.field_error(ModalErrorField::ProjectPath);
+        let general_err = self.field_error(ModalErrorField::General);
         let subtitle = if self.wsl_distros.is_empty() {
             Some(ExecutionEnv::current_local_label())
         } else {
@@ -136,8 +146,8 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .child(field_label("项目名称", None, true))
-                            .child(form_input(&self.project_name_input)),
+                            .child(field_label_with_error("项目名称", None, true, name_err.clone()))
+                            .child(form_input(&self.project_name_input, name_err.is_some())),
                     )
                     .when(!self.wsl_distros.is_empty(), |d| {
                         let local_label = ExecutionEnv::current_local_label();
@@ -170,44 +180,89 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(field_label("项目目录", None, true))
+                                    .gap_2()
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_1()
+                                            .gap_2()
+                                            .child(field_label("项目目录", None, true))
+                                            .when_some(path_err.clone(), |d, err| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(c(ACCENT_RED))
+                                                        .child(err),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        // Clean borderless icon toolbar (Up / Home / Toggle hidden)
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .id("browse-parent-btn")
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip("返回上级目录"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.browse_parent_dir(window, cx);
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::ArrowUp, 13.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("browse-home-btn")
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip("跳转到主目录"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.browse_home_dir(window, cx);
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::House, 13.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
                                             .child(
                                                 div()
                                                     .id("browse-toggle-hidden-btn")
-                                                    .h(px(22.0))
-                                                    .px_2()
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
                                                     .rounded_sm()
                                                     .bg(if self.show_hidden_dirs {
                                                         c(BG_ACTIVE)
                                                     } else {
-                                                        c(BG_CHROME)
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if self.show_hidden_dirs {
-                                                        c(TEXT_MUTED)
-                                                    } else {
-                                                        c(BORDER_SUBTLE)
+                                                        c(BG_PANEL)
                                                     })
                                                     .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_CARD))
-                                                            .border_color(c(BORDER_STRONG))
-                                                    })
-                                                    .tooltip(tip("显示 / 隐藏以 . 开头的目录"))
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip(if self.show_hidden_dirs {
+                                                        "隐藏 . 开头目录"
+                                                    } else {
+                                                        "显示隐藏目录"
+                                                    }))
                                                     .flex()
                                                     .items_center()
-                                                    .gap_1()
-                                                    .text_size(px(11.0))
-                                                    .text_color(if self.show_hidden_dirs {
-                                                        c(TEXT_PRIMARY)
-                                                    } else {
-                                                        c(TEXT_SECONDARY)
-                                                    })
+                                                    .justify_center()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_hidden_dirs =
                                                             !this.show_hidden_dirs;
@@ -220,75 +275,18 @@ impl AioApp {
                                                             } else {
                                                                 IconName::EyeOff
                                                             },
-                                                            11.0,
+                                                            13.0,
                                                         )
                                                         .text_color(if self.show_hidden_dirs {
                                                             c(TEXT_PRIMARY)
                                                         } else {
                                                             c(TEXT_MUTED)
                                                         }),
-                                                    )
-                                                    .child("隐藏目录"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("browse-home-btn")
-                                                    .h(px(22.0))
-                                                    .px_2()
-                                                    .rounded_sm()
-                                                    .bg(c(BG_CHROME))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_CARD))
-                                                            .border_color(c(BORDER_STRONG))
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_size(px(11.0))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.browse_home_dir(window, cx);
-                                                    }))
-                                                    .child(
-                                                        icon(IconName::House, 11.0)
-                                                            .text_color(c(TEXT_MUTED)),
-                                                    )
-                                                    .child("主目录"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("browse-parent-btn")
-                                                    .h(px(22.0))
-                                                    .px_2()
-                                                    .rounded_sm()
-                                                    .bg(c(BG_CHROME))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_CARD))
-                                                            .border_color(c(BORDER_STRONG))
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_size(px(11.0))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.browse_parent_dir(window, cx);
-                                                    }))
-                                                    .child(
-                                                        icon(IconName::ArrowUp, 11.0)
-                                                            .text_color(c(TEXT_MUTED)),
-                                                    )
-                                                    .child("上级"),
+                                                    ),
                                             ),
                                     ),
                             )
-                            .child(form_input(&self.project_path_input)),
+                            .child(form_input(&self.project_path_input, path_err.is_some())),
                     )
                     .child(
                         // Fixed-height directory picker
@@ -403,7 +401,7 @@ impl AioApp {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .child(inline_error(self.modal_error.clone()))
+                    .child(inline_error(general_err))
                     .child(
                         div()
                             .flex()
@@ -526,6 +524,8 @@ impl AioApp {
             _ => Vec::new(),
         };
         let is_multi_repo = !multi_repos.is_empty();
+        let repos_err = self.field_error(ModalErrorField::WorktreeRepos);
+        let general_err = self.field_error(ModalErrorField::General);
         let modal_size = if is_multi_repo && self.use_worktree_for_new {
             ModalSize::Lg
         } else {
@@ -616,7 +616,7 @@ impl AioApp {
                             .flex_col()
                             .gap_1p5()
                             .child(field_label("标题", Some("可选"), false))
-                            .child(form_input(&self.session_title_input)),
+                            .child(form_input(&self.session_title_input, false)),
                     )
                     .child(
                         // Monochrome 2-option workdir cards
@@ -822,7 +822,7 @@ impl AioApp {
                                         .flex_col()
                                         .gap_1p5()
                                         .child(field_label("分支名", Some("留空自动生成"), false))
-                                        .child(form_input(&self.worktree_branch_input)),
+                                        .child(form_input(&self.worktree_branch_input, false)),
                                 )
                                 .when(is_multi_repo, |inner| {
                                     inner.child(
@@ -837,12 +837,33 @@ impl AioApp {
                                                     .justify_between()
                                                     .child(
                                                         div()
-                                                            .text_xs()
-                                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                                            .text_color(c(TEXT_SECONDARY))
-                                                            .child(format!(
-                                                                "子仓库（已选 {selected_count} / {total_count}）"
-                                                            )),
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::MEDIUM,
+                                                                    )
+                                                                    .text_color(c(TEXT_SECONDARY))
+                                                                    .child(format!(
+                                                                        "子仓库（已选 {selected_count} / {total_count}）"
+                                                                    )),
+                                                            )
+                                                            .when_some(
+                                                                repos_err.clone(),
+                                                                |d, err| {
+                                                                    d.child(
+                                                                        div()
+                                                                            .text_size(px(11.0))
+                                                                            .text_color(c(
+                                                                                ACCENT_RED,
+                                                                            ))
+                                                                            .child(err),
+                                                                    )
+                                                                },
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
@@ -907,7 +928,11 @@ impl AioApp {
                                                     .rounded_md()
                                                     .bg(c(BG_CANVAS))
                                                     .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .border_color(if repos_err.is_some() {
+                                                        c(ACCENT_RED)
+                                                    } else {
+                                                        c(BORDER_SUBTLE)
+                                                    })
                                                     .flex()
                                                     .flex_wrap()
                                                     .gap_1p5()
@@ -999,7 +1024,7 @@ impl AioApp {
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .child(inline_error(self.modal_error.clone()))
+                    .child(inline_error(general_err))
                     .child(
                         div()
                             .flex()
@@ -1467,7 +1492,7 @@ impl AioApp {
     }
 }
 
-fn form_input(state: &Entity<InputState>) -> impl IntoElement {
+fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
     div()
         .h(px(34.0))
         .w_full()
@@ -1475,8 +1500,18 @@ fn form_input(state: &Entity<InputState>) -> impl IntoElement {
         .rounded_md()
         .bg(c(BG_INPUT))
         .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .hover(|s| s.border_color(c(BORDER_STRONG)))
+        .border_color(if has_error {
+            c(ACCENT_RED)
+        } else {
+            c(BORDER_SUBTLE)
+        })
+        .hover(|s| {
+            s.border_color(if has_error {
+                c(ACCENT_RED)
+            } else {
+                c(BORDER_STRONG)
+            })
+        })
         .flex()
         .items_center()
         .child(
@@ -1488,10 +1523,20 @@ fn form_input(state: &Entity<InputState>) -> impl IntoElement {
 }
 
 fn field_label(label: &'static str, hint: Option<&'static str>, required: bool) -> impl IntoElement {
+    field_label_with_error(label, hint, required, None)
+}
+
+fn field_label_with_error(
+    label: &'static str,
+    hint: Option<&'static str>,
+    required: bool,
+    error: Option<String>,
+) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .justify_between()
+        .gap_2()
         .child(
             div()
                 .flex()
@@ -1505,6 +1550,14 @@ fn field_label(label: &'static str, hint: Option<&'static str>, required: bool) 
                     d.child(div().text_color(c(ACCENT_RED)).child("*"))
                 }),
         )
+        .when_some(error, |d, err| {
+            d.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(c(ACCENT_RED))
+                    .child(err),
+            )
+        })
         .when_some(hint, |d, h| {
             d.child(div().text_size(px(11.0)).text_color(c(TEXT_MUTED)).child(h))
         })
@@ -1569,17 +1622,7 @@ fn list_subdirectories(dir_path: &str, include_hidden: bool) -> Vec<(String, Str
         let kind = detect_repo_kind_local(&path);
         dirs.push((name.to_string(), path.to_string_lossy().into_owned(), kind));
     }
-    let rank = |k: &RepoKind| match k {
-        RepoKind::SingleGit => 0u8,
-        RepoKind::MultiRepo(_) => 1u8,
-        RepoKind::Plain => 2u8,
-    };
-    dirs.sort_by(|a, b| {
-        rank(&a.2)
-            .cmp(&rank(&b.2))
-            .then_with(|| a.0.starts_with('.').cmp(&b.0.starts_with('.')))
-            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
-    });
+    dirs.sort_by_key(|a| a.0.to_lowercase());
     dirs.truncate(200);
     dirs
 }

@@ -43,6 +43,20 @@ pub enum ActiveModal {
     CommandPalette,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalErrorField {
+    ProjectName,
+    ProjectPath,
+    WorktreeRepos,
+    General,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModalError {
+    pub field: ModalErrorField,
+    pub message: String,
+}
+
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
@@ -61,7 +75,7 @@ pub struct AioApp {
     pub sidebar_open: bool,
     pub sidebar_seam_hovered: bool,
     pub active_modal: Option<ActiveModal>,
-    pub modal_error: Option<String>,
+    pub modal_error: Option<ModalError>,
     pub new_project_env: ExecutionEnv,
     pub show_hidden_dirs: bool,
     pub wsl_distros: Vec<String>,
@@ -372,10 +386,16 @@ impl AioApp {
                 match res {
                     Ok(Ok(list)) => app.native_sessions = list,
                     Ok(Err(err)) => {
-                        app.modal_error = Some(format!("读取原生会话失败: {err}"));
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("读取历史对话失败: {err}"),
+                        });
                     }
                     Err(err) => {
-                        app.modal_error = Some(format!("读取原生会话异常: {err}"));
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("读取历史对话异常: {err}"),
+                        });
                     }
                 }
                 cx.notify();
@@ -387,18 +407,27 @@ impl AioApp {
     pub fn confirm_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.project_name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.modal_error = Some("请输入项目名称".to_string());
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectName,
+                message: "请输入项目名称".to_string(),
+            });
             cx.notify();
             return;
         }
         let path = self.project_path_input.read(cx).value().trim().to_string();
         if path.is_empty() {
-            self.modal_error = Some("请选择或输入工作空间目录路径".to_string());
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectPath,
+                message: "请选择或输入项目目录".to_string(),
+            });
             cx.notify();
             return;
         }
         if matches!(self.new_project_env, ExecutionEnv::Local) && !Path::new(&path).is_dir() {
-            self.modal_error = Some(format!("目录不存在或不是有效文件夹: {path}"));
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectPath,
+                message: "目录不存在或不是有效文件夹".to_string(),
+            });
             cx.notify();
             return;
         }
@@ -417,7 +446,10 @@ impl AioApp {
                 });
             }
             Err(err) => {
-                self.modal_error = Some(format!("添加项目失败: {err}"));
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::General,
+                    message: format!("添加项目失败: {err}"),
+                });
             }
         }
         cx.notify();
@@ -457,7 +489,10 @@ impl AioApp {
             )
             && selected_repos.is_empty()
         {
-            self.modal_error = Some("多仓库项目开启 Worktree 时，请至少勾选一个子仓库".to_string());
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::WorktreeRepos,
+                message: "请至少勾选一个子仓库".to_string(),
+            });
             cx.notify();
             return;
         }
@@ -499,13 +534,19 @@ impl AioApp {
                 }
                 Ok(Err(err)) => {
                     let _ = this.update(cx, |app, cx| {
-                        app.modal_error = Some(format!("创建会话失败: {err}"));
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("创建会话失败: {err}"),
+                        });
                         cx.notify();
                     });
                 }
                 Err(err) => {
                     let _ = this.update(cx, |app, cx| {
-                        app.modal_error = Some(format!("创建会话任务异常: {err}"));
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("创建会话任务异常: {err}"),
+                        });
                         cx.notify();
                     });
                 }
@@ -530,7 +571,10 @@ impl AioApp {
                 self.select_session(rec.id, cx);
             }
             Err(err) => {
-                self.modal_error = Some(format!("导入原生会话失败: {err}"));
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::General,
+                    message: format!("导入历史对话失败: {err}"),
+                });
                 cx.notify();
             }
         }
