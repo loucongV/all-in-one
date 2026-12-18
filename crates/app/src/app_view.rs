@@ -7,7 +7,7 @@ use aio_platform::ExecutionEnv;
 use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
+    Render, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::window_border;
@@ -514,7 +514,10 @@ impl AioApp {
 
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window_border().child(
+        window_border()
+            .shadow_size(px(0.0))
+            .resize_hit_size(px(5.0))
+            .child(
             div()
                 .relative()
                 .size_full()
