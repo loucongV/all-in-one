@@ -1,7 +1,7 @@
 use aio_platform::ExecutionEnv;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Input;
 
@@ -9,7 +9,7 @@ use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
 };
 
 impl AioApp {
@@ -50,19 +50,20 @@ impl AioApp {
         let subdirs = list_subdirectories(&current_dir);
 
         div()
-            .w(px(560.0))
-            .rounded_lg()
+            .w(px(ModalSize::Lg.width_px()))
+            .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 // Header
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -100,10 +101,10 @@ impl AioApp {
             .child(
                 // Body
                 div()
-                    .p_4()
+                    .p_5()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_4()
                     .when_some(self.modal_error.clone(), |d, err| {
                         d.child(
                             div()
@@ -215,7 +216,7 @@ impl AioApp {
                     .child(
                         // Built-in Directory Picker list (works cleanly on WSLg/Linux/macOS/Windows)
                         div()
-                            .h(px(188.0))
+                            .h(px(280.0))
                             .id("folder-browser-scroll")
                             .overflow_y_scroll()
                             .rounded_md()
@@ -307,8 +308,8 @@ impl AioApp {
             .child(
                 // Footer buttons
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -401,18 +402,19 @@ impl AioApp {
         let pid_confirm = project_id.to_string();
 
         div()
-            .w(px(480.0))
-            .rounded_lg()
+            .w(px(ModalSize::Md.width_px()))
+            .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -449,10 +451,10 @@ impl AioApp {
             )
             .child(
                 div()
-                    .p_4()
+                    .p_5()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_4()
                     .when_some(self.modal_error.clone(), |d, err| {
                         d.child(
                             div()
@@ -628,8 +630,8 @@ impl AioApp {
             )
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -684,18 +686,19 @@ impl AioApp {
         let pid = project_id.to_string();
 
         div()
-            .w(px(540.0))
-            .rounded_lg()
+            .w(px(ModalSize::Lg.width_px()))
+            .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -732,10 +735,10 @@ impl AioApp {
             )
             .child(
                 div()
-                    .max_h(px(360.0))
+                    .max_h(px(460.0))
                     .id("modal-import-scroll")
                     .overflow_y_scroll()
-                    .p_3()
+                    .p_4()
                     .flex()
                     .flex_col()
                     .gap_1p5()
@@ -823,15 +826,16 @@ impl AioApp {
             .collect();
 
         div()
-            .w(px(520.0))
-            .rounded_lg()
+            .w(px(ModalSize::Md.width_px()))
+            .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
-            .p_3()
+            .shadow(modal_shadow())
+            .p_4()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Input::new(&self.search_input))
             .child(
@@ -953,6 +957,16 @@ impl AioApp {
                 )
             })
     }
+}
+
+fn modal_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.52),
+        offset: point(px(0.0), px(12.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
 }
 
 /// Lists non-hidden child directories of `dir_path` (plus whether each is a Git repository).

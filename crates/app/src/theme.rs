@@ -41,6 +41,27 @@ pub const RAIL_WIDTH: f32 = 46.0;
 pub const SIDEBAR_WIDTH: f32 = 252.0;
 pub const INSPECTOR_WIDTH: f32 = 328.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalSize {
+    /// Compact confirmations and single-field inputs.
+    #[allow(dead_code)]
+    Sm,
+    /// Standard forms and command palette (e.g. New Session, Ctrl+K).
+    Md,
+    /// Content-rich pickers and configuration dialogs (e.g. Add Workspace, Import, SSH/SQL).
+    Lg,
+}
+
+impl ModalSize {
+    pub const fn width_px(self) -> f32 {
+        match self {
+            Self::Sm => 480.0,
+            Self::Md => 640.0,
+            Self::Lg => 780.0,
+        }
+    }
+}
+
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
