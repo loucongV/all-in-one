@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/platform",
+    "crates/agent-agy",
+    "crates/workbench",
+    "crates/app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6.0"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.45", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui-component = "1.0.0"
+
+aio-platform = { path = "crates/platform" }
+aio-agent-agy = { path = "crates/agent-agy" }
+aio-workbench = { path = "crates/workbench" }

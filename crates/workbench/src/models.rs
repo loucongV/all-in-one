@@ -1,0 +1,362 @@
+use std::path::PathBuf;
+
+use aio_agent_agy::{
+    AgentEvent, PermissionRequest, RpcId, SessionConfigState, SlashCommandInfo, ToolCallState,
+};
+use aio_platform::ExecutionEnv;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub env: ExecutionEnv,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Idle,
+    Connecting,
+    Running,
+    WaitingPermission,
+    Interrupted,
+    Error,
+}
+
+impl SessionStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Connecting => "connecting",
+            Self::Running => "running",
+            Self::WaitingPermission => "waiting_permission",
+            Self::Interrupted => "interrupted",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "connecting" => Self::Connecting,
+            "running" => Self::Running,
+            "waiting_permission" => Self::WaitingPermission,
+            "interrupted" => Self::Interrupted,
+            "error" => Self::Error,
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn display_zh(&self) -> &'static str {
+        match self {
+            Self::Idle => "空闲",
+            Self::Connecting => "连接中",
+            Self::Running => "执行中",
+            Self::WaitingPermission => "待审批",
+            Self::Interrupted => "已中断",
+            Self::Error => "异常",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub id: String,
+    pub project_id: String,
+    pub native_session_id: Option<String>,
+    pub title: String,
+    pub cwd: String,
+    pub worktree_branch: Option<String>,
+    pub status: SessionStatus,
+    pub model_id: Option<String>,
+    pub thought_level: Option<String>,
+    pub mode_id: Option<String>,
+    pub context_used: u64,
+    pub context_size: u64,
+    pub total_input_tokens: u64,
+    pub total_output_tokens: u64,
+    pub total_thought_tokens: u64,
+    pub total_cached_tokens: u64,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TimelineItem {
+    UserMessage {
+        id: String,
+        text: String,
+        image_paths: Vec<String>,
+    },
+    Thought {
+        id: String,
+        text: String,
+    },
+    AssistantMessage {
+        id: String,
+        text: String,
+    },
+    ToolCall(ToolCallState),
+    Permission {
+        request: PermissionRequest,
+        resolved_option: Option<String>,
+    },
+    SystemNotice {
+        level: NoticeLevel,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionViewSnapshot {
+    pub record: SessionRecord,
+    pub config: SessionConfigState,
+    pub commands: Vec<SlashCommandInfo>,
+    pub timeline: Vec<TimelineItem>,
+    pub pending_permissions: Vec<PermissionRequest>,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum PreviewContent {
+    Text {
+        path: String,
+        content: String,
+        is_diff: bool,
+    },
+    Image {
+        path: String,
+        host_path: PathBuf,
+    },
+    Error {
+        path: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum WorkbenchEvent {
+    ProjectsChanged,
+    SessionsChanged,
+    SessionUpdated { session_id: String },
+    CliHealthUpdated,
+    QuotaUpdated,
+}
+
+/// Applies an incoming `AgentEvent` onto the in-memory `SessionViewSnapshot`.
+/// Pure state transition function so both live events and replayed events stay consistent.
+pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent) {
+    match event {
+        AgentEvent::SessionInitialized {
+            session_id, config, ..
+        } => {
+            snapshot.record.native_session_id = Some(session_id.clone());
+            snapshot.record.model_id = config.model.clone();
+            snapshot.record.thought_level = config.thought_level.clone();
+            snapshot.record.mode_id = config.mode.clone();
+            snapshot.config = config.clone();
+            snapshot.connected = true;
+            if matches!(snapshot.record.status, SessionStatus::Connecting) {
+                snapshot.record.status = SessionStatus::Idle;
+            }
+        }
+        AgentEvent::TitleUpdated { title } => {
+            if !title.trim().is_empty() {
+                snapshot.record.title = title.clone();
+            }
+        }
+        AgentEvent::AvailableCommands { commands } => {
+            snapshot.commands = commands.clone();
+        }
+        AgentEvent::ConfigUpdated { config } => {
+            if config.model.is_some() {
+                snapshot.record.model_id = config.model.clone();
+            }
+            if config.thought_level.is_some() {
+                snapshot.record.thought_level = config.thought_level.clone();
+            }
+            if config.mode.is_some() {
+                snapshot.record.mode_id = config.mode.clone();
+            }
+            snapshot.config = config.clone();
+        }
+        AgentEvent::UserMessageReplayed { text } => {
+            if !text.is_empty() {
+                snapshot.timeline.push(TimelineItem::UserMessage {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    text: text.clone(),
+                    image_paths: Vec::new(),
+                });
+            }
+        }
+        AgentEvent::ThoughtDelta { text, message_id } => {
+            let key = message_id.clone().unwrap_or_else(|| "thought".to_string());
+            if let Some(TimelineItem::Thought { id, text: buf }) = snapshot.timeline.last_mut()
+                && *id == key
+            {
+                buf.push_str(text);
+                return;
+            }
+            snapshot.timeline.push(TimelineItem::Thought {
+                id: key,
+                text: text.clone(),
+            });
+        }
+        AgentEvent::MessageDelta { text, message_id } => {
+            let key = message_id.clone().unwrap_or_else(|| "msg".to_string());
+            if let Some(TimelineItem::AssistantMessage { id, text: buf }) =
+                snapshot.timeline.last_mut()
+                && *id == key
+            {
+                buf.push_str(text);
+                return;
+            }
+            snapshot.timeline.push(TimelineItem::AssistantMessage {
+                id: key,
+                text: text.clone(),
+            });
+        }
+        AgentEvent::ToolCall { tool_call } => {
+            if let Some(existing) = snapshot.timeline.iter_mut().rev().find_map(|item| {
+                if let TimelineItem::ToolCall(tc) = item
+                    && tc.tool_call_id == tool_call.tool_call_id
+                {
+                    return Some(tc);
+                }
+                None
+            }) {
+                *existing = tool_call.clone();
+            } else {
+                snapshot
+                    .timeline
+                    .push(TimelineItem::ToolCall(tool_call.clone()));
+            }
+        }
+        AgentEvent::PermissionRequested { request } => {
+            snapshot.record.status = SessionStatus::WaitingPermission;
+            snapshot.pending_permissions.push(request.clone());
+            snapshot.timeline.push(TimelineItem::Permission {
+                request: request.clone(),
+                resolved_option: None,
+            });
+        }
+        AgentEvent::PermissionResolved {
+            request_id,
+            option_id,
+        } => {
+            mark_permission_resolved(snapshot, request_id, option_id);
+        }
+        AgentEvent::UsageUpdated {
+            context,
+            turn_usage: _,
+        } => {
+            snapshot.record.context_used = context.used;
+            if context.size > 0 {
+                snapshot.record.context_size = context.size;
+            }
+        }
+        AgentEvent::TurnFinished {
+            stop_reason,
+            usage,
+            empty_reply,
+        } => {
+            if let Some(u) = usage {
+                snapshot.record.total_input_tokens += u.input_tokens;
+                snapshot.record.total_output_tokens += u.output_tokens;
+                snapshot.record.total_thought_tokens += u.thought_tokens;
+                snapshot.record.total_cached_tokens += u.cached_read_tokens;
+            }
+            if stop_reason == "cancelled" {
+                snapshot.record.status = SessionStatus::Interrupted;
+                snapshot.timeline.push(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Warning,
+                    message: "当前轮次已手动中断，保留已有进度，可继续发送消息。".to_string(),
+                });
+            } else if *empty_reply {
+                snapshot.record.status = SessionStatus::Interrupted;
+                snapshot.timeline.push(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Warning,
+                    message: "本轮回复为空（可能提前结束），已保留进度，可点击续接或重试。"
+                        .to_string(),
+                });
+            } else {
+                snapshot.record.status = SessionStatus::Idle;
+                snapshot.record.last_error = None;
+            }
+        }
+        AgentEvent::ProcessExited {
+            code,
+            stderr_tail,
+            unexpected,
+        } => {
+            snapshot.connected = false;
+            snapshot.pending_permissions.clear();
+            if *unexpected {
+                let msg = if stderr_tail.trim().is_empty() {
+                    format!("agy acp 进程意外退出 (code: {:?})，可基于原会话续接。", code)
+                } else {
+                    format!(
+                        "agy acp 进程意外退出 (code: {:?}): {}",
+                        code,
+                        stderr_tail.lines().last().unwrap_or_default().trim()
+                    )
+                };
+                snapshot.record.status = SessionStatus::Error;
+                snapshot.record.last_error = Some(msg.clone());
+                snapshot.timeline.push(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Error,
+                    message: msg,
+                });
+            } else if snapshot.record.status == SessionStatus::Running {
+                snapshot.record.status = SessionStatus::Idle;
+            }
+        }
+        AgentEvent::Error { message } => {
+            snapshot.record.status = SessionStatus::Error;
+            snapshot.record.last_error = Some(message.clone());
+            snapshot.timeline.push(TimelineItem::SystemNotice {
+                level: NoticeLevel::Error,
+                message: message.clone(),
+            });
+        }
+    }
+}
+
+fn mark_permission_resolved(
+    snapshot: &mut SessionViewSnapshot,
+    request_id: &RpcId,
+    option_id: &str,
+) {
+    snapshot
+        .pending_permissions
+        .retain(|r| &r.request_id != request_id);
+    for item in snapshot.timeline.iter_mut().rev() {
+        if let TimelineItem::Permission {
+            request,
+            resolved_option,
+        } = item
+            && &request.request_id == request_id
+        {
+            *resolved_option = Some(option_id.to_string());
+            break;
+        }
+    }
+    if snapshot.pending_permissions.is_empty()
+        && snapshot.record.status == SessionStatus::WaitingPermission
+    {
+        snapshot.record.status = SessionStatus::Running;
+    }
+}

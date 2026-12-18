@@ -1,0 +1,52 @@
+mod app_view;
+mod theme;
+
+use std::sync::Arc;
+
+use aio_platform::{Database, ExecutionEnv, logging};
+use aio_workbench::WorkbenchService;
+use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui_component::Root;
+use gpui_component::theme::{Theme, ThemeMode};
+
+use crate::app_view::AioApp;
+
+fn main() -> anyhow::Result<()> {
+    logging::init_logging();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("aio-io")
+        .build()?;
+    let db = Database::open_default()?;
+    let service = WorkbenchService::new(db, runtime.handle().clone())?;
+
+    if let Ok(cwd) = std::env::current_dir() {
+        let _ = service.ensure_default_project(&cwd.to_string_lossy());
+    }
+    service.spawn_refresh_cli_health(ExecutionEnv::Local);
+
+    let service_for_ui = Arc::clone(&service);
+    let app: Application = gpui_platform::application();
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+
+        let bounds = Bounds::centered(None, size(px(1320.0), px(860.0)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        let svc = Arc::clone(&service_for_ui);
+        cx.open_window(opts, move |window, cx| {
+            let view = cx.new(|cx| AioApp::new(svc, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .detach();
+        cx.activate(true);
+    });
+
+    service.shutdown_all();
+    drop(runtime);
+    Ok(())
+}

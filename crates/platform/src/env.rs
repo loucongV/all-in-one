@@ -1,0 +1,330 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use tokio::process::{Child, Command};
+
+/// Execution environment where tools, Git, and Agent processes run.
+/// Keeping this boundary in `platform` lets Windows native builds seamlessly
+/// drive WSL2 toolchains while Linux/macOS native builds use `Local`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExecutionEnv {
+    #[default]
+    Local,
+    Wsl {
+        distro: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub status_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        self.status_code == Some(0)
+    }
+}
+
+pub struct ProcessHandle {
+    pub child: Child,
+    pub env: ExecutionEnv,
+}
+
+impl ProcessHandle {
+    /// Gracefully closes stdin first, then terminates if the child does not exit in time.
+    pub async fn shutdown(mut self) {
+        drop(self.child.stdin.take());
+        let wait_res =
+            tokio::time::timeout(std::time::Duration::from_secs(3), self.child.wait()).await;
+        if wait_res.is_err() {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+    }
+}
+
+impl ExecutionEnv {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Local => "Local".to_string(),
+            Self::Wsl { distro } => format!("WSL ({distro})"),
+        }
+    }
+
+    pub fn is_wsl(&self) -> bool {
+        matches!(self, Self::Wsl { .. })
+    }
+
+    /// Maps an environment-native path (e.g. POSIX path in WSL) into a host-readable `PathBuf`.
+    pub fn to_host_path(&self, env_path: &str) -> PathBuf {
+        match self {
+            Self::Local => PathBuf::from(env_path),
+            Self::Wsl { distro } => map_wsl_to_host_path(distro, env_path, cfg!(windows)),
+        }
+    }
+
+    /// Maps a host path back into an environment-native path string.
+    pub fn to_env_path(&self, host_path: &Path) -> String {
+        let raw = host_path.to_string_lossy();
+        match self {
+            Self::Local => raw.into_owned(),
+            Self::Wsl { distro } => map_host_to_wsl_path(distro, &raw),
+        }
+    }
+
+    /// Resolves a binary's absolute path inside the target environment.
+    /// Uses login shell lookup + common user bin fallback so WSL non-login shells
+    /// still locate binaries like `~/.local/bin/agy`.
+    pub async fn resolve_binary(&self, bin_name: &str) -> Result<String> {
+        let script = format!(
+            "command -v {bin} 2>/dev/null || ( [ -x \"$HOME/.local/bin/{bin}\" ] && printf '%s\\n' \"$HOME/.local/bin/{bin}\" )",
+            bin = shell_single_quote(bin_name)
+        );
+        let output = match self {
+            Self::Local => {
+                if cfg!(windows) {
+                    self.exec("where", &[bin_name], None).await?
+                } else {
+                    self.exec("bash", &["-lc", &script], None).await?
+                }
+            }
+            Self::Wsl { .. } => self.exec("bash", &["-lc", &script], None).await?,
+        };
+
+        let resolved = output
+            .stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(ToOwned::to_owned);
+
+        match resolved {
+            Some(path) => Ok(path),
+            None => bail!(
+                "binary '{bin_name}' not found in {} (stderr: {})",
+                self.label(),
+                output.stderr.trim()
+            ),
+        }
+    }
+
+    /// Runs a command to completion inside the target environment and captures output.
+    pub async fn exec(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&str>,
+    ) -> Result<CommandOutput> {
+        let mut cmd = self.build_command(program, args, cwd);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let out = cmd
+            .output()
+            .await
+            .with_context(|| format!("failed to execute '{program}' in {}", self.label()))?;
+
+        Ok(CommandOutput {
+            status_code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+
+    /// Spawns a long-lived child process with piped stdio (used for ACP JSON-RPC).
+    pub fn spawn_stdio(&self, program: &str, args: &[&str], cwd: &str) -> Result<ProcessHandle> {
+        let mut cmd = self.build_command(program, args, Some(cwd));
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn '{program}' in {}", self.label()))?;
+
+        Ok(ProcessHandle {
+            child,
+            env: self.clone(),
+        })
+    }
+
+    /// Reads up to `max_bytes` from a file inside the target environment for preview/image display.
+    pub async fn read_file_bytes(&self, env_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        let host_path = self.to_host_path(env_path);
+        let meta = tokio::fs::metadata(&host_path)
+            .await
+            .with_context(|| format!("cannot stat '{}'", host_path.display()))?;
+        if meta.len() as usize > max_bytes {
+            bail!(
+                "file '{}' ({} bytes) exceeds preview limit ({} bytes)",
+                env_path,
+                meta.len(),
+                max_bytes
+            );
+        }
+        tokio::fs::read(&host_path)
+            .await
+            .with_context(|| format!("cannot read '{}'", host_path.display()))
+    }
+
+    /// Writes attachment bytes (e.g. pasted clipboard images) into a temp directory
+    /// accessible by the target environment and returns the environment-native path.
+    pub async fn stage_attachment(&self, filename_hint: &str, bytes: &[u8]) -> Result<String> {
+        let safe_name: String = filename_hint
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let unique = format!("{}-{}", uuid::Uuid::new_v4(), safe_name);
+        let env_dir = "/tmp/aio-attachments";
+        let env_file = format!("{env_dir}/{unique}");
+        let host_dir = self.to_host_path(env_dir);
+        tokio::fs::create_dir_all(&host_dir)
+            .await
+            .with_context(|| format!("failed to create '{}'", host_dir.display()))?;
+        let host_file = self.to_host_path(&env_file);
+        tokio::fs::write(&host_file, bytes)
+            .await
+            .with_context(|| format!("failed to write '{}'", host_file.display()))?;
+        Ok(env_file)
+    }
+
+    /// Discovers installed WSL distributions via `wsl.exe -l -q` when available.
+    pub async fn discover_wsl_distros() -> Vec<String> {
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args(["-l", "-q"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        let Ok(out) = cmd.output().await else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        parse_wsl_list_output(&out.stdout)
+    }
+
+    fn build_command(&self, program: &str, args: &[&str], cwd: Option<&str>) -> Command {
+        match self {
+            Self::Local => {
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                if let Some(dir) = cwd {
+                    cmd.current_dir(dir);
+                }
+                cmd
+            }
+            Self::Wsl { distro } => {
+                // On Linux/WSL host running inside the target distro, invoke directly if needed,
+                // otherwise bridge through `wsl.exe -d <distro> --cd <cwd> -- <program> <args>`.
+                let mut cmd = Command::new("wsl.exe");
+                cmd.arg("-d").arg(distro);
+                if let Some(dir) = cwd {
+                    cmd.arg("--cd").arg(dir);
+                }
+                cmd.arg("--").arg(program).args(args);
+                cmd
+            }
+        }
+    }
+}
+
+pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool) -> PathBuf {
+    if !is_windows_host {
+        return PathBuf::from(env_path);
+    }
+    let trimmed = env_path.trim_start_matches('/');
+    let win_rel = trimmed.replace('/', "\\");
+    if win_rel.is_empty() {
+        PathBuf::from(format!(r"\\wsl.localhost\{distro}"))
+    } else {
+        PathBuf::from(format!(r"\\wsl.localhost\{distro}\{win_rel}"))
+    }
+}
+
+pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
+    let prefixes = [
+        format!(r"\\wsl.localhost\{distro}\"),
+        format!(r"\\wsl$\{distro}\"),
+    ];
+    for prefix in &prefixes {
+        if let Some(rest) = host_path.strip_prefix(prefix) {
+            return format!("/{}", rest.replace('\\', "/"));
+        }
+    }
+    host_path.replace('\\', "/")
+}
+
+pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {
+    // `wsl.exe` emits UTF-16LE on Windows (with or without a 0xFF 0xFE BOM).
+    let is_utf16le = raw.starts_with(&[0xFF, 0xFE])
+        || (raw.len() >= 2
+            && raw.len().is_multiple_of(2)
+            && raw.iter().skip(1).step_by(2).any(|&b| b == 0));
+    let decoded = if is_utf16le {
+        let u16s: Vec<u16> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(raw).into_owned()
+    };
+
+    decoded
+        .lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}'))
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn shell_single_quote(input: &str) -> String {
+    format!("'{}'", input.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_wsl_paths_round_trip_for_windows_host() {
+        let unc = map_wsl_to_host_path("Ubuntu-24.04", "/home/liqin/project/all-in-one", true);
+        assert_eq!(
+            unc.to_string_lossy(),
+            r"\\wsl.localhost\Ubuntu-24.04\home\liqin\project\all-in-one"
+        );
+        let posix = map_host_to_wsl_path("Ubuntu-24.04", &unc.to_string_lossy());
+        assert_eq!(posix, "/home/liqin/project/all-in-one");
+    }
+
+    #[test]
+    fn maps_legacy_wsl_dollar_unc_to_posix() {
+        let posix = map_host_to_wsl_path("Ubuntu", r"\\wsl$\Ubuntu\tmp\chart.png");
+        assert_eq!(posix, "/tmp/chart.png");
+    }
+
+    #[test]
+    fn parses_utf16le_wsl_distro_list() {
+        let text = "\u{feff}Ubuntu-24.04\r\nDebian\r\n";
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(parse_wsl_list_output(&bytes), vec!["Ubuntu-24.04", "Debian"]);
+    }
+}

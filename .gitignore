@@ -1,3 +1,7 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
 # Dependencies & build artifacts
 node_modules/
 dist/
@@ -7,6 +11,11 @@ build/
 # Local configs & env
 .env
 .env.local
+
+# Local runtime DB / scratch
+*.db
+*.db-shm
+*.db-wal
 
 # IDE & OS metadata
 .idea/

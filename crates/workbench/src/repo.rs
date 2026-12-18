@@ -1,0 +1,258 @@
+use aio_agent_agy::QuotaSnapshot;
+use aio_platform::{Database, ExecutionEnv};
+use anyhow::Result;
+use rusqlite::params;
+
+use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem};
+
+const QUOTA_CACHE_KEY: &str = "agy.quota_snapshot";
+
+pub struct WorkbenchRepo {
+    db: Database,
+}
+
+impl WorkbenchRepo {
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// Marks any stale in-flight sessions from a prior crash as `Interrupted` on startup.
+    pub fn recover_stale_running_sessions(&self) -> Result<usize> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.db.with_conn(|conn| {
+            let affected = conn.execute(
+                "UPDATE sessions
+                 SET status = 'interrupted',
+                     last_error = COALESCE(last_error, '上次应用异常退出，可基于原会话续接'),
+                     updated_at = ?1
+                 WHERE status IN ('connecting', 'running', 'waiting_permission')",
+                params![now],
+            )?;
+            Ok(affected)
+        })
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectRecord>> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, root_path, env_json, created_at, updated_at
+                 FROM projects ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let env_json: String = row.get(3)?;
+                let env = serde_json::from_str(&env_json).unwrap_or(ExecutionEnv::Local);
+                Ok(ProjectRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    root_path: row.get(2)?,
+                    env,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for item in rows {
+                out.push(item?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn upsert_project(&self, project: &ProjectRecord) -> Result<()> {
+        let env_json = serde_json::to_string(&project.env)?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, root_path, env_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   root_path = excluded.root_path,
+                   env_json = excluded.env_json,
+                   updated_at = excluded.updated_at",
+                params![
+                    project.id,
+                    project.name,
+                    project.root_path,
+                    env_json,
+                    project.created_at,
+                    project.updated_at
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_project(&self, project_id: &str) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])?;
+            Ok(())
+        })
+    }
+
+    pub fn list_sessions(&self, project_id: Option<&str>) -> Result<Vec<SessionRecord>> {
+        self.db.with_conn(|conn| {
+            let sql = if project_id.is_some() {
+                "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
+                        model_id, thought_level, mode_id, context_used, context_size,
+                        total_input_tokens, total_output_tokens, total_thought_tokens,
+                        total_cached_tokens, last_error, created_at, updated_at
+                 FROM sessions WHERE project_id = ?1 ORDER BY updated_at DESC"
+            } else {
+                "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
+                        model_id, thought_level, mode_id, context_used, context_size,
+                        total_input_tokens, total_output_tokens, total_thought_tokens,
+                        total_cached_tokens, last_error, created_at, updated_at
+                 FROM sessions ORDER BY updated_at DESC"
+            };
+            let mut stmt = conn.prepare(sql)?;
+            let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SessionRecord> {
+                let status_str: String = row.get(6)?;
+                Ok(SessionRecord {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    native_session_id: row.get(2)?,
+                    title: row.get(3)?,
+                    cwd: row.get(4)?,
+                    worktree_branch: row.get(5)?,
+                    status: SessionStatus::from_db(&status_str),
+                    model_id: row.get(7)?,
+                    thought_level: row.get(8)?,
+                    mode_id: row.get(9)?,
+                    context_used: row.get::<_, i64>(10)?.max(0) as u64,
+                    context_size: row.get::<_, i64>(11)?.max(0) as u64,
+                    total_input_tokens: row.get::<_, i64>(12)?.max(0) as u64,
+                    total_output_tokens: row.get::<_, i64>(13)?.max(0) as u64,
+                    total_thought_tokens: row.get::<_, i64>(14)?.max(0) as u64,
+                    total_cached_tokens: row.get::<_, i64>(15)?.max(0) as u64,
+                    last_error: row.get(16)?,
+                    created_at: row.get(17)?,
+                    updated_at: row.get(18)?,
+                })
+            };
+            let mut out = Vec::new();
+            if let Some(pid) = project_id {
+                for row in stmt.query_map(params![pid], map_row)? {
+                    out.push(row?);
+                }
+            } else {
+                for row in stmt.query_map([], map_row)? {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn upsert_session(&self, session: &SessionRecord) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO sessions (
+                    id, project_id, native_session_id, title, cwd, worktree_branch, status,
+                    model_id, thought_level, mode_id, context_used, context_size,
+                    total_input_tokens, total_output_tokens, total_thought_tokens,
+                    total_cached_tokens, last_error, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                ON CONFLICT(id) DO UPDATE SET
+                    native_session_id = excluded.native_session_id,
+                    title = excluded.title,
+                    cwd = excluded.cwd,
+                    worktree_branch = excluded.worktree_branch,
+                    status = excluded.status,
+                    model_id = excluded.model_id,
+                    thought_level = excluded.thought_level,
+                    mode_id = excluded.mode_id,
+                    context_used = excluded.context_used,
+                    context_size = excluded.context_size,
+                    total_input_tokens = excluded.total_input_tokens,
+                    total_output_tokens = excluded.total_output_tokens,
+                    total_thought_tokens = excluded.total_thought_tokens,
+                    total_cached_tokens = excluded.total_cached_tokens,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at",
+                params![
+                    session.id,
+                    session.project_id,
+                    session.native_session_id,
+                    session.title,
+                    session.cwd,
+                    session.worktree_branch,
+                    session.status.as_str(),
+                    session.model_id,
+                    session.thought_level,
+                    session.mode_id,
+                    session.context_used as i64,
+                    session.context_size as i64,
+                    session.total_input_tokens as i64,
+                    session.total_output_tokens as i64,
+                    session.total_thought_tokens as i64,
+                    session.total_cached_tokens as i64,
+                    session.last_error,
+                    session.created_at,
+                    session.updated_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+            Ok(())
+        })
+    }
+
+    pub fn replace_timeline(&self, session_id: &str, items: &[TimelineItem]) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM session_events WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT INTO session_events (session_id, kind, payload_json, created_at)
+                     VALUES (?1, 'timeline_item', ?2, ?3)",
+                )?;
+                for item in items {
+                    let payload = serde_json::to_string(item)?;
+                    stmt.execute(params![session_id, payload, now])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn load_timeline(&self, session_id: &str) -> Result<Vec<TimelineItem>> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT payload_json FROM session_events
+                 WHERE session_id = ?1 AND kind = 'timeline_item'
+                 ORDER BY seq ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for raw in rows {
+                if let Ok(item) = serde_json::from_str::<TimelineItem>(&raw?) {
+                    out.push(item);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn load_cached_quota(&self) -> Option<QuotaSnapshot> {
+        self.db
+            .get_kv(QUOTA_CACHE_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn save_cached_quota(&self, snap: &QuotaSnapshot) -> Result<()> {
+        let json = serde_json::to_string(snap)?;
+        self.db.set_kv(QUOTA_CACHE_KEY, &json)
+    }
+}
