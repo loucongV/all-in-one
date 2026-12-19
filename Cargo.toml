@@ -31,3 +31,8 @@ gpui-kit-assets = "1.0.0"
 aio-platform = { path = "crates/platform" }
 aio-agent-agy = { path = "crates/agent-agy" }
 aio-workbench = { path = "crates/workbench" }
+
+# Workaround for upstream gpui_platform_linux 0.3.0 X11 XIM handshake race
+# (enable_ime/update_ime_position/reset_ime calling XIM with im_id=0 before connected).
+[patch.crates-io]
+gpui_platform_linux = { path = "patches/gpui_platform_linux" }
