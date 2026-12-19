@@ -113,8 +113,10 @@ pub struct AioApp {
     pub timeline_scroll_handle: ScrollHandle,
 
     pub inspector_open: bool,
+    pub inspector_wide: bool,
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
+    pub preview_raw: bool,
     pub changed_files: Vec<ChangedFile>,
     pub banner_message: Option<String>,
     pub toast_message: Option<String>,
@@ -338,8 +340,10 @@ impl AioApp {
             slash_scroll_handle: ScrollHandle::new(),
             timeline_scroll_handle: ScrollHandle::new(),
             inspector_open: false,
+            inspector_wide: false,
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
+            preview_raw: false,
             changed_files: Vec::new(),
             banner_message: None,
             toast_message: None,
@@ -1387,6 +1391,7 @@ impl AioApp {
 
         self.inspector_open = true;
         self.inspector_tab = InspectorTab::Preview;
+        self.preview_raw = false;
         self.preview = Some(PreviewContent::Text {
             path: clean.clone(),
             content: "加载中...".to_string(),

@@ -3,20 +3,57 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px, relative,
 };
+use gpui_component::text::TextView;
 
 use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
-    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, INSPECTOR_WIDTH, IconName,
-    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct, format_pct_int,
-    format_tokens, icon,
+    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_WIDE_WIDTH,
+    INSPECTOR_WIDTH, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
+    format_pct, format_pct_int, format_tokens, icon, tip,
 };
 use crate::views::agent_stage::render_diff_block;
 
 impl AioApp {
     pub fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel_w = if self.inspector_wide {
+            INSPECTOR_WIDE_WIDTH
+        } else {
+            INSPECTOR_WIDTH
+        };
+        let (header_title, header_badge, can_toggle_raw) = match self.inspector_tab {
+            InspectorTab::Telemetry => ("监控与遥测".to_string(), None, false),
+            InspectorTab::Changes => (
+                format!("工作区变更 ({})", self.changed_files.len()),
+                None,
+                false,
+            ),
+            InspectorTab::Preview => match &self.preview {
+                Some(PreviewContent::Text {
+                    path, is_diff: true, ..
+                }) => (file_basename(path), Some("Diff"), false),
+                Some(PreviewContent::Text {
+                    path,
+                    is_diff: false,
+                    ..
+                }) => {
+                    let kind = detect_preview_kind(path);
+                    (file_basename(path), kind.badge(), kind.supports_raw_toggle())
+                }
+                Some(PreviewContent::Image { path, .. }) => {
+                    (file_basename(path), Some("图片"), false)
+                }
+                _ => ("文件 / 图片预览".to_string(), None, false),
+            },
+        };
+        let width_tip = if self.inspector_wide {
+            "还原标准宽度"
+        } else {
+            "加宽阅读区域"
+        };
+
         div()
-            .w(px(INSPECTOR_WIDTH))
+            .w(px(panel_w))
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
@@ -26,7 +63,7 @@ impl AioApp {
             .flex()
             .flex_col()
             .child(
-                // Inspector header (modeled after iShell Pro right '监控' header)
+                // Clean single-row header (panel switching lives in bottom status bar — no duplicate tabs)
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .px_3()
@@ -35,105 +72,125 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(match self.inspector_tab {
-                                InspectorTab::Telemetry => "监控与遥测",
-                                InspectorTab::Preview => "文件 / 图片预览",
-                                InspectorTab::Changes => "工作区变更",
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(header_title),
+                            )
+                            .when_some(header_badge, |d, badge| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(c(BG_CARD))
+                                        .text_size(px(10.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(badge),
+                                )
                             }),
                     )
                     .child(
                         div()
-                            .id("close-inspector-btn")
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded_sm()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.inspector_open = false;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::X, 13.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .child(
-                // Segmented switcher (like iShell Pro's '概览 | 进程 | 网络')
-                div()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .p_0p5()
-                            .rounded_md()
-                            .bg(c(BG_CHROME))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .child(self.inspector_seg_btn(InspectorTab::Telemetry, "遥测", cx))
-                            .child(self.inspector_seg_btn(InspectorTab::Preview, "预览", cx))
-                            .child(self.inspector_seg_btn(
-                                InspectorTab::Changes,
-                                &format!("变更 ({})", self.changed_files.len()),
-                                cx,
-                            )),
+                            .gap_1()
+                            .when(can_toggle_raw, |d| {
+                                d.child(
+                                    div()
+                                        .id("preview-raw-toggle")
+                                        .h(px(22.0))
+                                        .px_1p5()
+                                        .rounded_sm()
+                                        .bg(if self.preview_raw {
+                                            c(BG_ACTIVE)
+                                        } else {
+                                            c(BG_CARD)
+                                        })
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.preview_raw = !this.preview_raw;
+                                            cx.notify();
+                                        }))
+                                        .child(if self.preview_raw { "渲染" } else { "原文" }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("inspector-width-toggle")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip(width_tip))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inspector_wide = !this.inspector_wide;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(
+                                            if self.inspector_wide {
+                                                IconName::ChevronRight
+                                            } else {
+                                                IconName::ChevronLeft
+                                            },
+                                            13.0,
+                                        )
+                                        .text_color(c(TEXT_MUTED)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("close-inspector-btn")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("关闭侧边面板"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.inspector_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(IconName::X, 13.0).text_color(c(TEXT_MUTED))),
+                            ),
                     ),
             )
             .child(match self.inspector_tab {
                 InspectorTab::Telemetry => self.render_telemetry_cards(cx).into_any_element(),
-                InspectorTab::Preview => self.render_preview_body().into_any_element(),
+                InspectorTab::Preview => self.render_preview_body(cx).into_any_element(),
                 InspectorTab::Changes => self.render_changes_body(cx).into_any_element(),
             })
-    }
-
-    fn inspector_seg_btn(
-        &self,
-        tab: InspectorTab,
-        label: &str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.inspector_tab == tab;
-        div()
-            .id(SharedString::from(format!("insp-seg-{label}")))
-            .flex_1()
-            .py_1()
-            .rounded_sm()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-            .hover(|s| s.bg(c(BG_HOVER)))
-            .text_xs()
-            .font_weight(if active {
-                gpui::FontWeight::MEDIUM
-            } else {
-                gpui::FontWeight::NORMAL
-            })
-            .text_color(if active {
-                c(TEXT_PRIMARY)
-            } else {
-                c(TEXT_MUTED)
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.inspector_tab = tab;
-                if tab == InspectorTab::Changes {
-                    this.refresh_changed_files(cx);
-                }
-                cx.notify();
-            }))
-            .child(label.to_string())
     }
 
     fn render_telemetry_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -163,8 +220,7 @@ impl AioApp {
             .flex_1()
             .id("telemetry-scroll")
             .overflow_y_scroll()
-            .px_3()
-            .pb_3()
+            .p_3()
             .flex()
             .flex_col()
             .gap_2p5()
@@ -468,13 +524,17 @@ impl AioApp {
             )
     }
 
-    fn render_preview_body(&self) -> impl IntoElement {
+    fn render_preview_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let path_copied = self.copied_key.as_deref() == Some("preview-path");
+        let content_copied = self.copied_key.as_deref() == Some("preview-content");
+        let weak_app = cx.entity().downgrade();
+
         div()
             .flex_1()
+            .min_h_0()
             .id("preview-scroll")
             .overflow_y_scroll()
-            .px_3()
-            .pb_3()
+            .p_3()
             .child(match &self.preview {
                 None => div()
                     .p_3()
@@ -484,57 +544,318 @@ impl AioApp {
                     .border_color(c(BORDER_SUBTLE))
                     .text_xs()
                     .text_color(c(TEXT_MUTED))
-                    .child("点击对话中的文件路径、图片或右侧变更文件，即可在此无感预览。")
+                    .child("点击对话中的文件路径、图片或右侧变更文件，即可在此格式化预览。")
                     .into_any_element(),
-                Some(PreviewContent::Image { path, host_path }) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(ACCENT_BLUE))
-                            .child(path.clone()),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded_lg()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .child(img(host_path.clone()).w_full().rounded_md()),
-                    )
-                    .into_any_element(),
+                Some(PreviewContent::Image { path, host_path }) => {
+                    let path_copy = path.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(path.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("preview-copy-img-path")
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .tooltip(tip("复制文件路径"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text_with_feedback(
+                                                "preview-path",
+                                                path_copy.clone(),
+                                                Some("已复制文件路径"),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            icon(
+                                                if path_copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                },
+                                                11.0,
+                                            )
+                                            .text_color(if path_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_lg()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .child(img(host_path.clone()).w_full().rounded_md()),
+                        )
+                        .into_any_element()
+                }
                 Some(PreviewContent::Text {
                     path,
                     content,
                     is_diff,
-                }) => div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(ACCENT_BLUE))
-                            .child(path.clone()),
-                    )
-                    .child(if *is_diff {
+                }) => {
+                    let path_copy = path.clone();
+                    let content_copy = content.clone();
+                    let kind = detect_preview_kind(path);
+                    let parent_dir = std::path::Path::new(path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+
+                    let body_el = if *is_diff {
                         render_diff_block(content).into_any_element()
-                    } else {
+                    } else if self.preview_raw {
+                        let fenced = wrap_in_code_fence(content, "text");
                         div()
-                            .p_2p5()
-                            .rounded_md()
+                            .p_3()
+                            .rounded_lg()
                             .bg(c(BG_CANVAS))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(content.clone())
+                            .child(
+                                TextView::markdown(
+                                    SharedString::from(format!("preview-raw-{path}")),
+                                    fenced,
+                                )
+                                .selectable(true),
+                            )
                             .into_any_element()
-                    })
-                    .into_any_element(),
+                    } else {
+                        match kind {
+                            PreviewKind::Markdown => {
+                                let base_dir = parent_dir.clone();
+                                div()
+                                    .p_3p5()
+                                    .rounded_lg()
+                                    .bg(c(BG_CANVAS))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        TextView::markdown(
+                                            SharedString::from(format!("preview-md-{path}")),
+                                            content.clone(),
+                                        )
+                                        .selectable(true)
+                                        .on_link_click(move |href, _ev, _window, cx| {
+                                            let target = href.to_string();
+                                            if target.starts_with("http://")
+                                                || target.starts_with("https://")
+                                            {
+                                                cx.open_url(&target);
+                                                return;
+                                            }
+                                            let resolved = if target.starts_with('/')
+                                                || target.starts_with("file://")
+                                                || base_dir.is_empty()
+                                            {
+                                                target
+                                            } else {
+                                                format!(
+                                                    "{}/{}",
+                                                    base_dir.trim_end_matches('/'),
+                                                    target.trim_start_matches("./")
+                                                )
+                                            };
+                                            if let Some(app) = weak_app.upgrade() {
+                                                app.update(cx, |this, cx| {
+                                                    this.open_preview(resolved, false, cx);
+                                                });
+                                            }
+                                        }),
+                                    )
+                                    .into_any_element()
+                            }
+                            PreviewKind::Code(lang) => {
+                                let fenced = wrap_in_code_fence(content, lang);
+                                div()
+                                    .p_2p5()
+                                    .rounded_lg()
+                                    .bg(c(BG_CANVAS))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        TextView::markdown(
+                                            SharedString::from(format!("preview-code-{path}")),
+                                            fenced,
+                                        )
+                                        .selectable(true),
+                                    )
+                                    .into_any_element()
+                            }
+                            PreviewKind::Plain => {
+                                let fenced = wrap_in_code_fence(content, "text");
+                                div()
+                                    .p_2p5()
+                                    .rounded_lg()
+                                    .bg(c(BG_CANVAS))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        TextView::markdown(
+                                            SharedString::from(format!("preview-txt-{path}")),
+                                            fenced,
+                                        )
+                                        .selectable(true),
+                                    )
+                                    .into_any_element()
+                            }
+                        }
+                    };
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(path.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .id("preview-copy-path")
+                                                .h(px(20.0))
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .tooltip(tip("复制文件路径"))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_size(px(10.0))
+                                                .text_color(if path_copied {
+                                                    c(ACCENT_GREEN)
+                                                } else {
+                                                    c(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_text_with_feedback(
+                                                        "preview-path",
+                                                        path_copy.clone(),
+                                                        Some("已复制文件路径"),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    icon(
+                                                        if path_copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::Copy
+                                                        },
+                                                        10.0,
+                                                    )
+                                                    .text_color(if path_copied {
+                                                        c(ACCENT_GREEN)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    }),
+                                                )
+                                                .child("路径"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("preview-copy-content")
+                                                .h(px(20.0))
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .tooltip(tip("复制文件全文"))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_size(px(10.0))
+                                                .text_color(if content_copied {
+                                                    c(ACCENT_GREEN)
+                                                } else {
+                                                    c(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_text_with_feedback(
+                                                        "preview-content",
+                                                        content_copy.clone(),
+                                                        Some("已复制文件内容"),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    icon(
+                                                        if content_copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::FileText
+                                                        },
+                                                        10.0,
+                                                    )
+                                                    .text_color(if content_copied {
+                                                        c(ACCENT_GREEN)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    }),
+                                                )
+                                                .child(if content_copied { "已复制" } else { "全文" }),
+                                        ),
+                                ),
+                        )
+                        .child(body_el)
+                        .into_any_element()
+                }
                 Some(PreviewContent::Error { path, message }) => div()
                     .p_3()
                     .rounded_lg()
@@ -560,8 +881,7 @@ impl AioApp {
             .flex_1()
             .id("changes-scroll")
             .overflow_y_scroll()
-            .px_3()
-            .pb_3()
+            .p_3()
             .flex()
             .flex_col()
             .gap_1()
@@ -793,4 +1113,88 @@ fn render_progress_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
         .bg(c(BG_CHROME))
         .overflow_hidden()
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(fill))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewKind {
+    Markdown,
+    Code(&'static str),
+    Plain,
+}
+
+impl PreviewKind {
+    fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Markdown => Some("Markdown"),
+            Self::Code(lang) => Some(lang),
+            Self::Plain => None,
+        }
+    }
+
+    fn supports_raw_toggle(self) -> bool {
+        matches!(self, Self::Markdown)
+    }
+}
+
+fn file_basename(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn detect_preview_kind(path: &str) -> PreviewKind {
+    let lower_name = file_basename(path).to_ascii_lowercase();
+    if lower_name == "dockerfile" {
+        return PreviewKind::Code("dockerfile");
+    }
+    if lower_name == "makefile" {
+        return PreviewKind::Code("makefile");
+    }
+    let ext = std::path::Path::new(&lower_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    match ext {
+        "md" | "markdown" | "mdx" => PreviewKind::Markdown,
+        "rs" => PreviewKind::Code("rust"),
+        "ts" => PreviewKind::Code("typescript"),
+        "tsx" => PreviewKind::Code("tsx"),
+        "js" | "mjs" | "cjs" => PreviewKind::Code("javascript"),
+        "jsx" => PreviewKind::Code("jsx"),
+        "py" => PreviewKind::Code("python"),
+        "go" => PreviewKind::Code("go"),
+        "java" => PreviewKind::Code("java"),
+        "kt" | "kts" => PreviewKind::Code("kotlin"),
+        "c" | "h" => PreviewKind::Code("c"),
+        "cc" | "cpp" | "cxx" | "hpp" => PreviewKind::Code("cpp"),
+        "json" | "jsonc" => PreviewKind::Code("json"),
+        "toml" => PreviewKind::Code("toml"),
+        "yaml" | "yml" => PreviewKind::Code("yaml"),
+        "sql" => PreviewKind::Code("sql"),
+        "sh" | "bash" | "zsh" => PreviewKind::Code("bash"),
+        "css" | "scss" => PreviewKind::Code("css"),
+        "html" | "htm" => PreviewKind::Code("html"),
+        "xml" | "svg" => PreviewKind::Code("xml"),
+        "ini" | "conf" | "env" => PreviewKind::Code("ini"),
+        _ => PreviewKind::Plain,
+    }
+}
+
+/// Wraps source text in a Markdown code fence guaranteed longer than any backtick run inside `content`.
+fn wrap_in_code_fence(content: &str, lang: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for b in content.bytes() {
+        if b == b'`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    let fence = "`".repeat(max_run.max(2) + 1);
+    format!("{fence}{lang}\n{content}\n{fence}")
 }
