@@ -1,5 +1,7 @@
 mod dialogs;
 mod editor;
+mod filters;
+mod groups;
 mod library;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -28,6 +30,7 @@ use super::modals::{form_input, modal_shadow};
 use super::workspace_sidebar::SidebarLayout;
 use crate::theme::*;
 use editor::Editor;
+use filters::{Category, HostFilter};
 
 pub struct Connect {
     pub host: Host,
@@ -36,18 +39,6 @@ pub struct Connect {
 }
 
 impl EventEmitter<Connect> for HostsView {}
-
-#[derive(Default, Clone, PartialEq, Eq)]
-enum Filter {
-    #[default]
-    All,
-    Favorites,
-    Recent,
-    Offline,
-    Group(String),
-    Tag(String),
-    Project(String),
-}
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Reachability {
@@ -65,6 +56,7 @@ struct Probe {
 enum Dialog {
     Edit(Box<Editor>),
     Delete(Uuid),
+    Group(groups::GroupDialog),
     Choose(Source, HashSet<Uuid>),
 }
 
@@ -76,10 +68,11 @@ enum Source {
 pub struct HostsView {
     service: Arc<WorkbenchService>,
     hosts: Vec<Host>,
+    groups: BTreeSet<String>,
     load_error: Option<String>,
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
-    filter: Filter,
+    filter: HostFilter,
     status: Reachability,
     pub distros: Vec<String>,
     selected: Option<Uuid>,
@@ -97,10 +90,11 @@ impl HostsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (hosts, load_error) = match service.load_hosts() {
-            Ok(hosts) => (hosts, None),
+        let (hosts, groups, load_error) = match service.load_host_library() {
+            Ok((hosts, groups)) => (hosts, groups, None),
             Err(error) => (
                 vec![],
+                BTreeSet::new(),
                 Some(format!("主机资料读取失败，已暂停写入 · {error}")),
             ),
         };
@@ -116,10 +110,11 @@ impl HostsView {
             service,
             selected: hosts.first().map(|h| h.id),
             hosts,
+            groups,
             load_error,
             active: HashMap::new(),
             probes: HashMap::new(),
-            filter: Filter::All,
+            filter: HostFilter::default(),
             status: Reachability::All,
             distros: vec![],
             cards: false,
@@ -133,13 +128,13 @@ impl HostsView {
 
     pub fn show_project(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.reset(window, cx);
-        self.filter = Filter::Project(id);
+        self.filter.project_id = Some(id);
         cx.notify();
     }
 
     pub fn project_removed(&mut self, id: &str, cx: &mut Context<Self>) {
-        if matches!(&self.filter,Filter::Project(pid) if pid==id) {
-            self.filter = Filter::All;
+        if self.filter.project_id.as_deref() == Some(id) {
+            self.filter.project_id = None;
         }
         if self
             .hosts
@@ -185,12 +180,24 @@ impl HostsView {
     }
 
     fn persist(&mut self, hosts: Vec<Host>) -> bool {
+        let mut groups = self.groups.clone();
+        groups.extend(
+            hosts
+                .iter()
+                .filter(|h| !h.group.is_empty())
+                .map(|h| h.group.clone()),
+        );
+        self.persist_library(hosts, groups)
+    }
+
+    fn persist_library(&mut self, hosts: Vec<Host>, groups: BTreeSet<String>) -> bool {
         if self.load_error.is_some() {
             return false;
         }
-        match self.service.save_hosts(&hosts) {
+        match self.service.save_host_library(&hosts, &groups) {
             Ok(()) => {
                 self.hosts = hosts;
+                self.groups = groups;
                 true
             }
             Err(err) => {
@@ -263,7 +270,11 @@ impl HostsView {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter = Filter::All;
+        self.filter = HostFilter::default();
+        self.clear_search(window, cx);
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.status = Reachability::All;
         self.search
             .update(cx, |st, cx| st.set_value("", window, cx));

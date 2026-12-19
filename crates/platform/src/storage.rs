@@ -83,13 +83,21 @@ impl Database {
     }
 
     pub fn set_kv(&self, key: &str, value_json: &str) -> Result<()> {
+        self.set_kvs(&[(key, value_json)])
+    }
+
+    pub fn set_kvs(&self, entries: &[(&str, &str)]) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO app_kv (key, value_json, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-                params![key, value_json, now],
-            )?;
+        self.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            for (key, json) in entries {
+                tx.execute(
+                    "INSERT INTO app_kv (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                    params![key, json, now],
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }

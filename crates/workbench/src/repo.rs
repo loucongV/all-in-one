@@ -3,10 +3,12 @@ use aio_agent::AgentKind;
 use aio_platform::{Database, ExecutionEnv};
 use anyhow::Result;
 use rusqlite::params;
+use std::collections::BTreeSet;
 
 use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem, UiPrefs};
 
 const SETTINGS_KEY: &str = "workbench.agents";
+const SSH_GROUPS_KEY: &str = "workbench.ssh_groups";
 const SSH_HOSTS_KEY: &str = "workbench.ssh_hosts";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 
@@ -313,7 +315,45 @@ impl WorkbenchRepo {
 
     pub fn save_hosts(&self, hosts: &[aio_platform::ssh::Host]) -> Result<()> {
         validate_hosts(hosts)?;
-        self.db.set_kv(SSH_HOSTS_KEY, &serde_json::to_string(hosts)?)
+        self.db
+            .set_kv(SSH_HOSTS_KEY, &serde_json::to_string(hosts)?)
+    }
+
+    pub fn load_host_library(&self) -> Result<(Vec<aio_platform::ssh::Host>, BTreeSet<String>)> {
+        let hosts = self.load_hosts()?;
+        let mut groups: BTreeSet<String> = match self.db.get_kv(SSH_GROUPS_KEY)? {
+            Some(json) => serde_json::from_str(&json)?,
+            None => BTreeSet::new(),
+        };
+        // 已有主机只在 group 字段保存分组。独立目录还保留暂时没有主机的分组。
+        groups.extend(
+            hosts
+                .iter()
+                .filter(|h| !h.group.is_empty())
+                .map(|h| h.group.clone()),
+        );
+        anyhow::ensure!(!groups.contains(""), "主机分组名称不能为空");
+        Ok((hosts, groups))
+    }
+
+    pub fn save_host_library(
+        &self,
+        hosts: &[aio_platform::ssh::Host],
+        groups: &BTreeSet<String>,
+    ) -> Result<()> {
+        validate_hosts(hosts)?;
+        anyhow::ensure!(!groups.contains(""), "主机分组名称不能为空");
+        anyhow::ensure!(
+            hosts
+                .iter()
+                .all(|h| h.group.is_empty() || groups.contains(&h.group)),
+            "主机所属分组不存在"
+        );
+        // 改名和解散分组同时影响目录和主机，任一写入失败都要保留原状态。
+        self.db.set_kvs(&[
+            (SSH_HOSTS_KEY, &serde_json::to_string(hosts)?),
+            (SSH_GROUPS_KEY, &serde_json::to_string(groups)?),
+        ])
     }
 
     pub fn load_ui_prefs(&self) -> UiPrefs {
@@ -344,6 +384,43 @@ fn validate_hosts(hosts: &[aio_platform::ssh::Host]) -> Result<()> {
 mod host_tests {
     use super::*;
     use aio_platform::ssh::{Auth, Host};
+
+    #[test]
+    fn group_catalog_keeps_empty_groups_and_rolls_back_both_writes_on_failure() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = WorkbenchRepo::new(db.clone());
+        let host = Host {
+            name: "server".into(),
+            address: "example.test".into(),
+            group: "ops".into(),
+            projects: vec!["project-a".into(), "project-b".into()],
+            ..Host::default()
+        };
+        repo.save_hosts(std::slice::from_ref(&host)).unwrap();
+        let (hosts, mut groups) = repo.load_host_library().unwrap();
+        assert_eq!(groups, BTreeSet::from(["ops".into()]));
+        groups.insert("empty".into());
+        repo.save_host_library(&hosts, &groups).unwrap();
+        assert_eq!(
+            repo.load_host_library().unwrap(),
+            (hosts.clone(), groups.clone())
+        );
+
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER fail_group_write BEFORE UPDATE ON app_kv
+                WHEN new.key = 'workbench.ssh_groups'
+                BEGIN SELECT RAISE(ABORT, 'group write failed'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let mut renamed = host.clone();
+        renamed.group = "staging".into();
+        let updated = BTreeSet::from(["staging".into(), "empty".into()]);
+        assert!(repo.save_host_library(&[renamed], &updated).is_err());
+        assert_eq!(repo.load_host_library().unwrap(), (hosts, groups));
+    }
 
     #[test]
     fn host_library_roundtrips_references_and_rejects_invalid_replacement() {

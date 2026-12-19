@@ -1,4 +1,5 @@
 use super::*;
+use groups::GroupDialog;
 
 impl HostsView {
     pub(super) fn import_button(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -73,7 +74,7 @@ impl HostsView {
     }
 
     pub(super) fn manage_links(&mut self, cx: &mut Context<Self>) {
-        let Filter::Project(pid) = &self.filter else {
+        let Some(pid) = &self.filter.project_id else {
             return;
         };
         let ids = self
@@ -157,6 +158,33 @@ impl HostsView {
                     .label("保存并连接")
                     .on_click(cx.listener(|this, _, w, cx| this.save_editor(true, w, cx)));
             }
+            Dialog::Group(GroupDialog::Edit { original, name }) => {
+                heading = if original.is_some() {
+                    "重命名主机分组"
+                } else {
+                    "新建主机分组"
+                };
+                content = content
+                    .child(title("分组名称"))
+                    .child(form_input(name, false));
+                submit = submit
+                    .label(if original.is_some() {
+                        "保存"
+                    } else {
+                        "新建"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.save_group(cx)));
+            }
+            Dialog::Group(GroupDialog::Dissolve(name)) => {
+                heading = "解散主机分组？";
+                let count = self.hosts.iter().filter(|h| &h.group == name).count();
+                content = content.child(title(name.clone())).child(muted(format!(
+                    "组内 {count} 台主机将移至「未分组」，已有连接和项目关联保持不变。"
+                )));
+                submit = submit
+                    .label("解散分组")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_group(cx)));
+            }
             Dialog::Delete(id) => {
                 heading = "删除主机？";
                 let id = *id;
@@ -189,10 +217,14 @@ impl HostsView {
                         &preview.hosts
                     }
                     Source::Project(pid) => {
-                        heading = "关联已有主机";
-                        let project = self.filter_name(&Filter::Project(pid.clone()));
+                        heading = "管理项目关联";
+                        let project = self
+                            .service
+                            .get_project(pid)
+                            .map(|p| p.name)
+                            .unwrap_or_default();
                         content = content.child(muted(format!(
-                            "为「{project}」选择主机。取消关联会保留主机和已有连接。"
+                            "为项目「{project}」选择主机。更改关联不会移动主机或中断连接。"
                         )));
                         submit = submit.label("保存关联");
                         &self.hosts
@@ -245,7 +277,10 @@ impl HostsView {
                             14.,
                         ))
                         .child(title(h.name.clone()).flex_1().min_w_0().truncate())
-                        .child(muted(h.endpoint()).max_w(px(260.)).truncate())
+                        .when(matches!(source, Source::Project(_)), |d| {
+                            d.child(chip(filters::group_label(&h.group).to_owned()))
+                        })
+                        .child(muted(h.endpoint()).max_w(px(230.)).truncate())
                         .child(chip(h.auth.label()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Dialog::Choose(_, ids)) = &mut this.dialog {
@@ -290,6 +325,7 @@ impl HostsView {
                     .w(px((width - 40.).min(match dialog {
                         Dialog::Edit(_) => ModalSize::Md.width_px(),
                         Dialog::Delete(_) => 420.,
+                        Dialog::Group(_) => ModalSize::Sm.width_px(),
                         Dialog::Choose(..) => 610.,
                     })))
                     .max_h(px(height - 106.))

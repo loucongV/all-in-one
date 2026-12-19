@@ -1,7 +1,7 @@
 mod commands;
 pub use commands::{CommandOutcome, SessionCommand};
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -118,6 +118,18 @@ impl WorkbenchService {
 
     pub fn save_hosts(&self, hosts: &[aio_platform::ssh::Host]) -> Result<()> {
         self.repo.save_hosts(hosts)
+    }
+
+    pub fn load_host_library(&self) -> Result<(Vec<aio_platform::ssh::Host>, BTreeSet<String>)> {
+        self.repo.load_host_library()
+    }
+
+    pub fn save_host_library(
+        &self,
+        hosts: &[aio_platform::ssh::Host],
+        groups: &BTreeSet<String>,
+    ) -> Result<()> {
+        self.repo.save_host_library(hosts, groups)
     }
 
     pub fn list_projects(&self) -> Vec<ProjectRecord> {

@@ -55,7 +55,7 @@ impl Editor {
             keepalive: input("0", &host.keepalive.to_string()),
             jump: input("可选 · [用户@]主机[:端口]", &host.jump),
             name: input("留空使用主机地址", &host.name),
-            group: input("未分组", &host.group),
+            group: input("选择或输入分组名称，留空为未分组", &host.group),
             tags: input("用逗号分隔，例如 api, linux", &host.tags.join(", ")),
             notes: input("添加备注", &host.notes),
             secret: cx.new(|cx| {
@@ -105,6 +105,9 @@ impl Editor {
             .parse()
             .context("保活间隔应为 0 到 65535 秒")?;
         h.group = value(&self.group);
+        if !h.group.is_empty() && h.group != self.host.group {
+            groups::validate_name(&h.group)?;
+        }
         h.tags = value(&self.tags)
             .split([',', '，'])
             .map(str::trim)
@@ -128,17 +131,7 @@ impl Editor {
 
 impl HostsView {
     pub(super) fn new_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let mut host = Host {
-            auth: Auth::Password,
-            ..Host::default()
-        };
-        match &self.filter {
-            Filter::Project(pid) => host.projects.push(pid.clone()),
-            Filter::Tag(t) => host.tags.push(t.clone()),
-            Filter::Group(g) => host.group = g.clone(),
-            _ => {}
-        }
-        self.show_editor(host, w, cx);
+        self.show_editor(self.filter.new_host(), w, cx);
     }
 
     pub(super) fn edit(
@@ -349,7 +342,18 @@ impl HostsView {
             self.discard_secret(key, cx);
         }
         self.dismiss(cx);
-        self.reset(w, cx);
+        self.clear_search(w, cx);
+        if let Some(saved) = self.hosts.iter().find(|h| h.id == id) {
+            if !self.filter.matches_project(saved) {
+                self.filter.project_id = None;
+            }
+            if !self
+                .filter
+                .matches_category(saved, &self.filter.category, || self.offline(saved))
+            {
+                self.filter.category = Category::All;
+            }
+        }
         self.selected = Some(id);
         if connect {
             self.connect(id, None, cx);
@@ -472,32 +476,68 @@ impl HostsView {
             let projects = self.service.list_projects();
             body = body
                 .child(form_row("显示名称", form_input(&e.name, false)))
-                .child(form_row("分组", form_input(&e.group, false)))
+                .child(form_row("主机分组", self.group_picker(e)))
                 .child(form_row("标签", form_input(&e.tags, false)))
                 .child(form_row("备注", form_input(&e.notes, false)))
                 .when(!projects.is_empty(), |d| {
                     d.child(form_row(
                         "关联项目",
-                        row()
-                            .flex_wrap()
-                            .children(projects.into_iter().enumerate().map(|(i, project)| {
-                                let pid = project.id;
-                                choice(("link", i), project.name, e.host.projects.contains(&pid))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(Dialog::Edit(e)) = &mut this.dialog {
-                                            if e.host.projects.contains(&pid) {
-                                                e.host.projects.retain(|id| *id != pid);
-                                            } else {
-                                                e.host.projects.push(pid.clone());
+                        column()
+                            .gap_1()
+                            .child(muted("可多选，项目共享此主机").text_size(px(11.)))
+                            .child(row().flex_wrap().children(
+                                projects.into_iter().enumerate().map(|(i, project)| {
+                                    let pid = project.id;
+                                    choice(
+                                        ("link", i),
+                                        project.name,
+                                        e.host.projects.contains(&pid),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                                                if e.host.projects.contains(&pid) {
+                                                    e.host.projects.retain(|id| *id != pid);
+                                                } else {
+                                                    e.host.projects.push(pid.clone());
+                                                }
+                                                cx.notify();
                                             }
-                                            cx.notify();
-                                        }
-                                    }))
-                            })),
+                                        },
+                                    ))
+                                }),
+                            )),
                     ))
                 });
         }
         body
+    }
+
+    fn group_picker(&self, editor: &Editor) -> Div {
+        let input = editor.group.clone();
+        let groups = self.groups.clone();
+        row()
+            .child(div().flex_1().min_w_0().child(form_input(&input, false)))
+            .child(
+                tool("pick-group", IconName::ChevronDown, "选择主机分组").dropdown_menu(
+                    move |mut menu, _, cx| {
+                        let current = input.read(cx).value();
+                        for name in std::iter::once(String::new()).chain(groups.iter().cloned()) {
+                            let input = input.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(filters::group_label(&name).to_owned())
+                                    .checked(current.trim() == name)
+                                    .on_click(move |_, w, cx| {
+                                        input.update(cx, |state, cx| {
+                                            state.set_value(name.clone(), w, cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        menu.min_w(px(180.)).max_h(px(280.)).scrollable(true)
+                    },
+                ),
+            )
     }
 
     fn auth_selector(&self, selected: Auth, cx: &mut Context<Self>) -> AnyElement {
