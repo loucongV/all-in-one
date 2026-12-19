@@ -111,6 +111,13 @@ fn options(history: usize) -> Config {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn linux_askpass_path(aio_pid: u32) -> String {
+    // A rebuild can unlink the running binary. Keep the proc link intact, and
+    // name AIO explicitly because /proc/self would point to the SSH child.
+    format!("/proc/{aio_pid}/exe")
+}
+
 pub struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
@@ -156,7 +163,11 @@ impl Terminal {
         command.env_remove(ASKPASS_ID);
         if let Some(reference) = invocation.askpass_id {
             command.env(ASKPASS_ID, reference);
-            command.env("SSH_ASKPASS", std::env::current_exe()?);
+            #[cfg(target_os = "linux")]
+            let askpass = linux_askpass_path(std::process::id());
+            #[cfg(not(target_os = "linux"))]
+            let askpass = std::env::current_exe()?;
+            command.env("SSH_ASKPASS", askpass);
             command.env("SSH_ASKPASS_REQUIRE", "force");
         }
         let mut terminal = Self::spawn_command(command, history)?;
@@ -586,6 +597,25 @@ impl Drop for Terminal {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn askpass_can_run_after_the_application_binary_is_replaced() {
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("aio");
+        std::fs::copy("/bin/cat", &binary).unwrap();
+        let mut app = Command::new(&binary).stdin(Stdio::piped()).spawn().unwrap();
+        std::fs::remove_file(&binary).unwrap();
+        std::fs::copy("/bin/false", &binary).unwrap();
+
+        let result = Command::new(linux_askpass_path(app.id()))
+            .stdin(Stdio::null())
+            .status();
+        assert!(app.wait().unwrap().success());
+        assert!(result.unwrap().success());
+    }
 
     fn wait(terminal: &mut Terminal, condition: impl Fn(&Terminal) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
