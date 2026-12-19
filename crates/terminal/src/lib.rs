@@ -128,6 +128,35 @@ impl Terminal {
         Self::spawn_command(command, settings.history)
     }
 
+    pub fn spawn_ssh(host: &aio_platform::ssh::Host, history: usize) -> Result<Self> {
+        use aio_platform::{ExecutionEnv, ssh::ASKPASS_ID};
+        let args = host.arguments()?;
+        let mut command = match &host.env {
+            ExecutionEnv::Local => portable_pty::CommandBuilder::new("ssh"),
+            ExecutionEnv::Wsl { distro } => {
+                let mut cmd = portable_pty::CommandBuilder::new("wsl.exe");
+                cmd.args(["-d", distro, "--exec", "ssh"]);
+                cmd
+            }
+        };
+        command.args(args);
+        command.env("TERM", "xterm-256color");
+        command.env("TERM_PROGRAM", "AIO");
+        command.env_remove("SSH_ASKPASS");
+        command.env("SSH_ASKPASS_REQUIRE", "never");
+        if let Some(id) = host.credential {
+            command.env(ASKPASS_ID, id.to_string());
+            command.env("SSH_ASKPASS", std::env::current_exe()?);
+            command.env("SSH_ASKPASS_REQUIRE", "force");
+        }
+        Self::spawn_command(command, history)
+    }
+
+    pub fn remote_session(&self) -> (bool, Option<String>) {
+        let commands = self.commands.lock().unwrap();
+        (commands.authenticated, commands.location.clone())
+    }
+
     fn spawn_command(command: portable_pty::CommandBuilder, history: usize) -> Result<Self> {
         let size = Size {
             cols: 100,

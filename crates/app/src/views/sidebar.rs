@@ -7,7 +7,7 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
 
-use crate::app_view::{AioApp, ResizeTarget};
+use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
@@ -303,6 +303,9 @@ impl AioApp {
                                                     let pid4 = pid_menu.clone();
                                                     let pid5 = pid_menu.clone();
                                                     let root4 = proj_root_copy.clone();
+                                                    let hosts_menu = pop_entity.clone();
+                                                    let hosts_app = app_for_menu.clone();
+                                                    let hosts_project = pid_menu.clone();
 
                                                     div()
                                                         .w(px(164.0))
@@ -389,6 +392,24 @@ impl AioApp {
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("导入历史对话"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(SharedString::from(format!("project-hosts-{hosts_project}")))
+                                                                .h(px(28.)).px_2().rounded_md().cursor_pointer()
+                                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                                .flex().items_center().gap_2().text_xs().text_color(c(TEXT_PRIMARY))
+                                                                .on_click(move |_, window, cx| {
+                                                                    hosts_menu.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                    let _ = hosts_app.update(cx, |app, cx| {
+                                                                        app.hosts.update(cx, |view, cx| {
+                                                                            view.show_project(hosts_project.clone(), window, cx)
+                                                                        });
+                                                                        app.select_domain(DomainTab::Ssh, window, cx);
+                                                                    });
+                                                                })
+                                                                .child(icon(IconName::Server, 13.).text_color(c(TEXT_SECONDARY)))
+                                                                .child("项目主机"),
                                                         )
                                                         .child(
                                                             div()

@@ -62,10 +62,12 @@ impl TerminalView {
                 let name = tab
                     .name
                     .clone()
-                    .unwrap_or_else(|| pane.launch.shell.label());
+                    .unwrap_or_else(|| pane.launch.target.label());
                 let panes = tab.layout.ids();
                 let dot = if !pane.running() {
                     TEXT_MUTED
+                } else if pane.launch.target.host().is_some() && pane.connected_since.is_none() {
+                    ACCENT_AMBER
                 } else if !active && panes.iter().any(|id| self.workspace.panes[id].unread) {
                     ACCENT_BLUE
                 } else {
@@ -200,6 +202,9 @@ impl TerminalView {
                                 }));
                         }
                         menu.separator()
+                            .item(menu_item(&view, "连接 SSH 主机", |_, _, cx| {
+                                cx.emit(TerminalEvent::Hosts)
+                            }))
                             .item(menu_item(&view, "终端设置", |_, _, cx| {
                                 cx.emit(TerminalEvent::Settings)
                             }))
@@ -335,6 +340,34 @@ impl TerminalView {
                     ))
                     .into_any_element(),
                 "关闭终端",
+            ),
+            Dialog::RemoteCommand(id, command) => (
+                "填入远程终端？",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        self.workspace
+                            .panes
+                            .get(id)
+                            .map(|pane| {
+                                format!("#{id}   {}", pane.launch.target.environment_label())
+                            })
+                            .unwrap_or_default(),
+                    )
+                    .child(
+                        div()
+                            .id("ssh-review")
+                            .max_h(px(170.))
+                            .overflow_y_scroll()
+                            .p_2()
+                            .bg(c(BG_CANVAS))
+                            .child(command.clone()),
+                    )
+                    .child("请确认目标和命令。填入后按回车执行。")
+                    .into_any_element(),
+                "仅填入",
             ),
             Dialog::Paste(_, text) => (
                 "确认粘贴多行内容？",

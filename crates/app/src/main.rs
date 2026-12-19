@@ -17,6 +17,9 @@ use crate::app_view::AioApp;
 use crate::theme::{BORDER_SUBTLE, c};
 
 fn main() -> anyhow::Result<()> {
+    if aio_platform::ssh::answer_askpass()? {
+        return Ok(());
+    }
     logging::init_logging();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

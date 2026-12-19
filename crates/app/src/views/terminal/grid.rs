@@ -116,7 +116,25 @@ impl TerminalView {
             super::settings::SYMBOL_FONT.into(),
         ]));
         let font_size = px(self.settings.font_size.clamp(10, 32) as f32);
-        let path = pane.launch.cwd.clone().unwrap_or_else(|| "~".into());
+        let host = pane.launch.target.host();
+        let caption = if let Some(host) = host {
+            let delay = self
+                .latency
+                .get(&host.id)
+                .map(|d| format!("   {} ms", d.as_millis()))
+                .unwrap_or_default();
+            format!(
+                "SSH    {}{delay}    {}",
+                host.endpoint(),
+                pane.launch.cwd.as_deref().unwrap_or("")
+            )
+        } else {
+            format!(
+                "{}   {}",
+                pane.launch.target.label(),
+                pane.launch.cwd.as_deref().unwrap_or("~")
+            )
+        };
         let order = self
             .workspace
             .tab()
@@ -131,7 +149,7 @@ impl TerminalView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(headers, |d| {
+            .when(headers || host.is_some(), |d| {
                 d.child(
                     div()
                         .id(("pane-top", id))
@@ -157,7 +175,11 @@ impl TerminalView {
                                 .rounded_sm()
                                 .px_1()
                                 .bg(c(if active { ACCENT_BLUE } else { BG_ACTIVE }))
-                                .child(order.to_string()),
+                                .child(if host.is_some() {
+                                    format!("#{id}")
+                                } else {
+                                    order.to_string()
+                                }),
                         )
                         .child(
                             div()
@@ -165,16 +187,29 @@ impl TerminalView {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(format!("{}   {path}", pane.launch.shell.label())),
+                                .child(caption),
                         )
-                        .child(
-                            tool(("pane-zoom", id), IconName::Maximize2, "最大化面板").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.workspace.focus(id);
-                                    this.zoom(cx);
-                                }),
-                            ),
-                        )
+                        .when_some(host.filter(|h| !h.group.is_empty()), |d, h| {
+                            d.child(
+                                div()
+                                    .rounded_sm()
+                                    .px_2()
+                                    .bg(c(ACCENT_AMBER_BG))
+                                    .text_color(c(ACCENT_AMBER))
+                                    .max_w(px(120.))
+                                    .truncate()
+                                    .child(h.group.clone()),
+                            )
+                        })
+                        .when(headers, |d| {
+                            d.child(
+                                tool(("pane-zoom", id), IconName::Maximize2, "最大化面板")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.workspace.focus(id);
+                                        this.zoom(cx);
+                                    })),
+                            )
+                        })
                         .child(tool(("pane-close", id), IconName::X, "关闭面板").on_click(
                             cx.listener(move |this, _, w, cx| this.close_panes(vec![id], w, cx)),
                         )),
@@ -201,7 +236,11 @@ impl TerminalView {
                         Button::new(("restart-terminal", id))
                             .xsmall()
                             .outline()
-                            .label("重新启动")
+                            .label(if host.is_some() {
+                                "重新连接"
+                            } else {
+                                "重新启动"
+                            })
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.workspace.restart(id, &this.settings);
                                 this.workspace.focus(id);
@@ -306,7 +345,11 @@ impl TerminalView {
             }))
             .on_drop(cx.listener(move |this, files: &ExternalPaths, w, cx| {
                 this.workspace.focus(id);
-                let shell = &this.workspace.panes[&id].launch.shell;
+                let Target::Shell(shell) = &this.workspace.panes[&id].launch.target else {
+                    this.notice = Some("远程终端无法访问拖入的本地文件".into());
+                    cx.notify();
+                    return;
+                };
                 let paths = files
                     .paths()
                     .iter()

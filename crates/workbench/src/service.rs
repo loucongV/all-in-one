@@ -112,6 +112,14 @@ impl WorkbenchService {
         }
     }
 
+    pub fn load_hosts(&self) -> Result<Vec<aio_platform::ssh::Host>> {
+        self.repo.load_hosts()
+    }
+
+    pub fn save_hosts(&self, hosts: &[aio_platform::ssh::Host]) -> Result<()> {
+        self.repo.save_hosts(hosts)
+    }
+
     pub fn list_projects(&self) -> Vec<ProjectRecord> {
         self.projects.read().expect("projects lock").clone()
     }

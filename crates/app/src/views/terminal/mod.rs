@@ -8,8 +8,9 @@ pub(super) use integration::shell_blocks;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use aio_platform::ssh::Host;
 use aio_terminal::{Shell, TerminalSettings};
-use aio_workbench::terminal::{Axis, Launch, Layout, PaneId, TabId, TerminalWorkspace};
+use aio_workbench::terminal::{Axis, Launch, Layout, PaneId, TabId, Target, TerminalWorkspace};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{
@@ -41,6 +42,8 @@ pub struct TerminalView {
     branch: Option<BranchLookup>,
     pending_command: Option<Task<()>>,
     tab_scroll: ScrollHandle,
+    latency: HashMap<uuid::Uuid, Duration>,
+    connections: Vec<PaneId>,
     _inputs: Vec<Subscription>,
 }
 
@@ -53,6 +56,8 @@ struct BranchLookup {
 }
 
 pub enum TerminalEvent {
+    Connections(Vec<(PaneId, Host)>),
+    Hosts,
     Expand,
     Hide,
     Settings,
@@ -70,6 +75,7 @@ impl EventEmitter<TerminalEvent> for TerminalView {}
 enum Dialog {
     Close(Vec<PaneId>),
     Paste(PaneId, String),
+    RemoteCommand(PaneId, String),
     Rename(TabId),
 }
 
@@ -127,12 +133,15 @@ impl TerminalView {
             branch: None,
             pending_command: None,
             tab_scroll: ScrollHandle::new(),
+            latency: HashMap::new(),
+            connections: Vec::new(),
             _inputs: vec![search_input, rename_input],
         }
     }
 
     fn poll_panes(cx: &Context<Self>) -> Task<()> {
         cx.spawn(async move |view, cx| {
+            let mut clock = std::time::Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(32))
@@ -149,6 +158,14 @@ impl TerminalView {
                                 changed = true;
                             }
                         }
+                        if changed {
+                            this.report_connections(cx);
+                        }
+                        if !this.connections.is_empty() && clock.elapsed() >= Duration::from_secs(1)
+                        {
+                            clock = std::time::Instant::now();
+                            cx.notify();
+                        }
                         if changed || current != this.branch.as_ref().map(|b| b.pane) {
                             this.refresh_branch(cx);
                         }
@@ -164,12 +181,38 @@ impl TerminalView {
         })
     }
 
+    fn report_connections(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<_> = self
+            .workspace
+            .panes
+            .iter()
+            .filter_map(|(&id, p)| p.connected_since.map(|_| id))
+            .collect();
+        ids.sort_unstable();
+        if ids != self.connections {
+            cx.emit(TerminalEvent::Connections(
+                ids.iter()
+                    .filter_map(|&id| {
+                        self.workspace.panes[&id]
+                            .launch
+                            .target
+                            .host()
+                            .map(|h| (id, h.clone()))
+                    })
+                    .collect(),
+            ));
+            self.connections = ids;
+        }
+    }
+
     fn refresh_branch(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.active_id() else {
             return;
         };
         let pane = &self.workspace.panes[&id];
-        let (Ok(term), Some(dir)) = (&pane.terminal, &pane.launch.cwd) else {
+        let (Target::Shell(shell), Ok(term), Some(dir)) =
+            (&pane.launch.target, &pane.terminal, &pane.launch.cwd)
+        else {
             self.branch = None;
             return;
         };
@@ -181,7 +224,7 @@ impl TerminalView {
         if previous.is_some_and(|b| b.revision == revision) {
             return;
         }
-        let env = pane.launch.shell.env();
+        let env = shell.env();
         let cwd = dir.clone();
         let runtime = self.runtime.clone();
         // Replacing the task cancels stale lookups on pane switches and rapid cd commands.
@@ -251,13 +294,12 @@ impl TerminalView {
 
     fn new_tab(&mut self, shell: Option<Shell>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = &self.dock_launch
-            && shell
-                .as_ref()
-                .is_none_or(|s| s.env() == project.shell.env())
+            && let Target::Shell(default) = &project.target
+            && shell.as_ref().is_none_or(|s| s.env() == default.env())
         {
             let mut launch = project.clone();
             if let Some(shell) = shell {
-                launch.shell = shell;
+                launch.target = Target::Shell(shell);
             }
             self.open(launch, None, window, cx);
             return;
@@ -277,7 +319,7 @@ impl TerminalView {
         };
         self.open(
             Launch {
-                shell,
+                target: Target::Shell(shell),
                 cwd,
                 agent_session: None,
             },
@@ -302,15 +344,16 @@ impl TerminalView {
         {
             self.dialog = Some(Dialog::Close(ids));
         } else {
-            self.remove(&ids);
+            self.remove(&ids, cx);
         }
     }
 
-    fn remove(&mut self, ids: &[PaneId]) {
+    fn remove(&mut self, ids: &[PaneId], cx: &mut Context<Self>) {
         for &id in ids {
             self.workspace.close(id);
             self.bounds.remove(&id);
         }
+        self.report_connections(cx);
         if self.workspace.panes.is_empty() {
             self.poll_task = None;
             self.branch = None;
@@ -330,7 +373,7 @@ impl TerminalView {
         let label = tab
             .name
             .clone()
-            .unwrap_or_else(|| self.workspace.panes[&tab.active].launch.shell.label());
+            .unwrap_or_else(|| self.workspace.panes[&tab.active].launch.target.label());
         self.dialog = Some(Dialog::Rename(tab.id));
         self.rename
             .update(cx, |input, cx| input.set_value(label, window, cx));
@@ -347,13 +390,25 @@ impl TerminalView {
         let dialog = self.dialog.take();
         self.focus_grid(window, cx);
         match dialog {
-            Some(Dialog::Close(ids)) => self.remove(&ids),
+            Some(Dialog::Close(ids)) => self.remove(&ids, cx),
             Some(Dialog::Paste(id, text)) => {
                 if let Some(pane) = self.workspace.panes.get(&id)
                     && let Ok(term) = &pane.terminal
                 {
                     self.notice = term.paste(&text).err().map(|e| e.to_string());
                 }
+            }
+            Some(Dialog::RemoteCommand(id, command)) => {
+                self.notice = match self.workspace.panes.get(&id) {
+                    Some(pane)
+                        if self.workspace.active_id() == Some(id)
+                            && pane.connected_since.is_some()
+                            && let Ok(term) = &pane.terminal =>
+                    {
+                        term.insert_command(&command).err().map(|e| e.to_string())
+                    }
+                    _ => Some("远程连接已变化，请重新选择终端".into()),
+                };
             }
             Some(Dialog::Rename(id)) => {
                 let name = self.rename.read(cx).value().trim().to_owned();
@@ -395,10 +450,15 @@ impl TerminalView {
             && let Ok(term) = &pane.terminal
             && let Some(text) = term.selected_text()
         {
+            if pane.launch.target.host().is_some() && sensitive_output(&text) {
+                self.notice = Some("选区可能包含凭据或私钥，请移除敏感行后重试".into());
+                cx.notify();
+                return;
+            }
             cx.emit(TerminalEvent::Agent {
                 session: pane.launch.agent_session.clone(),
-                directory: pane.launch.cwd.clone().unwrap_or_default(),
-                environment: pane.launch.shell.environment_label(),
+                directory: pane.launch.cwd.clone().unwrap_or_else(|| "未报告".into()),
+                environment: pane.launch.target.environment_label(),
                 text,
             });
         } else {
@@ -406,6 +466,33 @@ impl TerminalView {
         }
         cx.notify();
     }
+}
+
+fn sensitive_output(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let fields: String = lower
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+        .collect();
+    [
+        "privatekey",
+        "password",
+        "passphrase",
+        "密码",
+        "口令",
+        "authorization:",
+        "api_key",
+        "api-key",
+        "apikey",
+        "token=",
+        "token:",
+        "secret=",
+        "secret:",
+        "passwd=",
+        "passwd:",
+    ]
+    .iter()
+    .any(|key| fields.contains(key))
 }
 
 impl Render for TerminalView {

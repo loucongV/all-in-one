@@ -7,6 +7,7 @@ use rusqlite::params;
 use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem, UiPrefs};
 
 const SETTINGS_KEY: &str = "workbench.agents";
+const SSH_HOSTS_KEY: &str = "workbench.ssh_hosts";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 
 pub struct WorkbenchRepo {
@@ -301,6 +302,20 @@ impl WorkbenchRepo {
         )
     }
 
+    pub fn load_hosts(&self) -> Result<Vec<aio_platform::ssh::Host>> {
+        let Some(json) = self.db.get_kv(SSH_HOSTS_KEY)? else {
+            return Ok(Vec::new());
+        };
+        let hosts: Vec<aio_platform::ssh::Host> = serde_json::from_str(&json)?;
+        validate_hosts(&hosts)?;
+        Ok(hosts)
+    }
+
+    pub fn save_hosts(&self, hosts: &[aio_platform::ssh::Host]) -> Result<()> {
+        validate_hosts(hosts)?;
+        self.db.set_kv(SSH_HOSTS_KEY, &serde_json::to_string(hosts)?)
+    }
+
     pub fn load_ui_prefs(&self) -> UiPrefs {
         self.db
             .get_kv(UI_PREFS_KEY)
@@ -313,5 +328,49 @@ impl WorkbenchRepo {
     pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
         let json = serde_json::to_string(prefs)?;
         self.db.set_kv(UI_PREFS_KEY, &json)
+    }
+}
+
+fn validate_hosts(hosts: &[aio_platform::ssh::Host]) -> Result<()> {
+    let mut ids = std::collections::HashSet::new();
+    for host in hosts {
+        host.validate()?;
+        anyhow::ensure!(ids.insert(host.id), "SSH 主机 ID 重复");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use aio_platform::ssh::{Auth, Host};
+
+    #[test]
+    fn host_library_roundtrips_references_and_rejects_invalid_replacement() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = WorkbenchRepo::new(db.clone());
+        let host = Host {
+            name: "test".into(),
+            address: "example.test".into(),
+            auth: Auth::Password,
+            user: "test".into(),
+            projects: vec!["a".into(), "b".into()],
+            credential: Some(uuid::Uuid::new_v4()),
+            ..Host::default()
+        };
+        repo.save_hosts(std::slice::from_ref(&host)).unwrap();
+        let persisted = db.get_kv(SSH_HOSTS_KEY).unwrap().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(json[0]["credential"], host.credential.unwrap().to_string());
+        for key in ["secret", "password", "passphrase", "private_key"] {
+            assert!(json[0].get(key).is_none());
+        }
+        assert!(repo.save_hosts(&[Host::default()]).is_err());
+        assert!(repo.save_hosts(&[host.clone(), host.clone()]).is_err());
+        assert_eq!(repo.load_hosts().unwrap(), vec![host]);
+        repo.save_hosts(&[]).unwrap();
+        assert!(repo.load_hosts().unwrap().is_empty());
+        db.set_kv(SSH_HOSTS_KEY, "[{}]").unwrap();
+        assert!(repo.load_hosts().is_err());
     }
 }

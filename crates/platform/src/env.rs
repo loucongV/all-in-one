@@ -250,7 +250,7 @@ impl ExecutionEnv {
         filter_other_wsl_distros(parse_wsl_list_output(&out.stdout), current.as_deref())
     }
 
-    fn build_command(&self, program: &str, args: &[&str], cwd: Option<&str>) -> Command {
+    pub(crate) fn build_command(&self, program: &str, args: &[&str], cwd: Option<&str>) -> Command {
         match self {
             Self::Local => {
                 let mut cmd = Command::new(program);

@@ -28,6 +28,8 @@ pub struct CommandMark {
 pub(super) struct CommandHistory {
     pending: Option<Weak<CellExtra>>,
     completed: HashMap<usize, (Weak<CellExtra>, i32)>,
+    pub(super) authenticated: bool,
+    pub(super) location: Option<String>,
     pub(super) revision: u64,
 }
 
@@ -43,6 +45,8 @@ impl CommandHistory {
             return;
         }
         match event {
+            Boundary::Authenticated => self.authenticated = true,
+            Boundary::Directory(uri) => self.location = Some(uri),
             Boundary::Start => self.pending = command_anchor(term),
             Boundary::Finish(code) => {
                 self.revision = self.revision.wrapping_add(1);
@@ -88,6 +92,8 @@ fn command_anchor(term: &mut Term<Replies>) -> Option<Weak<CellExtra>> {
 }
 
 enum Boundary {
+    Authenticated,
+    Directory(String),
     Start,
     Finish(Option<i32>),
 }
@@ -98,6 +104,12 @@ struct Notifications(Option<Boundary>);
 impl Perform for Notifications {
     fn osc_dispatch(&mut self, params: &[&[u8]], _: bool) {
         self.0 = match params {
+            [b"777", b"AIO-SSH"] => Some(Boundary::Authenticated),
+            [b"7", uri] if uri.starts_with(b"file://") && uri.len() <= 4096 => {
+                std::str::from_utf8(uri)
+                    .ok()
+                    .map(|value| Boundary::Directory(value.to_owned()))
+            }
             [b"133", b"C", ..] => Some(Boundary::Start),
             [b"133", b"D", args @ ..] => {
                 let code = args
@@ -148,6 +160,35 @@ mod tests {
     use super::*;
     use crate::{Size, options};
     use std::sync::mpsc;
+
+    #[test]
+    fn ssh_metadata_survives_fragmented_output() {
+        let size = Size {
+            rows: 5,
+            cols: 50,
+            cell_height: 16,
+            cell_width: 8,
+        };
+        let replies = Replies {
+            writer: Weak::<mpsc::Sender<Vec<u8>>>::new(),
+            size: Arc::new(Mutex::new(size)),
+        };
+        let mut term = Term::new(options(100), &size, replies);
+        let history = Mutex::new(CommandHistory::default());
+        let mut parser = OutputParser::default();
+        for chunk in
+            b"\x1b]777;AIO-SSH\x07\x1b]7;file://local-fixture/srv/app\x07\x1b[?2004hWelcome"
+                .chunks(2)
+        {
+            parser.advance(&mut term, &history, chunk);
+        }
+        let meta = history.lock().unwrap();
+        assert!(meta.authenticated);
+        assert_eq!(
+            meta.location.as_deref(),
+            Some("file://local-fixture/srv/app")
+        );
+    }
 
     #[test]
     fn status_tracks_wrapped_input_across_scrolling_resizing_and_clear() {

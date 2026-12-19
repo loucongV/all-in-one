@@ -25,6 +25,7 @@ use crate::theme::{
     SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::commands::CommandDialog;
+use crate::views::hosts::{Connect, HostsView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,7 @@ pub struct ModalError {
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
+    pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
     pub terminal_settings_open: bool,
@@ -163,6 +165,10 @@ impl AioApp {
         let prefs = service.load_ui_prefs();
         let terminal = cx.new(|cx| {
             TerminalView::new(prefs.terminal.clone(), service.runtime().clone(), window, cx)
+        });
+        let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
+        let sub_hosts = cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
+            this.connect_host(&request.host, request.axis, request.latency, window, cx);
         });
         let sub_terminal = cx.subscribe_in(
             &terminal,
@@ -318,6 +324,10 @@ impl AioApp {
             if !distros.is_empty() {
                 let _ = this.update(cx, |app, cx| {
                     app.wsl_distros = distros;
+                    app.hosts.update(cx, |hosts, cx| {
+                        hosts.distros = app.wsl_distros.clone();
+                        cx.notify();
+                    });
                     app.terminal.update(cx, |view, cx| {
                         view.profiles.extend(
                             app.wsl_distros
@@ -404,6 +414,7 @@ impl AioApp {
             service,
             domain: DomainTab::Agent,
             terminal,
+            hosts,
             terminal_prefs: prefs.terminal,
             terminal_settings_open: false,
             dock_open: false,
@@ -423,6 +434,7 @@ impl AioApp {
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
+                sub_hosts,
                 sub_terminal,
                 sub_composer,
                 sub_project_path,
@@ -1112,6 +1124,7 @@ impl AioApp {
             self.banner_message = Some(format!("移除工作空间失败: {err}"));
         } else {
             self.expanded_projects.remove(&project_id);
+            self.hosts.update(cx, |view, cx| view.project_removed(&project_id, cx));
             if self.selected_project_id.as_deref() == Some(&project_id) {
                 self.dock_open = false;
                 self.selected_project_id = self
@@ -1911,12 +1924,7 @@ impl Render for AioApp {
                                             })
                                             .into_any_element(),
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
-                                        DomainTab::Ssh => self
-                                            .render_roadmap_placeholder(
-                                                "SSH / SFTP / 隧道工作区（Phase 3）",
-                                                "纯 Rust russh + Keychain 凭证管理，直接复用终端画布与端口转发隧道。",
-                                            )
-                                            .into_any_element(),
+                                        DomainTab::Ssh => self.hosts.clone().into_any_element(),
                                         DomainTab::Sql => self
                                             .render_roadmap_placeholder(
                                                 "SQL 数据库工作区（Phase 4）",
@@ -2065,7 +2073,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .when(self.domain != DomainTab::Terminal, |d| d.child(self.render_status_bar(window, cx)))
+            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh), |d| d.child(self.render_status_bar(window, cx)))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

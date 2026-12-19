@@ -1,7 +1,8 @@
 //! Tabs arrange panes. Only closing a pane releases its shell, regardless of the visible domain.
-use aio_platform::ExecutionEnv;
+use aio_platform::ssh::Host;
 use aio_terminal::{Shell, Terminal, TerminalSettings};
 use std::collections::HashMap;
+use std::time::Instant;
 
 pub type PaneId = usize;
 pub type TabId = usize;
@@ -93,8 +94,40 @@ impl Layout {
 }
 
 #[derive(Debug, Clone)]
+pub enum Target {
+    Shell(Shell),
+    Ssh(Box<Host>),
+}
+
+impl Target {
+    pub fn host(&self) -> Option<&Host> {
+        match self {
+            Self::Ssh(host) => Some(host),
+            _ => None,
+        }
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Self::Shell(shell) => shell.label(),
+            Self::Ssh(host) => host.name.clone(),
+        }
+    }
+    pub fn environment_label(&self) -> String {
+        match self {
+            Self::Shell(shell) => shell.environment_label(),
+            Self::Ssh(host) => format!(
+                "SSH · {} ({}) · {}",
+                host.name,
+                host.endpoint(),
+                host.env.label()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Launch {
-    pub shell: Shell,
+    pub target: Target,
     pub cwd: Option<String>,
     pub agent_session: Option<String>,
 }
@@ -103,16 +136,24 @@ pub struct Pane {
     pub launch: Launch,
     pub terminal: Result<Terminal, String>,
     pub unread: bool,
+    pub connected_since: Option<Instant>,
 }
 
 impl Pane {
-    fn new(launch: Launch, settings: &TerminalSettings) -> Self {
-        let terminal = Terminal::spawn(&launch.shell, launch.cwd.as_deref(), settings)
-            .map_err(|err| format!("{err:#}"));
+    fn new(mut launch: Launch, settings: &TerminalSettings) -> Self {
+        let terminal = match &launch.target {
+            Target::Shell(shell) => Terminal::spawn(shell, launch.cwd.as_deref(), settings),
+            Target::Ssh(host) => {
+                launch.cwd = None;
+                Terminal::spawn_ssh(host, settings.history)
+            }
+        }
+        .map_err(|err| format!("{err:#}"));
         Self {
             launch,
             terminal,
             unread: false,
+            connected_since: None,
         }
     }
     pub fn running(&self) -> bool {
@@ -125,13 +166,34 @@ impl Pane {
         if !terminal.poll() {
             return false;
         }
-        if self.launch.shell.env() == ExecutionEnv::Local
+        if self.launch.target.host().is_some() {
+            let (authenticated, location) = terminal.remote_session();
+            if terminal.exit.is_some() {
+                self.connected_since = None;
+            } else if authenticated {
+                self.connected_since.get_or_insert_with(Instant::now);
+                self.launch.cwd = location.as_deref().and_then(remote_directory);
+            }
+        } else if matches!(self.launch.target, Target::Shell(Shell::Local(_)))
             && let Some(dir) = terminal.working_directory()
         {
             self.launch.cwd = Some(dir);
         }
         true
     }
+}
+
+fn remote_directory(uri: &str) -> Option<String> {
+    let url = url::Url::parse(uri).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    // An OSC 7 path belongs to the remote OS, including when AIO runs on Windows.
+    let dir = percent_encoding::percent_decode_str(url.path())
+        .decode_utf8()
+        .ok()?
+        .into_owned();
+    (!dir.contains(char::is_control)).then_some(dir)
 }
 
 pub struct Tab {
@@ -309,11 +371,21 @@ mod tests {
         assert!(layout.remove(2));
     }
     #[test]
+    fn ssh_directory_uses_remote_paths_and_rejects_control_characters() {
+        assert_eq!(
+            remote_directory("file://local-fixture/srv/app%20one").as_deref(),
+            Some("/srv/app one")
+        );
+        assert!(remote_directory("file://server/tmp/%0aexport").is_none());
+        assert!(remote_directory("https://server/tmp").is_none());
+    }
+
+    #[test]
     fn tabs_reorder_and_focus_by_session_without_losing_the_active_pane() {
         let mut workspace = TerminalWorkspace::default();
         let settings = TerminalSettings::default();
         let launch = Launch {
-            shell: Shell::Local("/missing-shell".into()),
+            target: Target::Shell(Shell::Local("/missing-shell".into())),
             cwd: None,
             agent_session: Some("a".into()),
         };

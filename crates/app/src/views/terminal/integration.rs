@@ -55,7 +55,7 @@ impl AioApp {
         self.dock_open = true;
         self.terminal.update(cx, |view, cx| {
             let project = Launch {
-                shell,
+                target: Target::Shell(shell),
                 cwd: cwd.clone(),
                 agent_session: sid.clone(),
             };
@@ -63,17 +63,46 @@ impl AioApp {
             if sid
                 .as_deref()
                 .is_some_and(|sid| view.workspace.focus_agent(sid))
-                || (sid.is_none()
-                    && view.workspace.pane().is_some_and(|p| {
-                        p.launch.agent_session.is_none()
-                            && p.launch.cwd == cwd
-                            && p.launch.shell.env() == env
-                    }))
+                || (sid.is_none() && view.workspace.pane().is_some_and(|p| {
+                    p.launch.agent_session.is_none()
+                        && p.launch.cwd == cwd
+                        && matches!(&p.launch.target, Target::Shell(shell) if shell.env() == env)
+                }))
             {
                 view.focus_grid(window, cx);
             } else {
                 view.open(project, None, window, cx);
             }
+        });
+        cx.notify();
+    }
+
+    pub fn connect_host(
+        &mut self,
+        host: &Host,
+        axis: Option<Axis>,
+        latency: Option<Duration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.domain = DomainTab::Terminal;
+        self.terminal.update(cx, |view, cx| {
+            view.dock_launch = None;
+            if let Some(delay) = latency {
+                view.latency.insert(host.id, delay);
+            } else {
+                view.latency.remove(&host.id);
+            }
+            view.open(
+                Launch {
+                    target: Target::Ssh(Box::new(host.clone())),
+                    cwd: None,
+                    agent_session: None,
+                },
+                axis,
+                window,
+                cx,
+            );
         });
         cx.notify();
     }
@@ -85,6 +114,10 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         match event {
+            TerminalEvent::Hosts => self.select_domain(DomainTab::Ssh, window, cx),
+            TerminalEvent::Connections(active) => self
+                .hosts
+                .update(cx, |view, cx| view.connections(active, cx)),
             TerminalEvent::Expand => self.select_domain(DomainTab::Terminal, window, cx),
             TerminalEvent::Hide => self.toggle_terminal_dock(window, cx),
             TerminalEvent::Settings => {
@@ -249,6 +282,8 @@ impl TerminalView {
     pub(super) fn status_bar(&self) -> AnyElement {
         let pane = self.workspace.pane();
         let running = pane.is_some_and(|p| p.running());
+        let ssh = pane.is_some_and(|p| p.launch.target.host().is_some());
+        let connected = pane.is_some_and(|p| p.connected_since.is_some());
         let branch = self
             .branch
             .as_ref()
@@ -256,7 +291,20 @@ impl TerminalView {
             .and_then(|b| b.name.clone());
         let title = pane
             .map(|p| {
-                let shell = &p.launch.shell;
+                let Target::Shell(shell) = &p.launch.target else {
+                    let elapsed = p
+                        .connected_since
+                        .map(|time| time.elapsed().as_secs())
+                        .unwrap_or(0);
+                    return format!(
+                        "{}    {:02}:{:02}:{:02}    {}",
+                        p.launch.target.environment_label(),
+                        elapsed / 3600,
+                        elapsed / 60 % 60,
+                        elapsed % 60,
+                        p.launch.cwd.as_deref().unwrap_or("")
+                    );
+                };
                 let environment = match shell {
                     Shell::Local(_) => {
                         format!("{}    {}", shell.environment_label(), shell.label())
@@ -282,12 +330,27 @@ impl TerminalView {
             .gap_3()
             .text_size(px(11.))
             .text_color(c(TEXT_SECONDARY))
-            .child(div().size(px(6.)).rounded_full().bg(c(if running {
-                ACCENT_GREEN
-            } else {
-                TEXT_MUTED
-            })))
-            .child(if running {
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(c(if ssh && running && !connected {
+                        ACCENT_AMBER
+                    } else if running {
+                        ACCENT_GREEN
+                    } else {
+                        TEXT_MUTED
+                    })),
+            )
+            .child(if ssh {
+                if connected {
+                    "已连接"
+                } else if running {
+                    "连接中"
+                } else {
+                    "已断开"
+                }
+            } else if running {
                 "运行中"
             } else if pane.is_some() {
                 "未运行"
@@ -366,6 +429,17 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity().downgrade();
+        let terminals = self.terminal.read(cx);
+        let mut remote: Vec<_> = terminals
+            .workspace
+            .panes
+            .iter()
+            .filter_map(|(&id, pane)| {
+                let host = pane.launch.target.host()?;
+                pane.connected_since.map(|_| (id, host.name.clone()))
+            })
+            .collect();
+        remote.sort();
         Button::new(("message-terminal", index))
             .ghost()
             .xsmall()
@@ -383,6 +457,46 @@ impl AioApp {
                         .chars()
                         .take(56)
                         .collect::<String>();
+                    for (id, name) in &remote {
+                        let id = *id;
+                        let view = view.clone();
+                        let command = command.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("SSH · {name} #{id}   {title}")).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.select_domain(DomainTab::Terminal, window, cx);
+                                        this.terminal.update(cx, |view, cx| {
+                                            view.workspace.focus(id);
+                                            view.focus_grid(window, cx);
+                                            if view.workspace.active_id() != Some(id)
+                                                || view
+                                                    .workspace
+                                                    .pane()
+                                                    .is_none_or(|p| p.connected_since.is_none())
+                                            {
+                                                view.notice = Some("远程连接已断开".into());
+                                            } else if command.contains(['\n', '\r']) {
+                                                view.notice =
+                                                    Some("请逐条检查并手动粘贴多行远程命令".into());
+                                            } else {
+                                                view.dialog = Some(Dialog::RemoteCommand(
+                                                    id,
+                                                    command.clone(),
+                                                ));
+                                            }
+                                            cx.notify();
+                                        });
+                                    });
+                                },
+                            ),
+                        );
+                    }
+                    let title = if remote.is_empty() {
+                        title
+                    } else {
+                        format!("项目终端   {title}")
+                    };
                     menu = menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.open_terminal_dock(window, cx);
@@ -392,6 +506,7 @@ impl AioApp {
                             let sid = this.selected_session_id.clone();
                             this.terminal.update(cx, |view, cx| {
                                 if let Some(pane) = view.workspace.pane()
+                                    && matches!(pane.launch.target, Target::Shell(_))
                                     && pane.launch.agent_session == sid
                                     && pane.terminal.is_ok()
                                 {
@@ -410,6 +525,21 @@ impl AioApp {
 #[cfg(test)]
 mod tests {
     use super::shell_blocks;
+
+    #[test]
+    fn remote_selection_flags_private_keys_and_common_credential_formats() {
+        for sensitive in [
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "password: example",
+            "export API_KEY='example'",
+            r#"{"token": "example"}"#,
+            "Authorization: Bearer example",
+        ] {
+            assert!(super::sensitive_output(sensitive));
+        }
+        assert!(!super::sensitive_output("active (running) since Saturday"));
+    }
+
     #[test]
     fn command_menu_ignores_output_blocks_and_inline_code() {
         let text = "~~~bash\necho hello\n~~~\n\n~~~text\nexample\n~~~\n";
