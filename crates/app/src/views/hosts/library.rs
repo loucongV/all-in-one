@@ -241,8 +241,7 @@ impl HostsView {
                     ),
             )
             .child(
-                Button::new("add-host")
-                    .small()
+                action_button("add-host")
                     .primary()
                     .icon(IconName::Plus)
                     .label("新建主机")
@@ -345,9 +344,8 @@ impl HostsView {
                     }))
                     .when(!empty && !empty_group, |d| {
                         d.child(
-                            Button::new("clear-filters")
-                                .small()
-                                .outline()
+                            action_button("clear-filters")
+                                .secondary()
                                 .label("清除筛选")
                                 .on_click(cx.listener(|this, _, w, cx| this.reset(w, cx))),
                         )

@@ -1,7 +1,11 @@
 use aio_workbench::SessionStatus;
-use gpui::{AnyView, App, Hsla, Styled, Window, px, rgb};
-use gpui_component::Icon;
+use gpui::{AnyView, App, ElementId, Hsla, Styled, Window, px, rgb};
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{
+    Icon, Sizable,
+    button::{Button, ButtonVariants},
+    theme::Theme,
+};
 pub use gpui_kit_assets::IconName;
 
 // Neutral Carbon Surface Hierarchy (Single Source of Truth)
@@ -31,6 +35,37 @@ pub const ACCENT_AMBER: u32 = 0xEAB308;
 pub const ACCENT_AMBER_BG: u32 = 0x2B2311;
 pub const ACCENT_RED: u32 = 0xEF4444;
 pub const ACCENT_RED_BG: u32 = 0x2C1518;
+
+pub fn apply_button_colors(theme: &mut Theme) {
+    theme.button_primary = c(ACCENT_BLUE_BG);
+    theme.button_primary_hover = c(0x203657);
+    theme.button_primary_active = c(0x25416B);
+    theme.button_primary_foreground = c(0x97C4FF);
+    theme.button_secondary = c(BG_HOVER);
+    theme.button_secondary_hover = c(BG_ACTIVE);
+    theme.button_secondary_active = c(BORDER_STRONG);
+    theme.button_secondary_foreground = c(0xCFD4DD);
+    theme.button_danger = c(ACCENT_RED_BG);
+    theme.button_danger_hover = c(0x421F25);
+    theme.button_danger_active = c(0x53242A);
+    theme.button_danger_foreground = c(0xFF9DA5);
+    theme.button_success = c(ACCENT_GREEN_BG);
+    theme.button_success_hover = c(0x173B29);
+    theme.button_success_active = c(0x1C4934);
+    theme.button_success_foreground = c(0x86E3AD);
+    // Ghost buttons inherit the secondary foreground and accent hover colors.
+    theme.secondary_foreground = c(0xB1B8C4);
+    theme.accent_foreground = c(TEXT_PRIMARY);
+}
+
+pub fn action_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .h(px(28.))
+        .px_2p5()
+        .rounded(px(6.))
+}
 
 // Layout Metrics
 pub const TITLEBAR_HEIGHT: f32 = 38.0;

@@ -7,18 +7,18 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, canvas, div, hsla, img, point,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
+use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::{AioApp, is_ui_meta_command};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
     status_color, tip,
 };
 
@@ -160,78 +160,33 @@ impl AioApp {
                     .gap_2p5()
                     .when_some(proj_id.clone(), |d, pid| {
                         d.child(
-                            div()
-                                .id("empty-new-session")
-                                .h(px(34.0))
-                                .px_4()
-                                .rounded_md()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_BLUE))
-                                .hover(|s| s.bg(c(ACCENT_BLUE)))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(c(TEXT_PRIMARY))
+                            action_button("empty-new-session")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label("新建会话")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_new_session_modal_for_current(window, cx);
-                                }))
-                                .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_PRIMARY)))
-                                .child("新建会话"),
+                                })),
                         )
                         .child(
-                            div()
-                                .id("empty-import-history")
-                                .h(px(34.0))
-                                .px_4()
-                                .rounded_md()
-                                .bg(c(BG_PANEL))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .hover(|s| s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG)))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .text_color(c(TEXT_SECONDARY))
+                            action_button("empty-import-history")
+                                .secondary()
+                                .icon(IconName::Download)
+                                .label("导入历史对话")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_import_native_modal(pid.clone(), cx);
-                                }))
-                                .child(
-                                    icon(IconName::Download, 13.0).text_color(c(TEXT_SECONDARY)),
-                                )
-                                .child("导入历史对话"),
+                                })),
                         )
                     })
                     .when(proj_id.is_none(), |d| {
                         d.child(
-                            div()
-                                .id("empty-add-project")
-                                .h(px(34.0))
-                                .px_4()
-                                .rounded_md()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_BLUE))
-                                .hover(|s| s.bg(c(ACCENT_BLUE)))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(c(TEXT_PRIMARY))
+                            action_button("empty-add-project")
+                                .primary()
+                                .icon(IconName::FolderPlus)
+                                .label("添加项目")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_add_project_modal(window, cx);
-                                }))
-                                .child(
-                                    icon(IconName::FolderPlus, 14.0).text_color(c(TEXT_PRIMARY)),
-                                )
-                                .child("添加项目"),
+                                })),
                         )
                     }),
             )
@@ -525,18 +480,9 @@ impl AioApp {
                     )
                     .when(needs_reconnect, |d| {
                         d.child(
-                            div()
-                                .id("reconnect-session-btn")
-                                .flex_shrink_0()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(c(ACCENT_AMBER_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_AMBER))
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(c(ACCENT_AMBER))
+                            Button::new("reconnect-session-btn")
+                                .xsmall()
+                                .primary()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if enabled {
                                         this.connect_session(sid_reconnect.clone(), cx);
@@ -544,7 +490,7 @@ impl AioApp {
                                         this.open_settings(window, cx);
                                     }
                                 }))
-                                .child(if enabled { "连接 / 原会话续接" } else { "已停用 · 前往设置" }),
+                                .label(if enabled { "连接 / 原会话续接" } else { "已停用 · 前往设置" }),
                         )
                     }),
             )
@@ -1786,64 +1732,30 @@ impl AioApp {
                                                     }),
                                             )
                                             .child(if is_running {
-                                                div()
-                                                    .id("cancel-turn-btn")
+                                                Button::new("cancel-turn-btn")
+                                                    .danger()
+                                                    .small()
                                                     .ml_1()
-                                                    .w(px(30.0))
-                                                    .h(px(30.0))
-                                                    .rounded_full()
-                                                    .bg(c(ACCENT_RED_BG))
-                                                    .border_1()
-                                                    .border_color(c(ACCENT_RED))
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.opacity(0.9))
-                                                    .tooltip(tip("中断当前生成"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
+                                                    .size(px(30.))
+                                                    .rounded(px(15.))
+                                                    .tooltip("中断当前生成")
+                                                    .icon(IconName::Square)
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.cancel_current_turn(cx);
                                                     }))
-                                                    .child(
-                                                        icon(IconName::Square, 11.0)
-                                                            .text_color(c(ACCENT_RED)),
-                                                    )
                                             } else {
-                                                div()
-                                                    .id("send-prompt-btn")
+                                                Button::new("send-prompt-btn")
+                                                    .small()
+                                                    .primary()
                                                     .ml_1()
-                                                    .w(px(30.0))
-                                                    .h(px(30.0))
-                                                    .rounded_full()
-                                                    .bg(if has_draft {
-                                                        c(TEXT_PRIMARY)
-                                                    } else {
-                                                        c(BG_CARD)
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if has_draft {
-                                                        c(TEXT_PRIMARY)
-                                                    } else {
-                                                        c(BORDER_SUBTLE)
-                                                    })
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.opacity(0.9))
-                                                    .tooltip(tip("发送消息 (Enter · Shift+Enter 换行)"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.submit_prompt(window, cx);
-                                                        },
-                                                    ))
-                                                    .child(icon(IconName::ArrowUp, 14.0).text_color(
-                                                        if has_draft {
-                                                            c(BG_CANVAS)
-                                                        } else {
-                                                            c(TEXT_MUTED)
-                                                        },
-                                                    ))
+                                                    .size(px(30.))
+                                                    .rounded(px(15.))
+                                                    .disabled(!has_draft)
+                                                    .tooltip("发送消息 (Enter · Shift+Enter 换行)")
+                                                    .icon(IconName::ArrowUp)
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.submit_prompt(window, cx);
+                                                    }))
                                             }),
                                     ),
                             ),
@@ -2161,6 +2073,7 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .flex_wrap()
                                 .children(request.options.iter().map(|opt| {
                                     let opt_id = opt.option_id.clone();
                                     let req_id_btn = req_id.clone();
@@ -2169,33 +2082,18 @@ impl AioApp {
                                         .as_deref()
                                         .is_some_and(|k| k.contains("reject"))
                                         || opt.option_id.contains("deny");
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "perm-{idx}-{}",
-                                            opt.option_id
-                                        )))
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(if is_deny {
-                                            c(ACCENT_RED_BG)
-                                        } else {
-                                            c(ACCENT_GREEN_BG)
-                                        })
-                                        .border_1()
-                                        .border_color(if is_deny {
-                                            c(ACCENT_RED)
-                                        } else {
-                                            c(ACCENT_GREEN)
-                                        })
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(if is_deny {
-                                            c(ACCENT_RED)
-                                        } else {
-                                            c(ACCENT_GREEN)
-                                        })
+                                    let button = action_button(SharedString::from(format!(
+                                        "perm-{idx}-{}", opt.option_id
+                                    )));
+                                    let button = if is_deny {
+                                        button.danger()
+                                    } else {
+                                        button.success()
+                                    };
+                                    button
+                                        .max_w_full()
+                                        .label(opt.name.clone())
+                                        .tooltip(opt.name.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.respond_permission(
                                                 req_id_btn.clone(),
@@ -2203,7 +2101,6 @@ impl AioApp {
                                                 cx,
                                             );
                                         }))
-                                        .child(opt.name.clone())
                                 })),
                         )
                     })

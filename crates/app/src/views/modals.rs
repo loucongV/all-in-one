@@ -6,16 +6,16 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
     prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::Sizable as _;
-use gpui_component::button::Button;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputState};
+use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::{ActiveModal, AioApp, DomainTab, ModalErrorField};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct,
-    format_pct_int, format_tokens, icon, tip,
+    BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c,
+    format_pct, format_pct_int, format_tokens, icon, tip,
 };
 
 impl AioApp {
@@ -434,38 +434,17 @@ impl AioApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .id("modal-cancel-add-proj")
-                                    .h(px(32.0))
-                                    .px_3()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                                    .child("取消"),
+                                action_button("modal-cancel-add-proj")
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             )
                             .child(
-                                div()
-                                    .id("modal-confirm-add-proj")
-                                    .h(px(32.0))
-                                    .px_4()
-                                    .rounded_md()
-                                    .bg(c(ACCENT_BLUE))
-                                    .hover(|s| s.opacity(0.92))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
+                                action_button("modal-confirm-add-proj")
+                                    .primary()
+                                    .label("添加项目")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_add_project(window, cx);
-                                    }))
-                                    .child("添加项目"),
+                                    })),
                             ),
                     ),
             )
@@ -991,42 +970,22 @@ impl AioApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .id("modal-cancel-new-sess")
-                                    .h(px(32.0))
-                                    .px_3()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                                    .child("取消"),
+                                action_button("modal-cancel-new-sess")
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             )
                             .child(
-                                div()
-                                    .id("modal-confirm-new-sess")
-                                    .h(px(32.0))
-                                    .px_4()
-                                    .rounded_md()
-                                    .bg(c(ACCENT_BLUE))
-                                    .hover(|s| s.opacity(0.92))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
+                                action_button("modal-confirm-new-sess")
+                                    .primary()
+                                    .disabled(self.creating_session)
+                                    .label(if self.creating_session { "创建中…" } else { "创建会话" })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.confirm_create_session(
                                             pid_confirm.clone(),
                                             window,
                                             cx,
                                         );
-                                    }))
-                                    .child(if self.creating_session {"创建中…"} else {"创建会话"}),
+                                    })),
                             ),
                     ),
             )
@@ -1048,14 +1007,15 @@ impl AioApp {
                 } else {
                     kind.name().to_owned()
                 };
-                Button::new(SharedString::from(format!("choose-{}", kind.id())))
-                    .small()
-                    .outline()
+                action_button(SharedString::from(format!("choose-{}", kind.id())))
                     .w(px(100.0))
                     .child(crate::theme::agent_icon(kind, 17.))
                     .child(label)
                     .when(selected, |button| {
-                        button.bg(c(BG_ACTIVE)).border_color(c(TEXT_MUTED))
+                        button
+                            .secondary()
+                            .bg(c(BG_ACTIVE))
+                            .text_color(c(TEXT_PRIMARY))
                     })
                     .tooltip(format!("{} · {}", kind.name(), report.state()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1294,19 +1254,9 @@ impl AioApp {
                             .child(footer_status),
                     )
                     .child(
-                        div()
-                            .id("modal-close-import-footer")
-                            .h(px(30.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("关闭"),
+                        action_button("modal-close-import-footer")
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     ),
             )
     }
@@ -1884,19 +1834,9 @@ impl AioApp {
                             .child(fetched_hint),
                     )
                     .child(
-                        div()
-                            .id("modal-close-usage-footer")
-                            .h(px(30.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("关闭"),
+                        action_button("modal-close-usage-footer")
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     ),
             )
     }
@@ -2051,19 +1991,9 @@ impl AioApp {
                             .child(format!("共 {count} 个已配置 MCP")),
                     )
                     .child(
-                        div()
-                            .id("modal-close-mcp-footer")
-                            .h(px(30.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("关闭"),
+                        action_button("modal-close-mcp-footer")
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     ),
             )
     }
@@ -2252,19 +2182,9 @@ impl AioApp {
                     .items_center()
                     .justify_end()
                     .child(
-                        div()
-                            .id("modal-close-attach-img-footer")
-                            .h(px(30.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
+                        action_button("modal-close-attach-img-footer")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     ),
             )
     }
@@ -2309,38 +2229,17 @@ impl AioApp {
                     .justify_end()
                     .gap_2()
                     .child(
-                        div()
-                            .id("modal-cancel-rename")
-                            .h(px(32.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
+                        action_button("modal-cancel-rename")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     )
                     .child(
-                        div()
-                            .id("modal-confirm-rename")
-                            .h(px(32.0))
-                            .px_4()
-                            .rounded_md()
-                            .bg(c(ACCENT_BLUE))
-                            .hover(|s| s.opacity(0.92))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
+                        action_button("modal-confirm-rename")
+                            .primary()
+                            .label("保存")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_active_rename(window, cx);
-                            }))
-                            .child("保存"),
+                            })),
                     ),
             )
     }
@@ -2402,39 +2301,17 @@ impl AioApp {
                     .justify_end()
                     .gap_2()
                     .child(
-                        div()
-                            .id("modal-cancel-del-proj")
-                            .h(px(32.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
+                        action_button("modal-cancel-del-proj")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     )
                     .child(
-                        div()
-                            .id("modal-confirm-del-proj")
-                            .h(px(32.0))
-                            .px_4()
-                            .rounded_md()
-                            .bg(c(ACCENT_RED))
-                            .hover(|s| s.opacity(0.92))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
+                        action_button("modal-confirm-del-proj").danger()
+                            .label("确认移除")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.active_modal = None;
                                 this.delete_project(pid.clone(), cx);
-                            }))
-                            .child("确认移除"),
+                            })),
                     ),
             )
     }
@@ -2567,40 +2444,18 @@ impl AioApp {
                     .justify_end()
                     .gap_2()
                     .child(
-                        div()
-                            .id("modal-cancel-del-sess")
-                            .h(px(32.0))
-                            .px_3()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                            .child("取消"),
+                        action_button("modal-cancel-del-sess")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     )
                     .child(
-                        div()
-                            .id("modal-confirm-del-sess")
-                            .h(px(32.0))
-                            .px_4()
-                            .rounded_md()
-                            .bg(c(ACCENT_RED))
-                            .hover(|s| s.opacity(0.92))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
+                        action_button("modal-confirm-del-sess").danger()
+                            .label("确认删除")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let del_wt = has_worktree && this.delete_worktree_on_remove;
                                 this.active_modal = None;
                                 this.delete_session(sid.clone(), del_wt, cx);
-                            }))
-                            .child("确认删除"),
+                            })),
                     ),
             )
     }

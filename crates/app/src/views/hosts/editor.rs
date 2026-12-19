@@ -424,9 +424,8 @@ impl HostsView {
         if e.host.auth != Auth::Agent {
             body = body.child(self.credential_row(e, cx));
         }
-        let check = Button::new("test-editor")
-            .small()
-            .outline()
+        let check = action_button("test-editor")
+            .secondary()
             .icon(IconName::Activity)
             .label("测试连接")
             .tooltip("检测服务响应，不验证登录")
@@ -804,10 +803,8 @@ impl HostsView {
                 )
             })
             .child(
-                Button::new("pick-identity")
-                    .small()
-                    .outline()
-                    .h(px(34.))
+                action_button("pick-identity")
+                    .secondary()
                     .icon(IconName::FolderOpen)
                     .label("选择文件")
                     .on_click(cx.listener(|this, _, w, cx| this.pick_key(w, cx))),

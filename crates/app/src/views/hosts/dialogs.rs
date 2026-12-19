@@ -11,7 +11,7 @@ impl HostsView {
     ) -> AnyElement {
         let mut content = column().gap_3().flex_shrink_0();
         let heading;
-        let mut submit = Button::new("submit-host").primary().small();
+        let mut submit = action_button("submit-host");
         match dialog {
             Dialog::Edit(editor) => {
                 heading = if self.hosts.iter().any(|h| h.id == editor.host.id) {
@@ -21,6 +21,7 @@ impl HostsView {
                 };
                 content = content.child(self.editor_view(editor, height, cx));
                 submit = submit
+                    .primary()
                     .label("保存并连接")
                     .on_click(cx.listener(|this, _, w, cx| this.save_editor(true, w, cx)));
             }
@@ -34,6 +35,7 @@ impl HostsView {
                     .child(title("分组名称"))
                     .child(form_input(name, false));
                 submit = submit
+                    .primary()
                     .label(if original.is_some() {
                         "保存"
                     } else {
@@ -48,6 +50,7 @@ impl HostsView {
                     "组内 {count} 台主机将移至「未分组」，已有连接保持不变。"
                 )));
                 submit = submit
+                    .danger()
                     .label("解散分组")
                     .on_click(cx.listener(|this, _, _, cx| this.save_group(cx)));
             }
@@ -63,6 +66,7 @@ impl HostsView {
                         ));
                 }
                 submit = submit
+                    .danger()
                     .label("删除主机")
                     .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx)));
             }
@@ -70,17 +74,14 @@ impl HostsView {
         let actions = row()
             .justify_end()
             .child(
-                Button::new("cancel-host")
-                    .small()
-                    .ghost()
+                action_button("cancel-host")
                     .label("取消")
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
             )
             .when(matches!(dialog, Dialog::Edit(_)), |d| {
                 d.child(
-                    Button::new("save-host")
-                        .small()
-                        .outline()
+                    action_button("save-host")
+                        .secondary()
                         .label("保存")
                         .on_click(cx.listener(|this, _, w, cx| this.save_editor(false, w, cx))),
                 )

@@ -509,9 +509,8 @@ impl AioApp {
                             .gap_2()
                             .child(div().min_w_0().text_color(c(color)).child(message))
                             .child(
-                                Button::new("retry-agent")
-                                    .small()
-                                    .outline()
+                                action_button("retry-agent")
+                                    .secondary()
                                     .flex_shrink_0()
                                     .label(if report.probing {
                                         "重试中…"
@@ -594,30 +593,24 @@ impl AioApp {
                     .when(
                         path_only && !manual && matches!(self.editor.detected, Some(Err(_))),
                         |d| {
-                            d.child(
-                                Button::new("retry-cli-path")
-                                    .small()
-                                    .ghost()
-                                    .label("重试")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.detect_cli(cx);
-                                        cx.notify();
-                                    })),
-                            )
+                            d.child(action_button("retry-cli-path").label("重试").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.detect_cli(cx);
+                                    cx.notify();
+                                }),
+                            ))
                         },
                     )
                     .when(manual, |d| {
                         d.child(div().flex_1()).child(
-                            Button::new("reset-path")
-                                .small()
-                                .ghost()
-                                .label("恢复自动探测")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            action_button("reset-path").label("恢复自动探测").on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.editor.path = None;
                                     this.editor.feedback = None;
                                     this.detect_cli(cx);
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -662,11 +655,8 @@ impl AioApp {
                             ),
                     )
                     .child(
-                        Button::new("change-cli")
-                            .small()
-                            .outline()
-                            .h(px(36.))
-                            .px_3()
+                        action_button("change-cli")
+                            .secondary()
                             .icon(IconName::FolderOpen)
                             .label("修改…")
                             .accessibility_label("修改 CLI 路径")
@@ -742,22 +732,15 @@ impl AioApp {
                     })
                     .child(div().flex_1())
                     .when(dirty, |d| {
-                        d.child(
-                            Button::new("cancel-settings")
-                                .small()
-                                .ghost()
-                                .label("撤销更改")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_agent(kind, window, cx)
-                                })),
-                        )
+                        d.child(action_button("cancel-settings").label("撤销更改").on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.edit_agent(kind, window, cx)
+                            }),
+                        ))
                     })
                     .child(
-                        Button::new("save-agent")
-                            .small()
+                        action_button("save-agent")
                             .primary()
-                            .px_4()
-                            .h(px(32.))
                             .disabled(!dirty)
                             .label("保存更改")
                             .on_click(cx.listener(|this, _, _, cx| this.save_parameters(cx))),

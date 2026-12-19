@@ -406,15 +406,12 @@ impl AioApp {
                         .flex_1(),
                     )
                     .child(
-                        Button::new("cancel-cli")
-                            .small()
-                            .ghost()
+                        action_button("cancel-cli")
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     )
                     .child(
-                        Button::new("choose-cli")
-                            .small()
+                        action_button("choose-cli")
                             .primary()
                             .disabled(picker.selected_file().is_none())
                             .label("选择文件")

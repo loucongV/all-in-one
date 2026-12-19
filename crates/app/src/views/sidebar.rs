@@ -105,27 +105,13 @@ impl AioApp {
                                         .child("还没有项目，点击下方添加一个项目。"),
                                 )
                                 .child(
-                                    div()
-                                        .id("empty-add-project-btn")
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(c(ACCENT_BLUE))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_1()
-                                        .text_xs()
-                                        .text_color(c(TEXT_PRIMARY))
+                                    crate::theme::action_button("empty-add-project-btn")
+                                        .primary()
+                                        .icon(IconName::FolderPlus)
+                                        .label("添加项目")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_add_project_modal(window, cx);
-                                        }))
-                                        .child(
-                                            icon(IconName::FolderPlus, 12.0)
-                                                .text_color(c(TEXT_PRIMARY)),
-                                        )
-                                        .child("添加项目"),
+                                        })),
                                 ),
                         )
                     })

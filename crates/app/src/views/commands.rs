@@ -311,17 +311,27 @@ impl AioApp {
         let mut body = div().flex().flex_col().gap_3().p_4();
         let title = match dialog {
             CommandDialog::Feedback => {
-                body=body.child(div().text_color(c(TEXT_SECONDARY)).child("确认后将发送反馈文字和会话 ID 给 Codex，不附加日志。请勿填写密钥或敏感信息。"))
-                    .child(form_input(&self.feedback_input,false))
-                    .child(div().flex().justify_end().gap_2()
-                    .child(Button::new("cancel-feedback").small().ghost().label("取消").on_click(cx.listener(|this,_,_,cx|this.close_modal(cx))))
-                    .child(Button::new("confirm-feedback").primary().small().label("发送反馈")
-                        .on_click(cx.listener(move|this,_,_,cx|{
-                            let reason=this.feedback_input.read(cx).value().trim().to_owned();
-                            if reason.is_empty(){this.show_toast("请填写反馈内容",cx);return;}
-                            this.close_modal(cx);
-                            this.run_command(sid.clone(),SessionCommand::Feedback(reason),cx);
-                        }))));
+                body = body
+                    .child(div().text_color(c(TEXT_SECONDARY)).child(
+                        "确认后将发送反馈文字和会话 ID 给 Codex，不附加日志。请勿填写密钥或敏感信息。",
+                    ))
+                    .child(form_input(&self.feedback_input, false))
+                    .child(
+                        div().flex().justify_end().gap_2()
+                            .child(action_button("cancel-feedback").label("取消").on_click(
+                                cx.listener(|this, _, _, cx| this.close_modal(cx)),
+                            ))
+                            .child(action_button("confirm-feedback").primary().label("发送反馈")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let reason = this.feedback_input.read(cx).value().trim().to_owned();
+                                    if reason.is_empty() {
+                                        this.show_toast("请填写反馈内容", cx);
+                                        return;
+                                    }
+                                    this.close_modal(cx);
+                                    this.run_command(sid.clone(), SessionCommand::Feedback(reason), cx);
+                                }))),
+                    );
                 "发送反馈"
             }
             CommandDialog::FullAccess(value) => {
@@ -343,16 +353,13 @@ impl AioApp {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("cancel-access")
-                                    .small()
-                                    .ghost()
+                                action_button("cancel-access")
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             )
                             .child(
-                                Button::new("confirm-access")
-                                    .small()
-                                    .primary()
+                                action_button("confirm-access")
+                                    .danger()
                                     .label("允许完全访问")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.close_modal(cx);

@@ -424,16 +424,16 @@ impl TerminalView {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("tty-cancel")
-                                    .ghost()
-                                    .small()
+                                action_button("tty-cancel")
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, w, cx| this.focus_grid(w, cx))),
                             )
                             .child(
-                                Button::new("tty-accept")
+                                action_button("tty-accept")
                                     .primary()
-                                    .small()
+                                    .when(matches!(self.dialog, Some(Dialog::Close(_))), |button| {
+                                        button.danger()
+                                    })
                                     .label(label)
                                     .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx))),
                             ),

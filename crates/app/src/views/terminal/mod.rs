@@ -578,9 +578,8 @@ impl Render for TerminalView {
         } else {
             root = root.child(
                 div().flex_1().flex().items_center().justify_center().child(
-                    Button::new("new-terminal")
-                        .small()
-                        .outline()
+                    action_button("new-terminal")
+                        .primary()
                         .icon(IconName::Plus)
                         .label("新建终端")
                         .on_click(

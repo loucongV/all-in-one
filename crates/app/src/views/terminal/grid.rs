@@ -235,7 +235,7 @@ impl TerminalView {
                     .child(
                         Button::new(("restart-terminal", id))
                             .xsmall()
-                            .outline()
+                            .secondary()
                             .label(if host.is_some() {
                                 "重新连接"
                             } else {
