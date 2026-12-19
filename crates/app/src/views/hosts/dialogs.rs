@@ -5,6 +5,7 @@ impl HostsView {
     pub(super) fn import_button(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("import-ssh")
             .small()
+            .h_full()
             .ghost()
             .icon(IconName::Download)
             .tooltip("从 ~/.ssh/config 导入")

@@ -147,7 +147,13 @@ impl HostsView {
         panel.into_any_element()
     }
 
-    pub(super) fn status_bar(&self) -> Div {
+    pub(super) fn status_bar(&self, hosts: &[&Host]) -> Div {
+        let total = self.hosts.len();
+        let count = if hosts.len() == total {
+            format!("{total} 台主机")
+        } else {
+            format!("显示 {} / {total} 台主机", hosts.len())
+        };
         row()
             .h(px(STATUSBAR_HEIGHT))
             .flex_shrink_0()
@@ -159,7 +165,11 @@ impl HostsView {
             .text_color(c(TEXT_SECONDARY))
             .child(dot(ACCENT_GREEN))
             .child("本地主机库")
-            .child(format!("{} 台主机", self.hosts.len()))
+            .child(count)
+            .when(!hosts.is_empty(), |d| {
+                let reachable = hosts.iter().filter(|h| self.reachable(h)).count();
+                d.child(muted("·")).child(format!("{reachable} 台可达"))
+            })
             .child(div().mx_1().h(px(12.)).w(px(1.)).bg(c(BORDER_STRONG)))
             .child(icon(IconName::Terminal, 13.))
             .child(format!("{} 个 SSH 连接", self.active.len()))
@@ -167,12 +177,132 @@ impl HostsView {
             .child("OpenSSH")
     }
 
-    pub(super) fn library(
-        &self,
-        width: f32,
-        sidebar: Option<SidebarLayout>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn category_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let filters = self.filters();
+        let current = self.category.clone();
+        tool("host-filter", IconName::PanelLeft, "主机分类")
+            .h_full()
+            .when(current != Category::All, |button| {
+                button
+                    .child(div().max_w(px(104.)).truncate().child(current.title()))
+                    .tooltip(current.title())
+            })
+            .dropdown_menu(move |mut menu, _, _| {
+                for filter in filters.iter().flat_map(|(_, list)| list) {
+                    let view = view.clone();
+                    let filter = filter.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(filter.title())
+                            .checked(filter == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = view
+                                    .update(cx, |this, cx| this.choose_filter(filter.clone(), cx));
+                            }),
+                    );
+                }
+                menu.max_h(px(360.)).scrollable(true)
+            })
+            .into_any_element()
+    }
+
+    fn reachability_filter(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .h_full()
+            .gap_0p5()
+            .rounded_md()
+            .p_0p5()
+            .bg(c(BG_CARD))
+            .children(
+                [
+                    (Reachability::All, "全部"),
+                    (Reachability::Online, "可达"),
+                    (Reachability::Offline, "不可达"),
+                ]
+                .into_iter()
+                .map(|(status, label)| {
+                    div()
+                        .id(label)
+                        .rounded_sm()
+                        .px_2()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .when(self.status == status, |d| d.bg(c(BG_ACTIVE)))
+                        .when(self.status != status, |d| {
+                            d.text_color(c(TEXT_SECONDARY)).hover(|s| s.bg(c(BG_HOVER)))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.status = status;
+                            this.selected = None;
+                            cx.notify();
+                        }))
+                }),
+            )
+    }
+
+    fn toolbar(&self, available: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
+        let stacked = available < 510. || (collapsed && available < 660.);
+        let search = row()
+            .h(px(34.))
+            .min_w_0()
+            .when(stacked, |d| d.w_full())
+            .when(!stacked, |d| d.w(px(350.)))
+            .when(collapsed, |d| d.child(self.category_picker(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(form_input(&self.search, false)),
+            );
+        let controls = row()
+            .h(px(34.))
+            .flex_shrink_0()
+            .when(stacked, |d| d.w_full())
+            .when(!stacked, |d| d.flex_grow(1.))
+            .child(self.reachability_filter(cx))
+            .child(div().flex_1())
+            .child(
+                tool(
+                    "view-mode",
+                    if self.cards {
+                        IconName::List
+                    } else {
+                        IconName::LayoutGrid
+                    },
+                    if self.cards {
+                        "列表视图"
+                    } else {
+                        "卡片视图"
+                    },
+                )
+                .h_full()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cards = !this.cards;
+                    cx.notify();
+                })),
+            )
+            .child(self.import_button(available < 610., cx))
+            .child(
+                Button::new("add-host")
+                    .small()
+                    .h_full()
+                    .primary()
+                    .icon(IconName::Plus)
+                    .label("新建主机")
+                    .on_click(cx.listener(|this, _, w, cx| this.new_host(w, cx))),
+            );
+        row()
+            .w_full()
+            .flex_shrink_0()
+            .when(stacked, |d| d.flex_col())
+            .child(search)
+            .child(controls)
+    }
+
+    pub(super) fn visible_hosts(&self, cx: &App) -> Vec<&Host> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut hosts: Vec<_> = self
             .hosts
@@ -191,12 +321,22 @@ impl HostsView {
                             .any(|s| s.to_lowercase().contains(&query)))
             })
             .collect();
-        let recent = self.category == Category::Recent;
-        if recent {
+        if self.category == Category::Recent {
             hosts.sort_by_key(|h| std::cmp::Reverse(h.last_connected));
         } else {
             hosts.sort_by_key(|h| (&h.group, !h.favorite, &h.name));
         }
+        hosts
+    }
+
+    pub(super) fn library(
+        &self,
+        hosts: &[&Host],
+        width: f32,
+        sidebar: Option<SidebarLayout>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let recent = self.category == Category::Recent;
         let selected = hosts.iter().copied().find(|h| Some(h.id) == self.selected);
         let stage_width = width - sidebar.map_or(0., |s| s.width);
         let overlay = stage_width < 680.;
@@ -208,126 +348,11 @@ impl HostsView {
             };
         let compact = available < 610.;
         let cols = ((available - 40.) / 240.).floor().clamp(1., 5.) as u16;
-        let view = cx.entity().downgrade();
-        let mut body = column()
-            .flex_1()
-            .h_full()
-            .p_4()
-            .gap_3()
-            .child(
-                row()
-                    .when(sidebar.is_none(), |d| {
-                        let filters = self
-                            .filters()
-                            .into_iter()
-                            .flat_map(|(_, list)| list)
-                            .map(|f| (f.title(), f))
-                            .collect::<Vec<_>>();
-                        d.child(
-                            tool("host-filter", IconName::PanelLeft, "主机分类").dropdown_menu(
-                                move |mut menu, _, _| {
-                                    for (name, filter) in &filters {
-                                        let view = view.clone();
-                                        let filter = filter.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = view.update(cx, |this, cx| {
-                                                        this.choose_filter(filter.clone(), cx)
-                                                    });
-                                                },
-                                            ));
-                                    }
-                                    menu.max_h(px(360.)).scrollable(true)
-                                },
-                            ),
-                        )
-                    })
-                    .child(
-                        column()
-                            .flex_1()
-                            .gap_1()
-                            .child(title(self.category.title()).text_size(px(20.)).truncate())
-                            .child(muted(format!(
-                                "{} 台主机，{} 台可达",
-                                hosts.len(),
-                                hosts.iter().filter(|h| self.reachable(h)).count()
-                            ))),
-                    )
-                    .child(self.import_button(compact, cx))
-                    .child(
-                        Button::new("add-host")
-                            .small()
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label("新建主机")
-                            .on_click(cx.listener(|this, _, w, cx| this.new_host(w, cx))),
-                    ),
-            )
-            .child(
-                row()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .max_w(px(350.))
-                            .child(form_input(&self.search, false)),
-                    )
-                    .child(
-                        row()
-                            .gap_0p5()
-                            .rounded_md()
-                            .p_0p5()
-                            .bg(c(BG_CARD))
-                            .children(
-                                [
-                                    (Reachability::All, "全部"),
-                                    (Reachability::Online, "可达"),
-                                    (Reachability::Offline, "不可达"),
-                                ]
-                                .into_iter()
-                                .map(|(status, label)| {
-                                    div()
-                                        .id(label)
-                                        .rounded_sm()
-                                        .px_2()
-                                        .py_1()
-                                        .cursor_pointer()
-                                        .when(self.status == status, |d| d.bg(c(BG_ACTIVE)))
-                                        .when(self.status != status, |d| {
-                                            d.text_color(c(TEXT_SECONDARY))
-                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                        })
-                                        .child(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.status = status;
-                                            this.selected = None;
-                                            cx.notify();
-                                        }))
-                                }),
-                            ),
-                    )
-                    .child(div().flex_1().when(compact, |d| d.flex_none()))
-                    .child(
-                        tool(
-                            "view-mode",
-                            if self.cards {
-                                IconName::List
-                            } else {
-                                IconName::LayoutGrid
-                            },
-                            if self.cards {
-                                "列表视图"
-                            } else {
-                                "卡片视图"
-                            },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cards = !this.cards;
-                            cx.notify();
-                        })),
-                    ),
-            );
+        let mut body = column().flex_1().h_full().p_4().gap_3().child(self.toolbar(
+            available,
+            sidebar.is_none(),
+            cx,
+        ));
         if hosts.is_empty() {
             let empty = self.hosts.is_empty();
             let empty_group = matches!(&self.category, Category::Group(name)
@@ -394,7 +419,7 @@ impl HostsView {
                         .child(div().w(px(26.))),
                 );
             }
-            let mut remaining = &hosts[..];
+            let mut remaining = hosts;
             while let Some(first) = remaining.first() {
                 let n = if recent {
                     remaining.len()

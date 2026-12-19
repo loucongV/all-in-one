@@ -346,9 +346,10 @@ impl HostsView {
         if let Some(error) = self.load_error.clone() {
             return root.child(div().p_5().text_color(c(ACCENT_AMBER)).child(error));
         }
+        let hosts = self.visible_hosts(cx);
         root = root
-            .child(self.library(width, sidebar, cx))
-            .child(self.status_bar())
+            .child(self.library(&hosts, width, sidebar, cx))
+            .child(self.status_bar(&hosts))
             .when(self.dialog.is_none(), |d| {
                 d.when_some(self.error.clone(), |d, msg| {
                     d.child(div().p_2().text_color(c(ACCENT_AMBER)).child(msg))
