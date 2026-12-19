@@ -122,6 +122,7 @@ pub struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
     ssh_credential: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
+    sftp: Option<aio_platform::ssh::sftp::Endpoint>,
     writer: Arc<mpsc::Sender<Vec<u8>>>,
     size: Arc<Mutex<Size>>,
     screen: Arc<Mutex<Term<Replies>>>,
@@ -146,7 +147,8 @@ impl Terminal {
         temporary: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
     ) -> Result<Self> {
         use aio_platform::{ExecutionEnv, ssh::ASKPASS_ID};
-        let invocation = host.invocation(temporary.as_deref())?;
+        let mut invocation = host.invocation(temporary.as_deref())?;
+        let sftp = aio_platform::ssh::sftp::Endpoint::prepare(host, &mut invocation)?;
         let mut command = match &host.env {
             ExecutionEnv::Local => portable_pty::CommandBuilder::new("ssh"),
             ExecutionEnv::Wsl { distro } => {
@@ -172,7 +174,12 @@ impl Terminal {
         }
         let mut terminal = Self::spawn_command(command, history)?;
         terminal.ssh_credential = temporary;
+        terminal.sftp = Some(sftp);
         Ok(terminal)
+    }
+
+    pub fn sftp(&self) -> Option<&aio_platform::ssh::sftp::Endpoint> {
+        self.sftp.as_ref()
     }
 
     pub fn remote_session(&self) -> (bool, Option<String>) {
@@ -238,6 +245,7 @@ impl Terminal {
             master: pair.master,
             child: Some(child),
             ssh_credential: None,
+            sftp: None,
             writer,
             size: viewport,
             screen,

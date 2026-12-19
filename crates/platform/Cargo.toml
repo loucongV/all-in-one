@@ -9,8 +9,10 @@ anyhow.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 rusqlite.workspace = true
+russh-sftp = { version = "4", features = ["raw-string"] }
 serde.workspace = true
 serde_json.workspace = true
+tempfile = "3.19"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -22,6 +24,3 @@ keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
-
-[dev-dependencies]
-tempfile = "3.19"

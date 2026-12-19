@@ -338,6 +338,11 @@ impl TerminalView {
                         "将关闭 {} 个终端，正在运行的程序可能会中断。",
                         ids.len()
                     ))
+                    .when(self.files.has_unfinished(ids, cx), |d| {
+                        d.child(div().mt_2().text_color(c(ACCENT_AMBER)).child(
+                            "有未保存的编辑或未完成的文件操作，关闭会丢失草稿并可能中断传输。",
+                        ))
+                    })
                     .into_any_element(),
                 "关闭终端",
             ),

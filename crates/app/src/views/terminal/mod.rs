@@ -1,4 +1,5 @@
 mod controls;
+mod files;
 mod grid;
 mod input;
 mod integration;
@@ -32,6 +33,7 @@ pub fn tab_bindings() -> [KeyBinding; 2] {
 
 pub struct TerminalView {
     workspace: TerminalWorkspace,
+    files: files::FilePanels,
     pub settings: TerminalSettings,
     pub profiles: Vec<Shell>,
     dock_launch: Option<Launch>,
@@ -123,6 +125,7 @@ impl TerminalView {
         );
         Self {
             workspace: TerminalWorkspace::default(),
+            files: files::FilePanels::default(),
             settings,
             profiles: aio_terminal::native_shells(),
             dock_launch: None,
@@ -198,6 +201,11 @@ impl TerminalView {
             .collect();
         ids.sort_unstable();
         if ids != self.connections {
+            for id in &self.connections {
+                if !ids.contains(id) {
+                    self.files.disconnect(*id, cx);
+                }
+            }
             cx.emit(TerminalEvent::Connections(
                 ids.iter()
                     .filter_map(|&id| {
@@ -271,6 +279,7 @@ impl TerminalView {
     }
 
     fn focus_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.maximized = false;
         self.pending_command = None;
         self.marked.clear();
         self.searching = false;
@@ -349,10 +358,11 @@ impl TerminalView {
 
     fn close_panes(&mut self, ids: Vec<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_grid(window, cx);
-        if self.settings.confirm_close
-            && ids
-                .iter()
-                .any(|id| self.workspace.panes.get(id).is_some_and(|p| p.running()))
+        if self.files.has_unfinished(&ids, cx)
+            || self.settings.confirm_close
+                && ids
+                    .iter()
+                    .any(|id| self.workspace.panes.get(id).is_some_and(|p| p.running()))
         {
             self.dialog = Some(Dialog::Close(ids));
         } else {
@@ -362,6 +372,7 @@ impl TerminalView {
 
     fn remove(&mut self, ids: &[PaneId], cx: &mut Context<Self>) {
         for &id in ids {
+            self.files.remove(id);
             self.workspace.close(id);
             self.bounds.remove(&id);
         }
@@ -509,7 +520,10 @@ fn sensitive_output(text: &str) -> bool {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let grid_focused = self.focus.is_focused(window)
+        let panel = self.file_panel(window, cx);
+        let maximized = panel.is_some() && self.files.maximized;
+        let grid_focused = !maximized
+            && self.focus.is_focused(window)
             && !self.searching
             && self.dialog.is_none()
             && self.workspace.terminal().is_some();
@@ -532,9 +546,16 @@ impl Render for TerminalView {
                 "Terminal"
             })
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) {
                     this.drag = None;
+                    this.files.resize = None;
+                    return;
+                }
+                if this.files.resize.is_some() {
+                    this.files.resize_to(f32::from(ev.position.y), window);
+                    cx.notify();
+                    cx.stop_propagation();
                     return;
                 }
                 if let Some(drag) = &this.drag
@@ -556,7 +577,10 @@ impl Render for TerminalView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, _| {
+                    this.drag = None;
+                    this.files.resize = None;
+                }),
             )
             .child(self.toolbar(window, cx))
             .when(self.searching, |d| d.child(self.search_bar(cx)));
@@ -567,14 +591,16 @@ impl Render for TerminalView {
             } else {
                 tab.layout.clone()
             };
-            root = root.child(
-                div()
-                    .min_h_0()
-                    .flex_1()
-                    .flex()
-                    .overflow_hidden()
-                    .child(self.render_layout(&layout, vec![], !single, cx)),
-            );
+            root = root.when(!maximized, |d| {
+                d.child(
+                    div()
+                        .min_h_0()
+                        .flex_1()
+                        .flex()
+                        .overflow_hidden()
+                        .child(self.render_layout(&layout, vec![], !single, cx)),
+                )
+            });
         } else {
             root = root.child(
                 div().flex_1().flex().items_center().justify_center().child(
@@ -599,7 +625,8 @@ impl Render for TerminalView {
                     .child(message),
             )
         })
-        .when(self.dock_launch.is_none(), |d| d.child(self.status_bar()))
+        .when_some(panel, |d, panel| d.child(panel))
+        .when(self.dock_launch.is_none(), |d| d.child(self.status_bar(cx)))
         .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
     }
 }

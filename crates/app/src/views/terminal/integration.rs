@@ -296,7 +296,7 @@ impl TerminalView {
         }));
     }
 
-    pub(super) fn status_bar(&self) -> AnyElement {
+    pub(super) fn status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.workspace.pane();
         let running = pane.is_some_and(|p| p.running());
         let ssh = pane.is_some_and(|p| p.launch.target.host().is_some());
@@ -406,6 +406,7 @@ impl TerminalView {
                 self.workspace.panes.len(),
                 self.settings.font_size
             ))
+            .when(ssh, |d| d.child(self.files_button(cx)))
             .into_any_element()
     }
 }

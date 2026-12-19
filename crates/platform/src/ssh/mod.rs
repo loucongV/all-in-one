@@ -2,6 +2,7 @@
 mod config;
 mod credentials;
 mod once;
+pub mod sftp;
 #[cfg(target_os = "linux")]
 mod wsl_credentials;
 pub use config::{Import, discover};
@@ -168,29 +169,38 @@ impl Host {
     }
 
     pub fn invocation(&self, temporary: Option<&OneTimeCredential>) -> Result<Invocation> {
-        self.validate()?;
-        let askpass_id = match temporary {
-            Some(credential) => Some(credential.reference(self)?.to_owned()),
-            None => self.credential.map(|id| id.to_string()),
-        };
-        // Do not evaluate Match exec, ProxyCommand, forwards or other directives from an imported file.
-        let mut args = vec![
-            "-F".into(),
-            "none".into(),
+        let mut invocation = self.connection_options(temporary)?;
+        let args = &mut invocation.args;
+        args.extend([
             "-tt".into(),
             "-e".into(),
             "none".into(),
             "-oStrictHostKeyChecking=ask".into(),
             "-oPermitLocalCommand=yes".into(),
-            "-p".into(),
-            self.port.to_string(),
-        ];
+        ]);
         // Static, local marker after authentication. Never alter a remote login shell or startup files.
         args.push(if cfg!(windows) && !self.env.is_wsl() {
             r#"-oLocalCommand=powershell.exe -NoProfile -NonInteractive -Command "[Console]::Write([string][char]27+']777;AIO-SSH'+[char]7)""#.into()
         } else {
             r"-oLocalCommand=printf '\033]777;AIO-SSH\007'".into()
         });
+        args.extend(["--".into(), self.address.clone()]);
+        Ok(invocation)
+    }
+
+    fn connection_options(&self, temporary: Option<&OneTimeCredential>) -> Result<Invocation> {
+        self.validate()?;
+        let askpass_id = match temporary {
+            Some(credential) => Some(credential.reference(self)?.to_owned()),
+            None => self.credential.map(|id| id.to_string()),
+        };
+        // Profiles are explicit. Never evaluate directives from a user's SSH config.
+        let mut args = vec![
+            "-F".into(),
+            "none".into(),
+            "-p".into(),
+            self.port.to_string(),
+        ];
         if !self.user.is_empty() {
             args.extend(["-l".into(), self.user.clone()]);
         }
@@ -218,7 +228,6 @@ impl Host {
         if askpass_id.is_some() {
             args.push("-oNumberOfPasswordPrompts=1".into());
         }
-        args.extend(["--".into(), self.address.clone()]);
         Ok(Invocation { args, askpass_id })
     }
 
