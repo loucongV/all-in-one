@@ -523,7 +523,6 @@ impl AioApp {
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .vertical_scrollbar(&self.timeline_scroll_handle)
                     .child(
                         div()
                             .id("timeline-scroll")
@@ -588,34 +587,54 @@ impl AioApp {
                                     }),
                             ),
                     )
+                    // Mount scrollbar AFTER scroll viewport so the overlay paints & receives drags on top
+                    .vertical_scrollbar(&self.timeline_scroll_handle)
                     .when(show_scroll_to_bottom, |d| {
+                        // Align right-flush with the 860px content column & composer card
                         d.child(
                             div()
-                                .id("scroll-to-bottom-btn")
                                 .absolute()
                                 .bottom(px(12.0))
-                                .right(px(20.0))
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded_full()
-                                .bg(c(BG_CARD))
-                                .border_1()
-                                .border_color(c(BORDER_STRONG))
-                                .shadow(popover_shadow())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(TEXT_MUTED)))
-                                .tooltip(tip("回到底部"))
+                                .left_0()
+                                .right_0()
+                                .px_5()
                                 .flex()
-                                .items_center()
                                 .justify_center()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.scroll_timeline_to_bottom(cx);
-                                }))
                                 .child(
-                                    icon(IconName::ArrowDown, 14.0).text_color(c(TEXT_PRIMARY)),
+                                    div()
+                                        .w_full()
+                                        .max_w(px(860.0))
+                                        .flex()
+                                        .justify_end()
+                                        .child(
+                                            div()
+                                                .id("scroll-to-bottom-btn")
+                                                .w(px(32.0))
+                                                .h(px(32.0))
+                                                .rounded_full()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(BORDER_STRONG))
+                                                .shadow(popover_shadow())
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER)).border_color(c(TEXT_MUTED))
+                                                })
+                                                .tooltip(tip("回到底部"))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.scroll_timeline_to_bottom(cx);
+                                                }))
+                                                .child(
+                                                    icon(IconName::ArrowDown, 14.0)
+                                                        .text_color(c(TEXT_PRIMARY)),
+                                                ),
+                                        ),
                                 ),
                         )
                     }),
