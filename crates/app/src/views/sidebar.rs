@@ -507,7 +507,7 @@ impl AioApp {
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
+                                        .gap_0p5()
                                         .when(sessions.is_empty(), |inner| {
                                             inner.child(
                                                 div()
@@ -553,26 +553,15 @@ impl AioApp {
                                             let is_pinned = sess.pinned;
                                             let is_archived = sess.archived;
                                             let app_sess = app_for_sess.clone();
-                                            let ctx_pct = if sess.context_size > 0 {
-                                                format!(
-                                                    " · {}%",
-                                                    ((sess.context_used as f64
-                                                        / sess.context_size as f64)
-                                                        * 100.0)
-                                                        .round()
-                                                        as u32
-                                                )
-                                            } else {
-                                                String::new()
-                                            };
+                                            let wt_branch = sess.worktree_branch.clone();
 
                                             div()
                                                 .id(SharedString::from(format!(
                                                     "tree-sess-{}",
                                                     sess.id
                                                 )))
+                                                .h(px(28.0))
                                                 .px_2()
-                                                .py_1p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(if selected {
@@ -588,7 +577,8 @@ impl AioApp {
                                                 })
                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                 .flex()
-                                                .flex_col()
+                                                .items_center()
+                                                .justify_between()
                                                 .gap_1()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.selected_project_id =
@@ -597,303 +587,69 @@ impl AioApp {
                                                 }))
                                                 .child(
                                                     div()
+                                                        .flex_1()
+                                                        .min_w_0()
                                                         .flex()
                                                         .items_center()
-                                                        .justify_between()
-                                                        .gap_1()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .w(px(6.0))
+                                                                .h(px(6.0))
+                                                                .rounded_full()
+                                                                .bg(status_color(sess.status)),
+                                                        )
+                                                        .when(is_pinned, |d| {
+                                                            d.child(
+                                                                icon(IconName::Pin, 10.0)
+                                                                    .text_color(c(TEXT_MUTED)),
+                                                            )
+                                                        })
                                                         .child(
                                                             div()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_1p5()
-                                                                .child(
-                                                                    div()
-                                                                        .flex_shrink_0()
-                                                                        .w(px(6.0))
-                                                                        .h(px(6.0))
-                                                                        .rounded_full()
-                                                                        .bg(status_color(
-                                                                            sess.status,
-                                                                        )),
-                                                                )
-                                                                .when(is_pinned, |d| {
-                                                                    d.child(
-                                                                        icon(IconName::Pin, 10.0)
-                                                                            .text_color(c(
-                                                                                TEXT_MUTED,
-                                                                            )),
-                                                                    )
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .font_weight(if selected {
+                                                                    gpui::FontWeight::MEDIUM
+                                                                } else {
+                                                                    gpui::FontWeight::NORMAL
                                                                 })
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .truncate()
-                                                                        .text_xs()
-                                                                        .font_weight(if selected {
-                                                                            gpui::FontWeight::MEDIUM
-                                                                        } else {
-                                                                            gpui::FontWeight::NORMAL
-                                                                        })
-                                                                        .text_color(if is_archived {
-                                                                            c(TEXT_MUTED)
-                                                                        } else if selected {
-                                                                            c(TEXT_PRIMARY)
-                                                                        } else {
-                                                                            c(TEXT_SECONDARY)
-                                                                        })
-                                                                        .child(sess.title),
-                                                                ),
+                                                                .text_color(if is_archived {
+                                                                    c(TEXT_MUTED)
+                                                                } else if selected {
+                                                                    c(TEXT_PRIMARY)
+                                                                } else {
+                                                                    c(TEXT_SECONDARY)
+                                                                })
+                                                                .child(sess.title),
                                                         )
-                                                        .child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
-                                                                .child(
-                                                                    Popover::new(SharedString::from(
-                                                                        format!(
-                                                                            "sess-pop-{sid_menu}"
-                                                                        ),
-                                                                    ))
-                                                                    .anchor(Anchor::TopRight)
-                                                                    .appearance(false)
-                                                                    .trigger(
-                                                                        Button::new(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sess-more-{sid_menu}"
-                                                                                ),
-                                                                            ),
-                                                                        )
-                                                                        .ghost()
-                                                                        .xsmall()
-                                                                        .icon(IconName::Ellipsis)
-                                                                        .tooltip("会话操作"),
-                                                                    )
-                                                                    .content(move |_, _, cx| {
-                                                                        let pop = cx.entity();
-                                                                        let p1 = pop.clone();
-                                                                        let p2 = pop.clone();
-                                                                        let p3 = pop.clone();
-                                                                        let p4 = pop.clone();
-                                                                        let p5 = pop.clone();
-                                                                        let a1 = app_sess.clone();
-                                                                        let a2 = app_sess.clone();
-                                                                        let a3 = app_sess.clone();
-                                                                        let a4 = app_sess.clone();
-                                                                        let a5 = app_sess.clone();
-                                                                        let s1 = sid_menu.clone();
-                                                                        let s2 = sid_menu.clone();
-                                                                        let s3 = sid_menu.clone();
-                                                                        let s4 = sid_menu.clone();
-                                                                        let s5 = sid_menu.clone();
-
-                                                                        div()
-                                                                            .w(px(156.0))
-                                                                            .p_1()
-                                                                            .rounded_lg()
-                                                                            .bg(c(BG_CARD))
-                                                                            .border_1()
-                                                                            .border_color(c(
-                                                                                BORDER_STRONG,
-                                                                            ))
-                                                                            .shadow(vec![BoxShadow {
-                                                                                color: hsla(
-                                                                                    0.0, 0.0, 0.0,
-                                                                                    0.45,
-                                                                                ),
-                                                                                offset: point(
-                                                                                    px(0.0),
-                                                                                    px(6.0),
-                                                                                ),
-                                                                                blur_radius: px(
-                                                                                    16.0,
-                                                                                ),
-                                                                                spread_radius: px(
-                                                                                    0.0,
-                                                                                ),
-                                                                                inset: false,
-                                                                            }])
-                                                                            .flex()
-                                                                            .flex_col()
-                                                                            .gap_0p5()
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(format!("sp-ren-{s1}")))
-                                                                                    .h(px(28.0))
-                                                                                    .px_2()
-                                                                                    .rounded_md()
-                                                                                    .cursor_pointer()
-                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(TEXT_PRIMARY))
-                                                                                    .on_click(move |_, window, cx| {
-                                                                                        p1.update(cx, |st, cx| st.dismiss(window, cx));
-                                                                                        if let Some(app) = a1.upgrade() {
-                                                                                            app.update(cx, |this, cx| {
-                                                                                                this.open_rename_session_modal(s1.clone(), window, cx);
-                                                                                            });
-                                                                                        }
-                                                                                    })
-                                                                                    .child(icon(IconName::Pencil, 12.0).text_color(c(TEXT_SECONDARY)))
-                                                                                    .child("重命名"),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(format!("sp-pin-{s2}")))
-                                                                                    .h(px(28.0))
-                                                                                    .px_2()
-                                                                                    .rounded_md()
-                                                                                    .cursor_pointer()
-                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(TEXT_PRIMARY))
-                                                                                    .on_click(move |_, window, cx| {
-                                                                                        p2.update(cx, |st, cx| st.dismiss(window, cx));
-                                                                                        if let Some(app) = a2.upgrade() {
-                                                                                            app.update(cx, |this, cx| {
-                                                                                                this.toggle_pin_session(s2.clone(), cx);
-                                                                                            });
-                                                                                        }
-                                                                                    })
-                                                                                    .child(icon(IconName::Pin, 12.0).text_color(c(TEXT_SECONDARY)))
-                                                                                    .child(if is_pinned { "取消置顶" } else { "置顶会话" }),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(format!("sp-arch-{s3}")))
-                                                                                    .h(px(28.0))
-                                                                                    .px_2()
-                                                                                    .rounded_md()
-                                                                                    .cursor_pointer()
-                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(TEXT_PRIMARY))
-                                                                                    .on_click(move |_, window, cx| {
-                                                                                        p3.update(cx, |st, cx| st.dismiss(window, cx));
-                                                                                        if let Some(app) = a3.upgrade() {
-                                                                                            app.update(cx, |this, cx| {
-                                                                                                this.toggle_archive_session(s3.clone(), cx);
-                                                                                            });
-                                                                                        }
-                                                                                    })
-                                                                                    .child(
-                                                                                        icon(
-                                                                                            if is_archived {
-                                                                                                IconName::ArchiveRestore
-                                                                                            } else {
-                                                                                                IconName::Archive
-                                                                                            },
-                                                                                            12.0,
-                                                                                        )
-                                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                                    )
-                                                                                    .child(if is_archived { "取消归档" } else { "归档会话" }),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(format!("sp-exp-{s4}")))
-                                                                                    .h(px(28.0))
-                                                                                    .px_2()
-                                                                                    .rounded_md()
-                                                                                    .cursor_pointer()
-                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(TEXT_PRIMARY))
-                                                                                    .on_click(move |_, window, cx| {
-                                                                                        p4.update(cx, |st, cx| st.dismiss(window, cx));
-                                                                                        if let Some(app) = a4.upgrade() {
-                                                                                            app.update(cx, |this, cx| {
-                                                                                                this.export_session(s4.clone(), cx);
-                                                                                            });
-                                                                                        }
-                                                                                    })
-                                                                                    .child(icon(IconName::FileDown, 12.0).text_color(c(TEXT_SECONDARY)))
-                                                                                    .child("导出 Markdown"),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .h(px(1.0))
-                                                                                    .w_full()
-                                                                                    .bg(c(BORDER_SUBTLE))
-                                                                                    .my_0p5(),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(format!("sp-del-{s5}")))
-                                                                                    .h(px(28.0))
-                                                                                    .px_2()
-                                                                                    .rounded_md()
-                                                                                    .cursor_pointer()
-                                                                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(ACCENT_RED))
-                                                                                    .on_click(move |_, window, cx| {
-                                                                                        p5.update(cx, |st, cx| st.dismiss(window, cx));
-                                                                                        if let Some(app) = a5.upgrade() {
-                                                                                            app.update(cx, |this, cx| {
-                                                                                                this.open_confirm_delete_session(
-                                                                                                    s5.clone(),
-                                                                                                    has_wt,
-                                                                                                    cx,
-                                                                                                );
-                                                                                            });
-                                                                                        }
-                                                                                    })
-                                                                                    .child(icon(IconName::X, 13.0).text_color(c(ACCENT_RED)))
-                                                                                    .child("删除会话"),
-                                                                            )
-                                                                    }),
-                                                                ),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_1()
-                                                        .text_size(px(10.0))
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(format!(
-                                                            "{}{}{}",
-                                                            if is_archived { "已归档 · " } else { "" },
-                                                            sess.status.display_zh(),
-                                                            ctx_pct
-                                                        ))
-                                                        .when_some(sess.worktree_branch, |d, br| {
+                                                        .when(is_archived, |d| {
                                                             d.child(
                                                                 div()
-                                                                    .max_w(px(110.0))
+                                                                    .flex_shrink_0()
                                                                     .px_1()
-                                                                    .py_0p5()
+                                                                    .rounded_sm()
+                                                                    .bg(c(BG_CARD))
+                                                                    .text_size(px(9.0))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("归档"),
+                                                            )
+                                                        })
+                                                        .when_some(wt_branch, |d, br| {
+                                                            d.child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .max_w(px(68.0))
+                                                                    .px_1()
                                                                     .rounded_sm()
                                                                     .bg(c(ACCENT_AMBER_BG))
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap_0p5()
+                                                                    .text_size(px(9.0))
                                                                     .text_color(c(ACCENT_AMBER))
                                                                     .child(
                                                                         icon(
@@ -907,6 +663,380 @@ impl AioApp {
                                                                     ),
                                                             )
                                                         }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| {
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .child(
+                                                            Popover::new(SharedString::from(
+                                                                format!("sess-pop-{sid_menu}"),
+                                                            ))
+                                                            .anchor(Anchor::TopRight)
+                                                            .appearance(false)
+                                                            .trigger(
+                                                                Button::new(SharedString::from(
+                                                                    format!(
+                                                                        "sess-more-{sid_menu}"
+                                                                    ),
+                                                                ))
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .icon(IconName::Ellipsis)
+                                                                .tooltip("会话操作"),
+                                                            )
+                                                            .content(move |_, _, cx| {
+                                                                let pop = cx.entity();
+                                                                let p1 = pop.clone();
+                                                                let p2 = pop.clone();
+                                                                let p3 = pop.clone();
+                                                                let p4 = pop.clone();
+                                                                let p5 = pop.clone();
+                                                                let a1 = app_sess.clone();
+                                                                let a2 = app_sess.clone();
+                                                                let a3 = app_sess.clone();
+                                                                let a4 = app_sess.clone();
+                                                                let a5 = app_sess.clone();
+                                                                let s1 = sid_menu.clone();
+                                                                let s2 = sid_menu.clone();
+                                                                let s3 = sid_menu.clone();
+                                                                let s4 = sid_menu.clone();
+                                                                let s5 = sid_menu.clone();
+
+                                                                div()
+                                                                    .w(px(156.0))
+                                                                    .p_1()
+                                                                    .rounded_lg()
+                                                                    .bg(c(BG_CARD))
+                                                                    .border_1()
+                                                                    .border_color(c(BORDER_STRONG))
+                                                                    .shadow(vec![BoxShadow {
+                                                                        color: hsla(
+                                                                            0.0, 0.0, 0.0, 0.45,
+                                                                        ),
+                                                                        offset: point(
+                                                                            px(0.0),
+                                                                            px(6.0),
+                                                                        ),
+                                                                        blur_radius: px(16.0),
+                                                                        spread_radius: px(0.0),
+                                                                        inset: false,
+                                                                    }])
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_0p5()
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-ren-{s1}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p1.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a1.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.open_rename_session_modal(s1.clone(), window, cx);
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::Pencil,
+                                                                                    12.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_SECONDARY,
+                                                                                )),
+                                                                            )
+                                                                            .child("重命名"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-pin-{s2}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p2.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a2.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.toggle_pin_session(s2.clone(), cx);
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::Pin,
+                                                                                    12.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_SECONDARY,
+                                                                                )),
+                                                                            )
+                                                                            .child(if is_pinned {
+                                                                                "取消置顶"
+                                                                            } else {
+                                                                                "置顶会话"
+                                                                            }),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-arch-{s3}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p3.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a3.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.toggle_archive_session(s3.clone(), cx);
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    if is_archived {
+                                                                                        IconName::ArchiveRestore
+                                                                                    } else {
+                                                                                        IconName::Archive
+                                                                                    },
+                                                                                    12.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_SECONDARY,
+                                                                                )),
+                                                                            )
+                                                                            .child(if is_archived {
+                                                                                "取消归档"
+                                                                            } else {
+                                                                                "归档会话"
+                                                                            }),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-exp-{s4}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p4.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a4.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.export_session(s4.clone(), cx);
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::FileDown,
+                                                                                    12.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_SECONDARY,
+                                                                                )),
+                                                                            )
+                                                                            .child("导出 Markdown"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .h(px(1.0))
+                                                                            .w_full()
+                                                                            .bg(c(BORDER_SUBTLE))
+                                                                            .my_0p5(),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-del-{s5}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(
+                                                                                    ACCENT_RED_BG,
+                                                                                ))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                ACCENT_RED,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p5.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a5.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.open_confirm_delete_session(
+                                                                                                    s5.clone(),
+                                                                                                    has_wt,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::X,
+                                                                                    13.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    ACCENT_RED,
+                                                                                )),
+                                                                            )
+                                                                            .child("删除会话"),
+                                                                    )
+                                                            }),
+                                                        ),
                                                 )
                                         })),
                                 )

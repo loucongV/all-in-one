@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use aio_agent_agy::{SelectOption, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, hsla, img, point, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla, img, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -568,10 +569,11 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_5()
-                            .children(snap.timeline.iter().enumerate().map(|(idx, item)| {
-                                self.render_timeline_item(idx, item, &snap.record.cwd, cx)
-                                    .into_any_element()
-                            }))
+                            .children(self.render_timeline_blocks(
+                                &snap.timeline,
+                                &snap.record.cwd,
+                                cx,
+                            ))
                             .when(is_running, |d| {
                                 d.child(
                                     div()
@@ -2023,7 +2025,9 @@ impl AioApp {
                     .into_any_element()
             }
 
-            TimelineItem::ToolCall(tc) => self.render_tool_card(idx, tc, cx).into_any_element(),
+            TimelineItem::ToolCall(tc) => {
+                self.render_tool_card(idx, tc, cwd, cx).into_any_element()
+            }
 
             TimelineItem::Permission {
                 request,
@@ -2158,10 +2162,204 @@ impl AioApp {
         }
     }
 
+    /// Groups consecutive thought/tool activity items tightly (2px spacing) and auto-collapses
+    /// consecutive runs of >=3 completed non-diff tool calls into a single expandable summary row.
+    fn render_timeline_blocks(
+        &self,
+        timeline: &[TimelineItem],
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < timeline.len() {
+            if matches!(
+                timeline[i],
+                TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+            ) {
+                let block_start = i;
+                while i < timeline.len()
+                    && matches!(
+                        timeline[i],
+                        TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+                    )
+                {
+                    i += 1;
+                }
+                let mut rows: Vec<AnyElement> = Vec::new();
+                let mut j = block_start;
+                while j < i {
+                    match &timeline[j] {
+                        TimelineItem::ToolCall(_) => {
+                            let run_start = j;
+                            let mut tools: Vec<(usize, &ToolCallState)> = Vec::new();
+                            while j < i {
+                                if let TimelineItem::ToolCall(tc) = &timeline[j] {
+                                    tools.push((j, tc));
+                                    j += 1;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let can_collapse = tools.len() >= 3
+                                && tools.iter().all(|(_, tc)| {
+                                    tc.status == "completed" && tc.diff_preview.is_none()
+                                });
+                            if can_collapse {
+                                rows.push(
+                                    self.render_tool_group(run_start, &tools, cwd, cx)
+                                        .into_any_element(),
+                                );
+                            } else {
+                                for (idx, tc) in tools {
+                                    rows.push(
+                                        self.render_tool_card(idx, tc, cwd, cx).into_any_element(),
+                                    );
+                                }
+                            }
+                        }
+                        item => {
+                            rows.push(
+                                self.render_timeline_item(j, item, cwd, cx)
+                                    .into_any_element(),
+                            );
+                            j += 1;
+                        }
+                    }
+                }
+                out.push(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(rows)
+                        .into_any_element(),
+                );
+            } else {
+                out.push(
+                    self.render_timeline_item(i, &timeline[i], cwd, cx)
+                        .into_any_element(),
+                );
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn render_tool_group(
+        &self,
+        start_idx: usize,
+        tools: &[(usize, &ToolCallState)],
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let group_key = format!("tool-grp-{start_idx}-{}", tools.len());
+        let expanded = self.expanded_tool_groups.contains(&group_key);
+        let toggle_key = group_key.clone();
+        let summary = summarize_tool_group(tools);
+        let count = tools.len();
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id(SharedString::from(group_key))
+                    .h(px(26.0))
+                    .px_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_PANEL)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_tool_groups.remove(&toggle_key) {
+                            this.expanded_tool_groups.insert(toggle_key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(c(ACCENT_GREEN)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(format!("已执行 {count} 项操作")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(if expanded { "收起" } else { "展开" })
+                            .child(
+                                icon(
+                                    if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    12.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            ),
+                    ),
+            )
+            .when(expanded, |d| {
+                d.child(
+                    div()
+                        .ml_2()
+                        .pl_2p5()
+                        .border_l_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(tools.iter().map(|(idx, tc)| {
+                            self.render_tool_card(*idx, tc, cwd, cx).into_any_element()
+                        })),
+                )
+            })
+    }
+
     fn render_tool_card(
         &self,
         idx: usize,
         tc: &ToolCallState,
+        cwd: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = format!("{idx}-{}", tc.tool_call_id);
@@ -2175,40 +2373,43 @@ impl AioApp {
             .as_deref()
             .map(|s| s.lines().count())
             .unwrap_or(0);
-        let dot_color = match tc.status.as_str() {
-            "completed" => c(ACCENT_GREEN),
-            "failed" | "error" => c(ACCENT_RED),
-            _ => c(ACCENT_BLUE),
+        let is_failed = matches!(tc.status.as_str(), "failed" | "error");
+        let is_running = !is_failed && tc.status != "completed";
+        let dot_color = if is_failed {
+            c(ACCENT_RED)
+        } else if is_running {
+            c(ACCENT_BLUE)
+        } else {
+            c(ACCENT_GREEN)
         };
+        let action_label = human_tool_action(&tc.name);
+        let primary_loc = tc.locations.first().map(|loc| {
+            let display = compact_path_label(&loc.path, cwd);
+            let label = match loc.line {
+                Some(ln) => format!("{display}:{ln}"),
+                None => display,
+            };
+            (loc.path.clone(), label)
+        });
         let header_title = tc
             .title
             .clone()
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| tc.name.clone());
-        let right_meta = if out_lines > 0 {
-            format!(
-                "{} · {} 行 · {}",
-                tc.status,
-                out_lines,
-                if expanded { "收起" } else { "展开" }
-            )
-        } else {
-            format!("{} · {}", tc.status, if expanded { "收起" } else { "详情" })
-        };
 
         div()
-            .p_2p5()
-            .rounded_md()
-            .bg(c(BG_CARD))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
+            .w_full()
             .flex()
             .flex_col()
-            .gap_1p5()
+            .gap_1()
             .child(
                 div()
                     .id(SharedString::from(format!("tool-hdr-{key}")))
+                    .h(px(26.0))
+                    .px_1p5()
+                    .rounded_md()
                     .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_PANEL)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2238,63 +2439,95 @@ impl AioApp {
                                 div()
                                     .flex_shrink_0()
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(tc.name.clone()),
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(action_label.to_string()),
                             )
-                            .child(
-                                div()
+                            .child(match primary_loc {
+                                Some((loc_path, loc_label)) => div()
+                                    .id(SharedString::from(format!("tool-inline-loc-{key}")))
+                                    .min_w_0()
+                                    .truncate()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)).text_color(c(TEXT_PRIMARY)))
+                                    .tooltip(tip("点击在右侧预览文件"))
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_preview(loc_path.clone(), false, cx);
+                                    }))
+                                    .child(loc_label)
+                                    .into_any_element(),
+                                None => div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(header_title),
-                            ),
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(header_title)
+                                    .into_any_element(),
+                            }),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(c(TEXT_MUTED))
-                            .child(right_meta),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .when(is_failed, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(ACCENT_RED))
+                                        .child("失败"),
+                                )
+                            })
+                            .when(is_running, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(ACCENT_BLUE))
+                                        .child("执行中"),
+                                )
+                            })
+                            .when(!is_failed && !is_running && out_lines > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!("{out_lines} 行")),
+                                )
+                            })
+                            .child(
+                                icon(
+                                    if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    12.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            ),
                     ),
             )
-            .when(!tc.locations.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(tc.locations.iter().enumerate().map(|(li, loc)| {
-                            let path_click = loc.path.clone();
-                            let label = match loc.line {
-                                Some(ln) => format!("{}:{ln}", loc.path),
-                                None => loc.path.clone(),
-                            };
-                            div()
-                                .id(SharedString::from(format!("loc-{key}-{li}")))
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .text_xs()
-                                .text_color(c(ACCENT_BLUE))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_preview(path_click.clone(), false, cx);
-                                }))
-                                .child(label)
-                        })),
-                )
-            })
             .when_some(tc.diff_preview.as_ref(), |d, diff| {
                 let total_diff_lines = diff.lines().count();
                 let limit = if expanded { 200 } else { 14 };
                 let truncated = !expanded && total_diff_lines > limit;
                 d.child(
                     div()
+                        .ml_2()
+                        .pl_2p5()
+                        .border_l_1()
+                        .border_color(c(BORDER_SUBTLE))
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -2310,94 +2543,162 @@ impl AioApp {
                                         this.expanded_tools.insert(toggle_key_diff.clone());
                                         cx.notify();
                                     }))
-                                    .child(format!("展开剩余 {} 行变更...", total_diff_lines - limit)),
+                                    .child(format!(
+                                        "展开剩余 {} 行变更...",
+                                        total_diff_lines - limit
+                                    )),
                             )
                         }),
                 )
             })
             .when(expanded, |d| {
-                d.when_some(tc.raw_output.as_ref(), |inner, out| {
-                    let clipped: String = out.chars().take(8000).collect();
-                    let full_out = out.clone();
-                    let copy_key_btn = copy_out_key.clone();
-                    inner.child(
-                        div()
-                            .rounded_sm()
-                            .bg(c(BG_CANVAS))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .child(
+                let extra_locs = tc.locations.len() > 1;
+                d.child(
+                    div()
+                        .ml_2()
+                        .pl_2p5()
+                        .py_1()
+                        .border_l_1()
+                        .border_color(c(BORDER_STRONG))
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .when(extra_locs, |inner| {
+                            inner.child(
                                 div()
-                                    .px_2()
-                                    .py_1()
-                                    .border_b_1()
-                                    .border_color(c(BORDER_SUBTLE))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .children(tc.locations.iter().enumerate().map(|(li, loc)| {
+                                        let path_click = loc.path.clone();
+                                        let display = compact_path_label(&loc.path, cwd);
+                                        let label = match loc.line {
+                                            Some(ln) => format!("{display}:{ln}"),
+                                            None => display,
+                                        };
                                         div()
-                                            .text_size(px(10.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("工具输出 · {out_lines} 行")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("copy-tool-{key}")))
+                                            .id(SharedString::from(format!("loc-{key}-{li}")))
                                             .px_1p5()
                                             .py_0p5()
                                             .rounded_sm()
+                                            .bg(c(BG_CARD))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_CARD)))
+                                            .hover(|s| {
+                                                s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
+                                            })
+                                            .text_size(px(11.0))
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_preview(path_click.clone(), false, cx);
+                                            }))
+                                            .child(label)
+                                    })),
+                            )
+                        })
+                        .when_some(tc.raw_output.as_ref(), |inner, out| {
+                            let clipped: String = out.chars().take(8000).collect();
+                            let full_out = out.clone();
+                            let copy_key_btn = copy_out_key.clone();
+                            inner.child(
+                                div()
+                                    .rounded_md()
+                                    .bg(c(BG_PANEL))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .px_2p5()
+                                            .py_1()
+                                            .border_b_1()
+                                            .border_color(c(BORDER_SUBTLE))
                                             .flex()
                                             .items_center()
-                                            .gap_1()
-                                            .text_size(px(10.0))
-                                            .text_color(if out_copied {
-                                                c(ACCENT_GREEN)
-                                            } else {
-                                                c(TEXT_MUTED)
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.copy_text_with_feedback(
-                                                    copy_key_btn.clone(),
-                                                    full_out.clone(),
-                                                    None,
-                                                    cx,
-                                                );
-                                            }))
+                                            .justify_between()
                                             .child(
-                                                icon(
-                                                    if out_copied {
-                                                        IconName::Check
-                                                    } else {
-                                                        IconName::Copy
-                                                    },
-                                                    10.0,
-                                                )
-                                                .text_color(if out_copied {
-                                                    c(ACCENT_GREEN)
-                                                } else {
-                                                    c(TEXT_MUTED)
-                                                }),
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!(
+                                                        "{} · {} 行",
+                                                        tc.name, out_lines
+                                                    )),
                                             )
-                                            .child(if out_copied { "已复制" } else { "复制输出" }),
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "copy-tool-{key}"
+                                                    )))
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_CARD)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_size(px(10.0))
+                                                    .text_color(if out_copied {
+                                                        c(ACCENT_GREEN)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_text_with_feedback(
+                                                            copy_key_btn.clone(),
+                                                            full_out.clone(),
+                                                            None,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        icon(
+                                                            if out_copied {
+                                                                IconName::Check
+                                                            } else {
+                                                                IconName::Copy
+                                                            },
+                                                            10.0,
+                                                        )
+                                                        .text_color(if out_copied {
+                                                            c(ACCENT_GREEN)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        }),
+                                                    )
+                                                    .child(if out_copied {
+                                                        "已复制"
+                                                    } else {
+                                                        "复制输出"
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "tool-out-scroll-{key}"
+                                            )))
+                                            .max_h(px(280.0))
+                                            .overflow_y_scroll()
+                                            .p_2()
+                                            .text_xs()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child(clipped),
                                     ),
                             )
-                            .child(
+                        })
+                        .when(tc.raw_output.is_none() && tc.diff_preview.is_none(), |inner| {
+                            inner.child(
                                 div()
-                                    .id(SharedString::from(format!("tool-out-scroll-{key}")))
-                                    .max_h(px(300.0))
-                                    .overflow_y_scroll()
-                                    .p_2()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(clipped),
-                            ),
-                    )
-                })
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("{} · 状态: {}", tc.name, tc.status)),
+                            )
+                        }),
+                )
             })
     }
 }
@@ -2464,6 +2765,65 @@ fn shorten_path(path: &str) -> String {
         return format!("~{rest}");
     }
     path.to_string()
+}
+
+fn compact_path_label(path: &str, cwd: &str) -> String {
+    let base = cwd.trim_end_matches('/');
+    if !base.is_empty()
+        && let Some(rel) = path.strip_prefix(base)
+        && let Some(trimmed) = rel.strip_prefix('/')
+        && !trimmed.is_empty()
+    {
+        return trimmed.to_string();
+    }
+    shorten_path(path)
+}
+
+fn human_tool_action(name: &str) -> &str {
+    match name {
+        "read_file" | "view_file" | "read" | "Read" => "读取",
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" | "edit" | "Edit" => {
+            "编辑"
+        }
+        "write_file" | "write_to_file" | "write" | "Write" => "写入",
+        "run_command" | "bash" | "shell" | "execute" | "Bash" => "命令",
+        "grep_search" | "find_by_name" | "list_dir" | "glob" | "grep" | "search_web" => "搜索",
+        other => other,
+    }
+}
+
+fn summarize_tool_group(tools: &[(usize, &ToolCallState)]) -> String {
+    let mut read = 0usize;
+    let mut edit = 0usize;
+    let mut cmd = 0usize;
+    let mut search = 0usize;
+    let mut other = 0usize;
+    for (_, tc) in tools {
+        match human_tool_action(&tc.name) {
+            "读取" => read += 1,
+            "编辑" | "写入" => edit += 1,
+            "命令" => cmd += 1,
+            "搜索" => search += 1,
+            _ => other += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if read > 0 {
+        parts.push(format!("读取 {read}"));
+    }
+    if edit > 0 {
+        parts.push(format!("修改 {edit}"));
+    }
+    if cmd > 0 {
+        parts.push(format!("命令 {cmd}"));
+    }
+    if search > 0 {
+        parts.push(format!("搜索 {search}"));
+    }
+    if other > 0 {
+        parts.push(format!("其他 {other}"));
+    }
+    parts.join(" · ")
 }
 
 fn display_mode_zh(mode: &str) -> &'static str {

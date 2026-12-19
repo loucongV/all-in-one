@@ -107,6 +107,7 @@ pub struct AioApp {
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
+    pub expanded_tool_groups: HashSet<String>,
     pub slash_selected_idx: usize,
     pub slash_scroll_handle: ScrollHandle,
     pub timeline_scroll_handle: ScrollHandle,
@@ -332,6 +333,7 @@ impl AioApp {
             at_file_cache: None,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
+            expanded_tool_groups: HashSet::new(),
             slash_selected_idx: 0,
             slash_scroll_handle: ScrollHandle::new(),
             timeline_scroll_handle: ScrollHandle::new(),
