@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_view::AioApp;
+use aio_terminal::PromptStyle;
 use gpui_component::switch::Switch;
 
 impl TerminalView {
@@ -70,6 +71,10 @@ impl AioApp {
         let history = [1000, 5000, 10000, 20000, 50000, 100000]
             .map(|n| (format!("{n} 行"), n))
             .to_vec();
+        let prompts = vec![
+            ("AIO".into(), PromptStyle::Aio),
+            ("跟随 Shell".into(), PromptStyle::Shell),
+        ];
         let sample = div()
             .flex()
             .items_center()
@@ -82,8 +87,18 @@ impl AioApp {
             .py_3()
             .font_family(view.font_family())
             .text_size(px(prefs.font_size as f32))
-            .child(div().text_color(c(TERMINAL_ANSI[4])).child("~/project"))
-            .child(div().text_color(c(TERMINAL_ANSI[2])).child("❯"))
+            .when(prefs.prompt == PromptStyle::Aio, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .bg(c(TERMINAL_ANSI[0]))
+                        .text_color(c(TERMINAL_ANSI[12]))
+                        .font_weight(FontWeight::BOLD)
+                        .child(" AIO "),
+                )
+                .child(div().text_color(c(TERMINAL_ANSI[7])).child("~/project"))
+                .child(div().text_color(c(TERMINAL_ANSI[2])).child(">"))
+            })
             .child(
                 div()
                     .min_w_0()
@@ -101,7 +116,8 @@ impl AioApp {
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("终端"))
             .child(hint("更改即时保存。独立工作区和 Agent 底部面板共用终端与偏好设置。"))
             .child(choice("默认 Shell", prefs.default_shell.clone(), profiles, |p, v| p.default_shell = v, cx))
-            .child(hint("仅用于新建终端。从 Agent 打开时沿用项目环境和会话工作目录。"))
+            .child(choice("提示符", prefs.prompt, prompts, |p, v| p.prompt = v, cx))
+            .child(hint("Shell 和提示符仅对新建终端生效。Agent 终端沿用会话工作目录。"))
             .child(choice("字体", prefs.font.clone(), fonts, |p, v| p.font = v, cx))
             .child(choice("字号", prefs.font_size, sizes, |p, v| p.font_size = v, cx))
             .child(sample)

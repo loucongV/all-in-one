@@ -199,7 +199,7 @@ impl TerminalView {
                             .outline()
                             .label("重新启动")
                             .on_click(cx.listener(move |this, _, w, cx| {
-                                this.workspace.restart(id, this.settings.history);
+                                this.workspace.restart(id, &this.settings);
                                 this.workspace.focus(id);
                                 this.focus_grid(w, cx);
                             })),

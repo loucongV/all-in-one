@@ -106,8 +106,8 @@ pub struct Pane {
 }
 
 impl Pane {
-    fn new(launch: Launch, history: usize) -> Self {
-        let terminal = Terminal::spawn(&launch.shell, launch.cwd.as_deref(), history)
+    fn new(launch: Launch, settings: &TerminalSettings) -> Self {
+        let terminal = Terminal::spawn(&launch.shell, launch.cwd.as_deref(), settings)
             .map_err(|err| format!("{err:#}"));
         Self {
             launch,
@@ -167,8 +167,8 @@ impl TerminalWorkspace {
         self.pane()?.terminal.as_ref().ok()
     }
 
-    pub fn open(&mut self, launch: Launch, split: Option<Axis>, history: usize) {
-        let pane = Pane::new(launch, history);
+    pub fn open(&mut self, launch: Launch, split: Option<Axis>, settings: &TerminalSettings) {
+        let pane = Pane::new(launch, settings);
         self.next_id += 1;
         let id = self.next_id;
         self.panes.insert(id, pane);
@@ -190,11 +190,11 @@ impl TerminalWorkspace {
         }
     }
 
-    pub fn restart(&mut self, id: PaneId, history: usize) {
+    pub fn restart(&mut self, id: PaneId, settings: &TerminalSettings) {
         if let Some(pane) = self.panes.get_mut(&id)
             && !pane.running()
         {
-            *pane = Pane::new(pane.launch.clone(), history);
+            *pane = Pane::new(pane.launch.clone(), settings);
         }
     }
 
@@ -297,20 +297,21 @@ mod tests {
     #[test]
     fn tabs_reorder_and_focus_by_session_without_losing_the_active_pane() {
         let mut workspace = TerminalWorkspace::default();
+        let settings = TerminalSettings::default();
         let launch = Launch {
             shell: Shell::Local("/missing-shell".into()),
             cwd: None,
             agent_session: Some("a".into()),
         };
-        workspace.open(launch.clone(), None, 1000);
-        workspace.open(launch.clone(), Some(Axis::Horizontal), 1000);
+        workspace.open(launch.clone(), None, &settings);
+        workspace.open(launch.clone(), Some(Axis::Horizontal), &settings);
         workspace.open(
             Launch {
                 agent_session: None,
                 ..launch
             },
             None,
-            1000,
+            &settings,
         );
         workspace.reorder(3, 1);
         assert_eq!(workspace.active_id(), Some(3));

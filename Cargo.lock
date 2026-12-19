@@ -221,6 +221,7 @@ dependencies = [
  "anyhow",
  "portable-pty",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

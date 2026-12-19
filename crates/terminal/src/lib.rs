@@ -1,9 +1,11 @@
 //! Shell lifetime and VT emulation are independent of the view displaying the grid.
 mod input;
+mod prompt;
 mod shell;
 pub use alacritty_terminal::term::cell::Flags;
 pub use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 pub use input::encode_key;
+pub use prompt::PromptStyle;
 pub use shell::{Shell, TerminalSettings, native_shells};
 
 use std::io::{Read, Write};
@@ -117,8 +119,12 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn spawn(shell: &Shell, cwd: Option<&str>, history: usize) -> Result<Self> {
-        let command = shell.command(cwd)?;
+    pub fn spawn(shell: &Shell, cwd: Option<&str>, settings: &TerminalSettings) -> Result<Self> {
+        let command = shell.command(cwd, settings.prompt)?;
+        Self::spawn_command(command, settings.history)
+    }
+
+    fn spawn_command(command: portable_pty::CommandBuilder, history: usize) -> Result<Self> {
         let size = Size {
             cols: 100,
             rows: 26,
@@ -535,9 +541,56 @@ mod tests {
     }
 
     #[test]
+    fn bash_keeps_aliases_hooks_and_exit_status_without_changing_the_native_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".bashrc");
+        let rc = r#"
+alias greeting='echo alias-ok'
+STARSHIP_PROMPT_COMMAND='hook=hook-ok'
+starship_precmd() { PS1='native> '; }
+PROMPT_COMMAND=starship_precmd
+"#;
+        std::fs::write(&profile, rc).unwrap();
+        let launch = |style| {
+            let mut command = Shell::Local("/bin/bash".into())
+                .command(None, style)
+                .unwrap();
+            command.env("HOME", home.path());
+            command.env("HISTFILE", "/dev/null");
+            command.cwd(home.path());
+            Terminal::spawn_command(command, 100).unwrap()
+        };
+        let mut aio = launch(PromptStyle::default());
+        wait(&mut aio, |term| contents(term).contains("AIO ~>"));
+        aio.send("false\r").unwrap();
+        wait(&mut aio, |term| contents(term).contains("AIO ~1>"));
+        aio.send("echo status=$?; greeting; echo \"$hook\"; cd /\r")
+            .unwrap();
+        wait(&mut aio, |term| contents(term).contains("AIO />"));
+        let output = contents(&aio);
+        assert!(output.contains("status=1alias-okhook-ok"), "{output}");
+        assert!(!output.contains("native>"));
+        assert!(
+            aio.frame()
+                .cells
+                .iter()
+                .any(|cell| { cell.text == ">" && cell.fg == Color::Named(NamedColor::Red) })
+        );
+
+        let mut native = launch(PromptStyle::Shell);
+        wait(&mut native, |term| contents(term).contains("native>"));
+        assert!(!contents(&native).contains("AIO"));
+        assert_eq!(std::fs::read_to_string(profile).unwrap(), rc);
+    }
+
+    #[test]
     fn interactive_pty_resizes_renders_wide_text_searches_and_exits() {
-        let mut terminal =
-            Terminal::spawn(&Shell::Local("/bin/sh".into()), Some("/tmp"), 1000).unwrap();
+        let mut terminal = Terminal::spawn(
+            &Shell::Local("/bin/sh".into()),
+            Some("/tmp"),
+            &TerminalSettings::default(),
+        )
+        .unwrap();
         terminal
             .resize(Size {
                 rows: 19,
@@ -575,8 +628,12 @@ mod tests {
 
     #[test]
     fn agent_snippets_wait_for_enter_and_reject_unsafe_input() {
-        let mut terminal =
-            Terminal::spawn(&Shell::Local("/bin/sh".into()), Some("/tmp"), 1000).unwrap();
+        let mut terminal = Terminal::spawn(
+            &Shell::Local("/bin/sh".into()),
+            Some("/tmp"),
+            &TerminalSettings::default(),
+        )
+        .unwrap();
         wait(&mut terminal, |term| !term.awaiting_prompt());
         for invalid in ["echo hi\r", "echo hi\x1b[201~", "echo hi\x03"] {
             assert!(terminal.insert_command(invalid).is_err());
@@ -598,18 +655,28 @@ mod tests {
 
     #[test]
     fn invalid_targets_do_not_open_an_unrelated_shell() {
-        assert!(Terminal::spawn(&Shell::Local("/no/such/shell".into()), None, 100).is_err());
+        assert!(
+            Terminal::spawn(
+                &Shell::Local("/no/such/shell".into()),
+                None,
+                &TerminalSettings::default()
+            )
+            .is_err()
+        );
         assert!(
             Terminal::spawn(
                 &Shell::Local("/bin/sh".into()),
                 Some("/no/such/project"),
-                100
+                &TerminalSettings::default()
             )
             .is_err()
         );
         let shell = Shell::Wsl("Ubuntu".into());
-        let command = shell.command(Some("/tmp/a b")).unwrap();
+        let command = shell.command(Some("/tmp/a b"), PromptStyle::Shell).unwrap();
         assert_eq!(command.get_argv().last().unwrap(), "/tmp/a b");
+        let aio = shell.command(Some("/tmp/a b"), PromptStyle::Aio).unwrap();
+        assert!(aio.get_argv().starts_with(command.get_argv()));
+        assert_eq!(aio.get_argv()[command.get_argv().len()], "--exec");
         assert_eq!(shell.quote_path("/tmp/a'b"), "'/tmp/a'\\''b'");
     }
 }

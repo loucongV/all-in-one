@@ -169,7 +169,7 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workspace.open(launch, split, self.settings.history);
+        self.workspace.open(launch, split, &self.settings);
         self.poll_task.get_or_insert_with(|| Self::poll_panes(cx));
         self.focus_grid(window, cx);
     }

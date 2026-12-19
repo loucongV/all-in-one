@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::{PromptStyle, prompt};
 use aio_platform::ExecutionEnv;
 use anyhow::{Result, ensure};
 use portable_pty::CommandBuilder;
@@ -54,7 +55,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn command(&self, cwd: Option<&str>) -> Result<CommandBuilder> {
+    pub(crate) fn command(&self, cwd: Option<&str>, style: PromptStyle) -> Result<CommandBuilder> {
         let mut command = match self {
             Self::Local(path) => {
                 ensure!(
@@ -79,6 +80,10 @@ impl Shell {
                 command
             }
         };
+        if style == PromptStyle::Aio {
+            prompt::configure(&mut command, self);
+        }
+        command.env("TERM_PROGRAM", "AIO");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env_remove("COLUMNS");
@@ -172,6 +177,7 @@ pub fn native_shells() -> Vec<Shell> {
 #[serde(default)]
 pub struct TerminalSettings {
     pub default_shell: Option<Shell>,
+    pub prompt: PromptStyle,
     pub font: String,
     pub font_size: u8,
     pub history: usize,
@@ -184,6 +190,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             default_shell: None,
+            prompt: PromptStyle::Aio,
             font: String::new(),
             font_size: 14,
             history: 10_000,
