@@ -1,7 +1,10 @@
+#[cfg(target_os = "linux")]
+use super::wsl_credentials;
 use super::{Auth, Host};
 use anyhow::{Context, Result, ensure};
 use std::io::{BufRead, Write};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub const ASKPASS_ID: &str = "AIO_SSH_ASKPASS_ID";
 
@@ -42,17 +45,36 @@ pub fn remember(host: &Host, value: &str) -> Result<Uuid> {
     host.validate()?;
     ensure!(
         host.can_remember(),
-        "仅本地直连支持保存凭据，请填写用户名或私钥绝对路径"
+        "仅本地连接支持保存凭据，私钥需使用绝对路径"
     );
     let prompt = credential_prompt(host, value)?;
     let id = Uuid::new_v4();
+    let payload = Zeroizing::new(serde_json::to_string(&(prompt, value))?);
+    #[cfg(target_os = "linux")]
+    if wsl_credentials::running_in_wsl() {
+        wsl_credentials::save(id, &payload)
+            .context("未能保存凭据，请检查 Windows 互操作和本地凭据目录，或留空后在终端输入")?;
+        return Ok(id);
+    }
     entry(id)?
-        .set_password(&serde_json::to_string(&(prompt, value))?)
-        .context("系统凭据管理器不可用或未解锁。可取消保存凭据，在连接时输入")?;
+        .set_password(&payload)
+        .context("系统凭据管理器不可用或未解锁。可留空后在终端输入")?;
     Ok(id)
 }
 
+fn load(id: Uuid) -> Result<Zeroizing<String>> {
+    #[cfg(target_os = "linux")]
+    if wsl_credentials::running_in_wsl() {
+        return wsl_credentials::load(id);
+    }
+    Ok(Zeroizing::new(entry(id)?.get_password()?))
+}
+
 pub fn forget(id: Uuid) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if wsl_credentials::running_in_wsl() {
+        return wsl_credentials::forget(id);
+    }
     match entry(id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => anyhow::bail!("未能从系统凭据管理器移除旧凭据"),
@@ -89,15 +111,14 @@ pub fn answer_askpass() -> Result<bool> {
         return Ok(true);
     }
     let id = Uuid::parse_str(&reference)?;
-    let value = entry(id)?
-        .get_password()
-        .context("系统凭据不可用，请重新设置")?;
+    let value = load(id).context("系统凭据不可用，请重新设置")?;
     let (expected, secret): (String, String) =
         serde_json::from_str(&value).context("系统凭据无效")?;
+    let secret = Zeroizing::new(secret);
     ensure!(
         prompt.trim() == expected,
         "SSH 认证提示不匹配，已阻止传递凭据"
     );
-    writeln!(std::io::stdout().lock(), "{secret}")?;
+    writeln!(std::io::stdout().lock(), "{}", secret.as_str())?;
     Ok(true)
 }

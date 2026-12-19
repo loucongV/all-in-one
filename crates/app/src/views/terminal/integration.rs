@@ -1,6 +1,23 @@
 use super::*;
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 
+impl TerminalView {
+    pub fn refresh_ssh_credentials(&mut self, saved: &Host) {
+        // Only future launches change. Never redirect a pane or reuse a password on a different login.
+        for pane in self.workspace.panes.values_mut() {
+            if let Target::Ssh(host) = &mut pane.launch.target
+                && host.id == saved.id
+            {
+                host.credential = if host.same_login(saved) {
+                    saved.credential
+                } else {
+                    None
+                };
+            }
+        }
+    }
+}
+
 impl AioApp {
     pub fn select_domain(
         &mut self,

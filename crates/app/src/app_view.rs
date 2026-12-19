@@ -25,7 +25,7 @@ use crate::theme::{
     TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::commands::CommandDialog;
-use crate::views::hosts::{Connect, HostsView};
+use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
@@ -176,6 +176,9 @@ impl AioApp {
             cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
                 this.connect_host(request, window, cx);
             });
+        let sub_credentials = cx.subscribe(&hosts, |this, _, change: &CredentialsChanged, cx| {
+            this.terminal.update(cx, |view, _| view.refresh_ssh_credentials(&change.0));
+        });
         let sub_terminal = cx.subscribe_in(
             &terminal,
             window,
@@ -437,6 +440,7 @@ impl AioApp {
             _subscriptions: vec![
                 observe_hosts,
                 sub_hosts,
+                sub_credentials,
                 sub_terminal,
                 sub_composer,
                 sub_project_path,

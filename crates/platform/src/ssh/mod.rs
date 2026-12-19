@@ -2,6 +2,8 @@
 mod config;
 mod credentials;
 mod once;
+#[cfg(target_os = "linux")]
+mod wsl_credentials;
 pub use config::{Import, discover};
 pub use credentials::{ASKPASS_ID, answer_askpass, forget, remember};
 pub use once::OneTimeCredential;
@@ -114,7 +116,7 @@ impl Host {
     pub fn can_remember(&self) -> bool {
         !self.env.is_wsl()
             && match self.auth {
-                Auth::Password => !self.user.is_empty(),
+                Auth::Password => true,
                 Auth::Key => std::path::Path::new(&self.identity).is_absolute(),
                 Auth::Agent => false,
             }

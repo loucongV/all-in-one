@@ -5,8 +5,36 @@ use gpui_component::{checkbox::Checkbox, input::Input};
 
 enum CredentialAction {
     None,
-    RememberPassphrase(String),
+    Remember(String),
     Once(Arc<ssh::OneTimeCredential>),
+}
+
+fn credential_action(
+    host: &Host,
+    secret: &str,
+    remember_passphrase: bool,
+    connect: bool,
+    runtime: &tokio::runtime::Handle,
+) -> Result<CredentialAction> {
+    if host.auth == Auth::Key && remember_passphrase {
+        ensure!(host.can_remember(), "请先选择私钥文件，再保存口令");
+        ensure!(
+            !secret.is_empty() || host.credential.is_some(),
+            "请填写私钥口令，或取消勾选「保存口令」"
+        );
+    }
+    if secret.is_empty() {
+        return Ok(CredentialAction::None);
+    }
+    match host.auth {
+        Auth::Password => Ok(CredentialAction::Remember(secret.to_owned())),
+        Auth::Key if remember_passphrase => Ok(CredentialAction::Remember(secret.to_owned())),
+        Auth::Key if connect => Ok(CredentialAction::Once(Arc::new(
+            ssh::OneTimeCredential::start(host, secret, runtime)?,
+        ))),
+        Auth::Key => Ok(CredentialAction::None),
+        Auth::Agent => anyhow::bail!("SSH Agent 无需填写凭据"),
+    }
 }
 
 pub(super) struct Editor {
@@ -22,6 +50,7 @@ pub(super) struct Editor {
     notes: Entity<InputState>,
     keys: Vec<String>,
     remember_passphrase: bool,
+    forget_password: bool,
     _watch_inputs: Vec<Subscription>,
 }
 
@@ -49,6 +78,7 @@ impl Editor {
                     .masked(true)
                     .placeholder(credential_hint(host.auth, host.credential.is_some()))
             }),
+            forget_password: false,
             remember_passphrase: host.auth == Auth::Key && host.credential.is_some(),
             host,
             keys: vec![],
@@ -249,29 +279,18 @@ impl HostsView {
                 .iter()
                 .find(|h| h.id == host.id && h.same_login(&host));
             host.last_connected = original.and_then(|h| h.last_connected);
-            let saved = original.and_then(|h| h.credential);
-            let secret = e.secret.read(cx).value();
-            let action = if host.auth == Auth::Key && e.remember_passphrase {
-                ensure!(host.can_remember(), "请先选择私钥文件，再保存口令");
-                if secret.is_empty() {
-                    ensure!(saved.is_some(), "请填写私钥口令，或取消勾选「保存口令」");
-                    CredentialAction::None
-                } else {
-                    CredentialAction::RememberPassphrase(secret.to_string())
-                }
-            } else if connect && !secret.is_empty() {
-                CredentialAction::Once(Arc::new(ssh::OneTimeCredential::start(
-                    &host,
-                    &secret,
-                    self.service.runtime(),
-                )?))
-            } else {
-                CredentialAction::None
-            };
-            // A one-time password must never replace a stored credential on the profile.
-            if host.auth == Auth::Password || e.remember_passphrase {
-                host.credential = saved;
+            if (host.auth == Auth::Password && !e.forget_password)
+                || (host.auth == Auth::Key && e.remember_passphrase)
+            {
+                host.credential = original.and_then(|h| h.credential);
             }
+            let action = credential_action(
+                &host,
+                &e.secret.read(cx).value(),
+                e.remember_passphrase,
+                connect,
+                self.service.runtime(),
+            )?;
             Ok((host, action))
         })();
         match result {
@@ -280,7 +299,7 @@ impl HostsView {
             Ok((host, CredentialAction::Once(credential))) => {
                 self.finish_save(host, connect, Some(credential), w, cx)
             }
-            Ok((mut host, CredentialAction::RememberPassphrase(secret))) => {
+            Ok((mut host, CredentialAction::Remember(secret))) => {
                 self.busy = true;
                 self.error = None;
                 let profile = host.clone();
@@ -346,6 +365,9 @@ impl HostsView {
         self.dismiss(cx);
         self.clear_search(w, cx);
         if let Some(saved) = self.hosts.iter().find(|h| h.id == id) {
+            if new != old {
+                cx.emit(CredentialsChanged(saved.clone()));
+            }
             self.group_expansion.reveal(&saved.group);
             if !self.category.matches(saved, || self.offline(saved)) {
                 self.category = Category::All;
@@ -377,6 +399,7 @@ impl HostsView {
                                     e.identity.update(cx, |st, cx| st.set_value("", w, cx));
                                     e.keys.clear();
                                     e.remember_passphrase = false;
+                                    e.forget_password = false;
                                     e.secret.update(cx, |st, cx| {
                                         st.set_value("", w, cx);
                                         st.set_placeholder(
@@ -661,6 +684,7 @@ impl HostsView {
                                         && h.credential.is_some()
                                 });
                                 e.remember_passphrase = method == Auth::Key && saved;
+                                e.forget_password = false;
                                 e.secret.update(cx, |st, cx| {
                                     st.set_value("", w, cx);
                                     st.set_placeholder(credential_hint(method, saved), w, cx);
@@ -685,7 +709,53 @@ impl HostsView {
             return form_row(label, muted("连接时在 WSL 终端输入"));
         }
         if !key {
-            return form_row(label, form_input(&e.secret, false));
+            let saved = self.hosts.iter().any(|h| {
+                h.id == e.host.id
+                    && h.env == e.host.env
+                    && h.auth == Auth::Password
+                    && h.credential.is_some()
+            });
+            if !saved {
+                return form_row(label, form_input(&e.secret, false));
+            }
+            let (symbol, hint) = if e.forget_password {
+                (IconName::RefreshCw, "撤销移除密码")
+            } else {
+                (IconName::X, "保存时移除原密码")
+            };
+            return form_row(
+                label,
+                form_input_frame(false)
+                    .h(px(34.))
+                    .pr_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&e.secret).small().appearance(false)),
+                    )
+                    .child(
+                        tool("forget-password", symbol, hint)
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                                    e.forget_password = !e.forget_password;
+                                    e.secret.update(cx, |input, cx| {
+                                        input.set_placeholder(
+                                            if e.forget_password {
+                                                "保存时移除原密码，输入新密码可替换"
+                                            } else {
+                                                credential_hint(Auth::Password, true)
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
         }
         let remember = Checkbox::new("remember-ssh-key")
             .small()
@@ -825,8 +895,8 @@ fn form_row(label: &'static str, control: impl IntoElement) -> Div {
 
 fn credential_hint(auth: Auth, saved: bool) -> &'static str {
     match (auth, saved) {
-        (Auth::Password, true) => "仅本次使用，留空使用已保存的密码",
-        (Auth::Password, false) => "仅本次连接使用，留空时在终端输入",
+        (Auth::Password, true) => "已保存，留空保留，输入新密码可替换",
+        (Auth::Password, false) => "输入后随主机保存，留空时在终端输入",
         (_, true) => "已保存，留空保留原凭据",
         (_, false) => "可选，留空时在终端输入",
     }
@@ -866,7 +936,26 @@ fn choice(
 
 #[cfg(test)]
 mod tests {
-    use super::append_tags;
+    use super::{Auth, CredentialAction, Host, append_tags, credential_action};
+
+    #[tokio::test]
+    async fn password_is_remembered_for_both_save_actions_and_blank_never_overwrites_it() {
+        let runtime = tokio::runtime::Handle::current();
+        let host = Host {
+            auth: Auth::Password,
+            ..Host::default()
+        };
+        for connect in [false, true] {
+            assert!(matches!(
+                credential_action(&host, "test", false, connect, &runtime).unwrap(),
+                CredentialAction::Remember(_)
+            ));
+            assert!(matches!(
+                credential_action(&host, "", false, connect, &runtime).unwrap(),
+                CredentialAction::None
+            ));
+        }
+    }
 
     #[test]
     fn adding_tags_keeps_order_and_ignores_empty_or_duplicate_names() {

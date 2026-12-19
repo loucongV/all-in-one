@@ -41,6 +41,9 @@ pub struct Connect {
 
 impl EventEmitter<Connect> for HostsView {}
 
+pub struct CredentialsChanged(pub Host);
+impl EventEmitter<CredentialsChanged> for HostsView {}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Reachability {
     #[default]
@@ -291,9 +294,7 @@ impl HostsView {
         cx.spawn(async move |this, cx| {
             if !matches!(delete.await, Ok(Ok(()))) {
                 let _ = this.update(cx, |view, cx| {
-                    view.error = Some(format!(
-                        "未能清除系统凭据，请在凭据管理器中检查 all-in-one.ssh · {id}"
-                    ));
+                    view.error = Some(format!("未能清除旧的 SSH 凭据 · {id}"));
                     cx.notify();
                 });
             }
@@ -306,12 +307,15 @@ impl HostsView {
             return;
         };
         let mut hosts = self.hosts.clone();
-        let removed = hosts.remove(index);
+        let mut removed = hosts.remove(index);
         if self.persist(hosts) {
-            if let Some(key) = removed.credential {
+            if let Some(key) = removed.credential.take() {
+                cx.emit(CredentialsChanged(removed));
                 self.discard_secret(key, cx);
             }
-            self.selected = None;
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
             self.dismiss(cx);
         }
         cx.notify();
