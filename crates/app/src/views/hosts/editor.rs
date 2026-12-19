@@ -1,10 +1,11 @@
 use super::*;
+use crate::views::modals::form_input_frame;
 use anyhow::{Context as _, Result, ensure};
-use gpui_component::checkbox::Checkbox;
+use gpui_component::{checkbox::Checkbox, input::Input};
 
 enum CredentialAction {
     None,
-    Remember(String),
+    RememberPassphrase(String),
     Once(Arc<ssh::OneTimeCredential>),
 }
 
@@ -20,7 +21,7 @@ pub(super) struct Editor {
     tag_input: Entity<InputState>,
     notes: Entity<InputState>,
     keys: Vec<String>,
-    remember: bool,
+    remember_passphrase: bool,
     _watch_inputs: Vec<Subscription>,
 }
 
@@ -41,14 +42,14 @@ impl Editor {
             user: input("留空使用当前系统用户名", &host.user),
             identity: input("留空使用 OpenSSH 默认私钥", &host.identity),
             name: input("留空使用主机地址", &host.name),
-            tag_input: input("输入标签后按回车，可用逗号分隔", ""),
+            tag_input: input("输入标签后按回车", ""),
             notes: input("添加备注", &host.notes),
             secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder(credential_hint(host.credential.is_some()))
+                    .placeholder(credential_hint(host.auth, host.credential.is_some()))
             }),
-            remember: host.credential.is_some(),
+            remember_passphrase: host.auth == Auth::Key && host.credential.is_some(),
             host,
             keys: vec![],
         };
@@ -243,48 +244,34 @@ impl HostsView {
         };
         let result = (|| -> Result<_> {
             let mut host = e.read(cx)?;
-            let original = self.hosts.iter().find(|h| h.id == host.id);
-            if original.is_some_and(|h| h.same_login(&host)) {
-                host.last_connected = original.and_then(|h| h.last_connected);
-                host.credential = original.and_then(|h| h.credential);
-            } else {
-                host.last_connected = None;
-            }
-            let password = e.secret.read(cx).value();
-            let action = if e.remember {
-                ensure!(
-                    host.can_remember(),
-                    if host.auth == Auth::Key {
-                        "请先选择私钥文件，再保存口令"
-                    } else {
-                        "请先填写登录用户，再保存密码"
-                    }
-                );
-                if password.is_empty() {
-                    ensure!(
-                        host.credential.is_some(),
-                        if host.auth == Auth::Key {
-                            "请填写私钥口令，或取消勾选「保存口令」"
-                        } else {
-                            "请填写登录密码，或取消勾选「保存密码」"
-                        }
-                    );
+            let original = self
+                .hosts
+                .iter()
+                .find(|h| h.id == host.id && h.same_login(&host));
+            host.last_connected = original.and_then(|h| h.last_connected);
+            let saved = original.and_then(|h| h.credential);
+            let secret = e.secret.read(cx).value();
+            let action = if host.auth == Auth::Key && e.remember_passphrase {
+                ensure!(host.can_remember(), "请先选择私钥文件，再保存口令");
+                if secret.is_empty() {
+                    ensure!(saved.is_some(), "请填写私钥口令，或取消勾选「保存口令」");
                     CredentialAction::None
                 } else {
-                    CredentialAction::Remember(password.to_string())
+                    CredentialAction::RememberPassphrase(secret.to_string())
                 }
+            } else if connect && !secret.is_empty() {
+                CredentialAction::Once(Arc::new(ssh::OneTimeCredential::start(
+                    &host,
+                    &secret,
+                    self.service.runtime(),
+                )?))
             } else {
-                host.credential = None;
-                if connect && !password.is_empty() {
-                    CredentialAction::Once(Arc::new(ssh::OneTimeCredential::start(
-                        &host,
-                        &password,
-                        self.service.runtime(),
-                    )?))
-                } else {
-                    CredentialAction::None
-                }
+                CredentialAction::None
             };
+            // A one-time password must never replace a stored credential on the profile.
+            if host.auth == Auth::Password || e.remember_passphrase {
+                host.credential = saved;
+            }
             Ok((host, action))
         })();
         match result {
@@ -293,7 +280,7 @@ impl HostsView {
             Ok((host, CredentialAction::Once(credential))) => {
                 self.finish_save(host, connect, Some(credential), w, cx)
             }
-            Ok((mut host, CredentialAction::Remember(secret))) => {
+            Ok((mut host, CredentialAction::RememberPassphrase(secret))) => {
                 self.busy = true;
                 self.error = None;
                 let profile = host.clone();
@@ -388,10 +375,14 @@ impl HostsView {
                                     e.host.env = env.clone();
                                     e.identity.update(cx, |st, cx| st.set_value("", w, cx));
                                     e.keys.clear();
-                                    e.remember = false;
+                                    e.remember_passphrase = false;
                                     e.secret.update(cx, |st, cx| {
                                         st.set_value("", w, cx);
-                                        st.set_placeholder(credential_hint(false), w, cx);
+                                        st.set_placeholder(
+                                            credential_hint(e.host.auth, false),
+                                            w,
+                                            cx,
+                                        );
                                     });
                                     this.discover_keys(cx);
                                     cx.notify();
@@ -558,18 +549,54 @@ impl HostsView {
             .cloned()
             .collect::<BTreeSet<_>>();
         let view = cx.entity().downgrade();
-        let input = row()
-            .w_full()
+        let input = editor.tag_input.clone();
+        let tags = row()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1p5()
+            .children(editor.host.tags.iter().enumerate().map(|(i, tag)| {
+                let tag = tag.clone();
+                Button::new(("remove-host-tag", i))
+                    .xsmall()
+                    .ghost()
+                    .bg(c(BG_ACTIVE))
+                    .tooltip(format!("移除标签「{tag}」"))
+                    .accessibility_label(format!("移除标签「{tag}」"))
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(div().max_w(px(190.)).truncate().child(tag.clone()))
+                            .child(icon(IconName::X, 12.)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(Dialog::Edit(editor)) = &mut this.dialog {
+                            editor.host.tags.retain(|name| name != &tag);
+                            cx.notify();
+                        }
+                    }))
+            }))
             .child(
                 div()
+                    .min_w(px(118.))
                     .flex_1()
-                    .min_w_0()
-                    .child(form_input(&editor.tag_input, false)),
-            )
+                    .child(Input::new(&editor.tag_input).small().appearance(false)),
+            );
+        form_input_frame(false)
+            .min_h(px(34.))
+            .py_1()
+            .gap_1()
+            .when(!editor.host.tags.is_empty(), |d| d.pl_1p5())
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                input.update(cx, |state, cx| state.focus(w, cx));
+            })
+            .child(tags)
             .when(!known.is_empty(), |d| {
-                d.child(
-                    tool("choose-tag", IconName::ChevronDown, "选择已有标签").dropdown_menu(
-                        move |mut menu, _, _| {
+                d.pr_1().child(
+                    tool("choose-tag", IconName::ChevronDown, "选择已有标签")
+                        .xsmall()
+                        .dropdown_menu(move |mut menu, _, _| {
                             for tag in &known {
                                 let view = view.clone();
                                 let tag = tag.clone();
@@ -587,46 +614,8 @@ impl HostsView {
                                 ));
                             }
                             menu.min_w(px(160.)).max_h(px(230.)).scrollable(true)
-                        },
-                    ),
+                        }),
                 )
-            })
-            .child(
-                Button::new("add-host-tag")
-                    .small()
-                    .outline()
-                    .h(px(34.))
-                    .icon(IconName::Plus)
-                    .label("添加")
-                    .on_click(cx.listener(|this, _, w, cx| this.add_tags(w, cx))),
-            );
-        column()
-            .gap_2()
-            .child(input)
-            .when(!editor.host.tags.is_empty(), |d| {
-                d.child(row().flex_wrap().gap_1p5().children(
-                    editor.host.tags.iter().enumerate().map(|(i, tag)| {
-                        let tag = tag.clone();
-                        Button::new(("remove-host-tag", i))
-                            .xsmall()
-                            .ghost()
-                            .bg(c(BG_ACTIVE))
-                            .tooltip(format!("移除标签「{tag}」"))
-                            .accessibility_label(format!("移除标签「{tag}」"))
-                            .child(
-                                row()
-                                    .gap_1()
-                                    .child(div().max_w(px(190.)).truncate().child(tag.clone()))
-                                    .child(icon(IconName::X, 12.)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(Dialog::Edit(editor)) = &mut this.dialog {
-                                    editor.host.tags.retain(|name| name != &tag);
-                                    cx.notify();
-                                }
-                            }))
-                    }),
-                ))
             })
     }
 
@@ -664,15 +653,16 @@ impl HostsView {
                             {
                                 e.host.auth = method;
                                 // Never reuse a password as a private key passphrase.
-                                e.remember = this.hosts.iter().any(|h| {
+                                let saved = this.hosts.iter().any(|h| {
                                     h.id == e.host.id
                                         && h.env == e.host.env
                                         && h.auth == method
                                         && h.credential.is_some()
                                 });
+                                e.remember_passphrase = method == Auth::Key && saved;
                                 e.secret.update(cx, |st, cx| {
                                     st.set_value("", w, cx);
-                                    st.set_placeholder(credential_hint(e.remember), w, cx);
+                                    st.set_placeholder(credential_hint(method, saved), w, cx);
                                 });
                                 this.error = None;
                                 cx.notify();
@@ -690,18 +680,20 @@ impl HostsView {
     fn credential_row(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
         let key = e.host.auth == Auth::Key;
         let label = if key { "私钥口令" } else { "登录密码" };
-        let save = if key { "保存口令" } else { "保存密码" };
         if e.host.env.is_wsl() {
             return form_row(label, muted("连接时在 WSL 终端输入"));
         }
-        let remember = Checkbox::new("remember-ssh")
+        if !key {
+            return form_row(label, form_input(&e.secret, false));
+        }
+        let remember = Checkbox::new("remember-ssh-key")
             .small()
-            .label(save)
+            .label("保存口令")
             .tooltip("勾选后存入本机系统凭据管理器。未勾选时仅用于本次「保存并连接」。")
-            .checked(e.remember)
+            .checked(e.remember_passphrase)
             .on_change(cx.listener(|this, checked: &bool, w, cx| {
                 if let Some(Dialog::Edit(e)) = &mut this.dialog {
-                    e.remember = *checked;
+                    e.remember_passphrase = *checked;
                     let saved = this.hosts.iter().any(|h| {
                         h.id == e.host.id
                             && h.credential.is_some()
@@ -713,7 +705,7 @@ impl HostsView {
                             if saved && !*checked {
                                 "保存后清除已记住的凭据"
                             } else {
-                                credential_hint(saved)
+                                credential_hint(Auth::Key, saved)
                             },
                             w,
                             cx,
@@ -830,11 +822,12 @@ fn form_row(label: &'static str, control: impl IntoElement) -> Div {
         .child(div().min_w_0().flex_1().child(control))
 }
 
-fn credential_hint(saved: bool) -> &'static str {
-    if saved {
-        "已保存，留空保留原凭据"
-    } else {
-        "可选，留空时在终端输入"
+fn credential_hint(auth: Auth, saved: bool) -> &'static str {
+    match (auth, saved) {
+        (Auth::Password, true) => "仅本次使用，留空使用已保存的密码",
+        (Auth::Password, false) => "仅本次连接使用，留空时在终端输入",
+        (_, true) => "已保存，留空保留原凭据",
+        (_, false) => "可选，留空时在终端输入",
     }
 }
 

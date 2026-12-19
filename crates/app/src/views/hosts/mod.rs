@@ -200,8 +200,12 @@ impl HostsView {
         cx: &mut Context<Self>,
     ) {
         if let Some(host) = self.hosts.iter().find(|h| h.id == id) {
+            let mut login = host.clone();
+            if temporary.is_some() {
+                login.credential = None;
+            }
             cx.emit(Connect {
-                host: host.clone(),
+                host: login,
                 temporary,
                 axis,
                 latency: self.delay(host),

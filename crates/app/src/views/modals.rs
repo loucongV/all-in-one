@@ -2617,9 +2617,8 @@ fn usage_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(fill))
 }
 
-pub(super) fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
+pub(super) fn form_input_frame(has_error: bool) -> gpui::Div {
     div()
-        .h(px(34.0))
         .w_full()
         .px_2p5()
         .rounded_md()
@@ -2639,6 +2638,11 @@ pub(super) fn form_input(state: &Entity<InputState>, has_error: bool) -> impl In
         })
         .flex()
         .items_center()
+}
+
+pub(super) fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
+    form_input_frame(has_error)
+        .h(px(34.0))
         .child(
             div()
                 .flex_1()
