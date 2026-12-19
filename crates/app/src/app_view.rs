@@ -16,7 +16,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::{window_border, window_corner_radii};
+use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
     ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, INSPECTOR_MAX_WIDTH,
@@ -1566,99 +1566,103 @@ impl AioApp {
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radii = window_corner_radii(window, cx);
-        window_border()
-            .shadow_size(px(0.0))
-            .resize_hit_size(px(5.0))
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .overflow_hidden()
-                    .rounded_tl(radii.top_left)
-                    .rounded_tr(radii.top_right)
-                    .rounded_bl(radii.bottom_left)
-                    .rounded_br(radii.bottom_right)
-                    .bg(c(BG_CANVAS))
-                    .text_color(c(TEXT_PRIMARY))
-                    .flex()
-                    .flex_col()
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                        let Some(target) = this.resizing else {
-                            return;
+        // Note: `gpui_component::Root` already wraps the window in `window_border()`
+        // outside `TextSelectionLayer`. Adding a second `window_border()` inside `AioApp`
+        // swallows bubble-phase `MouseMoveEvent`s before `TextSelectionLayer` receives them,
+        // breaking drag-selection across all `TextView`s.
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .bg(c(BG_CANVAS))
+            .text_color(c(TEXT_PRIMARY))
+            .flex()
+            .flex_col()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                let Some(target) = this.resizing else {
+                    return;
+                };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = None;
+                    this.save_ui_prefs();
+                    cx.notify();
+                    return;
+                }
+                let paddings = window_paddings(window);
+                let left_pad = f32::from(paddings.left);
+                let right_pad = f32::from(paddings.right);
+                let win_w = f32::from(window.viewport_size().width);
+                let content_w = (win_w - left_pad - right_pad).max(360.0);
+                let mx = f32::from(ev.position.x);
+                match target {
+                    ResizeTarget::Sidebar => {
+                        let right_taken = if this.inspector_open {
+                            this.inspector_width
+                        } else {
+                            0.0
                         };
-                        if ev.pressed_button != Some(MouseButton::Left) {
-                            this.resizing = None;
-                            this.save_ui_prefs();
-                            cx.notify();
-                            return;
-                        }
-                        let win_w = f32::from(window.viewport_size().width);
-                        let mx = f32::from(ev.position.x);
-                        match target {
-                            ResizeTarget::Sidebar => {
-                                let right_taken = if this.inspector_open {
-                                    this.inspector_width
-                                } else {
-                                    0.0
-                                };
-                                let max_w = (win_w - RAIL_WIDTH - right_taken - 360.0)
-                                    .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-                                this.sidebar_width =
-                                    (mx - RAIL_WIDTH).clamp(SIDEBAR_MIN_WIDTH, max_w);
-                            }
-                            ResizeTarget::Inspector => {
-                                let left_taken = RAIL_WIDTH
-                                    + if this.sidebar_open {
-                                        this.sidebar_width
-                                    } else {
-                                        0.0
-                                    };
-                                let max_w = (win_w - left_taken - 360.0)
-                                    .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
-                                this.inspector_width =
-                                    (win_w - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
-                            }
-                        }
+                        let max_w = (content_w - RAIL_WIDTH - right_taken - 360.0)
+                            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+                        this.sidebar_width =
+                            (mx - left_pad - RAIL_WIDTH).clamp(SIDEBAR_MIN_WIDTH, max_w);
+                    }
+                    ResizeTarget::Inspector => {
+                        let left_taken = RAIL_WIDTH
+                            + if this.sidebar_open {
+                                this.sidebar_width
+                            } else {
+                                0.0
+                            };
+                        let max_w = (content_w - left_taken - 360.0)
+                            .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
+                        this.inspector_width =
+                            (win_w - right_pad - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing.is_some() {
+                        this.resizing = None;
+                        this.save_ui_prefs();
                         cx.notify();
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if this.resizing.is_some() {
-                                this.resizing = None;
-                                this.save_ui_prefs();
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "f11" {
-                            window.toggle_fullscreen();
-                        } else if ev.keystroke.key == "k"
-                            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                        {
-                            this.open_command_palette(window, cx);
-                        } else if ev.keystroke.key == "b"
-                            && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                            && this.domain == DomainTab::Agent
-                        {
-                            this.sidebar_open = !this.sidebar_open;
-                            this.sidebar_seam_hovered = false;
-                            this.save_ui_prefs();
-                            cx.notify();
-                        } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
-                            this.close_modal(cx);
-                        } else if ev.keystroke.key == "escape"
-                            && this.composer.read(cx).value().trim_start().starts_with('/')
-                        {
-                            this.composer.update(cx, |st, cx| {
-                                st.set_value("", window, cx);
-                            });
-                            cx.notify();
-                        }
-                    }))
-                    .child(self.render_titlebar(window, cx))
-                    .child({
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "f11" {
+                    window.toggle_fullscreen();
+                } else if ev.keystroke.key == "k"
+                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                {
+                    this.open_command_palette(window, cx);
+                } else if ev.keystroke.key == "b"
+                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && this.domain == DomainTab::Agent
+                {
+                    this.sidebar_open = !this.sidebar_open;
+                    this.sidebar_seam_hovered = false;
+                    this.save_ui_prefs();
+                    cx.notify();
+                } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
+                    this.close_modal(cx);
+                } else if ev.keystroke.key == "escape"
+                    && this.composer.read(cx).value().trim_start().starts_with('/')
+                {
+                    this.composer.update(cx, |st, cx| {
+                        st.set_value("", window, cx);
+                    });
+                    cx.notify();
+                }
+            }))
+            .child(self.render_titlebar(window, cx))
+            .child({
                         let is_agent = self.domain == DomainTab::Agent;
                         let seam_w = 10.0;
                         let left_seam_x = RAIL_WIDTH
@@ -1873,11 +1877,10 @@ impl Render for AioApp {
                                 )
                             })
                     })
-                    .child(self.render_status_bar(window, cx))
-                    .when(self.active_modal.is_some(), |d| {
-                        d.child(self.render_active_modal(cx))
-                    }),
-            )
+            .child(self.render_status_bar(window, cx))
+            .when(self.active_modal.is_some(), |d| {
+                d.child(self.render_active_modal(cx))
+            })
     }
 }
 
