@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId};
+use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::ExecutionEnv;
 use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
 use gpui::{
@@ -86,6 +86,7 @@ pub struct AioApp {
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
+    pub slash_selected_idx: usize,
 
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
@@ -134,7 +135,10 @@ impl AioApp {
             &composer,
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.slash_selected_idx = 0;
+                    cx.notify();
+                }
                 InputEvent::PressEnter { shift: false, .. } => {
                     this.submit_prompt(window, cx);
                 }
@@ -248,6 +252,7 @@ impl AioApp {
             native_loading: false,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
+            slash_selected_idx: 0,
             inspector_open: false,
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
@@ -699,11 +704,50 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let text = format!("/{cmd_name} ");
+        self.slash_selected_idx = 0;
         self.composer.update(cx, |st, cx| {
             st.set_value(text, window, cx);
             st.focus(window, cx);
         });
         cx.notify();
+    }
+
+    /// Returns filtered, relevance-sorted slash commands when composer starts with `/<prefix>`.
+    pub fn current_slash_suggestions(&self, cx: &Context<Self>) -> Vec<SlashCommandInfo> {
+        let draft = self.composer.read(cx).value().to_string();
+        let Some(prefix) = draft
+            .trim_start()
+            .strip_prefix('/')
+            .filter(|rest| !rest.contains(char::is_whitespace))
+        else {
+            return Vec::new();
+        };
+
+        let q = prefix.to_lowercase();
+        let source = self
+            .current_snapshot()
+            .map(|s| s.commands)
+            .filter(|cmds| !cmds.is_empty())
+            .unwrap_or_else(default_slash_commands);
+
+        let mut matches: Vec<(u8, SlashCommandInfo)> = source
+            .into_iter()
+            .filter_map(|cmd| {
+                let name_l = cmd.name.to_lowercase();
+                if q.is_empty() || name_l.starts_with(&q) {
+                    Some((0, cmd))
+                } else if name_l.contains(&q) {
+                    Some((1, cmd))
+                } else if cmd.description.to_lowercase().contains(&q) {
+                    Some((2, cmd))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        matches.into_iter().map(|(_, cmd)| cmd).collect()
     }
 
     pub fn open_preview(&mut self, raw_path: String, is_diff: bool, cx: &mut Context<Self>) {
@@ -807,6 +851,62 @@ impl Render for AioApp {
                     .text_color(c(TEXT_PRIMARY))
                     .flex()
                     .flex_col()
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if this.active_modal.is_some() || this.domain != DomainTab::Agent {
+                            return;
+                        }
+                        let suggestions = this.current_slash_suggestions(cx);
+                        if suggestions.is_empty() {
+                            return;
+                        }
+                        let len = suggestions.len();
+                        let key = ev.keystroke.key.as_str();
+                        match key {
+                            "up" => {
+                                let cur = this.slash_selected_idx.min(len - 1);
+                                this.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "down" => {
+                                let cur = this.slash_selected_idx.min(len - 1);
+                                this.slash_selected_idx = (cur + 1) % len;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "tab" => {
+                                let idx = this.slash_selected_idx.min(len - 1);
+                                let name = suggestions[idx].name.clone();
+                                this.apply_slash_command(&name, window, cx);
+                                cx.stop_propagation();
+                            }
+                            "enter" if !ev.keystroke.modifiers.shift => {
+                                let idx = this.slash_selected_idx.min(len - 1);
+                                let selected = &suggestions[idx];
+                                let draft = this.composer.read(cx).value().to_string();
+                                let prefix = draft
+                                    .trim_start()
+                                    .strip_prefix('/')
+                                    .unwrap_or("");
+                                // If the user already typed the exact command, let Enter send it directly;
+                                // otherwise complete the highlighted command first.
+                                if !selected.name.eq_ignore_ascii_case(prefix) {
+                                    let name = selected.name.clone();
+                                    this.apply_slash_command(&name, window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }
+                            "escape" => {
+                                this.slash_selected_idx = 0;
+                                this.composer.update(cx, |st, cx| {
+                                    st.set_value("", window, cx);
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if ev.keystroke.key == "f11" {
                             window.toggle_fullscreen();
@@ -968,4 +1068,21 @@ impl Render for AioApp {
                     }),
             )
     }
+}
+
+fn default_slash_commands() -> Vec<SlashCommandInfo> {
+    [
+        ("plan", "先拆解步骤与设计方案，再动手实现"),
+        ("compact", "压缩并总结当前对话上下文以释放空间"),
+        ("grill-me", "通过交互式追问对齐方案细节与边界"),
+        ("learn", "将本次经验或规则沉淀为长期记忆"),
+        ("boost", "开启深度思考、多视角与严格验证模式"),
+        ("goal", "设定长程目标，持续推进直至完全达标"),
+    ]
+    .into_iter()
+    .map(|(name, desc)| SlashCommandInfo {
+        name: name.to_string(),
+        description: desc.to_string(),
+    })
+    .collect()
 }

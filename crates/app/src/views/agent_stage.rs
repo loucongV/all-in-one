@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use aio_agent_agy::{SelectOption, SlashCommandInfo, ToolCallState};
+use aio_agent_agy::{SelectOption, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
     Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -308,28 +308,13 @@ impl AioApp {
         let draft = self.composer.read(cx).value().to_string();
         let has_draft = !draft.trim().is_empty();
 
-        // Filter slash commands when composer starts with '/' (without whitespace yet)
-        let slash_suggestions: Vec<SlashCommandInfo> = draft
-            .trim_start()
-            .strip_prefix('/')
-            .filter(|rest| !rest.contains(char::is_whitespace))
-            .map(|prefix| {
-                let q = prefix.to_lowercase();
-                let source: Vec<SlashCommandInfo> = if snap.commands.is_empty() {
-                    fallback_slash_commands()
-                } else {
-                    snap.commands.clone()
-                };
-                source
-                    .into_iter()
-                    .filter(|cmd| {
-                        q.is_empty()
-                            || cmd.name.to_lowercase().contains(&q)
-                            || cmd.description.to_lowercase().contains(&q)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Filter and rank slash commands using the shared helper (matches keyboard navigation)
+        let slash_suggestions = self.current_slash_suggestions(cx);
+        let slash_active_idx = if slash_suggestions.is_empty() {
+            0
+        } else {
+            self.slash_selected_idx.min(slash_suggestions.len() - 1)
+        };
 
         let mode_options: Vec<SelectOption> = if snap.config.available_modes.is_empty() {
             fallback_mode_options()
@@ -528,58 +513,100 @@ impl AioApp {
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .children(slash_suggestions.into_iter().map(|cmd| {
-                                    let cmd_name = cmd.name.clone();
-                                    let cmd_name_click = cmd.name.clone();
-                                    let desc = cmd.description.clone();
-                                    div()
-                                        .id(SharedString::from(format!("slash-cmd-{cmd_name}")))
-                                        .h(px(34.0))
-                                        .px_3()
-                                        .rounded_lg()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_CARD)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_3()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_slash_command(&cmd_name_click, window, cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2p5()
-                                                .child(
-                                                    icon(IconName::Terminal, 13.0)
-                                                        .text_color(c(TEXT_MUTED)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child(format!("/{cmd_name}")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(desc),
-                                                ),
-                                        )
-                                        .child(
-                                            icon(IconName::ChevronRight, 12.0)
-                                                .text_color(c(TEXT_MUTED)),
-                                        )
-                                })),
+                                .children(slash_suggestions.into_iter().enumerate().map(
+                                    |(i, cmd)| {
+                                        let is_selected = i == slash_active_idx;
+                                        let cmd_name = cmd.name.clone();
+                                        let cmd_name_click = cmd.name.clone();
+                                        let desc = cmd.description.clone();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "slash-cmd-{cmd_name}"
+                                            )))
+                                            .h(px(34.0))
+                                            .px_3()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .bg(if is_selected {
+                                                c(BG_ACTIVE)
+                                            } else {
+                                                c(BG_PANEL)
+                                            })
+                                            .hover(|s| s.bg(c(BG_CARD)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                                if *hovered && this.slash_selected_idx != i {
+                                                    this.slash_selected_idx = i;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.apply_slash_command(
+                                                    &cmd_name_click,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2p5()
+                                                    .child(
+                                                        icon(IconName::Terminal, 13.0).text_color(
+                                                            if is_selected {
+                                                                c(TEXT_PRIMARY)
+                                                            } else {
+                                                                c(TEXT_MUTED)
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(format!("/{cmd_name}")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(if is_selected {
+                                                                c(TEXT_SECONDARY)
+                                                            } else {
+                                                                c(TEXT_MUTED)
+                                                            })
+                                                            .child(desc),
+                                                    ),
+                                            )
+                                            .child(if is_selected {
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(c(BG_PANEL))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child("Enter")
+                                                    .into_any_element()
+                                            } else {
+                                                icon(IconName::ChevronRight, 12.0)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .into_any_element()
+                                            })
+                                    },
+                                )),
                         )
                     })
                     .child(
@@ -1792,23 +1819,6 @@ fn fallback_thought_options() -> Vec<SelectOption> {
             description: None,
         })
         .collect()
-}
-
-fn fallback_slash_commands() -> Vec<SlashCommandInfo> {
-    [
-        ("plan", "先拆解步骤与设计方案，再动手实现"),
-        ("compact", "压缩并总结当前对话上下文以释放空间"),
-        ("grill-me", "通过交互式追问对齐方案细节与边界"),
-        ("learn", "将本次经验或规则沉淀为长期记忆"),
-        ("boost", "开启深度思考、多视角与严格验证模式"),
-        ("goal", "设定长程目标，持续推进直至完全达标"),
-    ]
-    .into_iter()
-    .map(|(name, desc)| SlashCommandInfo {
-        name: name.to_string(),
-        description: desc.to_string(),
-    })
-    .collect()
 }
 
 fn popover_shadow() -> Vec<BoxShadow> {
