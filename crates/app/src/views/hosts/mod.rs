@@ -30,7 +30,7 @@ use super::modals::{form_input, modal_shadow};
 use super::workspace_sidebar::SidebarLayout;
 use crate::theme::*;
 use editor::Editor;
-use filters::{Category, HostFilter};
+use filters::Category;
 
 pub struct Connect {
     pub host: Host,
@@ -57,12 +57,7 @@ enum Dialog {
     Edit(Box<Editor>),
     Delete(Uuid),
     Group(groups::GroupDialog),
-    Choose(Source, HashSet<Uuid>),
-}
-
-enum Source {
-    Config(Import),
-    Project(String),
+    Import(Import, HashSet<Uuid>),
 }
 
 pub struct HostsView {
@@ -72,7 +67,7 @@ pub struct HostsView {
     load_error: Option<String>,
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
-    filter: HostFilter,
+    category: Category,
     status: Reachability,
     pub distros: Vec<String>,
     selected: Option<Uuid>,
@@ -114,7 +109,7 @@ impl HostsView {
             load_error,
             active: HashMap::new(),
             probes: HashMap::new(),
-            filter: HostFilter::default(),
+            category: Category::All,
             status: Reachability::All,
             distros: vec![],
             cards: false,
@@ -124,30 +119,6 @@ impl HostsView {
             busy: false,
             error: None,
         }
-    }
-
-    pub fn show_project(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(window, cx);
-        self.filter.project_id = Some(id);
-        cx.notify();
-    }
-
-    pub fn project_removed(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.filter.project_id.as_deref() == Some(id) {
-            self.filter.project_id = None;
-        }
-        if self
-            .hosts
-            .iter()
-            .any(|h| h.projects.iter().any(|pid| pid == id))
-        {
-            let mut hosts = self.hosts.clone();
-            for host in &mut hosts {
-                host.projects.retain(|pid| pid != id);
-            }
-            self.persist(hosts);
-        }
-        cx.notify();
     }
 
     pub fn connections(&mut self, active: &[(PaneId, Host)], cx: &mut Context<Self>) {
@@ -270,7 +241,7 @@ impl HostsView {
     }
 
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter = HostFilter::default();
+        self.category = Category::All;
         self.clear_search(window, cx);
     }
 

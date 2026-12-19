@@ -36,11 +36,11 @@ impl HostsView {
         }
         self.busy = true;
         self.error = None;
-        self.dialog = Some(Dialog::Choose(
-            Source::Config(Import {
+        self.dialog = Some(Dialog::Import(
+            Import {
                 hosts: vec![],
                 skipped: 0,
-            }),
+            },
             HashSet::new(),
         ));
         let job = self.service.runtime().spawn(async move {
@@ -61,7 +61,7 @@ impl HostsView {
                         });
                         preview.skipped += before - preview.hosts.len();
                         let ids = preview.hosts.iter().map(|h| h.id).collect();
-                        this.dialog = Some(Dialog::Choose(Source::Config(preview), ids));
+                        this.dialog = Some(Dialog::Import(preview, ids));
                     }
                     Ok(Ok(Err(err))) => this.error = Some(err.to_string()),
                     _ => this.error = Some("读取配置超时或中断".into()),
@@ -73,45 +73,8 @@ impl HostsView {
         cx.notify();
     }
 
-    pub(super) fn manage_links(&mut self, cx: &mut Context<Self>) {
-        let Some(pid) = &self.filter.project_id else {
-            return;
-        };
-        let ids = self
-            .hosts
-            .iter()
-            .filter(|h| h.projects.contains(pid))
-            .map(|h| h.id)
-            .collect();
-        self.dialog = Some(Dialog::Choose(Source::Project(pid.clone()), ids));
-        self.error = None;
-        cx.notify();
-    }
-
-    fn apply_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Dialog::Choose(Source::Project(pid), ids)) = &self.dialog {
-            if self.service.get_project(pid).is_none() {
-                self.error = Some("关联的项目已移除".into());
-                cx.notify();
-                return;
-            }
-            let mut hosts = self.hosts.clone();
-            for host in &mut hosts {
-                if ids.contains(&host.id) {
-                    if !host.projects.contains(pid) {
-                        host.projects.push(pid.clone());
-                    }
-                } else {
-                    host.projects.retain(|p| p != pid);
-                }
-            }
-            if self.persist(hosts) {
-                self.dismiss(cx);
-            }
-            cx.notify();
-            return;
-        }
-        let Some(Dialog::Choose(Source::Config(preview), ids)) = &self.dialog else {
+    fn import_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Import(preview, ids)) = &self.dialog else {
             return;
         };
         if ids.is_empty() {
@@ -179,7 +142,7 @@ impl HostsView {
                 heading = "解散主机分组？";
                 let count = self.hosts.iter().filter(|h| &h.group == name).count();
                 content = content.child(title(name.clone())).child(muted(format!(
-                    "组内 {count} 台主机将移至「未分组」，已有连接和项目关联保持不变。"
+                    "组内 {count} 台主机将移至「未分组」，已有连接保持不变。"
                 )));
                 submit = submit
                     .label("解散分组")
@@ -193,43 +156,26 @@ impl HostsView {
                         .child(title(h.name.clone()))
                         .child(muted(h.endpoint()))
                         .child(muted(
-                            "将移除主机资料、项目关联和已保存的凭据。现有终端会话会继续运行。",
+                            "将移除主机资料和已保存的凭据。现有终端会话会继续运行。",
                         ));
                 }
                 submit = submit
                     .label("删除主机")
                     .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx)));
             }
-            Dialog::Choose(source, ids) => {
-                let hosts = match source {
-                    Source::Config(preview) => {
-                        heading = "导入 SSH 主机";
-                        content = content.child(muted(
-                            "仅读取 ~/.ssh/config 中明确的 Host 别名和基本连接参数。不会执行脚本。",
-                        ));
-                        content = content.child(muted(format!(
-                            "可导入 {} 台，已跳过 {} 个重复、通配或不支持的配置",
-                            preview.hosts.len(),
-                            preview.skipped
-                        )));
-                        show_submit = !ids.is_empty();
-                        submit = submit.label(format!("导入 {} 台", ids.len()));
-                        &preview.hosts
-                    }
-                    Source::Project(pid) => {
-                        heading = "管理项目关联";
-                        let project = self
-                            .service
-                            .get_project(pid)
-                            .map(|p| p.name)
-                            .unwrap_or_default();
-                        content = content.child(muted(format!(
-                            "为项目「{project}」选择主机。更改关联不会移动主机或中断连接。"
-                        )));
-                        submit = submit.label("保存关联");
-                        &self.hosts
-                    }
-                };
+            Dialog::Import(preview, ids) => {
+                heading = "导入 SSH 主机";
+                let hosts = &preview.hosts;
+                content = content.child(muted(
+                    "仅读取 ~/.ssh/config 中明确的 Host 别名和基本连接参数。不会执行脚本。",
+                ));
+                content = content.child(muted(format!(
+                    "可导入 {} 台，已跳过 {} 个重复、通配或不支持的配置",
+                    hosts.len(),
+                    preview.skipped
+                )));
+                show_submit = !ids.is_empty();
+                submit = submit.label(format!("导入 {} 台", ids.len()));
                 let all = hosts.len() == ids.len();
                 if !hosts.is_empty() {
                     content = content.child(
@@ -239,11 +185,8 @@ impl HostsView {
                                 .ghost()
                                 .label(if all { "取消全选" } else { "全选" })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(Dialog::Choose(source, ids)) = &mut this.dialog {
-                                        let hosts = match source {
-                                            Source::Project(_) => &this.hosts,
-                                            Source::Config(preview) => &preview.hosts,
-                                        };
+                                    if let Some(Dialog::Import(preview, ids)) = &mut this.dialog {
+                                        let hosts = &preview.hosts;
                                         if hosts.len() == ids.len() {
                                             ids.clear();
                                         } else {
@@ -277,13 +220,10 @@ impl HostsView {
                             14.,
                         ))
                         .child(title(h.name.clone()).flex_1().min_w_0().truncate())
-                        .when(matches!(source, Source::Project(_)), |d| {
-                            d.child(chip(filters::group_label(&h.group).to_owned()))
-                        })
                         .child(muted(h.endpoint()).max_w(px(230.)).truncate())
                         .child(chip(h.auth.label()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Dialog::Choose(_, ids)) = &mut this.dialog {
+                            if let Some(Dialog::Import(_, ids)) = &mut this.dialog {
                                 if !ids.remove(&id) {
                                     ids.insert(id);
                                 }
@@ -291,7 +231,7 @@ impl HostsView {
                             }
                         }))
                 }));
-                submit = submit.on_click(cx.listener(|this, _, w, cx| this.apply_selection(w, cx)));
+                submit = submit.on_click(cx.listener(|this, _, w, cx| this.import_selected(w, cx)));
             }
         }
         actions = actions
@@ -326,7 +266,7 @@ impl HostsView {
                         Dialog::Edit(_) => ModalSize::Md.width_px(),
                         Dialog::Delete(_) => 420.,
                         Dialog::Group(_) => ModalSize::Sm.width_px(),
-                        Dialog::Choose(..) => 610.,
+                        Dialog::Import(..) => 610.,
                     })))
                     .max_h(px(height - 106.))
                     .rounded_lg()

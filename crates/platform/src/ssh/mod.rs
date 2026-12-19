@@ -46,7 +46,6 @@ pub struct Host {
     pub group: String,
     pub tags: Vec<String>,
     pub notes: String,
-    pub projects: Vec<String>,
     pub favorite: bool,
     pub last_connected: Option<i64>,
 }
@@ -69,7 +68,6 @@ impl Default for Host {
             group: String::new(),
             tags: Vec::new(),
             notes: String::new(),
-            projects: Vec::new(),
             favorite: false,
             last_connected: None,
         }

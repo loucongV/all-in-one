@@ -46,7 +46,7 @@ impl HostsView {
     }
 
     fn choose_filter(&mut self, filter: Category, cx: &mut Context<Self>) {
-        self.filter.category = filter;
+        self.category = filter;
         self.selected = None;
         self.status = Reachability::All;
         cx.notify();
@@ -82,12 +82,12 @@ impl HostsView {
                     }),
             );
             for (i, filter) in filters.into_iter().enumerate() {
-                let active = self.filter.category == filter;
+                let active = self.category == filter;
                 let label = filter.name();
                 let count = self
                     .hosts
                     .iter()
-                    .filter(|h| self.filter.matches_category(h, &filter, || self.offline(h)))
+                    .filter(|h| filter.matches(h, || self.offline(h)))
                     .count();
                 let glyph = match &filter {
                     Category::All => IconName::Server,
@@ -178,8 +178,7 @@ impl HostsView {
             .hosts
             .iter()
             .filter(|h| {
-                self.filter
-                    .matches_category(h, &self.filter.category, || self.offline(h))
+                self.category.matches(h, || self.offline(h))
                     && match self.status {
                         Reachability::Online => self.reachable(h),
                         Reachability::Offline => self.offline(h),
@@ -192,7 +191,7 @@ impl HostsView {
                             .any(|s| s.to_lowercase().contains(&query)))
             })
             .collect();
-        let recent = self.filter.category == Category::Recent;
+        let recent = self.category == Category::Recent;
         if recent {
             hosts.sort_by_key(|h| std::cmp::Reverse(h.last_connected));
         } else {
@@ -210,8 +209,6 @@ impl HostsView {
         let compact = available < 610.;
         let cols = ((available - 40.) / 240.).floor().clamp(1., 5.) as u16;
         let view = cx.entity().downgrade();
-        let projects = self.service.list_projects();
-        let narrow = available < 510. && !projects.is_empty();
         let mut body = column()
             .flex_1()
             .h_full()
@@ -250,30 +247,12 @@ impl HostsView {
                         column()
                             .flex_1()
                             .gap_1()
-                            .child(
-                                title(self.filter.category.title())
-                                    .text_size(px(20.))
-                                    .truncate(),
-                            )
+                            .child(title(self.category.title()).text_size(px(20.)).truncate())
                             .child(muted(format!(
                                 "{} 台主机，{} 台可达",
                                 hosts.len(),
                                 hosts.iter().filter(|h| self.reachable(h)).count()
                             ))),
-                    )
-                    .when(
-                        self.filter.project_id.is_some() && !self.hosts.is_empty(),
-                        |d| {
-                            d.child(
-                                Button::new("manage-project-hosts")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Link)
-                                    .tooltip("管理当前项目的主机关联")
-                                    .when(!compact, |b| b.label("管理项目关联"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.manage_links(cx))),
-                            )
-                        },
                     )
                     .child(self.import_button(compact, cx))
                     .child(
@@ -287,12 +266,11 @@ impl HostsView {
             )
             .child(
                 row()
-                    .when(narrow, |d| d.flex_wrap())
                     .child(
                         div()
                             .min_w_0()
-                            .when(narrow, |d| d.w_full())
-                            .when(!narrow, |d| d.flex_1().max_w(px(350.)))
+                            .flex_1()
+                            .max_w(px(350.))
                             .child(form_input(&self.search, false)),
                     )
                     .child(
@@ -329,9 +307,6 @@ impl HostsView {
                                 }),
                             ),
                     )
-                    .when(!projects.is_empty(), |d| {
-                        d.child(self.project_picker(projects, narrow, cx))
-                    })
                     .child(div().flex_1().when(compact, |d| d.flex_none()))
                     .child(
                         tool(
@@ -355,7 +330,7 @@ impl HostsView {
             );
         if hosts.is_empty() {
             let empty = self.hosts.is_empty();
-            let empty_group = matches!(&self.filter.category, Category::Group(name)
+            let empty_group = matches!(&self.category, Category::Group(name)
                 if !name.is_empty() && !self.hosts.iter().any(|h| &h.group == name));
             body = body.child(
                 column()
@@ -383,7 +358,7 @@ impl HostsView {
                     .child(muted(if empty_group {
                         "新建主机，或在已有主机的资料中选择此分组。"
                     } else if empty {
-                        "新建连接或从 ~/.ssh/config 导入，可在多个项目间共用。"
+                        "新建主机，或从 ~/.ssh/config 导入已有连接。"
                     } else {
                         "尝试其他关键词或清除筛选条件。"
                     }))
@@ -431,7 +406,7 @@ impl HostsView {
                 };
                 let (section, rest) = remaining.split_at(n);
                 remaining = rest;
-                if !recent && !matches!(self.filter.category, Category::Group(_)) {
+                if !recent && !matches!(self.category, Category::Group(_)) {
                     list = list.child(
                         row()
                             .px_2()
@@ -548,13 +523,6 @@ impl HostsView {
         let id = h.id;
         let (state, color) = self.state(h);
         let view = cx.entity().downgrade();
-        let projects = h
-            .projects
-            .iter()
-            .filter_map(|id| self.service.get_project(id))
-            .map(|p| p.name)
-            .collect::<Vec<_>>()
-            .join("、");
         let panel = column()
             .id("host-detail")
             .w(px(268.))
@@ -730,7 +698,6 @@ impl HostsView {
             .child(info(&[
                 ("主机分组", filters::group_label(&h.group).to_owned()),
                 ("标签", h.tags.join("、")),
-                ("关联项目", projects),
                 ("备注", h.notes.clone()),
             ]));
         panel.into_any_element()

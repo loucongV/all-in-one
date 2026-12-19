@@ -94,7 +94,7 @@ impl HostsView {
         if let Err(err) = change {
             self.error = Some(err.to_string());
         } else if self.persist_library(hosts, groups) {
-            self.filter.category = category;
+            self.category = category;
             self.selected = None;
             self.dismiss(cx);
         }
@@ -133,11 +133,11 @@ mod tests {
     use super::{BTreeSet, Host, replace_group, save_group_name};
 
     #[test]
-    fn renaming_and_dissolving_a_group_preserves_every_project_link() {
+    fn renaming_and_dissolving_a_group_preserves_host_details() {
         let mut groups = BTreeSet::from(["ops".into(), "dev".into()]);
         let host = Host {
             group: "ops".into(),
-            projects: vec!["ops".into(), "shared".into()],
+            tags: vec!["ops".into(), "shared".into()],
             ..Host::default()
         };
         let mut hosts = vec![
@@ -155,7 +155,7 @@ mod tests {
         }
         save_group_name(&mut groups, &mut hosts, Some("ops"), "release").unwrap();
         assert_eq!(hosts[0].group, "release");
-        assert_eq!(hosts[0].projects, host.projects);
+        assert_eq!(hosts[0].tags, host.tags);
         replace_group(&mut groups, &mut hosts, "release", "").unwrap();
         assert_eq!(
             hosts[0],

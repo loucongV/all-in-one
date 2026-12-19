@@ -1123,7 +1123,6 @@ impl AioApp {
             self.banner_message = Some(format!("移除工作空间失败: {err}"));
         } else {
             self.expanded_projects.remove(&project_id);
-            self.hosts.update(cx, |view, cx| view.project_removed(&project_id, cx));
             if self.selected_project_id.as_deref() == Some(&project_id) {
                 self.dock_open = false;
                 self.selected_project_id = self

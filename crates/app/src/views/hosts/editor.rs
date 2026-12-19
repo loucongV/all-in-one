@@ -39,7 +39,6 @@ impl Editor {
             || host.keepalive != defaults.keepalive;
         let details = !host.group.is_empty()
             || !host.tags.is_empty()
-            || !host.projects.is_empty()
             || !host.notes.is_empty()
             || (!host.name.is_empty() && host.name != host.address);
         let mut editor = Self {
@@ -131,7 +130,7 @@ impl Editor {
 
 impl HostsView {
     pub(super) fn new_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_editor(self.filter.new_host(), w, cx);
+        self.show_editor(self.category.new_host(), w, cx);
     }
 
     pub(super) fn edit(
@@ -243,8 +242,6 @@ impl HostsView {
         let result = (|| -> Result<_> {
             let mut host = e.read(cx)?;
             let original = self.hosts.iter().find(|h| h.id == host.id);
-            host.projects
-                .retain(|pid| self.service.get_project(pid).is_some());
             if original.is_some_and(|h| h.same_login(&host)) {
                 host.last_connected = original.and_then(|h| h.last_connected);
                 host.credential = original.and_then(|h| h.credential);
@@ -343,16 +340,10 @@ impl HostsView {
         }
         self.dismiss(cx);
         self.clear_search(w, cx);
-        if let Some(saved) = self.hosts.iter().find(|h| h.id == id) {
-            if !self.filter.matches_project(saved) {
-                self.filter.project_id = None;
-            }
-            if !self
-                .filter
-                .matches_category(saved, &self.filter.category, || self.offline(saved))
-            {
-                self.filter.category = Category::All;
-            }
+        if let Some(saved) = self.hosts.iter().find(|h| h.id == id)
+            && !self.category.matches(saved, || self.offline(saved))
+        {
+            self.category = Category::All;
         }
         self.selected = Some(id);
         if connect {
@@ -473,42 +464,11 @@ impl HostsView {
             )),
         );
         if e.details {
-            let projects = self.service.list_projects();
             body = body
                 .child(form_row("显示名称", form_input(&e.name, false)))
                 .child(form_row("主机分组", self.group_picker(e)))
                 .child(form_row("标签", form_input(&e.tags, false)))
-                .child(form_row("备注", form_input(&e.notes, false)))
-                .when(!projects.is_empty(), |d| {
-                    d.child(form_row(
-                        "关联项目",
-                        column()
-                            .gap_1()
-                            .child(muted("可多选，项目共享此主机").text_size(px(11.)))
-                            .child(row().flex_wrap().children(
-                                projects.into_iter().enumerate().map(|(i, project)| {
-                                    let pid = project.id;
-                                    choice(
-                                        ("link", i),
-                                        project.name,
-                                        e.host.projects.contains(&pid),
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(Dialog::Edit(e)) = &mut this.dialog {
-                                                if e.host.projects.contains(&pid) {
-                                                    e.host.projects.retain(|id| *id != pid);
-                                                } else {
-                                                    e.host.projects.push(pid.clone());
-                                                }
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                }),
-                            )),
-                    ))
-                });
+                .child(form_row("备注", form_input(&e.notes, false)));
         }
         body
     }

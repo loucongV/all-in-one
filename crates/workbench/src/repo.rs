@@ -393,7 +393,6 @@ mod host_tests {
             name: "server".into(),
             address: "example.test".into(),
             group: "ops".into(),
-            projects: vec!["project-a".into(), "project-b".into()],
             ..Host::default()
         };
         repo.save_hosts(std::slice::from_ref(&host)).unwrap();
@@ -423,6 +422,37 @@ mod host_tests {
     }
 
     #[test]
+    fn legacy_host_links_are_ignored_without_rewriting_the_library_on_load() {
+        let db = Database::open_in_memory().unwrap();
+        let repo = WorkbenchRepo::new(db.clone());
+        let host = Host {
+            name: "api".into(),
+            address: "example.test".into(),
+            auth: Auth::Password,
+            user: "demo".into(),
+            group: "ops".into(),
+            tags: vec!["api".into()],
+            credential: Some(uuid::Uuid::new_v4()),
+            ..Host::default()
+        };
+        let mut old = serde_json::json!([host]);
+        old[0]["projects"] = serde_json::json!(["a", "b"]);
+        let original = old.to_string();
+        db.set_kv(SSH_HOSTS_KEY, &original).unwrap();
+
+        let (hosts, groups) = repo.load_host_library().unwrap();
+        assert_eq!(hosts, [host]);
+        assert_eq!(groups, BTreeSet::from(["ops".into()]));
+        assert_eq!(db.get_kv(SSH_HOSTS_KEY).unwrap(), Some(original));
+
+        repo.save_host_library(&hosts, &groups).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&db.get_kv(SSH_HOSTS_KEY).unwrap().unwrap()).unwrap();
+        assert!(saved[0].get("projects").is_none());
+        assert_eq!(repo.load_host_library().unwrap(), (hosts, groups));
+    }
+
+    #[test]
     fn host_library_roundtrips_references_and_rejects_invalid_replacement() {
         let db = Database::open_in_memory().unwrap();
         let repo = WorkbenchRepo::new(db.clone());
@@ -431,7 +461,6 @@ mod host_tests {
             address: "example.test".into(),
             auth: Auth::Password,
             user: "test".into(),
-            projects: vec!["a".into(), "b".into()],
             credential: Some(uuid::Uuid::new_v4()),
             ..Host::default()
         };
