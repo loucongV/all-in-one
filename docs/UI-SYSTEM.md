@@ -2,7 +2,7 @@
 
 ## Single Source of Truth
 - **Design Tokens**: `crates/app/src/theme.rs`（唯一配色、语义状态与数值格式化真源，禁止视图文件散写硬编码颜色）
-- **Workspace Shell & Views**: `crates/app/src/views/`（`chrome.rs`, `sidebar.rs`, `agent_stage.rs`, `inspector.rs`）
+- **Workspace Shell & Views**: `crates/app/src/views/`（`chrome.rs`, `workspace_sidebar.rs`, `sidebar.rs`, `agent_stage.rs`, `inspector.rs`）
 
 ## Visual Language (Carbon Neutral Industrial Workbench)
 - **Surfaces**: 纯中性炭黑灰阶（无重蓝色底噪），按层级递进：`BG_CANVAS (#0E0F12)` < `BG_CHROME (#121316)` < `BG_PANEL (#15161A)` < `BG_CARD (#1C1E23)` < `BG_HOVER (#23262D)`。
@@ -15,7 +15,8 @@
 - **Chrome Rhythm**：
   - 顶栏标题与全局搜索（`Ctrl+K`）：`38px`
   - 左侧图标导航栏（Activity Rail）：`46px`（仅承载业务域与搜索/设置）
-  - 项目侧栏与主区分隔线：默认隐藏折叠把手，Hover 分隔线浮现（支持 `Ctrl+B`）
+  - Agent 项目、设置导航和 SSH 主机分类共用左侧栏，默认宽 `252px`，拖动分隔线可调至 `200–420px`。宽度跨页共享，展开状态分页面保存。悬停分隔线显示收起箭头，收起后常驻展开箭头，也可用 `Ctrl+B` 切换。弹窗和终端输入期间保留原有按键行为。
+  - 窄窗口优先为主区保留 `360px`，临时限宽不覆盖用户偏好。Agent 检视面板和 SSH 主机详情在剩余空间不足时浮在主区内。
   - 会话子工具条：`34px`（Agent 视图不叠多余标签栏；终端工作区使用 38px 标签工具栏）
   - 右侧检视面板：默认收起，通过底部状态栏右侧（`预览` / `Diff` / `遥测`）或点击文件/图片自动展开
   - 底部状态栏：`26px`
@@ -30,7 +31,7 @@
 
 ## Agent 接入
 
-- 配置中心位于设置页，入口为侧栏设置、命令面板和标题栏账户胶囊。左侧列表宽 222px，首行放品牌图标、名称和启用开关，次行左侧显示连接状态，右侧显示「默认」或「设为默认」。停用项不显示默认操作。设置、新建、导入和遥测面板共用 [Antigravity](https://antigravity.google/) 与 [Codex](https://chatgpt.com/codex) 的图标，资源随应用打包。
+- 配置中心位于设置页，入口为侧栏设置、命令面板和标题栏账户胶囊。左侧列表首行放品牌图标、名称和启用开关，次行左侧显示连接状态，右侧显示「默认」或「设为默认」。停用项不显示默认操作。设置、新建、导入和遥测面板共用 [Antigravity](https://antigravity.google/) 与 [Codex](https://chatgpt.com/codex) 的图标，资源随应用打包。
 - 右侧标题区只显示名称、协议、版本和运行环境。每个 Agent 的「常规设置」和「环境与用量」分开展示，切换页签保留表单草稿。实现位于 `crates/app/src/views/settings.rs`。
 - 启用和设为默认即时生效，切换默认项保留当前编辑对象及表单草稿。默认 Agent 必须已启用，停用前先切换默认项。「常规设置」中的 CLI 路径、权限与审批、模型和推理强度通过「保存更改」提交。「撤销更改」还原已保存的值。新会话默认值仅用于新建会话。
 - 打开设置时自动探测已启用的 Agent，启用或保存路径变更后只探测对应的 Agent。探测失败或未登录时在提示旁提供「重试」。手动刷新图标位于「环境与用量」的配额卡片内。停用的 Agent 只查找路径，不启动 CLI。

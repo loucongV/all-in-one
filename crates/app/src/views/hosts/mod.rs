@@ -25,6 +25,7 @@ use gpui_component::{
 use uuid::Uuid;
 
 use super::modals::{form_input, modal_shadow};
+use super::workspace_sidebar::SidebarLayout;
 use crate::theme::*;
 use editor::Editor;
 
@@ -326,9 +327,18 @@ impl HostsView {
     }
 }
 
-impl Render for HostsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = f32::from(window.viewport_size().width) - RAIL_WIDTH;
+impl HostsView {
+    pub fn sidebar_available(&self) -> bool {
+        self.dialog.is_none() && self.load_error.is_none()
+    }
+
+    pub fn render_library(
+        &self,
+        sidebar: Option<SidebarLayout>,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let height = f32::from(window.viewport_size().height);
         let mut root = div()
             .id("hosts")
@@ -355,7 +365,7 @@ impl Render for HostsView {
             return root.child(div().p_5().text_color(c(ACCENT_AMBER)).child(error));
         }
         root = root
-            .child(self.library(width, cx))
+            .child(self.library(width, sidebar, cx))
             .child(self.status_bar())
             .when(self.dialog.is_none(), |d| {
                 d.when_some(self.error.clone(), |d, msg| {

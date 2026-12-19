@@ -82,17 +82,12 @@ impl HostsView {
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = column()
+    fn sidebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = layout
+            .panel()
             .id("host-library")
-            .h_full()
-            .w(px(184.))
-            .flex_shrink_0()
             .py_4()
             .px_2()
-            .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(c(BORDER_SUBTLE))
             .overflow_y_scroll();
         for (heading, filters) in self.filters() {
             if filters.is_empty() {
@@ -173,7 +168,12 @@ impl HostsView {
             .child("OpenSSH")
     }
 
-    pub(super) fn library(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn library(
+        &self,
+        width: f32,
+        sidebar: Option<SidebarLayout>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut hosts: Vec<_> = self
             .hosts
@@ -199,10 +199,9 @@ impl HostsView {
             hosts.sort_by_key(|h| (&h.group, !h.favorite, &h.name));
         }
         let selected = hosts.iter().copied().find(|h| Some(h.id) == self.selected);
-        let sidebar = width >= 880.;
-        let overlay = width < 680.;
-        let available = width
-            - if sidebar { 184. } else { 0. }
+        let stage_width = width - sidebar.map_or(0., |s| s.width);
+        let overlay = stage_width < 680.;
+        let available = stage_width
             - if selected.is_some() && !overlay {
                 268.
             } else {
@@ -218,7 +217,7 @@ impl HostsView {
             .gap_3()
             .child(
                 row()
-                    .when(!sidebar, |d| {
+                    .when(sidebar.is_none(), |d| {
                         let filters = self
                             .filters()
                             .into_iter()
@@ -451,7 +450,7 @@ impl HostsView {
             .flex_1()
             .min_h_0()
             .gap_0()
-            .when(sidebar, |d| d.child(self.sidebar(cx)))
+            .when_some(sidebar, |d, layout| d.child(self.sidebar(layout, cx)))
             .child(body)
             .when_some(selected, |d, host| d.child(self.details(host, overlay, cx)))
             .into_any_element()

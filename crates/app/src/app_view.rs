@@ -21,12 +21,13 @@ use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
     ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, INSPECTOR_MAX_WIDTH,
-    INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, TEXT_PRIMARY, c, icon, tip,
+    INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH,
+    TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, HostsView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
+use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
@@ -111,9 +112,7 @@ pub struct AioApp {
     pub side_parents: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 
-    pub sidebar_open: bool,
-    pub sidebar_width: f32,
-    pub sidebar_seam_hovered: bool,
+    pub sidebars: Sidebars,
     pub show_archived_sessions: bool,
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<ModalError>,
@@ -163,10 +162,16 @@ impl AioApp {
     ) -> Self {
         let projects = service.list_projects();
         let prefs = service.load_ui_prefs();
+        let sidebars = Sidebars::from_prefs(&prefs);
         let terminal = cx.new(|cx| {
             TerminalView::new(prefs.terminal.clone(), service.runtime().clone(), window, cx)
         });
         let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
+        let observe_hosts = cx.observe(&hosts, |this, _, cx| {
+            if this.domain == DomainTab::Ssh {
+                cx.notify();
+            }
+        });
         let sub_hosts = cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
             this.connect_host(&request.host, request.axis, request.latency, window, cx);
         });
@@ -200,11 +205,6 @@ impl AioApp {
                     })
                     .map(|s| s.id)
             });
-        let saved_sidebar_open = prefs.sidebar_open.unwrap_or(true);
-        let saved_sidebar_width = prefs
-            .sidebar_width
-            .map(|w| w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
-            .unwrap_or(SIDEBAR_WIDTH);
         let saved_inspector_width = prefs
             .inspector_width
             .map(|w| w.clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH))
@@ -434,6 +434,7 @@ impl AioApp {
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
+                observe_hosts,
                 sub_hosts,
                 sub_terminal,
                 sub_composer,
@@ -443,9 +444,7 @@ impl AioApp {
                 sub_rename,
                 sub_keys,
             ],
-            sidebar_open: saved_sidebar_open,
-            sidebar_width: saved_sidebar_width,
-            sidebar_seam_hovered: false,
+            sidebars,
             show_archived_sessions: false,
             active_modal: None,
             modal_error: None,
@@ -1147,8 +1146,10 @@ impl AioApp {
         self.service.save_ui_prefs(&UiPrefs {
             terminal: self.terminal_prefs.clone(),
             side_parents: self.side_parents.clone(),
-            sidebar_open: Some(self.sidebar_open),
-            sidebar_width: Some(self.sidebar_width),
+            sidebar_open: Some(self.sidebars.agent_open),
+            settings_sidebar_open: Some(self.sidebars.settings_open),
+            ssh_sidebar_open: Some(self.sidebars.ssh_open),
+            sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             selected_project_id: self.selected_project_id.clone(),
             selected_session_id: self.selected_session_id.clone(),
@@ -1541,8 +1542,20 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.terminal.read(cx).has_focus(window, cx) {
+        if (self.domain == DomainTab::Terminal || (self.domain == DomainTab::Agent && self.dock_open))
+            && self.terminal.read(cx).has_focus(window, cx)
+        {
             return false;
+        }
+        if keystroke.key == "b"
+            && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && self.resizing.is_none()
+            && self.can_toggle_sidebar(cx)
+        {
+            self.toggle_sidebar(cx);
+            return true;
         }
         // 输入框聚焦时 Ctrl+C 会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在回答区拖选的文本无法复制；有窗口级文本选区时优先复制选区。
@@ -1793,7 +1806,7 @@ impl Render for AioApp {
                 let left_pad = f32::from(paddings.left);
                 let right_pad = f32::from(paddings.right);
                 let win_w = f32::from(window.viewport_size().width);
-                let content_w = (win_w - left_pad - right_pad).max(360.0);
+                let workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
                 let mx = f32::from(ev.position.x);
                 match target {
                     ResizeTarget::Terminal => {
@@ -1802,25 +1815,14 @@ impl Render for AioApp {
                             .clamp(162., (height - 290.).max(162.));
                     }
                     ResizeTarget::Sidebar => {
-                        let right_taken = if this.inspector_open {
-                            this.inspector_width
-                        } else {
-                            0.0
-                        };
-                        let max_w = (content_w - RAIL_WIDTH - right_taken - 360.0)
-                            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-                        this.sidebar_width =
-                            (mx - left_pad - RAIL_WIDTH).clamp(SIDEBAR_MIN_WIDTH, max_w);
+                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH)
+                            .round()
+                            .clamp(SIDEBAR_MIN_WIDTH, Sidebars::max_width(workspace_width));
                     }
                     ResizeTarget::Inspector => {
-                        let left_taken = RAIL_WIDTH
-                            + if this.sidebar_open {
-                                this.sidebar_width
-                            } else {
-                                0.0
-                            };
-                        let max_w = (content_w - left_taken - 360.0)
-                            .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
+                        let sidebar = this.sidebar_layout(workspace_width);
+                        let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
+                        let max_w = InspectorLayout::max_width(stage_width);
                         this.inspector_width =
                             (win_w - right_pad - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
                     }
@@ -1848,14 +1850,6 @@ impl Render for AioApp {
                     && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                 {
                     this.open_command_palette(window, cx);
-                } else if ev.keystroke.key == "b"
-                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                    && this.domain == DomainTab::Agent
-                {
-                    this.sidebar_open = !this.sidebar_open;
-                    this.sidebar_seam_hovered = false;
-                    this.save_ui_prefs();
-                    cx.notify();
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                     this.close_modal(cx);
                 } else if ev.keystroke.key == "escape"
@@ -1871,26 +1865,14 @@ impl Render for AioApp {
             .child({
                         let is_agent = self.domain == DomainTab::Agent;
                         let seam_w = 10.0;
-                        let left_seam_x = RAIL_WIDTH
-                            + if self.sidebar_open {
-                                self.sidebar_width
-                            } else {
-                                0.0
-                            }
-                            - seam_w / 2.0;
-                        let right_seam_r = self.inspector_width - seam_w / 2.0;
-                        let toggle_tip = if self.sidebar_open {
-                            "收起项目侧栏 (Ctrl+B)"
-                        } else {
-                            "展开项目侧栏 (Ctrl+B)"
-                        };
-                        let toggle_icon = if self.sidebar_open {
-                            IconName::ChevronLeft
-                        } else {
-                            IconName::ChevronRight
-                        };
-                        let show_left_btn =
-                            self.sidebar_seam_hovered && self.resizing.is_none();
+                        let paddings = window_paddings(window);
+                        let workspace_width = f32::from(
+                            window.viewport_size().width - paddings.left - paddings.right,
+                        ) - RAIL_WIDTH;
+                        let sidebar = self.sidebar_layout(workspace_width);
+                        let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
+                        let inspector = InspectorLayout::new(stage_width, self.inspector_width);
+                        let right_seam_r = inspector.width - seam_w / 2.0;
                         let show_right_btn =
                             self.inspector_seam_hovered && self.resizing.is_none();
 
@@ -1911,20 +1893,24 @@ impl Render for AioApp {
                                     .flex()
                                     .child(match self.domain {
                                         DomainTab::Agent => div()
+                                            .relative()
                                             .flex_1()
                                             .min_w_0()
                                             .h_full()
                                             .flex()
-                                            .when(self.sidebar_open, |d| {
-                                                d.child(self.render_sidebar(cx))
+                                            .when_some(sidebar, |d, layout| {
+                                                d.child(self.render_sidebar(layout, cx))
                                             })
                                             .child(self.agent_with_terminal(window, cx))
                                             .when(self.inspector_open, |d| {
-                                                d.child(self.render_inspector(cx))
+                                                d.child(self.render_inspector(inspector, cx))
                                             })
                                             .into_any_element(),
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
-                                        DomainTab::Ssh => self.hosts.clone().into_any_element(),
+                                        DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
+                                            view.render_library(sidebar, workspace_width, window, cx)
+                                                .into_any_element()
+                                        }),
                                         DomainTab::Sql => self
                                             .render_roadmap_placeholder(
                                                 "SQL 数据库工作区（Phase 4）",
@@ -1932,80 +1918,14 @@ impl Render for AioApp {
                                             )
                                             .into_any_element(),
                                         DomainTab::Settings => {
-                                            self.render_settings_view(cx).into_any_element()
+                                            self.render_settings_view(sidebar, cx).into_any_element()
                                         }
                                     }),
                             )
-                            .when(is_agent, |d| {
-                                d.child(
-                                    // Unified left seam centered on the divider line (both expanded and collapsed)
-                                    div()
-                                        .id("sidebar-seam-trigger")
-                                        .absolute()
-                                        .top_0()
-                                        .bottom_0()
-                                        .left(px(left_seam_x))
-                                        .w(px(seam_w))
-                                        .when(self.sidebar_open, |s| {
-                                            s.cursor_col_resize().on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.resizing = Some(ResizeTarget::Sidebar);
-                                                    cx.stop_propagation();
-                                                    cx.notify();
-                                                }),
-                                            )
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_hover(cx.listener(|this, hovered, _, cx| {
-                                            if this.sidebar_seam_hovered != *hovered {
-                                                this.sidebar_seam_hovered = *hovered;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .when(show_left_btn, |inner| {
-                                            inner.child(
-                                                div()
-                                                    .id("sidebar-seam-toggle-btn")
-                                                    .flex_shrink_0()
-                                                    .w(px(18.0))
-                                                    .h(px(36.0))
-                                                    .rounded_md()
-                                                    .bg(c(BG_CARD))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_STRONG))
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_HOVER))
-                                                            .border_color(c(ACCENT_BLUE))
-                                                    })
-                                                    .cursor_pointer()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .tooltip(tip(toggle_tip))
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, _, cx| {
-                                                            cx.stop_propagation();
-                                                        },
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.sidebar_open = !this.sidebar_open;
-                                                        this.sidebar_seam_hovered = false;
-                                                        this.save_ui_prefs();
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        icon(toggle_icon, 13.0)
-                                                            .text_color(c(TEXT_PRIMARY)),
-                                                    ),
-                                            )
-                                        }),
-                                )
+                            .when(self.can_toggle_sidebar(cx), |d| {
+                                d.child(self.render_sidebar_seam(sidebar, cx))
                             })
-                            .when(is_agent && self.inspector_open, |d| {
+                            .when(is_agent && self.inspector_open && !inspector.overlay, |d| {
                                 d.child(
                                     // Unified right seam centered on the inspector's left divider line
                                     div()

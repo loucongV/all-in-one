@@ -16,6 +16,7 @@ use gpui_component::{
 };
 
 use super::modals::form_input;
+use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::{AioApp, DomainTab};
 use crate::theme::*;
 use cli_picker::CliPicker;
@@ -242,20 +243,16 @@ impl AioApp {
 
     fn agent_navigation(
         &self,
+        layout: SidebarLayout,
         settings: &AgentSettings,
         project: Option<&str>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        div()
-            .w(px(222.))
-            .h_full()
-            .flex_shrink_0()
-            .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(c(BORDER_SUBTLE))
+        layout
+            .panel()
+            .id("settings-navigation")
+            .overflow_y_scroll()
             .p_3()
-            .flex()
-            .flex_col()
             .gap_1()
             .child(
                 div()
@@ -399,7 +396,11 @@ impl AioApp {
             )
     }
 
-    pub fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_settings_view(
+        &self,
+        sidebar: Option<SidebarLayout>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let settings = self.service.agent_settings();
         let kind = self.editor.kind;
         let config = &settings.agents[&kind];
@@ -538,7 +539,9 @@ impl AioApp {
             .flex()
             .text_xs()
             .text_color(c(TEXT_PRIMARY))
-            .child(self.agent_navigation(&settings, project.as_deref(), cx))
+            .when_some(sidebar, |d, layout| {
+                d.child(self.agent_navigation(layout, &settings, project.as_deref(), cx))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!(

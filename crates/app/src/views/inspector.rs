@@ -14,9 +14,14 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct, format_pct_int, format_tokens, icon, tip,
 };
 use crate::views::agent_stage::render_diff_block;
+use crate::views::workspace_sidebar::InspectorLayout;
 
 impl AioApp {
-    pub fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_inspector(
+        &self,
+        layout: InspectorLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let path_copied = self.copied_key.as_deref() == Some("preview-path");
         let content_copied = self.copied_key.as_deref() == Some("preview-content");
 
@@ -53,7 +58,8 @@ impl AioApp {
 
         div()
             .relative()
-            .w(px(self.inspector_width))
+            .when(layout.overlay, |d| d.absolute().top_0().right_0().occlude())
+            .w(px(layout.width))
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()

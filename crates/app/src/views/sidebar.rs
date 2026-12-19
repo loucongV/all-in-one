@@ -7,7 +7,8 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
 
-use crate::app_view::{AioApp, DomainTab, ResizeTarget};
+use super::workspace_sidebar::SidebarLayout;
+use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
@@ -16,7 +17,11 @@ use crate::theme::{
 
 impl AioApp {
     /// Unified 2-level collapsible workspace tree: Project (Workspace) -> Sessions.
-    pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_sidebar(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let projects = self.service.list_projects();
         let multiple = self.service.agent_settings().enabled().count() > 1;
         let archived_total = self
@@ -27,20 +32,9 @@ impl AioApp {
             .count();
         let weak_app = cx.entity().downgrade();
 
-        div()
-            .w(px(self.sidebar_width))
-            .flex_shrink_0()
-            .h_full()
+        layout
+            .panel()
             .overflow_hidden()
-            .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(if self.resizing == Some(ResizeTarget::Sidebar) {
-                c(ACCENT_BLUE)
-            } else {
-                c(BORDER_SUBTLE)
-            })
-            .flex()
-            .flex_col()
             .child(
                 // Sidebar header
                 div()
