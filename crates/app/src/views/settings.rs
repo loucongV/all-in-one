@@ -89,6 +89,7 @@ enum Choice {
 impl AioApp {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_modal(cx);
+        self.terminal_settings_open = false;
         self.domain = DomainTab::Settings;
         let (kind, project) = self.current_scope();
         for enabled in self.service.agent_settings().enabled() {
@@ -267,7 +268,7 @@ impl AioApp {
             .children(AgentKind::ALL.into_iter().map(|agent| {
                 let enabled = settings.agents[&agent].enabled;
                 let report = self.service.agent_report(agent, project);
-                let selected = self.editor.kind == agent;
+                let selected = !self.terminal_settings_open && self.editor.kind == agent;
                 let status = if enabled { report.state() } else { "已停用" };
                 let color = if !enabled {
                     TEXT_MUTED
@@ -321,7 +322,8 @@ impl AioApp {
                     .flex_col()
                     .gap_2()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.editor.kind != agent {
+                        if this.terminal_settings_open || this.editor.kind != agent {
+                            this.terminal_settings_open = false;
                             this.edit_agent(agent, window, cx);
                         }
                     }))
@@ -363,6 +365,38 @@ impl AioApp {
                             .child(default_control),
                     )
             }))
+            .child(
+                div()
+                    .mt_3()
+                    .mb_1()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE)),
+            )
+            .child(
+                div()
+                    .id("settings-terminal")
+                    .focusable()
+                    .tab_stop(true)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_3()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(self.terminal_settings_open, |d| d.bg(c(BG_ACTIVE)))
+                    .when(!self.terminal_settings_open, |d| {
+                        d.hover(|s| s.bg(c(BG_HOVER)))
+                    })
+                    .child(icon(IconName::SquareTerminal, 22.).text_color(c(TEXT_SECONDARY)))
+                    .child("终端")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.terminal_settings_open = true;
+                        cx.notify();
+                    })),
+            )
     }
 
     pub fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -515,7 +549,11 @@ impl AioApp {
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
-                    .child(detail),
+                    .child(if self.terminal_settings_open {
+                        self.terminal_options(cx)
+                    } else {
+                        detail.into_any_element()
+                    }),
             )
     }
 

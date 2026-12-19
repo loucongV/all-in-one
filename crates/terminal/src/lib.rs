@@ -1,0 +1,615 @@
+//! Shell lifetime and VT emulation are independent of the view displaying the grid.
+mod input;
+mod shell;
+pub use alacritty_terminal::term::cell::Flags;
+pub use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+pub use input::encode_key;
+pub use shell::{Shell, TerminalSettings, native_shells};
+
+use std::io::{Read, Write};
+use std::sync::{
+    Arc, Mutex, MutexGuard, Weak,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::thread;
+
+use alacritty_terminal::{
+    Term,
+    event::{Event, EventListener, WindowSize},
+    grid::{Dimensions, Scroll},
+    index::{Boundary, Column, Line, Point, Side},
+    selection::{Selection, SelectionType},
+    term::{Config, Osc52, TermMode, search::RegexSearch},
+    vte::ansi::{Processor, Rgb},
+};
+use anyhow::{Context, Result, ensure};
+use portable_pty::{Child, MasterPty, PtySize, native_pty_system};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.rows as usize
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows as usize
+    }
+    fn columns(&self) -> usize {
+        self.cols as usize
+    }
+}
+
+impl Size {
+    fn pty(self) -> PtySize {
+        PtySize {
+            rows: self.rows,
+            cols: self.cols,
+            pixel_width: self.cols.saturating_mul(self.cell_width),
+            pixel_height: self.rows.saturating_mul(self.cell_height),
+        }
+    }
+}
+
+struct Replies {
+    writer: Weak<mpsc::Sender<Vec<u8>>>,
+    size: Arc<Mutex<Size>>,
+}
+
+impl EventListener for Replies {
+    fn send_event(&self, event: Event) {
+        let response = match event {
+            Event::PtyWrite(text) => text,
+            Event::TextAreaSizeRequest(format) => {
+                let viewport = *self.size.lock().unwrap();
+                format(WindowSize {
+                    num_lines: viewport.rows,
+                    num_cols: viewport.cols,
+                    cell_width: viewport.cell_width,
+                    cell_height: viewport.cell_height,
+                })
+            }
+            Event::ColorRequest(index, format) => {
+                format(if index == NamedColor::Background as usize {
+                    Rgb {
+                        r: 14,
+                        g: 15,
+                        b: 18,
+                    }
+                } else {
+                    Rgb {
+                        r: 236,
+                        g: 238,
+                        b: 242,
+                    }
+                })
+            }
+            _ => return,
+        };
+        if let Some(writer) = self.writer.upgrade() {
+            let _ = writer.send(response.into_bytes());
+        }
+    }
+}
+
+fn options(history: usize) -> Config {
+    Config {
+        scrolling_history: history.min(100_000),
+        osc52: Osc52::Disabled,
+        ..Default::default()
+    }
+}
+
+pub struct Terminal {
+    master: Box<dyn MasterPty + Send>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+    writer: Arc<mpsc::Sender<Vec<u8>>>,
+    size: Arc<Mutex<Size>>,
+    screen: Arc<Mutex<Term<Replies>>>,
+    dirty: Arc<AtomicBool>,
+    pub exit: Option<String>,
+}
+
+impl Terminal {
+    pub fn spawn(shell: &Shell, cwd: Option<&str>, history: usize) -> Result<Self> {
+        let command = shell.command(cwd)?;
+        let size = Size {
+            cols: 100,
+            rows: 26,
+            cell_width: 8,
+            cell_height: 19,
+        };
+        let pair = native_pty_system().openpty(size.pty())?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut output = pair.master.take_writer()?;
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .context("启动 Shell 失败")?;
+        drop(pair.slave);
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let writer = Arc::new(tx);
+        let viewport = Arc::new(Mutex::new(size));
+        let replies = Replies {
+            writer: Arc::downgrade(&writer),
+            size: viewport.clone(),
+        };
+        let screen = Arc::new(Mutex::new(Term::new(options(history), &size, replies)));
+        let dirty = Arc::new(AtomicBool::new(true));
+        // A long paste must not block painting or the PTY reader.
+        thread::spawn(move || {
+            for bytes in rx {
+                if output
+                    .write_all(&bytes)
+                    .and_then(|_| output.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let grid = screen.clone();
+        let pending = dirty.clone();
+        thread::spawn(move || {
+            let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+            let mut bytes = [0u8; 16384];
+            loop {
+                let n = match reader.read(&mut bytes) {
+                    Ok(0) => break,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                    Ok(n) => n,
+                };
+                parser.advance(&mut *grid.lock().unwrap(), &bytes[..n]);
+                pending.store(true, Ordering::Release);
+            }
+        });
+        Ok(Self {
+            master: pair.master,
+            child: Some(child),
+            writer,
+            size: viewport,
+            screen,
+            dirty,
+            exit: None,
+        })
+    }
+
+    fn grid(&self) -> MutexGuard<'_, Term<Replies>> {
+        self.screen.lock().unwrap()
+    }
+
+    pub fn working_directory(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.child.as_ref()?.process_id() {
+            let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+            return path.to_str().map(str::to_owned);
+        }
+        None
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(Some(exit)) => self.exit = Some(format!("已退出 · {}", exit.exit_code())),
+                Ok(None) => return self.dirty.swap(false, Ordering::AcqRel),
+                Err(err) => self.exit = Some(err.to_string()),
+            }
+            self.child = None;
+            return true;
+        }
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn resize(&self, size: Size) -> Result<()> {
+        ensure!(size.cols >= 2 && size.rows >= 1, "终端尺寸无效");
+        if self.size() == size {
+            return Ok(());
+        }
+        if self.exit.is_none() {
+            self.master.resize(size.pty())?;
+        }
+        let mut screen = self.grid();
+        *self.size.lock().unwrap() = size;
+        screen.resize(size);
+        Ok(())
+    }
+
+    pub fn size(&self) -> Size {
+        *self.size.lock().unwrap()
+    }
+
+    pub fn set_history(&self, history: usize) {
+        self.grid().set_options(options(history));
+    }
+
+    pub fn send(&self, bytes: impl Into<Vec<u8>>) -> Result<()> {
+        ensure!(self.exit.is_none(), "终端已退出");
+        let mut screen = self.grid();
+        screen.selection = None;
+        screen.scroll_display(Scroll::Bottom);
+        drop(screen);
+        self.writer
+            .send(bytes.into())
+            .map_err(|_| anyhow::anyhow!("终端输入已关闭"))
+    }
+
+    pub fn paste(&self, text: &str) -> Result<()> {
+        let text = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace(['\x1b', '\0'], "");
+        if self.grid().mode().contains(TermMode::BRACKETED_PASTE) {
+            self.send(format!("\x1b[200~{text}\x1b[201~"))
+        } else {
+            self.send(text.replace('\n', "\r"))
+        }
+    }
+
+    pub fn awaiting_prompt(&self) -> bool {
+        let screen = self.grid();
+        self.exit.is_none()
+            && screen.grid().cursor.point.column.0 == 0
+            && !screen
+                .mode()
+                .intersects(TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN)
+    }
+
+    pub fn insert_command(&self, text: &str) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(pid) = self.master.process_group_leader() {
+            ensure!(
+                self.child.as_ref().and_then(|child| child.process_id()) == Some(pid as u32),
+                "当前有前台任务，请返回 Shell 后重试"
+            );
+        }
+        ensure!(
+            !text.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "命令含有控制字符，请检查后手动输入"
+        );
+        let mode = *self.grid().mode();
+        ensure!(
+            !mode.contains(TermMode::ALT_SCREEN),
+            "请先退出全屏程序并返回 Shell"
+        );
+        if mode.contains(TermMode::BRACKETED_PASTE) {
+            self.send(format!("\x1b[200~{text}\x1b[201~"))
+        } else {
+            ensure!(
+                !text.contains('\n'),
+                "当前 Shell 无法安全填入多行命令，请逐行复制"
+            );
+            self.send(text.as_bytes())
+        }
+    }
+
+    pub fn app_cursor(&self) -> bool {
+        self.grid().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    pub fn scroll(&self, lines: i32) {
+        let mut screen = self.grid();
+        if screen
+            .mode()
+            .contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+        {
+            let prefix = if screen.mode().contains(TermMode::APP_CURSOR) {
+                "\x1bO"
+            } else {
+                "\x1b["
+            };
+            let code = if lines > 0 { "A" } else { "B" };
+            let _ = self.writer.send(
+                format!("{prefix}{code}")
+                    .repeat(lines.unsigned_abs().min(50) as usize)
+                    .into_bytes(),
+            );
+        } else {
+            screen.scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    pub fn mouse(&self, col: usize, row: usize, button: u8, release: bool) -> bool {
+        let screen = self.grid();
+        let mode = screen.mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) {
+            return false;
+        }
+        if button == 32 && !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+            return true;
+        }
+        let (x, y) = (col + 1, row + 1);
+        let bytes = if mode.contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{button};{x};{y}{}", if release { 'm' } else { 'M' }).into_bytes()
+        } else if x < 224 && y < 224 {
+            vec![
+                27,
+                b'[',
+                b'M',
+                32 + if release { 3 } else { button },
+                32 + x as u8,
+                32 + y as u8,
+            ]
+        } else {
+            return true;
+        };
+        let _ = self.writer.send(bytes);
+        true
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.grid().selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    pub fn select(&self, col: usize, row: usize, right: bool, clicks: usize) {
+        let mut screen = self.grid();
+        let at = grid_point(&screen, col, row);
+        let side = if right { Side::Right } else { Side::Left };
+        match clicks {
+            0 => {
+                if let Some(selection) = &mut screen.selection {
+                    selection.update(at, side);
+                }
+            }
+            1 => screen.selection = Some(Selection::new(SelectionType::Simple, at, side)),
+            2 => screen.selection = Some(Selection::new(SelectionType::Semantic, at, side)),
+            _ => screen.selection = Some(Selection::new(SelectionType::Lines, at, side)),
+        }
+    }
+
+    pub fn link(&self, col: usize, row: usize) -> Option<String> {
+        let screen = self.grid();
+        let at = grid_point(&screen, col, row);
+        let line = &screen.grid()[at.line];
+        let url = if let Some(link) = line[at.column].hyperlink() {
+            link.uri().to_owned()
+        } else {
+            let mut start = at.column.0;
+            while start > 0 && !line[Column(start - 1)].c.is_whitespace() {
+                start -= 1;
+            }
+            (start..screen.columns())
+                .map(|idx| line[Column(idx)].c)
+                .take_while(|c| !c.is_whitespace())
+                .collect::<String>()
+                .trim_matches(&['"', '\'', '(', ')', '<', '>', ',', '.', '[', ']'][..])
+                .to_owned()
+        };
+        (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+    }
+
+    pub fn find(&self, query: &str, backwards: bool) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        let literal = query.chars().fold(String::new(), |mut pattern, ch| {
+            if r"\.^$|?*+()[]{}-".contains(ch) {
+                pattern.push('\\');
+            }
+            pattern.push(ch);
+            pattern
+        });
+        let Ok(mut regex) = RegexSearch::new(&literal) else {
+            return false;
+        };
+        let mut screen = self.grid();
+        let direction = if backwards { Side::Left } else { Side::Right };
+        let range = screen.selection.as_ref().and_then(|s| s.to_range(&screen));
+        let origin = match (range, backwards) {
+            (Some(range), false) => range.end.add(&*screen, Boundary::None, 1),
+            (Some(range), true) => range.start.sub(&*screen, Boundary::None, 1),
+            (None, true) => grid_point(&screen, screen.columns() - 1, screen.screen_lines() - 1),
+            (None, false) => grid_point(&screen, 0, 0),
+        };
+        let Some(found) = screen.search_next(&mut regex, origin, direction, Side::Left, None)
+        else {
+            return false;
+        };
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        screen.scroll_to_point(*found.start());
+        screen.selection = Some(selection);
+        true
+    }
+
+    pub fn frame(&self) -> Frame {
+        let screen = self.grid();
+        let view = screen.renderable_content();
+        let offset = view.display_offset as i32;
+        let mut cells = Vec::new();
+        for entry in view.display_iter {
+            let flags = entry.flags;
+            if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let selected = view
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.contains(entry.point));
+            let cursor =
+                entry.point == view.cursor.point && view.cursor.shape != CursorShape::Hidden;
+            if !selected
+                && !cursor
+                && entry.c == ' '
+                && entry.bg == Color::Named(NamedColor::Background)
+                && !flags.intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+            {
+                continue;
+            }
+            let mut text = if flags.contains(Flags::HIDDEN) {
+                " ".into()
+            } else {
+                entry.c.to_string()
+            };
+            if let Some(marks) = entry.zerowidth() {
+                text.extend(marks);
+            }
+            cells.push(Cell {
+                row: (entry.point.line.0 + offset) as usize,
+                col: entry.point.column.0,
+                text,
+                flags,
+                fg: entry.fg,
+                bg: entry.bg,
+                selected,
+                cursor: cursor.then_some(view.cursor.shape),
+            });
+        }
+        Frame {
+            cells,
+            offset: view.display_offset,
+            history: screen.history_size(),
+        }
+    }
+}
+
+fn grid_point(screen: &Term<Replies>, col: usize, row: usize) -> Point {
+    Point::new(
+        Line(row.min(screen.screen_lines() - 1) as i32 - screen.grid().display_offset() as i32),
+        Column(col.min(screen.columns() - 1)),
+    )
+}
+
+pub struct Frame {
+    pub cells: Vec<Cell>,
+    pub offset: usize,
+    pub history: usize,
+}
+pub struct Cell {
+    pub col: usize,
+    pub row: usize,
+    pub text: String,
+    pub fg: Color,
+    pub bg: Color,
+    pub flags: Flags,
+    pub selected: bool,
+    pub cursor: Option<CursorShape>,
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            thread::spawn(move || {
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait(terminal: &mut Terminal, condition: impl Fn(&Terminal) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            terminal.poll();
+            if condition(terminal) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "terminal did not reach expected state: {}",
+            contents(terminal)
+        );
+    }
+
+    fn contents(terminal: &Terminal) -> String {
+        terminal
+            .frame()
+            .cells
+            .into_iter()
+            .map(|cell| cell.text)
+            .collect()
+    }
+
+    #[test]
+    fn interactive_pty_resizes_renders_wide_text_searches_and_exits() {
+        let mut terminal =
+            Terminal::spawn(&Shell::Local("/bin/sh".into()), Some("/tmp"), 1000).unwrap();
+        terminal
+            .resize(Size {
+                rows: 19,
+                cols: 72,
+                cell_width: 8,
+                cell_height: 16,
+            })
+            .unwrap();
+        terminal.send("stty size; printf '\\033[32m中%s\\033[0m\\n' 文; printf 'https://example.org\\n'\r").unwrap();
+        wait(&mut terminal, |term| {
+            contents(term).contains("中文") && contents(term).contains("1972")
+        });
+        let snapshot = terminal.frame();
+        let chinese = snapshot
+            .cells
+            .iter()
+            .find(|cell| {
+                cell.text == "中"
+                    && cell.flags.contains(Flags::WIDE_CHAR)
+                    && cell.fg == Color::Named(NamedColor::Green)
+            })
+            .unwrap();
+        assert_eq!(
+            terminal.link(1, chinese.row + 1).as_deref(),
+            Some("https://example.org")
+        );
+        assert!(terminal.find("中文", false));
+        assert_eq!(terminal.selected_text().as_deref(), Some("中文"));
+        assert!(!terminal.find("no such output", true));
+        terminal.send("exit 7\r").unwrap();
+        wait(&mut terminal, |term| term.exit.is_some());
+        assert_eq!(terminal.exit.as_deref(), Some("已退出 · 7"));
+        assert!(terminal.send("echo ignored\r").is_err());
+    }
+
+    #[test]
+    fn agent_snippets_wait_for_enter_and_reject_unsafe_input() {
+        let mut terminal =
+            Terminal::spawn(&Shell::Local("/bin/sh".into()), Some("/tmp"), 1000).unwrap();
+        wait(&mut terminal, |term| !term.awaiting_prompt());
+        for invalid in ["echo hi\r", "echo hi\x1b[201~", "echo hi\x03"] {
+            assert!(terminal.insert_command(invalid).is_err());
+        }
+        if !terminal.grid().mode().contains(TermMode::BRACKETED_PASTE) {
+            assert!(terminal.insert_command("echo hello\necho world").is_err());
+        }
+        terminal.insert_command("printf 'AIO%s\\n' WORKS").unwrap();
+        wait(&mut terminal, |term| contents(term).contains("WORKS"));
+        assert!(!contents(&terminal).contains("AIOWORKS"));
+        terminal.send("\r").unwrap();
+        wait(&mut terminal, |term| contents(term).contains("AIOWORKS"));
+        terminal.send("printf '\\033[?1049h'\r").unwrap();
+        wait(&mut terminal, |term| {
+            term.grid().mode().contains(TermMode::ALT_SCREEN)
+        });
+        assert!(terminal.insert_command("echo hi").is_err());
+    }
+
+    #[test]
+    fn invalid_targets_do_not_open_an_unrelated_shell() {
+        assert!(Terminal::spawn(&Shell::Local("/no/such/shell".into()), None, 100).is_err());
+        assert!(
+            Terminal::spawn(
+                &Shell::Local("/bin/sh".into()),
+                Some("/no/such/project"),
+                100
+            )
+            .is_err()
+        );
+        let shell = Shell::Wsl("Ubuntu".into());
+        let command = shell.command(Some("/tmp/a b")).unwrap();
+        assert_eq!(command.get_argv().last().unwrap(), "/tmp/a b");
+        assert_eq!(shell.quote_path("/tmp/a'b"), "'/tmp/a'\\''b'");
+    }
+}

@@ -96,6 +96,8 @@ pub struct SessionRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UiPrefs {
     #[serde(default)]
+    pub terminal: aio_terminal::TerminalSettings,
+    #[serde(default)]
     pub side_parents: std::collections::HashMap<String, String>,
     pub sidebar_open: Option<bool>,
     pub sidebar_width: Option<f32>,

@@ -5,3 +5,4 @@ pub mod inspector;
 pub mod modals;
 pub mod settings;
 pub mod sidebar;
+pub mod terminal;

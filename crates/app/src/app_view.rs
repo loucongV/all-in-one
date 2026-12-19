@@ -25,6 +25,7 @@ use crate::theme::{
     SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::commands::CommandDialog;
+use crate::views::terminal::{TerminalEvent, TerminalView};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
@@ -46,6 +47,7 @@ pub enum InspectorTab {
 pub enum ResizeTarget {
     Sidebar,
     Inspector,
+    Terminal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +88,11 @@ pub struct ModalError {
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
+    pub terminal: Entity<TerminalView>,
+    pub terminal_prefs: aio_terminal::TerminalSettings,
+    pub terminal_settings_open: bool,
+    pub dock_open: bool,
+    pub dock_height: f32,
     pub selected_project_id: Option<String>,
     pub selected_session_id: Option<String>,
     pub expanded_projects: HashSet<String>,
@@ -154,6 +161,14 @@ impl AioApp {
     ) -> Self {
         let projects = service.list_projects();
         let prefs = service.load_ui_prefs();
+        let terminal = cx.new(|cx| TerminalView::new(prefs.terminal.clone(), window, cx));
+        let sub_terminal = cx.subscribe_in(
+            &terminal,
+            window,
+            |this, _, event: &TerminalEvent, window, cx| {
+                this.handle_terminal_event(event, window, cx);
+            },
+        );
         let expanded_projects: HashSet<String> = projects.iter().map(|p| p.id.clone()).collect();
         let selected_project_id = prefs
             .selected_project_id
@@ -301,6 +316,15 @@ impl AioApp {
             if !distros.is_empty() {
                 let _ = this.update(cx, |app, cx| {
                     app.wsl_distros = distros;
+                    app.terminal.update(cx, |view, cx| {
+                        view.profiles.extend(
+                            app.wsl_distros
+                                .iter()
+                                .cloned()
+                                .map(aio_terminal::Shell::Wsl),
+                        );
+                        cx.notify();
+                    });
                     cx.notify();
                 });
             }
@@ -377,6 +401,11 @@ impl AioApp {
             native_query: 0,
             service,
             domain: DomainTab::Agent,
+            terminal,
+            terminal_prefs: prefs.terminal,
+            terminal_settings_open: false,
+            dock_open: false,
+            dock_height: 278.,
             selected_project_id,
             selected_session_id,
             expanded_projects,
@@ -392,6 +421,7 @@ impl AioApp {
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
+                sub_terminal,
                 sub_composer,
                 sub_project_path,
                 sub_project_name,
@@ -1016,6 +1046,7 @@ impl AioApp {
                         app.modal_error = None;
                         app.domain = DomainTab::Agent;
                         app.selected_project_id = Some(project_id);
+                        app.dock_open = false;
                         app.selected_session_id = Some(rec.id);
                         app.refresh_current_agent(false);
                         app.save_ui_prefs();
@@ -1080,6 +1111,7 @@ impl AioApp {
         } else {
             self.expanded_projects.remove(&project_id);
             if self.selected_project_id.as_deref() == Some(&project_id) {
+                self.dock_open = false;
                 self.selected_project_id = self
                     .service
                     .list_projects()
@@ -1098,6 +1130,7 @@ impl AioApp {
 
     pub fn save_ui_prefs(&self) {
         self.service.save_ui_prefs(&UiPrefs {
+            terminal: self.terminal_prefs.clone(),
             side_parents: self.side_parents.clone(),
             sidebar_open: Some(self.sidebar_open),
             sidebar_width: Some(self.sidebar_width),
@@ -1137,6 +1170,9 @@ impl AioApp {
     }
 
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
+        if self.selected_session_id.as_ref() != Some(&sid) {
+            self.dock_open = false;
+        }
         self.selected_session_id = Some(sid.clone());
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
@@ -1490,6 +1526,9 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.terminal.read(cx).has_focus(window, cx) {
+            return false;
+        }
         // 输入框聚焦时 Ctrl+C 会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在回答区拖选的文本无法复制；有窗口级文本选区时优先复制选区。
         if keystroke.key == "c"
@@ -1692,6 +1731,7 @@ impl AioApp {
     pub fn delete_session(&mut self, sid: String, has_wt: bool, cx: &mut Context<Self>) {
         let svc = Arc::clone(&self.service);
         if self.selected_session_id.as_deref() == Some(&sid) {
+            self.dock_open = false;
             self.selected_session_id = None;
         }
         cx.spawn(async move |this, cx| {
@@ -1741,6 +1781,11 @@ impl Render for AioApp {
                 let content_w = (win_w - left_pad - right_pad).max(360.0);
                 let mx = f32::from(ev.position.x);
                 match target {
+                    ResizeTarget::Terminal => {
+                        let height = f32::from(window.viewport_size().height);
+                        this.dock_height = (height - f32::from(ev.position.y) - crate::theme::STATUSBAR_HEIGHT)
+                            .clamp(162., (height - 290.).max(162.));
+                    }
                     ResizeTarget::Sidebar => {
                         let right_taken = if this.inspector_open {
                             this.inspector_width
@@ -1778,7 +1823,11 @@ impl Render for AioApp {
                 }),
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "f11" {
+                if this.active_modal.is_none() && this.domain == DomainTab::Agent
+                    && ev.keystroke.modifiers.control && ev.keystroke.key == "`"
+                {
+                    this.toggle_terminal_dock(window, cx);
+                } else if ev.keystroke.key == "f11" {
                     window.toggle_fullscreen();
                 } else if ev.keystroke.key == "k"
                     && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
@@ -1854,17 +1903,12 @@ impl Render for AioApp {
                                             .when(self.sidebar_open, |d| {
                                                 d.child(self.render_sidebar(cx))
                                             })
-                                            .child(self.render_agent_stage(cx))
+                                            .child(self.agent_with_terminal(window, cx))
                                             .when(self.inspector_open, |d| {
                                                 d.child(self.render_inspector(cx))
                                             })
                                             .into_any_element(),
-                                        DomainTab::Terminal => self
-                                            .render_roadmap_placeholder(
-                                                "本地 / WSL 原生终端（Phase 2）",
-                                                "基于 alacritty_terminal + portable-pty，支持分屏与报错一键发给 Agent。",
-                                            )
-                                            .into_any_element(),
+                                        DomainTab::Terminal => self.terminal.clone().into_any_element(),
                                         DomainTab::Ssh => self
                                             .render_roadmap_placeholder(
                                                 "SSH / SFTP / 隧道工作区（Phase 3）",
@@ -2019,7 +2063,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .child(self.render_status_bar(window, cx))
+            .when(self.domain != DomainTab::Terminal, |d| d.child(self.render_status_bar(window, cx)))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

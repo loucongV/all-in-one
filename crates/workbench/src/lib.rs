@@ -3,6 +3,7 @@ pub use agents::{AgentConfig, AgentRegistry, AgentSettings};
 pub mod models;
 pub mod repo;
 pub mod service;
+pub mod terminal;
 
 pub use aio_agent::AgentKind;
 pub use models::*;

@@ -1,0 +1,411 @@
+use super::super::modals::{form_input, modal_shadow};
+use super::*;
+
+struct DragTab(TabId, String);
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(c(BG_ACTIVE))
+            .text_sm()
+            .text_color(c(TEXT_PRIMARY))
+            .child(self.1.clone())
+    }
+}
+
+pub(super) fn tool(id: impl Into<ElementId>, symbol: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .xsmall()
+        .ghost()
+        .icon(symbol)
+        .accessibility_label(label)
+        .tooltip(label)
+}
+
+pub(super) fn menu_item(
+    view: &WeakEntity<TerminalView>,
+    label: impl Into<SharedString>,
+    action: impl Fn(&mut TerminalView, &mut Window, &mut Context<TerminalView>) + 'static,
+) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = view.update(cx, |this, cx| action(this, window, cx));
+    })
+}
+
+impl TerminalView {
+    pub(super) fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let profiles = self.profiles.clone();
+        let compact = f32::from(window.viewport_size().width) < 920. || self.dock_launch.is_some();
+        let zoomed = self.workspace.tab().is_some_and(|tab| tab.zoom);
+        let multiple = self
+            .workspace
+            .tab()
+            .is_some_and(|tab| matches!(tab.layout, Layout::Split { .. }));
+        let tabs = div()
+            .id("terminal-tabs")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .items_center()
+            .gap_1()
+            .children(self.workspace.tabs.iter().map(|tab| {
+                let id = tab.id;
+                let pane_id = tab.active;
+                let active = self.workspace.active == Some(id);
+                let pane = &self.workspace.panes[&pane_id];
+                let name = tab
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| pane.launch.shell.label());
+                let panes = tab.layout.ids();
+                let dot = if !pane.running() {
+                    TEXT_MUTED
+                } else if !active && panes.iter().any(|id| self.workspace.panes[id].unread) {
+                    ACCENT_BLUE
+                } else {
+                    ACCENT_GREEN
+                };
+                let tab_view = cx.entity().downgrade();
+                div()
+                    .id(("terminal-tab", id))
+                    .h(px(26.))
+                    .flex_shrink_0()
+                    .max_w(px(188.))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .pl_2()
+                    .pr_1()
+                    .gap_1p5()
+                    .when(active, |d| d.bg(c(BG_ACTIVE)))
+                    .when(!active, |d| d.hover(|d| d.bg(c(BG_CARD))))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.workspace.focus(pane_id);
+                            this.focus_grid(window, cx);
+                            if ev.click_count == 2 {
+                                this.rename_tab(id, window, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)),
+                    )
+                    .on_drag(DragTab(id, name.clone()), |drag, _, _, cx| {
+                        cx.new(|_| DragTab(drag.0, drag.1.clone()))
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DragTab, _, cx| {
+                        this.workspace.reorder(drag.0, id);
+                        cx.notify();
+                    }))
+                    .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(c(dot)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                            .child(name),
+                    )
+                    .when(panes.len() > 1, |d| {
+                        d.child(
+                            div()
+                                .text_color(c(TEXT_MUTED))
+                                .child(panes.len().to_string()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("close-terminal-tab", id))
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .hover(|d| d.bg(c(BORDER_STRONG)))
+                            .child(icon(IconName::X, 11.).text_color(c(TEXT_SECONDARY)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(id, window, cx);
+                                }),
+                            ),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        menu.item(menu_item(&tab_view, "重命名", move |this, w, cx| {
+                            this.rename_tab(id, w, cx)
+                        }))
+                        .item(menu_item(&tab_view, "复制终端", move |this, w, cx| {
+                            this.workspace.focus(pane_id);
+                            this.duplicate(None, w, cx);
+                        }))
+                        .item(menu_item(&tab_view, "左右分屏", move |this, w, cx| {
+                            this.workspace.focus(pane_id);
+                            this.duplicate(Some(Axis::Horizontal), w, cx);
+                        }))
+                        .item(menu_item(&tab_view, "上下分屏", move |this, w, cx| {
+                            this.workspace.focus(pane_id);
+                            this.duplicate(Some(Axis::Vertical), w, cx);
+                        }))
+                        .separator()
+                        .item(menu_item(&tab_view, "关闭标签", move |this, w, cx| {
+                            this.close_tab(id, w, cx)
+                        }))
+                        .item(menu_item(
+                            &tab_view,
+                            "关闭其他标签",
+                            move |this, w, cx| this.close_others(id, false, w, cx),
+                        ))
+                        .item(menu_item(
+                            &tab_view,
+                            "关闭右侧标签",
+                            move |this, w, cx| this.close_others(id, true, w, cx),
+                        ))
+                    })
+            }));
+        div()
+            .w_full()
+            .h(px(38.))
+            .bg(c(BG_CHROME))
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px_2()
+            .gap_1()
+            .child(tabs)
+            .child(
+                tool("tty-new", IconName::Plus, "新建终端 · Ctrl+Shift+T")
+                    .on_click(cx.listener(|this, _, w, cx| this.new_tab(None, w, cx))),
+            )
+            .child(
+                tool("tty-profiles", IconName::ChevronDown, "选择 Shell").dropdown_menu(
+                    move |mut menu, _, _| {
+                        for profile in &profiles {
+                            let shell = profile.clone();
+                            menu =
+                                menu.item(menu_item(&view, shell.label(), move |this, w, cx| {
+                                    this.new_tab(Some(shell.clone()), w, cx)
+                                }));
+                        }
+                        menu.separator()
+                            .item(menu_item(&view, "终端设置", |_, _, cx| {
+                                cx.emit(TerminalEvent::Settings)
+                            }))
+                    },
+                ),
+            )
+            .child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_STRONG)))
+            .when(self.workspace.tab().is_some(), |d| {
+                d.child(
+                    tool("tty-search", IconName::Search, "搜索 · Ctrl+Shift+F")
+                        .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
+                )
+                .child(
+                    tool(
+                        "tty-horizontal",
+                        IconName::Columns2,
+                        "左右分屏 · Ctrl+Shift+D",
+                    )
+                    .on_click(
+                        cx.listener(|this, _, w, cx| this.duplicate(Some(Axis::Horizontal), w, cx)),
+                    ),
+                )
+                .child(
+                    tool("tty-vertical", IconName::Rows2, "上下分屏 · Ctrl+Shift+E").on_click(
+                        cx.listener(|this, _, w, cx| this.duplicate(Some(Axis::Vertical), w, cx)),
+                    ),
+                )
+                .when(multiple, |d| {
+                    d.child(
+                        tool(
+                            "tty-zoom",
+                            if zoomed {
+                                IconName::Shrink
+                            } else {
+                                IconName::Expand
+                            },
+                            "最大化或还原面板",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.zoom(cx))),
+                    )
+                })
+                .when(!compact, |d| {
+                    d.child(
+                        tool("tty-agent", IconName::Bot, "将选中输出填入 Agent 输入框").on_click(
+                            cx.listener(|this, _, _, cx| this.send_selection_to_agent(cx)),
+                        ),
+                    )
+                })
+            })
+            .when(!compact, |d| {
+                d.child(
+                    tool("tty-preferences", IconName::Settings2, "终端设置")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Settings))),
+                )
+            })
+            .when(self.dock_launch.is_some(), |d| {
+                d.child(
+                    tool("tty-expand", IconName::Maximize2, "在终端工作区打开")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Expand))),
+                )
+                .child(
+                    tool("tty-hide", IconName::PanelBottomClose, "收起终端，保留进程")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Hide))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn close_others(
+        &mut self,
+        id: TabId,
+        right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.workspace.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let ids = self
+            .workspace
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index && (!right || *i > index))
+            .flat_map(|(_, tab)| tab.layout.ids())
+            .collect();
+        self.close_panes(ids, window, cx);
+    }
+
+    pub(super) fn search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .bg(c(BG_PANEL))
+            .px_3()
+            .py_1()
+            .gap_1()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(form_input(&self.search, false)),
+            )
+            .child(
+                tool("tty-prev", IconName::ArrowUp, "上一个 · Shift+Enter")
+                    .on_click(cx.listener(|this, _, _, cx| this.find(true, cx))),
+            )
+            .child(
+                tool("tty-next", IconName::ArrowDown, "下一个 · Enter")
+                    .on_click(cx.listener(|this, _, _, cx| this.find(false, cx))),
+            )
+            .child(
+                tool("tty-cancel-search", IconName::X, "关闭搜索")
+                    .on_click(cx.listener(|this, _, w, cx| this.focus_grid(w, cx))),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, body, label) = match self.dialog.as_ref().unwrap() {
+            Dialog::Rename(_) => (
+                "重命名终端",
+                form_input(&self.rename, false).into_any_element(),
+                "确定",
+            ),
+            Dialog::Close(ids) => (
+                "关闭终端？",
+                div()
+                    .child(format!(
+                        "将关闭 {} 个终端，正在运行的程序可能会中断。",
+                        ids.len()
+                    ))
+                    .into_any_element(),
+                "关闭终端",
+            ),
+            Dialog::Paste(_, text) => (
+                "确认粘贴多行内容？",
+                div()
+                    .child(format!(
+                        "共 {} 行，Shell 可能立即执行这些命令。",
+                        text.lines().count()
+                    ))
+                    .child(
+                        div().truncate().text_color(c(TEXT_MUTED)).child(
+                            text.lines()
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(100)
+                                .collect::<String>(),
+                        ),
+                    )
+                    .into_any_element(),
+                "粘贴",
+            ),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::black().opacity(0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(400.))
+                    .max_w_full()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_STRONG))
+                    .rounded_lg()
+                    .shadow(modal_shadow())
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_sm()
+                            .child(title),
+                    )
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("tty-cancel")
+                                    .ghost()
+                                    .small()
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, w, cx| this.focus_grid(w, cx))),
+                            )
+                            .child(
+                                Button::new("tty-accept")
+                                    .primary()
+                                    .small()
+                                    .label(label)
+                                    .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx))),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+}

@@ -251,6 +251,7 @@ impl AioApp {
                     }
                     Ok(CommandOutcome::Archived(archived)) => {
                         if current && archived {
+                            this.dock_open = false;
                             this.selected_session_id = None;
                             this.save_ui_prefs();
                         }

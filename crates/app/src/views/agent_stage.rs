@@ -1982,6 +1982,7 @@ impl AioApp {
                 let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
                 let copy_text = text.clone();
                 let copy_key_click = copy_key.clone();
+                let shell_blocks = super::terminal::shell_blocks(text);
 
                 // Clean borderless editorial column directly on canvas
                 div()
@@ -2044,6 +2045,9 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when(!shell_blocks.is_empty(), |d| {
+                                d.child(self.command_to_terminal(idx, shell_blocks, cx))
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("copy-btn-{idx}")))

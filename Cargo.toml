@@ -4,6 +4,7 @@ members = [
     "crates/agent",
     "crates/agent-codex",
     "crates/platform",
+    "crates/terminal",
     "crates/agent-agy",
     "crates/workbench",
     "crates/app",
@@ -35,5 +36,6 @@ gpui-base = "1.0.0"
 gpui-kit-assets = "1.0.0"
 
 aio-platform = { path = "crates/platform" }
+aio-terminal = { path = "crates/terminal" }
 aio-agent-agy = { path = "crates/agent-agy" }
 aio-workbench = { path = "crates/workbench" }

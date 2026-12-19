@@ -1,0 +1,423 @@
+mod controls;
+mod grid;
+mod input;
+mod integration;
+mod settings;
+pub(super) use integration::shell_blocks;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use aio_terminal::{Shell, TerminalSettings};
+use aio_workbench::terminal::{Axis, Launch, Layout, PaneId, TabId, TerminalWorkspace};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    input::{InputEvent, InputState},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+};
+
+use crate::theme::*;
+
+pub struct TerminalView {
+    workspace: TerminalWorkspace,
+    pub settings: TerminalSettings,
+    pub profiles: Vec<Shell>,
+    dock_launch: Option<Launch>,
+    focus: FocusHandle,
+    search: Entity<InputState>,
+    rename: Entity<InputState>,
+    searching: bool,
+    dialog: Option<Dialog>,
+    notice: Option<String>,
+    drag: Option<SplitDrag>,
+    bounds: HashMap<PaneId, grid::Geometry>,
+    cursor: Option<Bounds<Pixels>>,
+    marked: String,
+    poll_task: Option<Task<()>>,
+    pending_command: Option<Task<()>>,
+    tab_scroll: ScrollHandle,
+    _inputs: Vec<Subscription>,
+}
+
+pub enum TerminalEvent {
+    Expand,
+    Hide,
+    Settings,
+    Preferences,
+    Agent {
+        session: Option<String>,
+        directory: String,
+        environment: String,
+        text: String,
+    },
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
+enum Dialog {
+    Close(Vec<PaneId>),
+    Paste(PaneId, String),
+    Rename(TabId),
+}
+
+struct SplitDrag {
+    path: Vec<bool>,
+    axis: Axis,
+    bounds: Bounds<Pixels>,
+}
+
+impl TerminalView {
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    pub fn new(settings: TerminalSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索终端输出"));
+        let rename = cx.new(|cx| InputState::new(window, cx).placeholder("标签名称"));
+        let search_input =
+            cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    this.find(*shift, cx);
+                }
+            });
+        let rename_input = cx.subscribe_in(
+            &rename,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.accept(window, cx);
+                }
+            },
+        );
+        Self {
+            workspace: TerminalWorkspace::default(),
+            settings,
+            profiles: aio_terminal::native_shells(),
+            dock_launch: None,
+            focus: cx.focus_handle(),
+            search,
+            rename,
+            searching: false,
+            dialog: None,
+            notice: None,
+            drag: None,
+            bounds: HashMap::new(),
+            cursor: None,
+            marked: String::new(),
+            poll_task: None,
+            pending_command: None,
+            tab_scroll: ScrollHandle::new(),
+            _inputs: vec![search_input, rename_input],
+        }
+    }
+
+    fn poll_panes(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                if view
+                    .update(cx, |this, cx| {
+                        let current = this.workspace.active_id();
+                        let mut changed = false;
+                        for (&id, pane) in &mut this.workspace.panes {
+                            if pane.poll() {
+                                if Some(id) != current {
+                                    pane.unread = true;
+                                }
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn focus_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_command = None;
+        self.marked.clear();
+        self.searching = false;
+        self.dialog = None;
+        self.notice = None;
+        self.focus.focus(window, cx);
+        if let Some(index) = self
+            .workspace
+            .tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.workspace.active)
+        {
+            self.tab_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
+    fn open(
+        &mut self,
+        launch: Launch,
+        split: Option<Axis>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.open(launch, split, self.settings.history);
+        self.poll_task.get_or_insert_with(|| Self::poll_panes(cx));
+        self.focus_grid(window, cx);
+    }
+
+    fn new_tab(&mut self, shell: Option<Shell>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = &self.dock_launch
+            && shell
+                .as_ref()
+                .is_none_or(|s| s.env() == project.shell.env())
+        {
+            let mut launch = project.clone();
+            if let Some(shell) = shell {
+                launch.shell = shell;
+            }
+            self.open(launch, None, window, cx);
+            return;
+        }
+        let shell = shell
+            .or_else(|| self.settings.default_shell.clone())
+            .or_else(|| self.profiles.first().cloned());
+        let Some(shell) = shell else {
+            self.notice = Some("没有可用的 Shell，请检查终端设置".into());
+            cx.notify();
+            return;
+        };
+        let cwd = if matches!(&shell, Shell::Local(_)) {
+            std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()
+        } else {
+            None
+        };
+        self.open(
+            Launch {
+                shell,
+                cwd,
+                agent_session: None,
+            },
+            None,
+            window,
+            cx,
+        );
+    }
+
+    fn duplicate(&mut self, axis: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.workspace.pane() {
+            self.open(pane.launch.clone(), axis, window, cx);
+        }
+    }
+
+    fn close_panes(&mut self, ids: Vec<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_grid(window, cx);
+        if self.settings.confirm_close
+            && ids
+                .iter()
+                .any(|id| self.workspace.panes.get(id).is_some_and(|p| p.running()))
+        {
+            self.dialog = Some(Dialog::Close(ids));
+        } else {
+            self.remove(&ids);
+        }
+    }
+
+    fn remove(&mut self, ids: &[PaneId]) {
+        for &id in ids {
+            self.workspace.close(id);
+            self.bounds.remove(&id);
+        }
+        if self.workspace.panes.is_empty() {
+            self.poll_task = None;
+        }
+    }
+
+    fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.workspace.tabs.iter().find(|t| t.id == tab) {
+            self.close_panes(tab.layout.ids(), window, cx);
+        }
+    }
+
+    fn rename_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.workspace.tabs.iter().find(|t| t.id == tab) else {
+            return;
+        };
+        let label = tab
+            .name
+            .clone()
+            .unwrap_or_else(|| self.workspace.panes[&tab.active].launch.shell.label());
+        self.dialog = Some(Dialog::Rename(tab.id));
+        self.rename
+            .update(cx, |input, cx| input.set_value(label, window, cx));
+        // The tab's mouse press can claim focus until the dialog is mounted.
+        cx.on_next_frame(window, |this, window, cx| {
+            if matches!(this.dialog, Some(Dialog::Rename(_))) {
+                this.rename.update(cx, |input, cx| input.focus(window, cx));
+            }
+        });
+        cx.notify();
+    }
+
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.dialog.take();
+        self.focus_grid(window, cx);
+        match dialog {
+            Some(Dialog::Close(ids)) => self.remove(&ids),
+            Some(Dialog::Paste(id, text)) => {
+                if let Some(pane) = self.workspace.panes.get(&id)
+                    && let Ok(term) = &pane.terminal
+                {
+                    self.notice = term.paste(&text).err().map(|e| e.to_string());
+                }
+            }
+            Some(Dialog::Rename(id)) => {
+                let name = self.rename.read(cx).value().trim().to_owned();
+                if let Some(tab) = self.workspace.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.name = (!name.is_empty()).then_some(name);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn zoom(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.workspace.tab_mut()
+            && matches!(tab.layout, Layout::Split { .. })
+        {
+            tab.zoom = !tab.zoom;
+            cx.notify();
+        }
+    }
+
+    fn find(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value();
+        if let Some(term) = self.workspace.terminal()
+            && !query.is_empty()
+        {
+            self.notice = (!term.find(&query, backwards)).then(|| "没有匹配项".into());
+        }
+        cx.notify();
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn send_selection_to_agent(&mut self, cx: &mut Context<Self>) {
+        if let Some(pane) = self.workspace.pane()
+            && let Ok(term) = &pane.terminal
+            && let Some(text) = term.selected_text()
+        {
+            cx.emit(TerminalEvent::Agent {
+                session: pane.launch.agent_session.clone(),
+                directory: pane.launch.cwd.clone().unwrap_or_default(),
+                environment: pane.launch.shell.env().label(),
+                text,
+            });
+        } else {
+            self.notice = Some("请先选中需要交给 Agent 的输出".into());
+        }
+        cx.notify();
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .id("terminal-workspace")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .text_xs()
+            .bg(c(BG_CANVAS))
+            .text_color(c(TEXT_PRIMARY))
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.drag = None;
+                    return;
+                }
+                if let Some(drag) = &this.drag
+                    && let Some(tab) = this.workspace.tab_mut()
+                {
+                    let b = drag.bounds;
+                    let ratio = match drag.axis {
+                        Axis::Horizontal => {
+                            f32::from(ev.position.x - b.left()) / f32::from(b.size.width).max(1.)
+                        }
+                        Axis::Vertical => {
+                            f32::from(ev.position.y - b.top()) / f32::from(b.size.height).max(1.)
+                        }
+                    };
+                    tab.layout.resize(&drag.path, ratio);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
+            .child(self.toolbar(window, cx))
+            .when(self.searching, |d| d.child(self.search_bar(cx)));
+        if let Some(tab) = self.workspace.tab() {
+            let single = tab.zoom || matches!(tab.layout, Layout::Pane(_));
+            let layout = if single {
+                Layout::Pane(tab.active)
+            } else {
+                tab.layout.clone()
+            };
+            root = root.child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .flex()
+                    .overflow_hidden()
+                    .child(self.render_layout(&layout, vec![], !single, cx)),
+            );
+        } else {
+            root = root.child(
+                div().flex_1().flex().items_center().justify_center().child(
+                    Button::new("new-terminal")
+                        .small()
+                        .outline()
+                        .icon(IconName::Plus)
+                        .label("新建终端")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_tab(None, window, cx)),
+                        ),
+                ),
+            );
+        }
+        root.when_some(self.notice.clone(), |d, message| {
+            d.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .flex_shrink_0()
+                    .bg(c(BG_CARD))
+                    .text_color(c(ACCENT_AMBER))
+                    .child(message),
+            )
+        })
+        .when(self.dock_launch.is_none(), |d| d.child(self.status_bar()))
+        .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
+    }
+}

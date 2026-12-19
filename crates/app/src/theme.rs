@@ -127,3 +127,10 @@ pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
     };
     gpui::img(image.clone()).size(px(size)).flex_shrink_0()
 }
+
+// Terminal palette, indexed by ANSI color number.
+pub const TERMINAL_ANSI: [u32; 16] = [
+    0x1C1E24, 0xF47882, 0x7FD6A4, 0xE7C776, 0x66ABFF, 0xC599F6, 0x6CCED8, 0xD3DAE4, 0x707888,
+    0xFF959B, 0x9DE5B6, 0xF8DFA0, 0x8CC2FF, 0xD9B4FF, 0x91E8EC, 0xF4F6FB,
+];
+pub const TERMINAL_SELECTION: u32 = 0x264A76;

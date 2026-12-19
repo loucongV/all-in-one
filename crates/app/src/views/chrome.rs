@@ -300,7 +300,7 @@ impl AioApp {
 
         let top_items = [
             (DomainTab::Agent, "agent", IconName::Bot, "Agent 工作台", true),
-            (DomainTab::Terminal, "terminal", IconName::Terminal, "本地 / WSL 终端 (Phase 2)", false),
+            (DomainTab::Terminal, "terminal", IconName::Terminal, "终端工作区", false),
             (DomainTab::Ssh, "ssh", IconName::Server, "SSH / SFTP (Phase 3)", false),
             (DomainTab::Sql, "sql", IconName::Database, "SQL 工作区 (Phase 4)", false),
         ];
@@ -347,9 +347,8 @@ impl AioApp {
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .tooltip(tip(label))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.domain = tab;
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_domain(tab, window, cx);
                             }))
                             .child(icon(ic, 15.0).text_color(if active {
                                 c(TEXT_PRIMARY)
@@ -553,6 +552,9 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .when(self.domain == DomainTab::Agent, |d| {
+                        d.child(self.terminal_toggle(cx))
+                    })
                     .child(
                         div()
                             .id("status-pill-preview")
