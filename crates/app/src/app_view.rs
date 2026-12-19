@@ -8,8 +8,8 @@ use aio_platform::ExecutionEnv;
 use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{window_border, window_corner_radii};
@@ -87,6 +87,8 @@ pub struct AioApp {
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub slash_selected_idx: usize,
+    pub slash_scroll_handle: ScrollHandle,
+    pub timeline_scroll_handle: ScrollHandle,
 
     pub inspector_open: bool,
     pub inspector_tab: InspectorTab,
@@ -137,6 +139,7 @@ impl AioApp {
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.slash_selected_idx = 0;
+                    this.slash_scroll_handle.scroll_to_item(0);
                     cx.notify();
                 }
                 InputEvent::PressEnter { shift: false, .. } => {
@@ -217,11 +220,17 @@ impl AioApp {
                     Ok(ev) => {
                         let refresh_changes = matches!(ev, WorkbenchEvent::SessionUpdated { .. });
                         let _ = this.update(cx, |app, cx| {
-                            if refresh_changes
-                                && app.inspector_open
-                                && app.inspector_tab == InspectorTab::Changes
-                            {
-                                app.refresh_changed_files(cx);
+                            if refresh_changes {
+                                // Auto-follow bottom during streaming unless user scrolled up
+                                let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
+                                let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
+                                if max_y <= 1.0 || (-cur_y) >= (max_y - 96.0) {
+                                    app.timeline_scroll_handle.scroll_to_bottom();
+                                }
+                                if app.inspector_open && app.inspector_tab == InspectorTab::Changes
+                                {
+                                    app.refresh_changed_files(cx);
+                                }
                             }
                             cx.notify();
                         });
@@ -273,6 +282,8 @@ impl AioApp {
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             slash_selected_idx: 0,
+            slash_scroll_handle: ScrollHandle::new(),
+            timeline_scroll_handle: ScrollHandle::new(),
             inspector_open: false,
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
@@ -682,6 +693,7 @@ impl AioApp {
         });
         self.banner_message = None;
         self.service.spawn_send_prompt(sid, text, Vec::new());
+        self.timeline_scroll_handle.scroll_to_bottom();
         cx.notify();
     }
 
@@ -789,12 +801,16 @@ impl AioApp {
             "up" => {
                 let cur = self.slash_selected_idx.min(len - 1);
                 self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
+                self.slash_scroll_handle
+                    .scroll_to_item(self.slash_selected_idx);
                 cx.notify();
                 true
             }
             "down" => {
                 let cur = self.slash_selected_idx.min(len - 1);
                 self.slash_selected_idx = (cur + 1) % len;
+                self.slash_scroll_handle
+                    .scroll_to_item(self.slash_selected_idx);
                 cx.notify();
                 true
             }
