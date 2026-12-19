@@ -153,14 +153,16 @@ impl AioApp {
                             .collect();
                         let sess_count = sessions.len();
 
+                        let proj_group = SharedString::from(format!("proj-row-{}", proj.id));
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
                             .child(
-                                // Project header row with '+' and floating Popover menu '⋯'
+                                // Project header row with hover-revealed '+' and Popover menu '⋯'
                                 div()
                                     .id(SharedString::from(format!("tree-proj-{}", proj.id)))
+                                    .group(proj_group.clone())
                                     .h(px(28.0))
                                     .px_1p5()
                                     .rounded_md()
@@ -231,6 +233,8 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_0p5()
+                                            .opacity(0.0)
+                                            .group_hover(proj_group, |s| s.opacity(1.0))
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
                                             })
@@ -515,36 +519,32 @@ impl AioApp {
                                         .when(sessions.is_empty(), |inner| {
                                             inner.child(
                                                 div()
-                                                    .px_1p5()
-                                                    .py_1()
+                                                    .id(SharedString::from(format!(
+                                                        "proj-empty-new-{pid_empty_new}"
+                                                    )))
+                                                    .h(px(26.0))
+                                                    .px_2()
+                                                    .rounded_md()
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                    })
+                                                    .tooltip(tip("点击新建会话"))
                                                     .flex()
                                                     .items_center()
-                                                    .justify_between()
                                                     .text_size(px(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("暂无会话")
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!(
-                                                                "proj-empty-new-{pid_empty_new}"
-                                                            )))
-                                                            .px_1p5()
-                                                            .py_0p5()
-                                                            .rounded_sm()
-                                                            .cursor_pointer()
-                                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                                            .text_color(c(ACCENT_BLUE))
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.open_new_session_modal(
-                                                                        pid_empty_new.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            ))
-                                                            .child("+ 新建"),
-                                                    ),
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_new_session_modal(
+                                                                pid_empty_new.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child("暂无会话"),
                                             )
                                         })
                                         .children(sessions.into_iter().map(|sess| {
@@ -558,14 +558,18 @@ impl AioApp {
                                             let is_archived = sess.archived;
                                             let app_sess = app_for_sess.clone();
                                             let wt_branch = sess.worktree_branch.clone();
+                                            let sess_group =
+                                                SharedString::from(format!("sess-row-{}", sess.id));
 
                                             div()
                                                 .id(SharedString::from(format!(
                                                     "tree-sess-{}",
                                                     sess.id
                                                 )))
+                                                .group(sess_group.clone())
                                                 .h(px(28.0))
-                                                .px_2()
+                                                .pl_2()
+                                                .pr(px(5.0))
                                                 .rounded_md()
                                                 .cursor_pointer()
                                                 .bg(if selected {
@@ -671,6 +675,8 @@ impl AioApp {
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .opacity(0.0)
+                                                        .group_hover(sess_group, |s| s.opacity(1.0))
                                                         .on_mouse_down(
                                                             MouseButton::Left,
                                                             |_, _, cx| {
