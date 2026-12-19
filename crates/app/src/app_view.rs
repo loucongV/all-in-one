@@ -41,6 +41,7 @@ pub enum ActiveModal {
     NewSession { project_id: String },
     ImportNative { project_id: String },
     CommandPalette,
+    Usage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +325,14 @@ impl AioApp {
         self.search_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
+        cx.notify();
+    }
+
+    pub fn open_usage_modal(&mut self, cx: &mut Context<Self>) {
+        let env = self.current_project_env();
+        self.service.spawn_refresh_quota(env);
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::Usage);
         cx.notify();
     }
 
@@ -683,6 +692,15 @@ impl AioApp {
         if text.is_empty() {
             return;
         }
+        // Intercept ephemeral UI meta-commands so they never pollute chat history
+        if text.eq_ignore_ascii_case("/usage") {
+            self.slash_selected_idx = 0;
+            self.composer.update(cx, |st, cx| {
+                st.set_value("", window, cx);
+            });
+            self.open_usage_modal(cx);
+            return;
+        }
         let Some(sid) = self.selected_session_id.clone() else {
             self.banner_message = Some("请先新建或选择一个会话".to_string());
             cx.notify();
@@ -735,8 +753,15 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = format!("/{cmd_name} ");
         self.slash_selected_idx = 0;
+        if cmd_name.eq_ignore_ascii_case("usage") {
+            self.composer.update(cx, |st, cx| {
+                st.set_value("", window, cx);
+            });
+            self.open_usage_modal(cx);
+            return;
+        }
+        let text = format!("/{cmd_name} ");
         self.composer.update(cx, |st, cx| {
             st.set_value(text, window, cx);
             st.focus(window, cx);
@@ -1111,6 +1136,7 @@ impl Render for AioApp {
 
 fn default_slash_commands() -> Vec<SlashCommandInfo> {
     [
+        ("usage", "打开用量与配额弹窗"),
         ("plan", "先拆解步骤与设计方案，再动手实现"),
         ("compact", "压缩并总结当前对话上下文以释放空间"),
         ("grill-me", "通过交互式追问对齐方案细节与边界"),
