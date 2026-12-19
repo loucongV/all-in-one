@@ -4,7 +4,7 @@ use aio_agent_agy::{SelectOption, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
     Anchor, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla, img, point,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, canvas, div, hsla, img, point,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
@@ -330,10 +330,15 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
+        let is_streaming_follow = is_running && self.timeline_auto_follow;
+        if is_streaming_follow {
+            self.timeline_scroll_handle.scroll_to_bottom();
+        }
         let timeline_max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
         let timeline_cur_y = f32::from(self.timeline_scroll_handle.offset().y);
-        let show_scroll_to_bottom =
-            timeline_max_y > 24.0 && (timeline_max_y + timeline_cur_y) > 48.0;
+        let show_scroll_to_bottom = !is_streaming_follow
+            && timeline_max_y > 24.0
+            && (timeline_max_y + timeline_cur_y) > 48.0;
 
         let running_status_text: Option<String> = if is_running {
             match snap.record.status {
@@ -556,6 +561,7 @@ impl AioApp {
                                     .flex_col()
                                     .gap_5()
                                     .children(self.render_timeline_blocks(
+                                        &snap.record.id,
                                         &snap.timeline,
                                         &snap.record.cwd,
                                         cx,
@@ -591,6 +597,31 @@ impl AioApp {
                                                             .child(status_text),
                                                     ),
                                             ),
+                                        )
+                                    })
+                                    .when(is_streaming_follow, |d| {
+                                        // Follow async TextView height growth on the same cycle
+                                        // instead of waiting for the next event tick to jump.
+                                        let scroll_handle = self.timeline_scroll_handle.clone();
+                                        d.child(
+                                            canvas(
+                                                |_, _, _| (),
+                                                move |_, _, window, _| {
+                                                    let max_y =
+                                                        f32::from(scroll_handle.max_offset().y);
+                                                    let cur_y = f32::from(scroll_handle.offset().y);
+                                                    if max_y > 0.0 && (max_y + cur_y) > 1.5 {
+                                                        scroll_handle.set_offset(point(
+                                                            px(0.0),
+                                                            px(-max_y),
+                                                        ));
+                                                        scroll_handle.scroll_to_bottom();
+                                                        window.refresh();
+                                                    }
+                                                },
+                                            )
+                                            .w_full()
+                                            .h(px(0.0)),
                                         )
                                     }),
                             ),
@@ -1812,6 +1843,7 @@ impl AioApp {
 
     fn render_timeline_item(
         &self,
+        session_id: &str,
         idx: usize,
         item: &TimelineItem,
         cwd: &str,
@@ -1951,7 +1983,7 @@ impl AioApp {
                     .gap_2p5()
                     .child(
                         TextView::markdown(
-                            SharedString::from(format!("md-{idx}")),
+                            SharedString::from(format!("md-{session_id}-{idx}")),
                             text.clone(),
                         )
                         .selectable(true)
@@ -2189,6 +2221,7 @@ impl AioApp {
     /// consecutive runs of >=3 completed non-diff tool calls into a single expandable summary row.
     fn render_timeline_blocks(
         &self,
+        session_id: &str,
         timeline: &[TimelineItem],
         cwd: &str,
         cx: &mut Context<Self>,
@@ -2243,7 +2276,7 @@ impl AioApp {
                         }
                         item => {
                             rows.push(
-                                self.render_timeline_item(j, item, cwd, cx)
+                                self.render_timeline_item(session_id, j, item, cwd, cx)
                                     .into_any_element(),
                             );
                             j += 1;
@@ -2261,7 +2294,7 @@ impl AioApp {
                 );
             } else {
                 out.push(
-                    self.render_timeline_item(i, &timeline[i], cwd, cx)
+                    self.render_timeline_item(session_id, i, &timeline[i], cwd, cx)
                         .into_any_element(),
                 );
                 i += 1;
@@ -2388,9 +2421,9 @@ impl AioApp {
         let key = format!("{idx}-{}", tc.tool_call_id);
         let expanded = self.expanded_tools.contains(&key);
         let toggle_key = key.clone();
-        let toggle_key_diff = key.clone();
         let copy_out_key = format!("tool-out-{key}");
         let out_copied = self.copied_key.as_deref() == Some(copy_out_key.as_str());
+        let diff_stats = tc.diff_preview.as_deref().map(count_diff_changes);
         let out_lines = tc
             .raw_output
             .as_deref()
@@ -2520,14 +2553,43 @@ impl AioApp {
                                         .child("执行中"),
                                 )
                             })
-                            .when(!is_failed && !is_running && out_lines > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("{out_lines} 行")),
-                                )
-                            })
+                            .when_some(
+                                (!is_failed && !is_running).then_some(diff_stats).flatten(),
+                                |d, (added, removed)| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(px(11.0))
+                                            .when(added > 0, |s| {
+                                                s.child(
+                                                    div()
+                                                        .text_color(c(ACCENT_GREEN))
+                                                        .child(format!("+{added}")),
+                                                )
+                                            })
+                                            .when(removed > 0, |s| {
+                                                s.child(
+                                                    div()
+                                                        .text_color(c(ACCENT_RED))
+                                                        .child(format!("-{removed}")),
+                                                )
+                                            }),
+                                    )
+                                },
+                            )
+                            .when(
+                                !is_failed && !is_running && diff_stats.is_none() && out_lines > 0,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("{out_lines} 行")),
+                                    )
+                                },
+                            )
                             .child(
                                 icon(
                                     if expanded {
@@ -2541,39 +2603,6 @@ impl AioApp {
                             ),
                     ),
             )
-            .when_some(tc.diff_preview.as_ref(), |d, diff| {
-                let total_diff_lines = diff.lines().count();
-                let limit = if expanded { 200 } else { 14 };
-                let truncated = !expanded && total_diff_lines > limit;
-                d.child(
-                    div()
-                        .ml_2()
-                        .pl_2p5()
-                        .border_l_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(render_diff_block_limited(diff, limit))
-                        .when(truncated, |inner| {
-                            inner.child(
-                                div()
-                                    .id(SharedString::from(format!("expand-diff-{key}")))
-                                    .cursor_pointer()
-                                    .text_size(px(11.0))
-                                    .text_color(c(ACCENT_BLUE))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.expanded_tools.insert(toggle_key_diff.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(format!(
-                                        "展开剩余 {} 行变更...",
-                                        total_diff_lines - limit
-                                    )),
-                            )
-                        }),
-                )
-            })
             .when(expanded, |d| {
                 let extra_locs = tc.locations.len() > 1;
                 d.child(
@@ -2586,6 +2615,9 @@ impl AioApp {
                         .flex()
                         .flex_col()
                         .gap_1p5()
+                        .when_some(tc.diff_preview.as_ref(), |inner, diff| {
+                            inner.child(render_diff_block_limited(diff, 200))
+                        })
                         .when(extra_locs, |inner| {
                             inner.child(
                                 div()
@@ -2759,7 +2791,43 @@ fn render_diff_block_limited(diff: &str, max_lines: usize) -> impl IntoElement {
         }))
 }
 
+fn count_diff_changes(diff: &str) -> (usize, usize) {
+    let mut added = 0;
+    let mut removed = 0;
+    for line in diff.lines() {
+        if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+fn looks_like_has_image_ext(markdown: &str) -> bool {
+    let bytes = markdown.as_bytes();
+    bytes.iter().enumerate().any(|(i, &b)| {
+        if b != b'.' {
+            return false;
+        }
+        let rest = &bytes[i..];
+        let matches_ext = |ext: &[u8]| {
+            rest.len() >= ext.len() && rest[..ext.len()].eq_ignore_ascii_case(ext)
+        };
+        matches_ext(b".png")
+            || matches_ext(b".jpg")
+            || matches_ext(b".jpeg")
+            || matches_ext(b".webp")
+            || matches_ext(b".gif")
+            || matches_ext(b".bmp")
+            || matches_ext(b".svg")
+    })
+}
+
 fn extract_existing_image_paths(markdown: &str, cwd: &str) -> Vec<String> {
+    if !looks_like_has_image_ext(markdown) {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     for token in markdown.split_whitespace() {
         let cleaned = token.trim_matches(|ch: char| {

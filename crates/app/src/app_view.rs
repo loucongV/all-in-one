@@ -299,42 +299,61 @@ impl AioApp {
         let mut rx = service.subscribe();
         cx.spawn(async move |this, cx| {
             loop {
-                match rx.try_recv() {
-                    Ok(ev) => {
-                        let refresh_changes = matches!(ev, WorkbenchEvent::SessionUpdated { .. });
-                        let _ = this.update(cx, |app, cx| {
-                            if refresh_changes {
-                                // Auto-follow bottom during streaming unless user scrolled up
-                                let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
-                                let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
-                                if app.timeline_auto_follow
-                                    || max_y <= 1.0
-                                    || (max_y + cur_y) <= 96.0
-                                {
-                                    app.timeline_auto_follow = true;
-                                    app.timeline_scroll_handle.scroll_to_bottom();
-                                }
-                                if (app.inspector_open && app.inspector_tab == InspectorTab::Changes)
-                                    || app
-                                        .current_snapshot()
-                                        .is_some_and(|s| s.record.status == SessionStatus::Idle)
-                                {
-                                    app.refresh_changed_files(cx);
-                                }
+                let mut saw_any = false;
+                let mut updated_sessions: HashSet<String> = HashSet::new();
+                let mut closed = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(ev) => {
+                            saw_any = true;
+                            if let WorkbenchEvent::SessionUpdated { session_id } = ev {
+                                updated_sessions.insert(session_id);
                             }
-                            cx.notify();
-                        });
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                            saw_any = true;
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                            closed = true;
+                            break;
+                        }
                     }
-                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                        let _ = this.update(cx, |_app, cx| cx.notify());
-                    }
-                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(45))
-                            .await;
-                    }
-                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => break,
                 }
+                if saw_any {
+                    let _ = this.update(cx, |app, cx| {
+                        let active_updated = app
+                            .selected_session_id
+                            .as_deref()
+                            .is_some_and(|sid| updated_sessions.contains(sid));
+                        if active_updated {
+                            let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
+                            let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
+                            if app.timeline_auto_follow
+                                || max_y <= 1.0
+                                || (max_y + cur_y) <= 96.0
+                            {
+                                app.timeline_auto_follow = true;
+                                app.timeline_scroll_handle.scroll_to_bottom();
+                            }
+                            // Only refresh `git status` when the turn settles to Idle,
+                            // never on every streaming token chunk.
+                            if app
+                                .current_snapshot()
+                                .is_some_and(|s| s.record.status == SessionStatus::Idle)
+                            {
+                                app.refresh_changed_files(cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                if closed {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(24))
+                    .await;
             }
         })
         .detach();
@@ -1045,12 +1064,18 @@ impl AioApp {
         let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
         let cur_y = f32::from(self.timeline_scroll_handle.offset().y);
         let max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
+        let prev_follow = self.timeline_auto_follow;
+        let was_showing = max_y > 24.0 && (max_y + cur_y) > 48.0;
+        let next_y = (cur_y + dy).clamp(-max_y.max(0.0), 0.0);
+        let will_show = max_y > 24.0 && (max_y + next_y) > 48.0;
         if dy > 0.0 {
             self.timeline_auto_follow = false;
-        } else if dy < 0.0 && (max_y + cur_y + dy) <= 48.0 {
+        } else if dy < 0.0 && (max_y + next_y) <= 48.0 {
             self.timeline_auto_follow = true;
         }
-        cx.notify();
+        if prev_follow != self.timeline_auto_follow || was_showing != will_show {
+            cx.notify();
+        }
     }
 
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
