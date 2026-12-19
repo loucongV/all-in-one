@@ -1351,6 +1351,22 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 输入框聚焦时 Ctrl+C 会被 Textarea 自己的 Copy 动作吞掉，
+        // 导致在回答区拖选的文本无法复制；有窗口级文本选区时优先复制选区。
+        if keystroke.key == "c"
+            && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.shift
+            && gpui_base::TextSelection::has_selection(window, cx)
+        {
+            let text = gpui_base::TextSelection::selected_text(window, cx)
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.show_toast("已复制选中内容".to_string(), cx);
+                return true;
+            }
+        }
         if self.active_modal.is_some() || self.domain != DomainTab::Agent {
             return false;
         }
