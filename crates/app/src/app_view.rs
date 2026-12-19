@@ -11,15 +11,16 @@ use aio_workbench::{
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ImageFormat, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent, ParentElement, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{window_border, window_corner_radii};
 
 use crate::theme::{
-    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, IconName, SIDEBAR_WIDTH,
-    TEXT_PRIMARY, c, icon, tip,
+    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, INSPECTOR_MAX_WIDTH,
+    INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, SIDEBAR_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +114,8 @@ pub struct AioApp {
     pub timeline_scroll_handle: ScrollHandle,
 
     pub inspector_open: bool,
-    pub inspector_wide: bool,
+    pub inspector_width: f32,
+    pub inspector_resizing: bool,
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
     pub preview_raw: bool,
@@ -340,7 +342,8 @@ impl AioApp {
             slash_scroll_handle: ScrollHandle::new(),
             timeline_scroll_handle: ScrollHandle::new(),
             inspector_open: false,
-            inspector_wide: false,
+            inspector_width: INSPECTOR_WIDTH,
+            inspector_resizing: false,
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
             preview_raw: false,
@@ -1479,6 +1482,31 @@ impl Render for AioApp {
                     .text_color(c(TEXT_PRIMARY))
                     .flex()
                     .flex_col()
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                        if !this.inspector_resizing {
+                            return;
+                        }
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            this.inspector_resizing = false;
+                            cx.notify();
+                            return;
+                        }
+                        let win_w = f32::from(window.viewport_size().width);
+                        let mx = f32::from(ev.position.x);
+                        let max_w =
+                            (win_w - 360.0).clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
+                        this.inspector_width = (win_w - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
+                        cx.notify();
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.inspector_resizing {
+                                this.inspector_resizing = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if ev.keystroke.key == "f11" {
                             window.toggle_fullscreen();

@@ -38,8 +38,9 @@ pub const SUBBAR_HEIGHT: f32 = 34.0;
 pub const STATUSBAR_HEIGHT: f32 = 26.0;
 pub const RAIL_WIDTH: f32 = 46.0;
 pub const SIDEBAR_WIDTH: f32 = 252.0;
-pub const INSPECTOR_WIDTH: f32 = 420.0;
-pub const INSPECTOR_WIDE_WIDTH: f32 = 620.0;
+pub const INSPECTOR_WIDTH: f32 = 560.0;
+pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
+pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalSize {
