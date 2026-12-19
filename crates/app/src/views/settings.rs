@@ -92,7 +92,7 @@ impl AioApp {
         self.domain = DomainTab::Settings;
         let (kind, project) = self.current_scope();
         for enabled in self.service.agent_settings().enabled() {
-            self.service.refresh_agent(enabled, project.clone(), false);
+            self.service.refresh_agent(enabled, project.clone(), true);
         }
         self.edit_agent(kind, window, cx);
     }
@@ -109,22 +109,15 @@ impl AioApp {
         self.editor.model.update(cx, |input, cx| {
             input.set_value(config.model.clone().unwrap_or_default(), window, cx)
         });
-        let cached = self
-            .service
-            .agent_report(kind, self.current_scope().1.as_deref());
-        self.detect_cli(cached.health.binary_path, cx);
+        self.detect_cli(cx);
         cx.notify();
     }
 
     // A disabled Agent can still be configured. Looking up a path must not start its CLI.
-    fn detect_cli(&mut self, cached: Option<String>, cx: &mut Context<Self>) {
+    fn detect_cli(&mut self, cx: &mut Context<Self>) {
         self.editor.detection_id += 1;
         self.editor.detected = None;
         if self.editor.path.is_some() {
-            return;
-        }
-        if let Some(path) = cached {
-            self.editor.detected = Some(Ok(path));
             return;
         }
         let id = self.editor.detection_id;
@@ -146,6 +139,13 @@ impl AioApp {
             });
         })
         .detach();
+    }
+
+    fn refresh_settings_agent(&mut self, cx: &mut Context<Self>) {
+        self.detect_cli(cx);
+        self.service
+            .refresh_agent(self.editor.kind, self.current_scope().1, true);
+        cx.notify();
     }
 
     fn save_settings(
@@ -171,11 +171,13 @@ impl AioApp {
         let mut settings = self.service.agent_settings();
         let kind = self.editor.kind;
         let config = settings.agents.get_mut(&kind).unwrap();
-        config.set_path(&self.current_project_env(), self.editor.path.clone());
+        let env = self.current_project_env();
+        let path_changed = config.path(&env) != self.editor.path.as_deref();
+        config.set_path(&env, self.editor.path.clone());
         config.model = self.editor.model_id(cx);
         config.mode = self.editor.mode.clone();
         config.effort = self.editor.effort.clone();
-        self.save_settings(settings, Some(kind), cx);
+        self.save_settings(settings, path_changed.then_some(kind), cx);
     }
 
     fn setting_choices(
@@ -280,6 +282,34 @@ impl AioApp {
                     AgentKind::Agy => IconName::Sparkles,
                     AgentKind::Codex => IconName::Terminal,
                 };
+                let mut default_control = div().flex().flex_1().items_center();
+                if settings.default == agent {
+                    default_control = default_control.child(
+                        div()
+                            .text_size(px(10.))
+                            .px_1()
+                            .rounded_sm()
+                            .bg(c(ACCENT_BLUE_BG))
+                            .text_color(c(ACCENT_BLUE))
+                            .child("默认"),
+                    );
+                } else if enabled {
+                    default_control = default_control.child(
+                        Button::new(SharedString::from(format!("default-{}", agent.id())))
+                            .xsmall()
+                            .ghost()
+                            .px_0p5()
+                            .label("设为默认")
+                            .accessibility_label(format!("将 {} 设为默认 Agent", agent.name()))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let mut settings = this.service.agent_settings();
+                                settings.default = agent;
+                                this.save_settings(settings, None, cx);
+                            })),
+                    );
+                }
                 div()
                     .id(SharedString::from(format!("agent-{}", agent.id())))
                     .focusable()
@@ -303,7 +333,7 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(icon(symbol, 16.).text_color(c(if selected {
                                 TEXT_PRIMARY
                             } else {
@@ -315,18 +345,7 @@ impl AioApp {
                                     .text_sm()
                                     .child(agent.name()),
                             )
-                            .when(settings.default == agent, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(c(ACCENT_BLUE_BG))
-                                        .text_color(c(ACCENT_BLUE))
-                                        .child("默认"),
-                                )
-                            })
-                            .child(div().flex_1())
+                            .child(default_control)
                             .child(
                                 Switch::new(SharedString::from(format!("enable-{}", agent.id())))
                                     .small()
@@ -343,7 +362,7 @@ impl AioApp {
                     .child(
                         div()
                             .flex()
-                            .pl_6()
+                            .pl(px(22.))
                             .items_center()
                             .gap_1p5()
                             .child(div().size(px(6.)).rounded_full().bg(c(color)))
@@ -369,66 +388,42 @@ impl AioApp {
         let path_changed = self.editor.path.as_deref() != config.path(&self.current_project_env());
         let header = div()
             .flex()
-            .items_center()
-            .gap_3()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(kind.name()),
-                    )
-                    .child(
-                        hint(format!(
-                            "{protocol}{version}  ·  {}",
-                            self.current_project_env().label()
-                        ))
-                        .truncate(),
-                    ),
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(kind.name()),
             )
-            .child(div().flex_1())
-            .when(settings.default != kind && config.enabled, |d| {
-                d.child(
-                    Button::new("make-default")
-                        .small()
-                        .outline()
-                        .label("设为默认")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut settings = this.service.agent_settings();
-                            settings.default = kind;
-                            this.save_settings(settings, None, cx);
-                        })),
-                )
-            })
             .child(
-                Button::new("reprobe")
-                    .small()
-                    .ghost()
-                    .disabled(
-                        report.probing
-                            || path_changed
-                            || (!config.enabled && self.editor.path.is_some()),
-                    )
-                    .icon(IconName::RefreshCw)
-                    .label(if report.probing {
-                        "探测中…"
-                    } else if config.enabled {
-                        "重新探测"
-                    } else {
-                        "探测路径"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.detect_cli(None, cx);
-                        this.service
-                            .refresh_agent(kind, this.current_scope().1, true);
-                        cx.notify();
-                    })),
+                hint(format!(
+                    "{protocol}{version}  ·  {}",
+                    self.current_project_env().label()
+                ))
+                .truncate(),
             );
+        let problem = if let Some(error) = &report.health.error {
+            Some((ACCENT_RED, error.clone()))
+        } else if report.health.signed_in == Some(false) {
+            Some((
+                ACCENT_AMBER,
+                format!("请在当前环境运行 {} login 后重试。", kind.id()),
+            ))
+        } else {
+            None
+        };
+        let refresh = (!general && config.enabled && problem.is_none()).then(|| {
+            Button::new("refresh-native")
+                .small()
+                .ghost()
+                .icon(IconName::RefreshCw)
+                .accessibility_label("刷新环境与用量")
+                .tooltip("刷新环境与用量")
+                .loading(report.probing)
+                .disabled(report.probing)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_settings_agent(cx)))
+        });
         let tabs = div()
             .flex()
             .items_center()
@@ -476,20 +471,29 @@ impl AioApp {
                 |d, message| d.child(div().text_color(c(ACCENT_RED)).child(message)),
             )
             .when_some(
-                report
-                    .health
-                    .error
-                    .clone()
-                    .filter(|_| !general || !path_changed),
-                |d, error| d.child(div().text_color(c(ACCENT_RED)).child(error)),
-            )
-            .when(
-                report.health.signed_in == Some(false) && (!general || !path_changed),
-                |d| {
+                problem.filter(|_| !general || !path_changed),
+                |d, (color, message)| {
                     d.child(
                         div()
-                            .text_color(c(ACCENT_AMBER))
-                            .child(format!("请在当前环境运行 {} login 后重新探测", kind.id())),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().min_w_0().text_color(c(color)).child(message))
+                            .child(
+                                Button::new("retry-agent")
+                                    .small()
+                                    .outline()
+                                    .flex_shrink_0()
+                                    .label(if report.probing {
+                                        "重试中…"
+                                    } else {
+                                        "重试"
+                                    })
+                                    .disabled(report.probing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_settings_agent(cx)
+                                    })),
+                            ),
                     )
                 },
             )
@@ -497,7 +501,7 @@ impl AioApp {
                 d.child(self.general_settings(config, path_changed, cx))
             })
             .when(!general, |d| {
-                d.child(self.native_details(config.enabled, project.as_deref(), report))
+                d.child(self.native_details(config.enabled, project.as_deref(), report, refresh))
             });
         div()
             .flex_1()
@@ -521,7 +525,11 @@ impl AioApp {
             )
     }
 
-    fn cli_path_selector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn cli_path_selector(
+        &self,
+        path_only: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let manual = self.editor.path.is_some();
         let path = self
             .editor
@@ -548,6 +556,21 @@ impl AioApp {
                     } else {
                         "自动探测"
                     }))
+                    .when(
+                        path_only && !manual && matches!(self.editor.detected, Some(Err(_))),
+                        |d| {
+                            d.child(
+                                Button::new("retry-cli-path")
+                                    .small()
+                                    .ghost()
+                                    .label("重试")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.detect_cli(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
                     .when(manual, |d| {
                         d.child(div().flex_1()).child(
                             Button::new("reset-path")
@@ -557,7 +580,7 @@ impl AioApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.editor.path = None;
                                     this.editor.feedback = None;
-                                    this.detect_cli(None, cx);
+                                    this.detect_cli(cx);
                                     cx.notify();
                                 })),
                         )
@@ -635,7 +658,7 @@ impl AioApp {
             .flex()
             .flex_col()
             .gap_6()
-            .child(self.cli_path_selector(cx))
+            .child(self.cli_path_selector(!config.enabled || path_changed, cx))
             .child(div().h_px().bg(c(BORDER_SUBTLE)))
             .child(
                 div()
@@ -702,6 +725,7 @@ impl AioApp {
         enabled: bool,
         project: Option<&str>,
         report: AgentReport,
+        refresh: Option<Button>,
     ) -> impl IntoElement + use<> {
         let mut commands = self.service.agent_commands(self.editor.kind, project);
         commands.extend(report.commands);
@@ -725,6 +749,12 @@ impl AioApp {
         } else {
             empty
         };
+        let environment_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child("原生环境与配额")
+            .when_some(refresh, |d, button| d.child(button));
         div()
             .flex()
             .flex_col()
@@ -736,7 +766,7 @@ impl AioApp {
                     .map(|warning| div().text_color(c(ACCENT_AMBER)).child(warning)),
             )
             .child(
-                section("原生环境与配额")
+                section(environment_header)
                     .child(hint(format!(
                         "配置目录  {}",
                         report.config_dir.as_deref().unwrap_or("—")
@@ -841,7 +871,7 @@ fn field(label: &'static str, input: impl IntoElement) -> gpui::Div {
         .child(div().flex_1().min_w_0().child(input))
 }
 
-fn section(title: impl Into<String>) -> gpui::Div {
+fn section(title: impl IntoElement) -> gpui::Div {
     div()
         .w_full()
         .p_4()
@@ -856,7 +886,7 @@ fn section(title: impl Into<String>) -> gpui::Div {
             div()
                 .text_sm()
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .child(title.into()),
+                .child(title),
         )
 }
 
