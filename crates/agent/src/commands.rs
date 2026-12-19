@@ -1,5 +1,11 @@
 //! Actions owned by the client, distinct from text commands advertised by an Agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastModeChange {
+    Toggle,
+    Set(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentCommand {
     Fork,
     Side,

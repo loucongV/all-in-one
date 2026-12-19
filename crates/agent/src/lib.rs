@@ -1,6 +1,6 @@
 //! Protocol-independent contract shared by the workbench and CLI adapters.
 mod commands;
-pub use commands::AgentCommand;
+pub use commands::{AgentCommand, FastModeChange};
 pub mod types;
 pub use types::*;
 
@@ -123,7 +123,7 @@ pub trait AgentClient: Send + Sync {
     async fn compact(&self, _session_id: &str) -> Result<()> {
         anyhow::bail!("当前 Agent 不支持上下文压缩")
     }
-    fn set_fast(&self, _enabled: bool) -> Result<()> {
+    fn change_fast_mode(&self, _change: FastModeChange) -> Result<bool> {
         anyhow::bail!("当前 Agent 不支持快速模式")
     }
     async fn feedback(&self, _session_id: &str, _reason: &str) -> Result<()> {

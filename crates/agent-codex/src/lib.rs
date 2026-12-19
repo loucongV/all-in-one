@@ -310,8 +310,13 @@ impl AgentClient for Client {
         Ok(())
     }
 
-    fn set_fast(&self, enabled: bool) -> Result<()> {
+    fn change_fast_mode(&self, change: FastModeChange) -> Result<bool> {
         let mut options = self.config.lock().unwrap();
+        // Read and change the live tier together, even if the UI still shows the previous one.
+        let enabled = match change {
+            FastModeChange::Toggle => options.config.fast_mode != Some(true),
+            FastModeChange::Set(enabled) => enabled,
+        };
         if enabled {
             let model = options.config.model.as_deref().context("当前模型未知")?;
             ensure!(options.supports_fast(model), "当前模型未提供快速模式");
@@ -320,7 +325,7 @@ impl AgentClient for Client {
         let _ = self.rpc.events.send(AgentEvent::ConfigUpdated {
             config: options.config.clone(),
         });
-        Ok(())
+        Ok(enabled)
     }
 
     async fn feedback(&self, id: &str, reason: &str) -> Result<()> {

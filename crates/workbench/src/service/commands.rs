@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use aio_agent::AgentCommand;
+use aio_agent::{AgentCommand, FastModeChange};
 use anyhow::ensure;
 
 use super::*;
@@ -11,7 +11,7 @@ pub enum SessionCommand {
     Side,
     Compact,
     Archive(bool),
-    Fast(bool),
+    Fast(FastModeChange),
     Feedback(String),
     Share,
 }
@@ -154,8 +154,8 @@ impl WorkbenchService {
                 client.feedback(&native_id, reason.trim()).await?;
                 Ok(CommandOutcome::Message("反馈已提交"))
             }
-            SessionCommand::Fast(enabled) => {
-                client.set_fast(enabled)?;
+            SessionCommand::Fast(change) => {
+                let enabled = client.change_fast_mode(change)?;
                 Ok(CommandOutcome::Message(if enabled {
                     "当前会话已启用快速模式"
                 } else {

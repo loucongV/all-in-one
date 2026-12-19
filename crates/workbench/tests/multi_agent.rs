@@ -255,6 +255,7 @@ async fn bad_override_prevents_fallback_and_failed_resume_preserves_local_histor
 #[cfg(unix)]
 #[tokio::test]
 async fn commands_route_to_the_right_thread_without_sending_slash_text() -> Result<()> {
+    use aio_agent::FastModeChange::{Set, Toggle};
     use aio_agent::{AgentCommand, ConfigKey};
     use aio_workbench::{CommandOutcome, SessionCommand};
     use std::os::unix::fs::PermissionsExt;
@@ -298,17 +299,33 @@ async fn commands_route_to_the_right_thread_without_sending_slash_text() -> Resu
     let current = || svc.session_snapshot(&id).unwrap();
     svc.ensure_connected(&id).await?;
     assert!(
-        svc.execute_command(&id, SessionCommand::Fast(true))
+        svc.execute_command(&id, SessionCommand::Fast(Toggle))
             .await
             .is_err()
     );
+    assert_eq!(current().config.fast_mode, None);
     svc.spawn_set_config_option(id.clone(), ConfigKey::Model, "model-x".into());
     wait_until(|| current().record.model_id.as_deref() == Some("model-x")).await;
-    svc.execute_command(&id, SessionCommand::Fast(true)).await?;
-    wait_until(|| current().config.fast_mode == Some(true)).await;
-    svc.execute_command(&id, SessionCommand::Fast(false))
-        .await?;
-    wait_until(|| current().config.fast_mode == Some(false)).await;
+    for (change, expected) in [
+        (Toggle, true),
+        (Toggle, false),
+        (Set(true), true),
+        (Set(true), true),
+        (Set(false), false),
+    ] {
+        let outcome = svc
+            .execute_command(&id, SessionCommand::Fast(change))
+            .await?;
+        assert_eq!(
+            outcome,
+            CommandOutcome::Message(if expected {
+                "当前会话已启用快速模式"
+            } else {
+                "当前会话已切换为标准速度"
+            })
+        );
+        wait_until(|| current().config.fast_mode == Some(expected)).await;
+    }
     assert!(
         svc.execute_command(&id, SessionCommand::Feedback(" ".into()))
             .await

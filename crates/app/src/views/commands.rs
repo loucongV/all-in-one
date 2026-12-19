@@ -1,4 +1,4 @@
-use aio_agent::{AgentCommand, ConfigKey, SlashCommandInfo};
+use aio_agent::{AgentCommand, ConfigKey, FastModeChange, SlashCommandInfo};
 use aio_workbench::{CommandOutcome, SessionCommand};
 use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -18,7 +18,6 @@ pub enum CommandDialog {
     Options(ConfigKey),
     FullAccess(String),
     Feedback,
-    Speed,
 }
 
 fn presentation(action: AgentCommand) -> (IconName, &'static str) {
@@ -39,7 +38,7 @@ fn presentation(action: AgentCommand) -> (IconName, &'static str) {
             "起草生成 AGENTS.md 的请求，发送前可编辑",
         ),
         AgentCommand::Archive => (IconName::Archive, "归档当前会话"),
-        AgentCommand::Fast => (IconName::Zap, "调整当前会话速度，快速模式增加用量"),
+        AgentCommand::Fast => (IconName::Zap, "切换到快速模式，会增加用量"),
         AgentCommand::Reasoning => (IconName::Brain, "选择推理强度"),
         AgentCommand::Model => (IconName::Cpu, "选择当前会话的模型"),
         AgentCommand::Permissions => (IconName::Shield, "选择执行权限模式"),
@@ -51,7 +50,7 @@ pub fn agent_actions(actions: &[AgentCommand], fast: bool) -> Vec<SlashCommandIn
         .iter()
         .map(|&action| {
             let desc = if action == AgentCommand::Fast && fast {
-                "快速模式已开启，调整当前会话速度"
+                "切换到标准速度"
             } else {
                 presentation(action).1
             };
@@ -137,7 +136,7 @@ impl AioApp {
             return true;
         }
         if cmd == Fast && !arg.is_empty() && !matches!(arg, "on" | "off") {
-            self.show_toast("请输入 /fast on 或 /fast off", cx);
+            self.show_toast("请输入 /fast、/fast on 或 /fast off", cx);
             return true;
         }
         if self.command_busy.contains(&sid) {
@@ -166,13 +165,14 @@ impl AioApp {
                     dialog: CommandDialog::Feedback,
                 });
             }
-            Fast if arg.is_empty() => {
-                self.active_modal = Some(ActiveModal::SessionAction {
-                    sid,
-                    dialog: CommandDialog::Speed,
-                });
+            Fast => {
+                let change = if arg.is_empty() {
+                    FastModeChange::Toggle
+                } else {
+                    FastModeChange::Set(arg == "on")
+                };
+                self.run_command(sid, SessionCommand::Fast(change), cx);
             }
-            Fast => self.run_command(sid, SessionCommand::Fast(arg == "on"), cx),
             Model | Permissions | Reasoning => {
                 let key = match cmd {
                     Model => ConfigKey::Model,
@@ -322,32 +322,6 @@ impl AioApp {
                             this.run_command(sid.clone(),SessionCommand::Feedback(reason),cx);
                         }))));
                 "发送反馈"
-            }
-            CommandDialog::Speed => {
-                body = body
-                    .child(
-                        div()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("快速模式会增加用量。只影响当前会话后续发送的消息。"),
-                    )
-                    .child(div().flex().gap_2().children(
-                        [(false, "标准速度"), (true, "快速模式")].map(|(enabled, label)| {
-                            let sid = sid.clone();
-                            Button::new(label)
-                                .small()
-                                .outline()
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.close_modal(cx);
-                                    this.run_command(
-                                        sid.clone(),
-                                        SessionCommand::Fast(enabled),
-                                        cx,
-                                    );
-                                }))
-                        }),
-                    ));
-                "选择会话速度"
             }
             CommandDialog::FullAccess(value) => {
                 let detail = self
@@ -501,6 +475,11 @@ mod tests {
             list.iter().map(|cmd| cmd.name.as_str()).collect::<Vec<_>>(),
             ["side", "fast"]
         );
-        assert!(list[1].description.contains("已开启"));
+        assert_eq!(list[1].description, "切换到标准速度");
+        assert!(
+            agent_actions(&actions, false)[1]
+                .description
+                .contains("切换到快速模式")
+        );
     }
 }
