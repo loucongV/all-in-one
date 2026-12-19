@@ -1611,8 +1611,34 @@ impl Render for AioApp {
                         }
                     }))
                     .child(self.render_titlebar(window, cx))
-                    .child(
+                    .child({
+                        let is_agent = self.domain == DomainTab::Agent;
+                        let seam_w = 10.0;
+                        let left_seam_x = RAIL_WIDTH
+                            + if self.sidebar_open {
+                                self.sidebar_width
+                            } else {
+                                0.0
+                            }
+                            - seam_w / 2.0;
+                        let right_seam_r = self.inspector_width - seam_w / 2.0;
+                        let toggle_tip = if self.sidebar_open {
+                            "收起项目侧栏 (Ctrl+B)"
+                        } else {
+                            "展开项目侧栏 (Ctrl+B)"
+                        };
+                        let toggle_icon = if self.sidebar_open {
+                            IconName::ChevronLeft
+                        } else {
+                            IconName::ChevronRight
+                        };
+                        let show_left_btn =
+                            self.sidebar_seam_hovered && self.resizing.is_none();
+                        let show_right_btn =
+                            self.inspector_seam_hovered && self.resizing.is_none();
+
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -1627,216 +1653,19 @@ impl Render for AioApp {
                                     .overflow_hidden()
                                     .flex()
                                     .child(match self.domain {
-                                        DomainTab::Agent => {
-                                            let seam_w = 10.0;
-                                            let left_seam_x = if self.sidebar_open {
-                                                self.sidebar_width - seam_w / 2.0
-                                            } else {
-                                                0.0
-                                            };
-                                            let right_seam_r = self.inspector_width - seam_w / 2.0;
-                                            let toggle_tip = if self.sidebar_open {
-                                                "收起项目侧栏 (Ctrl+B)"
-                                            } else {
-                                                "展开项目侧栏 (Ctrl+B)"
-                                            };
-                                            let toggle_icon = if self.sidebar_open {
-                                                IconName::ChevronLeft
-                                            } else {
-                                                IconName::ChevronRight
-                                            };
-                                            let show_left_btn = self.sidebar_seam_hovered
-                                                && self.resizing.is_none();
-                                            let show_right_btn = self.inspector_seam_hovered
-                                                && self.resizing.is_none();
-                                            div()
-                                                .relative()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h_full()
-                                                .flex()
-                                                .when(self.sidebar_open, |d| {
-                                                    d.child(self.render_sidebar(cx))
-                                                })
-                                                .child(self.render_agent_stage(cx))
-                                                .when(self.inspector_open, |d| {
-                                                    d.child(self.render_inspector(cx))
-                                                })
-                                                .child(
-                                                    // Unified left seam: centered on divider line; drag to resize, click pill to collapse/expand
-                                                    div()
-                                                        .id("sidebar-seam-trigger")
-                                                        .absolute()
-                                                        .top_0()
-                                                        .bottom_0()
-                                                        .left(px(left_seam_x))
-                                                        .w(px(seam_w))
-                                                        .when(self.sidebar_open, |d| {
-                                                            d.cursor_col_resize()
-                                                                .justify_center()
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    cx.listener(|this, _, _, cx| {
-                                                                        this.resizing = Some(
-                                                                            ResizeTarget::Sidebar,
-                                                                        );
-                                                                        cx.stop_propagation();
-                                                                        cx.notify();
-                                                                    }),
-                                                                )
-                                                        })
-                                                        .when(!self.sidebar_open, |d| {
-                                                            d.justify_start()
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .on_hover(cx.listener(
-                                                            |this, hovered, _, cx| {
-                                                                if this.sidebar_seam_hovered
-                                                                    != *hovered
-                                                                {
-                                                                    this.sidebar_seam_hovered =
-                                                                        *hovered;
-                                                                    cx.notify();
-                                                                }
-                                                            },
-                                                        ))
-                                                        .when(show_left_btn, |d| {
-                                                            d.child(
-                                                                div()
-                                                                    .id("sidebar-seam-toggle-btn")
-                                                                    .flex_shrink_0()
-                                                                    .w(px(18.0))
-                                                                    .h(px(36.0))
-                                                                    .rounded_md()
-                                                                    .bg(c(BG_CARD))
-                                                                    .border_1()
-                                                                    .border_color(c(BORDER_STRONG))
-                                                                    .hover(|s| {
-                                                                        s.bg(c(BG_HOVER))
-                                                                            .border_color(c(
-                                                                                ACCENT_BLUE,
-                                                                            ))
-                                                                    })
-                                                                    .cursor_pointer()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .tooltip(tip(toggle_tip))
-                                                                    .on_mouse_down(
-                                                                        MouseButton::Left,
-                                                                        |_, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                        },
-                                                                    )
-                                                                    .on_click(cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.sidebar_open =
-                                                                                !this.sidebar_open;
-                                                                            this.sidebar_seam_hovered =
-                                                                                false;
-                                                                            this.save_ui_prefs();
-                                                                            cx.notify();
-                                                                        },
-                                                                    ))
-                                                                    .child(
-                                                                        icon(toggle_icon, 13.0)
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            )),
-                                                                    ),
-                                                            )
-                                                        }),
-                                                )
-                                                .when(self.inspector_open, |d| {
-                                                    d.child(
-                                                        // Unified right seam: symmetrical centered divider; drag to resize, click pill to close
-                                                        div()
-                                                            .id("inspector-seam-trigger")
-                                                            .absolute()
-                                                            .top_0()
-                                                            .bottom_0()
-                                                            .right(px(right_seam_r))
-                                                            .w(px(seam_w))
-                                                            .cursor_col_resize()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                cx.listener(|this, _, _, cx| {
-                                                                    this.resizing = Some(
-                                                                        ResizeTarget::Inspector,
-                                                                    );
-                                                                    cx.stop_propagation();
-                                                                    cx.notify();
-                                                                }),
-                                                            )
-                                                            .on_hover(cx.listener(
-                                                                |this, hovered, _, cx| {
-                                                                    if this.inspector_seam_hovered
-                                                                        != *hovered
-                                                                    {
-                                                                        this.inspector_seam_hovered =
-                                                                            *hovered;
-                                                                        cx.notify();
-                                                                    }
-                                                                },
-                                                            ))
-                                                            .when(show_right_btn, |inner| {
-                                                                inner.child(
-                                                                    div()
-                                                                        .id("inspector-seam-close-btn")
-                                                                        .flex_shrink_0()
-                                                                        .w(px(18.0))
-                                                                        .h(px(36.0))
-                                                                        .rounded_md()
-                                                                        .bg(c(BG_CARD))
-                                                                        .border_1()
-                                                                        .border_color(c(
-                                                                            BORDER_STRONG,
-                                                                        ))
-                                                                        .hover(|s| {
-                                                                            s.bg(c(BG_HOVER))
-                                                                                .border_color(c(
-                                                                                    ACCENT_BLUE,
-                                                                                ))
-                                                                        })
-                                                                        .cursor_pointer()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .justify_center()
-                                                                        .tooltip(tip("收起右侧面板"))
-                                                                        .on_mouse_down(
-                                                                            MouseButton::Left,
-                                                                            |_, _, cx| {
-                                                                                cx.stop_propagation();
-                                                                            },
-                                                                        )
-                                                                        .on_click(cx.listener(
-                                                                            |this, _, _, cx| {
-                                                                                this.inspector_open =
-                                                                                    false;
-                                                                                this.inspector_seam_hovered =
-                                                                                    false;
-                                                                                cx.notify();
-                                                                            },
-                                                                        ))
-                                                                        .child(
-                                                                            icon(
-                                                                                IconName::ChevronRight,
-                                                                                13.0,
-                                                                            )
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            )),
-                                                                        ),
-                                                                )
-                                                            }),
-                                                    )
-                                                })
-                                                .into_any_element()
-                                        }
+                                        DomainTab::Agent => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .flex()
+                                            .when(self.sidebar_open, |d| {
+                                                d.child(self.render_sidebar(cx))
+                                            })
+                                            .child(self.render_agent_stage(cx))
+                                            .when(self.inspector_open, |d| {
+                                                d.child(self.render_inspector(cx))
+                                            })
+                                            .into_any_element(),
                                         DomainTab::Terminal => self
                                             .render_roadmap_placeholder(
                                                 "本地 / WSL 原生终端（Phase 2）",
@@ -1859,8 +1688,144 @@ impl Render for AioApp {
                                             self.render_settings_view(cx).into_any_element()
                                         }
                                     }),
-                            ),
-                    )
+                            )
+                            .when(is_agent, |d| {
+                                d.child(
+                                    // Unified left seam centered on the divider line (both expanded and collapsed)
+                                    div()
+                                        .id("sidebar-seam-trigger")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(left_seam_x))
+                                        .w(px(seam_w))
+                                        .when(self.sidebar_open, |s| {
+                                            s.cursor_col_resize().on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.resizing = Some(ResizeTarget::Sidebar);
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                                            if this.sidebar_seam_hovered != *hovered {
+                                                this.sidebar_seam_hovered = *hovered;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .when(show_left_btn, |inner| {
+                                            inner.child(
+                                                div()
+                                                    .id("sidebar-seam-toggle-btn")
+                                                    .flex_shrink_0()
+                                                    .w(px(18.0))
+                                                    .h(px(36.0))
+                                                    .rounded_md()
+                                                    .bg(c(BG_CARD))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_STRONG))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .border_color(c(ACCENT_BLUE))
+                                                    })
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .tooltip(tip(toggle_tip))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.sidebar_open = !this.sidebar_open;
+                                                        this.sidebar_seam_hovered = false;
+                                                        this.save_ui_prefs();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        icon(toggle_icon, 13.0)
+                                                            .text_color(c(TEXT_PRIMARY)),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when(is_agent && self.inspector_open, |d| {
+                                d.child(
+                                    // Unified right seam centered on the inspector's left divider line
+                                    div()
+                                        .id("inspector-seam-trigger")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right(px(right_seam_r))
+                                        .w(px(seam_w))
+                                        .cursor_col_resize()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.resizing = Some(ResizeTarget::Inspector);
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                                            if this.inspector_seam_hovered != *hovered {
+                                                this.inspector_seam_hovered = *hovered;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .when(show_right_btn, |inner| {
+                                            inner.child(
+                                                div()
+                                                    .id("inspector-seam-close-btn")
+                                                    .flex_shrink_0()
+                                                    .w(px(18.0))
+                                                    .h(px(36.0))
+                                                    .rounded_md()
+                                                    .bg(c(BG_CARD))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_STRONG))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .border_color(c(ACCENT_BLUE))
+                                                    })
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .tooltip(tip("收起右侧面板"))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.inspector_open = false;
+                                                        this.inspector_seam_hovered = false;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::ChevronRight, 13.0)
+                                                            .text_color(c(TEXT_PRIMARY)),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
+                    })
                     .child(self.render_status_bar(window, cx))
                     .when(self.active_modal.is_some(), |d| {
                         d.child(self.render_active_modal(cx))
