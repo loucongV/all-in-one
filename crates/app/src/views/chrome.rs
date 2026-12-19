@@ -42,42 +42,51 @@ impl AioApp {
                 }
             })
             .child(
-                // Left brand lockup (minimal monochrome, matching iShell Pro)
+                // Left brand lockup inside a balanced flex-1 wing so the center search bar stays dead-center
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
+                    .justify_start()
                     .child(
                         div()
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .rounded_sm()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_STRONG))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_PRIMARY))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("All-in-One"),
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded_sm()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_STRONG))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_PRIMARY))),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("All-in-One"),
+                            ),
                     ),
             )
             .child(
-                // Center global command/search trigger (Ctrl+K) — responsive width on low-res screens
+                // Center global command/search trigger (Ctrl+K) — dead-center in titlebar, shrinks on narrow screens
                 div()
                     .id("global-search-trigger")
-                    .flex_1()
-                    .min_w(px(140.0))
+                    .w(px(360.0))
+                    .min_w(px(160.0))
                     .max_w(px(360.0))
-                    .mx_4()
-                    .h(px(25.0))
+                    .flex_shrink(1.0)
+                    .mx_3()
+                    .h(px(26.0))
                     .px_2p5()
                     .rounded_md()
                     .bg(c(BG_CARD))
@@ -116,134 +125,154 @@ impl AioApp {
                         div()
                             .flex_shrink_0()
                             .px_1p5()
-                            .py_0p5()
+                            .py(px(1.0))
                             .rounded_sm()
                             .bg(c(BG_CHROME))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_xs()
+                            .text_size(px(10.5))
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl K"),
                     ),
             )
             .child(
-                // Right account indicator + crisp frameless window controls
+                // Right wing balanced with left flex-1 wing: account indicator + window controls
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .id("titlebar-tier-pill")
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.domain = DomainTab::Settings;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(if health.installed {
-                                        c(ACCENT_GREEN)
-                                    } else {
-                                        c(ACCENT_RED)
-                                    }),
-                            )
-                            .child(tier),
-                    )
+                    .justify_end()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
+                            .gap_2()
+                            .flex_shrink_0()
                             .child(
                                 div()
-                                    .id("win-minimize-btn")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
+                                    .id("titlebar-tier-pill")
+                                    .px_2()
+                                    .py_0p5()
                                     .rounded_sm()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .gap_1p5()
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
-                                    .window_control_area(WindowControlArea::Min)
-                                    .tooltip(tip("最小化"))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(|_, window, _| window.minimize_window())
-                                    .child(icon(IconName::Minus, 13.0).text_color(c(TEXT_SECONDARY))),
-                            )
-                            .child(
-                                div()
-                                    .id("win-maximize-btn")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
-                                    .rounded_sm()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .window_control_area(WindowControlArea::Max)
-                                    .tooltip(tip(if is_maximized { "还原" } else { "最大化" }))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(|_, window, _| window.zoom_window())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.domain = DomainTab::Settings;
+                                        cx.notify();
+                                    }))
                                     .child(
-                                        icon(
-                                            if is_maximized {
-                                                IconName::Copy
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(if health.installed {
+                                                c(ACCENT_GREEN)
                                             } else {
-                                                IconName::Square
-                                            },
-                                            11.0,
-                                        )
-                                        .text_color(c(TEXT_SECONDARY)),
-                                    ),
+                                                c(ACCENT_RED)
+                                            }),
+                                    )
+                                    .child(tier),
                             )
                             .child(
                                 div()
-                                    .id("win-close-btn")
-                                    .w(px(28.0))
-                                    .h(px(24.0))
-                                    .rounded_sm()
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED)))
-                                    .text_sm()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .window_control_area(WindowControlArea::Close)
-                                    .tooltip(tip("关闭"))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(|_, window, _| window.remove_window())
-                                    .child(icon(IconName::X, 13.0).text_color(c(TEXT_SECONDARY))),
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .id("win-minimize-btn")
+                                            .w(px(28.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                            .text_xs()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .window_control_area(WindowControlArea::Min)
+                                            .tooltip(tip("最小化"))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, _| window.minimize_window())
+                                            .child(
+                                                icon(IconName::Minus, 13.0)
+                                                    .text_color(c(TEXT_SECONDARY)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("win-maximize-btn")
+                                            .w(px(28.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                            .text_xs()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .window_control_area(WindowControlArea::Max)
+                                            .tooltip(tip(if is_maximized {
+                                                "还原"
+                                            } else {
+                                                "最大化"
+                                            }))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, _| window.zoom_window())
+                                            .child(
+                                                icon(
+                                                    if is_maximized {
+                                                        IconName::Copy
+                                                    } else {
+                                                        IconName::Square
+                                                    },
+                                                    11.0,
+                                                )
+                                                .text_color(c(TEXT_SECONDARY)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("win-close-btn")
+                                            .w(px(28.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED))
+                                            })
+                                            .text_sm()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .window_control_area(WindowControlArea::Close)
+                                            .tooltip(tip("关闭"))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(|_, window, _| window.remove_window())
+                                            .child(
+                                                icon(IconName::X, 13.0)
+                                                    .text_color(c(TEXT_SECONDARY)),
+                                            ),
+                                    ),
                             ),
                     ),
             )
