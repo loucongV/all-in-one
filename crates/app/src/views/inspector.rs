@@ -1,13 +1,13 @@
 use aio_workbench::PreviewContent;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, div, img, prelude::FluentBuilder as _, px,
     relative,
 };
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::text::{TextView, TextViewStyle};
 
-use crate::app_view::{AioApp, InspectorTab};
+use crate::app_view::{AioApp, InspectorTab, ResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
     BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
@@ -63,7 +63,7 @@ impl AioApp {
                 c(BG_PANEL)
             })
             .border_l_1()
-            .border_color(if self.inspector_resizing {
+            .border_color(if self.resizing == Some(ResizeTarget::Inspector) {
                 c(ACCENT_BLUE)
             } else {
                 c(BORDER_SUBTLE)
@@ -236,25 +236,6 @@ impl AioApp {
                 InspectorTab::Preview => self.render_preview_body(cx).into_any_element(),
                 InspectorTab::Changes => self.render_changes_body(cx).into_any_element(),
             })
-            .child(
-                // Left-edge drag handle for smooth free-width resizing (380px..960px)
-                div()
-                    .id("inspector-resize-handle")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(px(5.0))
-                    .cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.inspector_resizing = true;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
-            )
     }
 
     fn render_telemetry_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {

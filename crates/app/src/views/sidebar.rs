@@ -7,11 +7,11 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
 
-use crate::app_view::AioApp;
+use crate::app_view::{AioApp, ResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SIDEBAR_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, status_color, tip,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
+    icon, status_color, tip,
 };
 
 impl AioApp {
@@ -27,13 +27,17 @@ impl AioApp {
         let weak_app = cx.entity().downgrade();
 
         div()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .flex_shrink_0()
             .h_full()
             .overflow_hidden()
             .bg(c(BG_PANEL))
             .border_r_1()
-            .border_color(c(BORDER_SUBTLE))
+            .border_color(if self.resizing == Some(ResizeTarget::Sidebar) {
+                c(ACCENT_BLUE)
+            } else {
+                c(BORDER_SUBTLE)
+            })
             .flex()
             .flex_col()
             .child(
