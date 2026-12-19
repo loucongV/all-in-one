@@ -338,8 +338,8 @@ impl AioApp {
 
         let running_status_text = if is_running {
             match snap.record.status {
-                SessionStatus::Connecting => "正在建立会话连接...".to_string(),
-                SessionStatus::WaitingPermission => "等待权限审批...".to_string(),
+                SessionStatus::Connecting => "连接中...".to_string(),
+                SessionStatus::WaitingPermission => "等待审批...".to_string(),
                 _ => snap
                     .timeline
                     .iter()
@@ -353,11 +353,11 @@ impl AioApp {
                                 .as_deref()
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(&tc.name);
-                            Some(format!("正在执行 · {title}"))
+                            Some(format!("执行 · {title}"))
                         }
                         _ => None,
                     })
-                    .unwrap_or_else(|| "Agent 正在思考与输出...".to_string()),
+                    .unwrap_or_else(|| "思考中...".to_string()),
             }
         } else {
             String::new()
@@ -576,50 +576,35 @@ impl AioApp {
                             ))
                             .when(is_running, |d| {
                                 d.child(
-                                    div()
-                                        .w_full()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_lg()
-                                        .bg(c(BG_PANEL))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .w(px(7.0))
-                                                        .h(px(7.0))
-                                                        .rounded_full()
-                                                        .bg(status_color(snap.record.status)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(c(TEXT_SECONDARY))
-                                                        .child(running_status_text),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .text_size(px(11.0))
-                                                .text_color(c(TEXT_MUTED))
-                                                .child("流式运行中"),
-                                        ),
+                                    div().flex().items_center().child(
+                                        div()
+                                            .max_w(px(360.0))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_full()
+                                            .bg(c(BG_PANEL))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(6.0))
+                                                    .h(px(6.0))
+                                                    .rounded_full()
+                                                    .bg(status_color(snap.record.status)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child(running_status_text),
+                                            ),
+                                    ),
                                 )
                             }),
                     ),
