@@ -6,7 +6,6 @@ pub(super) enum Category {
     All,
     Favorites,
     Recent,
-    Offline,
     Group(String),
     Tag(String),
 }
@@ -25,7 +24,6 @@ impl Category {
             Self::All => "全部主机".into(),
             Self::Favorites => "收藏".into(),
             Self::Recent => "最近使用".into(),
-            Self::Offline => "不可达".into(),
             Self::Group(name) => group_label(name).to_owned(),
             Self::Tag(tag) => tag.clone(),
         }
@@ -39,12 +37,11 @@ impl Category {
         }
     }
 
-    pub(super) fn matches(&self, host: &Host, offline: impl FnOnce() -> bool) -> bool {
+    pub(super) fn matches(&self, host: &Host) -> bool {
         match self {
             Self::All => true,
             Self::Favorites => host.favorite,
             Self::Recent => host.last_connected.is_some(),
-            Self::Offline => offline(),
             Self::Group(name) => host.group == *name,
             Self::Tag(tag) => host.tags.contains(tag),
         }
@@ -78,10 +75,10 @@ mod tests {
         assert!(grouped.tags.is_empty());
         assert_eq!(tagged.tags, ["ops"]);
         assert!(tagged.group.is_empty());
-        assert!(group.matches(&grouped, || false));
-        assert!(!group.matches(&tagged, || false));
-        assert!(tag.matches(&tagged, || false));
-        assert!(!tag.matches(&grouped, || false));
-        assert!(Category::Group(String::new()).matches(&tagged, || false));
+        assert!(group.matches(&grouped));
+        assert!(!group.matches(&tagged));
+        assert!(tag.matches(&tagged));
+        assert!(!tag.matches(&grouped));
+        assert!(Category::Group(String::new()).matches(&tagged));
     }
 }

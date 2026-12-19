@@ -2,105 +2,6 @@ use super::*;
 use groups::GroupDialog;
 
 impl HostsView {
-    pub(super) fn import_button(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("import-ssh")
-            .small()
-            .h_full()
-            .ghost()
-            .icon(IconName::Download)
-            .tooltip("从 ~/.ssh/config 导入")
-            .when(!compact, |b| b.label("导入"));
-        if self.distros.is_empty() {
-            return button
-                .on_click(cx.listener(|this, _, _, cx| this.read_config(ExecutionEnv::Local, cx)))
-                .into_any_element();
-        }
-        let environments = self.environments();
-        let view = cx.entity().downgrade();
-        button
-            .dropdown_menu(move |mut menu, _, _| {
-                for env in &environments {
-                    let view = view.clone();
-                    let env = env.clone();
-                    menu = menu.item(PopupMenuItem::new(env.label()).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| view.read_config(env.clone(), cx));
-                    }));
-                }
-                menu
-            })
-            .into_any_element()
-    }
-
-    fn read_config(&mut self, env: ExecutionEnv, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.error = None;
-        self.dialog = Some(Dialog::Import(
-            Import {
-                hosts: vec![],
-                skipped: 0,
-            },
-            HashSet::new(),
-        ));
-        let job = self.service.runtime().spawn(async move {
-            tokio::time::timeout(Duration::from_secs(10), Import::read(&env)).await
-        });
-        cx.spawn(async move |view, cx| {
-            let result = job.await;
-            let _ = view.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(Ok(Ok(mut preview))) => {
-                        let before = preview.hosts.len();
-                        preview.hosts.retain(|h| {
-                            !this
-                                .hosts
-                                .iter()
-                                .any(|old| old.name == h.name && old.env == h.env)
-                        });
-                        preview.skipped += before - preview.hosts.len();
-                        let ids = preview.hosts.iter().map(|h| h.id).collect();
-                        this.dialog = Some(Dialog::Import(preview, ids));
-                    }
-                    Ok(Ok(Err(err))) => this.error = Some(err.to_string()),
-                    _ => this.error = Some("读取配置超时或中断".into()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn import_selected(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::Import(preview, ids)) = &self.dialog else {
-            return;
-        };
-        if ids.is_empty() {
-            return;
-        }
-        let mut hosts = self.hosts.clone();
-        let at = hosts.len();
-        hosts.extend(
-            preview
-                .hosts
-                .iter()
-                .filter(|h| ids.contains(&h.id))
-                .cloned(),
-        );
-        if self.persist(hosts) {
-            self.dismiss(cx);
-            self.reset(w, cx);
-            if let Some(imported) = self.hosts.get(at) {
-                self.group_expansion.reveal(&imported.group);
-                self.selected = Some(imported.id);
-            }
-        }
-        cx.notify();
-    }
-
     pub(super) fn dialog_view(
         &self,
         dialog: &Dialog,
@@ -108,11 +9,9 @@ impl HostsView {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut actions = row().justify_end();
         let mut content = column().gap_3().flex_shrink_0();
         let heading;
         let mut submit = Button::new("submit-host").primary().small();
-        let mut show_submit = true;
         match dialog {
             Dialog::Edit(editor) => {
                 heading = if self.hosts.iter().any(|h| h.id == editor.host.id) {
@@ -167,78 +66,9 @@ impl HostsView {
                     .label("删除主机")
                     .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx)));
             }
-            Dialog::Import(preview, ids) => {
-                heading = "导入 SSH 主机";
-                let hosts = &preview.hosts;
-                content = content.child(muted(
-                    "从 ~/.ssh/config 读取明确指定的主机、端口、用户和身份文件。不会执行脚本。",
-                ));
-                content = content.child(muted(format!(
-                    "可导入 {} 台，已跳过 {} 个重复、通配或不支持的配置",
-                    hosts.len(),
-                    preview.skipped
-                )));
-                show_submit = !ids.is_empty();
-                submit = submit.label(format!("导入 {} 台", ids.len()));
-                let all = hosts.len() == ids.len();
-                if !hosts.is_empty() {
-                    content = content.child(
-                        row().child(
-                            Button::new("toggle-import-all")
-                                .xsmall()
-                                .ghost()
-                                .label(if all { "取消全选" } else { "全选" })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(Dialog::Import(preview, ids)) = &mut this.dialog {
-                                        let hosts = &preview.hosts;
-                                        if hosts.len() == ids.len() {
-                                            ids.clear();
-                                        } else {
-                                            ids.extend(hosts.iter().map(|h| h.id));
-                                        }
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                    );
-                }
-                content = content.children(hosts.iter().enumerate().map(|(i, h)| {
-                    let id = h.id;
-                    row()
-                        .id(("import-row", i))
-                        .p_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(c(if ids.contains(&id) {
-                            ACCENT_BLUE_BG
-                        } else {
-                            BG_CARD
-                        }))
-                        .hover(|s| s.bg(c(BG_HOVER)))
-                        .child(icon(
-                            if ids.contains(&id) {
-                                IconName::Check
-                            } else {
-                                IconName::Plus
-                            },
-                            14.,
-                        ))
-                        .child(title(h.name.clone()).flex_1().min_w_0().truncate())
-                        .child(muted(h.endpoint()).max_w(px(230.)).truncate())
-                        .child(chip(h.auth.label()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Dialog::Import(_, ids)) = &mut this.dialog {
-                                if !ids.remove(&id) {
-                                    ids.insert(id);
-                                }
-                                cx.notify();
-                            }
-                        }))
-                }));
-                submit = submit.on_click(cx.listener(|this, _, w, cx| this.import_selected(w, cx)));
-            }
         }
-        actions = actions
+        let actions = row()
+            .justify_end()
             .child(
                 Button::new("cancel-host")
                     .small()
@@ -255,7 +85,7 @@ impl HostsView {
                         .on_click(cx.listener(|this, _, w, cx| this.save_editor(false, w, cx))),
                 )
             })
-            .when(show_submit, |d| d.child(submit));
+            .child(submit);
         div()
             .absolute()
             .inset_0()
@@ -270,7 +100,6 @@ impl HostsView {
                         Dialog::Edit(_) => ModalSize::Md.width_px(),
                         Dialog::Delete(_) => 420.,
                         Dialog::Group(_) => ModalSize::Sm.width_px(),
-                        Dialog::Import(..) => 610.,
                     })))
                     .max_h(px(height - 106.))
                     .rounded_lg()

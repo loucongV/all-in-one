@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use aio_platform::{
     ExecutionEnv,
-    ssh::{self, Auth, Host, Import},
+    ssh::{self, Auth, Host},
 };
 use aio_workbench::{WorkbenchService, terminal::PaneId};
 use gpui::prelude::FluentBuilder as _;
@@ -40,14 +40,6 @@ impl EventEmitter<Connect> for HostsView {}
 pub struct CredentialsChanged(pub Host);
 impl EventEmitter<CredentialsChanged> for HostsView {}
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Reachability {
-    #[default]
-    All,
-    Online,
-    Offline,
-}
-
 struct Probe {
     host: Host,
     result: Option<Result<Duration, String>>,
@@ -57,7 +49,6 @@ enum Dialog {
     Edit(Box<Editor>),
     Delete(Uuid),
     Group(groups::GroupDialog),
-    Import(Import, HashSet<Uuid>),
 }
 
 pub struct HostsView {
@@ -69,10 +60,8 @@ pub struct HostsView {
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
     category: Category,
-    status: Reachability,
     pub distros: Vec<String>,
     selected: Option<Uuid>,
-    cards: bool,
     search: Entity<InputState>,
     _search_input: Subscription,
     dialog: Option<Dialog>,
@@ -114,9 +103,7 @@ impl HostsView {
             active: HashMap::new(),
             probes: HashMap::new(),
             category: Category::All,
-            status: Reachability::All,
             distros: vec![],
-            cards: false,
             search,
             _search_input: sub,
             dialog: None,
@@ -258,7 +245,6 @@ impl HostsView {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.status = Reachability::All;
         self.search
             .update(cx, |st, cx| st.set_value("", window, cx));
         self.selected = None;

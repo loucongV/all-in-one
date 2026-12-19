@@ -29,18 +29,15 @@ impl HostsView {
     fn reachable(&self, host: &Host) -> bool {
         self.connected(host) || self.delay(host).is_some()
     }
-    pub(super) fn offline(&self, host: &Host) -> bool {
-        !self.connected(host)
-            && self
-                .result(host)
-                .is_some_and(|p| matches!(p.result, Some(Err(_))))
-    }
     fn state(&self, h: &Host) -> (&'static str, u32) {
         if self.connected(h) {
             ("已连接", ACCENT_GREEN)
         } else if self.delay(h).is_some() {
             ("可达", ACCENT_GREEN)
-        } else if self.offline(h) {
+        } else if self
+            .result(h)
+            .is_some_and(|p| matches!(p.result, Some(Err(_))))
+        {
             ("不可达", ACCENT_RED)
         } else if self.result(h).is_some() {
             ("检测中", ACCENT_BLUE)
@@ -58,12 +55,7 @@ impl HostsView {
         vec![
             (
                 "资料库",
-                vec![
-                    Category::All,
-                    Category::Favorites,
-                    Category::Recent,
-                    Category::Offline,
-                ],
+                vec![Category::All, Category::Favorites, Category::Recent],
             ),
             ("主机分组", groups.map(Category::Group).collect()),
             ("标签", tags.into_iter().map(Category::Tag).collect()),
@@ -73,7 +65,6 @@ impl HostsView {
     fn choose_filter(&mut self, filter: Category, cx: &mut Context<Self>) {
         self.category = filter;
         self.selected = None;
-        self.status = Reachability::All;
         cx.notify();
     }
 
@@ -114,16 +105,11 @@ impl HostsView {
             for (i, filter) in filters.into_iter().enumerate() {
                 let active = self.category == filter;
                 let label = filter.name();
-                let count = self
-                    .hosts
-                    .iter()
-                    .filter(|h| filter.matches(h, || self.offline(h)))
-                    .count();
+                let count = self.hosts.iter().filter(|h| filter.matches(h)).count();
                 let glyph = match &filter {
                     Category::All => IconName::Server,
                     Category::Favorites => IconName::Star,
                     Category::Recent => IconName::Clock,
-                    Category::Offline => IconName::WifiOff,
                     Category::Group(_) => IconName::Circle,
                     Category::Tag(_) => IconName::Hash,
                 };
@@ -207,13 +193,12 @@ impl HostsView {
             .child("OpenSSH")
     }
 
-    fn category_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn category_picker(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let filters = self.filters();
         let current = self.category.clone();
         tool("host-filter", IconName::PanelLeft, "主机分类")
-            .h_full()
-            .when(current != Category::All, |button| {
+            .when(!compact && current != Category::All, |button| {
                 button
                     .child(div().max_w(px(104.)).truncate().child(current.title()))
                     .tooltip(current.title())
@@ -236,109 +221,37 @@ impl HostsView {
             .into_any_element()
     }
 
-    fn reachability_filter(&self, cx: &mut Context<Self>) -> Div {
-        row()
-            .h_full()
-            .gap_0p5()
-            .rounded_md()
-            .p_0p5()
-            .bg(c(BG_CARD))
-            .children(
-                [
-                    (Reachability::All, "全部"),
-                    (Reachability::Online, "可达"),
-                    (Reachability::Offline, "不可达"),
-                ]
-                .into_iter()
-                .map(|(status, label)| {
-                    div()
-                        .id(label)
-                        .rounded_sm()
-                        .px_2()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .when(self.status == status, |d| d.bg(c(BG_ACTIVE)))
-                        .when(self.status != status, |d| {
-                            d.text_color(c(TEXT_SECONDARY)).hover(|s| s.bg(c(BG_HOVER)))
-                        })
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.status = status;
-                            this.selected = None;
-                            cx.notify();
-                        }))
-                }),
-            )
-    }
-
     fn toolbar(&self, available: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
-        let stacked = available < 510. || (collapsed && available < 660.);
-        let search = row()
-            .h(px(34.))
-            .min_w_0()
-            .when(stacked, |d| d.w_full())
-            .when(!stacked, |d| d.w(px(350.)))
-            .when(collapsed, |d| d.child(self.category_picker(cx)))
+        row()
+            .w_full()
+            .flex_shrink_0()
             .child(
-                div()
+                row()
                     .flex_1()
                     .min_w_0()
-                    .child(form_input(&self.search, false)),
-            );
-        let controls = row()
-            .h(px(34.))
-            .flex_shrink_0()
-            .when(stacked, |d| d.w_full())
-            .when(!stacked, |d| d.flex_grow(1.))
-            .child(self.reachability_filter(cx))
-            .child(div().flex_1())
-            .child(
-                tool(
-                    "view-mode",
-                    if self.cards {
-                        IconName::List
-                    } else {
-                        IconName::LayoutGrid
-                    },
-                    if self.cards {
-                        "列表视图"
-                    } else {
-                        "卡片视图"
-                    },
-                )
-                .h_full()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.cards = !this.cards;
-                    cx.notify();
-                })),
+                    .when(collapsed, |d| {
+                        d.child(self.category_picker(available < 540., cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(350.))
+                            .child(form_input(&self.search, false)),
+                    ),
             )
-            .child(self.import_button(available < 610., cx))
             .child(
                 Button::new("add-host")
                     .small()
-                    .h_full()
                     .primary()
                     .icon(IconName::Plus)
                     .label("新建主机")
                     .on_click(cx.listener(|this, _, w, cx| this.new_host(w, cx))),
-            );
-        row()
-            .w_full()
-            .flex_shrink_0()
-            .when(stacked, |d| d.flex_col())
-            .child(search)
-            .child(controls)
+            )
     }
 
     fn matches_filters(&self, host: &Host, query: &str) -> bool {
-        self.category.matches(host, || self.offline(host))
-            && match self.status {
-                Reachability::Online => self.reachable(host),
-                Reachability::Offline => self.offline(host),
-                Reachability::All => true,
-            }
+        self.category.matches(host)
             && (query.is_empty()
                 || [&host.name, &host.address, &host.user, &host.group]
                     .into_iter()
@@ -391,7 +304,6 @@ impl HostsView {
         let available = stage_width - selected.map_or(0., |_| inspector.occupied_width());
         let layout = RowLayout::for_width(available);
         let compact = layout != RowLayout::Wide;
-        let cols = ((available - 40.) / 240.).floor().clamp(1., 5.) as u16;
         let mut body = column().flex_1().h_full().p_4().gap_3().child(self.toolbar(
             available,
             sidebar.is_none(),
@@ -427,7 +339,7 @@ impl HostsView {
                     .child(muted(if empty_group {
                         "新建主机，或在已有主机的资料中选择此分组。"
                     } else if empty {
-                        "新建主机，或从 ~/.ssh/config 导入已有连接。"
+                        "点击「新建主机」配置地址和登录方式。"
                     } else {
                         "尝试其他关键词或清除筛选条件。"
                     }))
@@ -447,32 +359,30 @@ impl HostsView {
                 .flex_1()
                 .overflow_y_scroll()
                 .gap_1();
-            if !self.cards {
-                body = body.child(
-                    row()
-                        .text_color(c(TEXT_MUTED))
-                        .px_3()
-                        .h(px(24.))
-                        .border_b_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .child(div().w(px(FAVORITE_WIDTH)).flex_shrink_0())
-                        .child(div().flex_1().child("名称"))
-                        .when(layout != RowLayout::Stacked, |d| {
-                            d.child(div().flex_1().child("地址"))
-                        })
-                        .when(!compact, |d| {
-                            d.child(div().w(px(120.)).flex_shrink_0().child("标签"))
-                        })
-                        .child(div().w(px(70.)).child("状态 / 延迟"))
-                        .when(!compact, |d| d.child(div().w(px(74.)).child("上次连接")))
-                        .child(
-                            div()
-                                .w(px(layout.actions_width()))
-                                .flex_shrink_0()
-                                .child("操作"),
-                        ),
-                );
-            }
+            body = body.child(
+                row()
+                    .text_color(c(TEXT_MUTED))
+                    .px_3()
+                    .h(px(24.))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(div().w(px(FAVORITE_WIDTH)).flex_shrink_0())
+                    .child(div().flex_1().child("名称"))
+                    .when(layout != RowLayout::Stacked, |d| {
+                        d.child(div().flex_1().child("地址"))
+                    })
+                    .when(!compact, |d| {
+                        d.child(div().w(px(120.)).flex_shrink_0().child("标签"))
+                    })
+                    .child(div().w(px(70.)).child("状态 / 延迟"))
+                    .when(!compact, |d| d.child(div().w(px(74.)).child("上次连接")))
+                    .child(
+                        div()
+                            .w(px(layout.actions_width()))
+                            .flex_shrink_0()
+                            .child("操作"),
+                    ),
+            );
             let mut remaining = hosts;
             while let Some(first) = remaining.first() {
                 let n = if recent {
@@ -501,10 +411,9 @@ impl HostsView {
                     }
                 }
                 list = list.child(
-                    div()
+                    column()
                         .flex_shrink_0()
-                        .when(self.cards, |d| d.grid().grid_cols(cols).gap_2())
-                        .when(!self.cards, |d| d.flex().flex_col().gap_0p5())
+                        .gap_0p5()
                         .children(section.iter().map(|h| self.entry(h, layout, cx))),
                 );
             }
@@ -697,7 +606,7 @@ impl HostsView {
                     gpui_component::tooltip::Tooltip::new(error.clone()).build(window, cx)
                 })
             });
-        let mut entry = div()
+        div()
             .id(SharedString::from(format!("host-{id}")))
             .min_w_0()
             .flex()
@@ -715,63 +624,45 @@ impl HostsView {
                     this.connect(id, None, cx);
                 }
                 cx.notify();
-            }));
-        if self.cards {
-            entry = entry
-                .flex_col()
-                .gap_2()
-                .py_3()
-                .border_1()
-                .border_color(c(if selected { ACCENT_BLUE } else { BORDER_SUBTLE }))
-                .child(
-                    row()
-                        .child(favorite)
-                        .child(name.flex_1())
-                        .child(self.host_actions(id, RowLayout::Compact, cx)),
-                )
-                .child(muted(h.endpoint()).truncate())
-                .child(row().child(tag_list(h, 2).flex_1()).child(status));
-        } else {
-            entry = entry
-                .items_center()
-                .gap_2()
-                .h(px(49.))
-                .flex_shrink_0()
-                .child(favorite)
-                .child(
-                    column()
-                        .flex_1()
-                        .gap_0p5()
-                        .child(
-                            name.when(layout == RowLayout::Stacked && !h.tags.is_empty(), |d| {
-                                d.child(tag_list(h, 1).max_w(px(72.)))
-                            }),
-                        )
-                        .when(layout == RowLayout::Compact && !h.tags.is_empty(), |d| {
-                            d.child(tag_list(h, 1).pl(px(14.)))
-                        })
-                        .when(layout == RowLayout::Stacked, |d| {
-                            d.child(
-                                muted(h.endpoint())
-                                    .text_size(px(11.))
-                                    .pl(px(14.))
-                                    .truncate(),
-                            )
+            }))
+            .items_center()
+            .gap_2()
+            .h(px(49.))
+            .flex_shrink_0()
+            .child(favorite)
+            .child(
+                column()
+                    .flex_1()
+                    .gap_0p5()
+                    .child(
+                        name.when(layout == RowLayout::Stacked && !h.tags.is_empty(), |d| {
+                            d.child(tag_list(h).max_w(px(72.)))
                         }),
-                )
-                .when(layout != RowLayout::Stacked, |d| {
-                    d.child(muted(h.endpoint()).flex_1().min_w_0().truncate())
-                })
-                .when(!compact, |d| {
-                    d.child(tag_list(h, 1).w(px(120.)).flex_shrink_0())
-                })
-                .child(status.w(px(70.)))
-                .when(!compact, |d| {
-                    d.child(muted(last_used(h)).w(px(74.)).text_size(px(11.)))
-                })
-                .child(self.host_actions(id, layout, cx));
-        }
-        entry.into_any_element()
+                    )
+                    .when(layout == RowLayout::Compact && !h.tags.is_empty(), |d| {
+                        d.child(tag_list(h).pl(px(14.)))
+                    })
+                    .when(layout == RowLayout::Stacked, |d| {
+                        d.child(
+                            muted(h.endpoint())
+                                .text_size(px(11.))
+                                .pl(px(14.))
+                                .truncate(),
+                        )
+                    }),
+            )
+            .when(layout != RowLayout::Stacked, |d| {
+                d.child(muted(h.endpoint()).flex_1().min_w_0().truncate())
+            })
+            .when(!compact, |d| {
+                d.child(tag_list(h).w(px(120.)).flex_shrink_0())
+            })
+            .child(status.w(px(70.)))
+            .when(!compact, |d| {
+                d.child(muted(last_used(h)).w(px(74.)).text_size(px(11.)))
+            })
+            .child(self.host_actions(id, layout, cx))
+            .into_any_element()
     }
 
     fn details(&self, h: &Host, layout: InspectorLayout, cx: &mut Context<Self>) -> AnyElement {
@@ -869,7 +760,7 @@ impl HostsView {
     }
 }
 
-fn tag_list(h: &Host, limit: usize) -> Stateful<Div> {
+fn tag_list(h: &Host) -> Stateful<Div> {
     let tags = h.tags.join("、");
     row()
         .id(SharedString::from(format!("host-tags-{}", h.id)))
@@ -879,13 +770,13 @@ fn tag_list(h: &Host, limit: usize) -> Stateful<Div> {
         .children(
             h.tags
                 .iter()
-                .take(limit)
+                .take(1)
                 .cloned()
                 .map(|tag| chip(tag).min_w_0()),
         )
-        .when(h.tags.len() > limit, |d| {
+        .when(h.tags.len() > 1, |d| {
             d.child(
-                muted(format!("+{}", h.tags.len() - limit))
+                muted(format!("+{}", h.tags.len() - 1))
                     .text_size(px(11.))
                     .flex_shrink_0(),
             )

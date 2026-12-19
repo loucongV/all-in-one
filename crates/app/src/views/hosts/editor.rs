@@ -347,7 +347,7 @@ impl HostsView {
                 cx.emit(CredentialsChanged(saved.clone()));
             }
             self.group_expansion.reveal(&saved.group);
-            if !self.category.matches(saved, || self.offline(saved)) {
+            if !self.category.matches(saved) {
                 self.category = Category::All;
             }
         }
