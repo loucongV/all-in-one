@@ -17,8 +17,23 @@ impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
         let radii = window_corner_radii(window, cx);
-        let health = self.service.cli_health();
-        let tier = health.tier_name.unwrap_or_else(|| "Local".to_string());
+        let report = self.current_report();
+        let (kind, _) = self.current_scope();
+        let settings = self.service.agent_settings();
+        let enabled = settings.agents[&kind].enabled;
+        let ready = enabled && report.ready();
+        let status = if !enabled {
+            "已停用"
+        } else if ready {
+            report.health.tier_name.as_deref().unwrap_or(report.state())
+        } else {
+            report.state()
+        };
+        let tier = if settings.enabled().count() > 1 {
+            format!("{} · {status}", kind.name())
+        } else {
+            status.to_owned()
+        };
 
         div()
             .id("aio-titlebar")
@@ -81,7 +96,9 @@ impl AioApp {
                 // Center global command/search trigger (Ctrl+K) — dead-center in titlebar, shrinks on narrow screens
                 div()
                     .id("global-search-trigger")
-                    .w(px(360.0))
+                    .w(px(
+                        (f32::from(window.viewport_size().width) - 560.).clamp(160., 360.)
+                    ))
                     .min_w(px(160.0))
                     .max_w(px(360.0))
                     .flex_shrink(1.0)
@@ -165,23 +182,20 @@ impl AioApp {
                                     .gap_1p5()
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.domain = DomainTab::Settings;
-                                        cx.notify();
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(window, cx)
                                     }))
-                                    .child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(if health.installed {
-                                                c(ACCENT_GREEN)
-                                            } else {
-                                                c(ACCENT_RED)
-                                            }),
-                                    )
-                                    .child(tier),
+                                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(
+                                        if ready {
+                                            c(ACCENT_GREEN)
+                                        } else {
+                                            c(ACCENT_RED)
+                                        },
+                                    ))
+                                    .child(div().max_w(px(126.)).truncate().child(tier)),
                             )
                             .child(
                                 div()
@@ -404,10 +418,9 @@ impl AioApp {
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .tooltip(tip("环境健康、配额与设置"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.domain = DomainTab::Settings;
-                                cx.notify();
-                            }))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            )
                             .child(icon(IconName::Settings, 15.0).text_color(
                                 if self.domain == DomainTab::Settings {
                                     c(TEXT_PRIMARY)
@@ -421,7 +434,9 @@ impl AioApp {
 
     pub fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let radii = window_corner_radii(window, cx);
-        let health = self.service.cli_health();
+        let report = self.current_report();
+        let health = &report.health;
+        let ready = report.ready();
         let snap = self.current_snapshot();
 
         let (conn_dot, conn_text, ctx_lbl) = match &snap {
@@ -452,16 +467,12 @@ impl AioApp {
                 (dot, label, ctx)
             }
             None => (
-                if health.installed {
+                if ready {
                     c(ACCENT_GREEN)
                 } else {
                     c(ACCENT_RED)
                 },
-                if health.installed {
-                    "就绪".to_string()
-                } else {
-                    "未检测到 Agent".to_string()
-                },
+                report.state().to_owned(),
                 "CTX --".to_string(),
             ),
         };
@@ -470,8 +481,8 @@ impl AioApp {
             health
                 .version
                 .as_deref()
-                .map(|v| format!("Agy {v}"))
-                .unwrap_or_else(|| "Agy".to_string())
+                .map(|v| format!("{} {v}", self.current_scope().0.name()))
+                .unwrap_or_else(|| self.current_scope().0.name().to_string())
         } else {
             "Agent".to_string()
         };

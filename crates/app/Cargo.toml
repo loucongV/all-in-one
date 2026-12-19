@@ -9,6 +9,8 @@ name = "aio"
 path = "src/main.rs"
 
 [dependencies]
+aio-agent.workspace = true
+aio-agent-codex.workspace = true
 aio-agent-agy.workspace = true
 aio-platform.workspace = true
 aio-workbench.workspace = true

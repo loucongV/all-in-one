@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-use aio_agent_agy::{
-    AgentEvent, PermissionRequest, RpcId, SessionConfigState, SlashCommandInfo, ToolCallState,
+use aio_agent::{
+    AgentEvent, AgentKind, PermissionRequest, RpcId, SessionConfigState, SlashCommandInfo,
+    ToolCallState,
 };
 use aio_platform::ExecutionEnv;
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ impl SessionStatus {
 pub struct SessionRecord {
     pub id: String,
     pub project_id: String,
+    pub agent_kind: AgentKind,
     pub native_session_id: Option<String>,
     pub title: String,
     pub cwd: String,
@@ -98,14 +100,6 @@ pub struct UiPrefs {
     pub inspector_width: Option<f32>,
     pub selected_project_id: Option<String>,
     pub selected_session_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct McpServerSummary {
-    pub name: String,
-    pub transport: String,
-    pub target: String,
-    pub source: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,19 +170,24 @@ pub enum WorkbenchEvent {
     SessionsChanged,
     SessionUpdated { session_id: String },
     CliHealthUpdated,
-    QuotaUpdated,
 }
 
 /// Applies an incoming `AgentEvent` onto the in-memory `SessionViewSnapshot`.
 /// Pure state transition function so both live events and replayed events stay consistent.
 pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent) {
     match event {
-        AgentEvent::SessionInitialized {
-            session_id, config, ..
-        } => {
+        AgentEvent::SessionPersisted { session_id } => {
             snapshot.record.native_session_id = Some(session_id.clone());
+        }
+        AgentEvent::SessionInitialized {
+            session_id,
+            config,
+            resumable,
+            ..
+        } => {
+            snapshot.record.native_session_id = resumable.then(|| session_id.clone());
             // Preserve user-saved session preferences instead of overwriting them with
-            // fresh ACP process defaults; only fill gaps when not yet chosen.
+            // fresh process defaults; only fill gaps when not yet chosen.
             if snapshot.record.model_id.is_none() {
                 snapshot.record.model_id = config.model.clone();
             }
@@ -347,10 +346,10 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             snapshot.pending_permissions.clear();
             if *unexpected {
                 let msg = if stderr_tail.trim().is_empty() {
-                    format!("agy acp 进程意外退出 (code: {:?})，可基于原会话续接。", code)
+                    format!("Agent 进程意外退出 (code: {:?})，可基于原会话续接。", code)
                 } else {
                     format!(
-                        "agy acp 进程意外退出 (code: {:?}): {}",
+                        "Agent 进程意外退出 (code: {:?}): {}",
                         code,
                         stderr_tail.lines().last().unwrap_or_default().trim()
                     )

@@ -134,11 +134,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "aio-agent-agy"
+name = "aio-agent"
 version = "0.1.0"
 dependencies = [
  "aio-platform",
  "anyhow",
+ "async-trait",
+ "dirs",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "aio-agent-agy"
+version = "0.1.0"
+dependencies = [
+ "aio-agent",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
  "chrono",
  "serde",
  "serde_json",
@@ -148,10 +163,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-agent-codex"
+version = "0.1.0"
+dependencies = [
+ "aio-agent",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aio-app"
 version = "0.1.0"
 dependencies = [
+ "aio-agent",
  "aio-agent-agy",
+ "aio-agent-codex",
  "aio-platform",
  "aio-workbench",
  "anyhow",
@@ -174,6 +203,7 @@ dependencies = [
  "dirs",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
@@ -185,7 +215,9 @@ dependencies = [
 name = "aio-workbench"
 version = "0.1.0"
 dependencies = [
+ "aio-agent",
  "aio-agent-agy",
+ "aio-agent-codex",
  "aio-platform",
  "anyhow",
  "base64 0.22.1",
@@ -194,6 +226,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",

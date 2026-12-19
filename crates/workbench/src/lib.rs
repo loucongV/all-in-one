@@ -1,8 +1,9 @@
+pub mod agents;
+pub use agents::{AgentConfig, AgentRegistry, AgentSettings};
 pub mod models;
 pub mod repo;
 pub mod service;
 
+pub use aio_agent::AgentKind;
 pub use models::*;
-pub use service::{
-    WorkbenchService, discover_native_mcp_servers, is_image_path, list_workspace_files,
-};
+pub use service::{WorkbenchService, is_image_path, list_workspace_files};

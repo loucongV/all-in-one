@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// Single-writer SQLite wrapper (WAL mode) shared across workspace crates.
 /// Each domain owns its tables; cross-domain access flows through public APIs.
@@ -195,7 +195,17 @@ fn configure_and_migrate(conn: &Connection) -> Result<()> {
                 [],
             )?;
         }
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        conn.pragma_update(None, "user_version", 3)?;
+    }
+
+    if current < 4 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN agent_kind TEXT NOT NULL DEFAULT 'agy'
+                 CHECK (agent_kind IN ('agy', 'codex'));",
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
     }
 
     Ok(())
@@ -204,6 +214,24 @@ fn configure_and_migrate(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_v3_sessions_once_and_rejects_unknown_agents() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY);
+            INSERT INTO sessions VALUES ('old'); PRAGMA user_version = 3;",
+        )?;
+        configure_and_migrate(&conn)?;
+        configure_and_migrate(&conn)?;
+        let agent: String = conn.query_row("SELECT agent_kind FROM sessions", [], |r| r.get(0))?;
+        assert_eq!(agent, "agy");
+        assert!(
+            conn.execute("UPDATE sessions SET agent_kind = 'bad'", [])
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn migrates_and_persists_kv_values() {

@@ -2,4 +2,5 @@ pub mod agent_stage;
 pub mod chrome;
 pub mod inspector;
 pub mod modals;
+pub mod settings;
 pub mod sidebar;

@@ -46,6 +46,7 @@ type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<Value>>>>>;
 /// Asynchronous client for `agy acp --stdio` running inside any `ExecutionEnv` (Local or WSL).
 pub struct AgyAcpClient {
     stdin_tx: mpsc::UnboundedSender<String>,
+    close_stdin: Arc<tokio::sync::Notify>,
     pending: PendingMap,
     next_id: AtomicI64,
     shutdown_requested: Arc<AtomicBool>,
@@ -83,10 +84,16 @@ impl AgyAcpClient {
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let turn_saw_output = Arc::new(AtomicBool::new(false));
 
+        let close_stdin = Arc::new(tokio::sync::Notify::new());
+        let close_writer = close_stdin.clone();
         // Writer loop
         tokio::spawn(async move {
             let mut stdin = stdin;
-            while let Some(line) = stdin_rx.recv().await {
+            loop {
+                let line = tokio::select! {
+                    line = stdin_rx.recv() => match line { Some(line) => line, None => break },
+                    _ = close_writer.notified() => break,
+                };
                 if stdin.write_all(line.as_bytes()).await.is_err() {
                     break;
                 }
@@ -203,6 +210,7 @@ impl AgyAcpClient {
 
         let client = Arc::new(Self {
             stdin_tx,
+            close_stdin,
             pending,
             next_id: AtomicI64::new(1),
             shutdown_requested,
@@ -295,6 +303,7 @@ impl AgyAcpClient {
         let config = parse_config_state(&res);
         let tier_name = parse_tier_name(&res);
         let _ = self.event_tx.send(AgentEvent::SessionInitialized {
+            resumable: true,
             session_id: session_id.clone(),
             config: config.clone(),
             tier_name: tier_name.clone(),
@@ -325,6 +334,7 @@ impl AgyAcpClient {
         let config = parse_config_state(&res);
         let tier_name = parse_tier_name(&res);
         let _ = self.event_tx.send(AgentEvent::SessionInitialized {
+            resumable: true,
             session_id: resolved_id.clone(),
             config: config.clone(),
             tier_name: tier_name.clone(),
@@ -449,6 +459,7 @@ impl AgyAcpClient {
     pub async fn shutdown(&self) {
         self.shutdown_requested.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child_handle.lock().await.take() {
+            self.close_stdin.notify_one();
             let wait_res =
                 tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
             if wait_res.is_err() {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use aio_agent_agy::{SelectOption, ToolCallState};
+use aio_agent::{ConfigKey, SelectOption, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
     Anchor, AnyElement, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton,
@@ -257,6 +257,7 @@ impl AioApp {
             snap.record.status,
             SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
         );
+        let enabled = self.service.agent_settings().agents[&snap.record.agent_kind].enabled;
         let needs_reconnect = !snap.connected
             || matches!(
                 snap.record.status,
@@ -274,13 +275,23 @@ impl AioApp {
 
         let short_cwd = shorten_path(&snap.record.cwd);
 
+        let provider = self.service.provider(snap.record.agent_kind);
+        let defaults = provider.options();
+        let full_access_mode = provider.full_access_mode();
+        let mode_options =
+            localized_options(&snap.config.available_modes, defaults.available_modes);
+        let thought_options = localized_options(
+            &snap.config.available_thought_levels,
+            defaults.available_thought_levels,
+        );
+        let model_options = snap.config.available_models.clone();
         let mode_raw = snap
             .config
             .mode
             .clone()
             .or_else(|| snap.record.mode_id.clone())
-            .unwrap_or_else(|| "default".to_string());
-        let mode_label = display_mode_zh(&mode_raw);
+            .unwrap_or_default();
+        let mode_label = option_label(&mode_options, &mode_raw, "原生策略");
 
         let model_raw = snap
             .config
@@ -304,8 +315,8 @@ impl AioApp {
             .thought_level
             .clone()
             .or_else(|| snap.record.thought_level.clone())
-            .unwrap_or_else(|| "high".to_string());
-        let thought_label = display_thought_zh(&thought_raw);
+            .unwrap_or_default();
+        let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
 
         let draft = self.composer.read(cx).value().to_string();
         let has_draft = !draft.trim().is_empty() || !self.pending_images.is_empty();
@@ -373,18 +384,6 @@ impl AioApp {
             }
         } else {
             None
-        };
-
-        let mode_options: Vec<SelectOption> = if snap.config.available_modes.is_empty() {
-            fallback_mode_options()
-        } else {
-            snap.config.available_modes.clone()
-        };
-        let model_options: Vec<SelectOption> = snap.config.available_models.clone();
-        let thought_options: Vec<SelectOption> = if snap.config.available_thought_levels.is_empty() {
-            fallback_thought_options()
-        } else {
-            snap.config.available_thought_levels.clone()
         };
 
         let weak_plus = cx.entity().downgrade();
@@ -523,10 +522,14 @@ impl AioApp {
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(c(ACCENT_AMBER))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.connect_session(sid_reconnect.clone(), cx);
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if enabled {
+                                        this.connect_session(sid_reconnect.clone(), cx);
+                                    } else {
+                                        this.open_settings(window, cx);
+                                    }
                                 }))
-                                .child("连接 / 原会话续接"),
+                                .child(if enabled { "连接 / 原会话续接" } else { "已停用 · 前往设置" }),
                         )
                     }),
             )
@@ -768,7 +771,7 @@ impl AioApp {
                                                             .text_xs()
                                                             .font_weight(gpui::FontWeight::MEDIUM)
                                                             .text_color(c(TEXT_PRIMARY))
-                                                            .child(format!("/{cmd_name}")),
+                                                            .child(crate::app_view::command_text(&cmd_name)),
                                                     )
                                                     .child(
                                                         div()
@@ -1283,7 +1286,7 @@ impl AioApp {
                                                                     .gap_1()
                                                                     .text_xs()
                                                                     .text_color(
-                                                                        if cur_mode_val == "auto" {
+                                                                        if Some(cur_mode_val.as_str()) == full_access_mode {
                                                                             c(ACCENT_AMBER)
                                                                         } else {
                                                                             c(TEXT_SECONDARY)
@@ -1328,17 +1331,10 @@ impl AioApp {
                                                                         let selected =
                                                                             opt.value == cur;
                                                                         let is_danger =
-                                                                            opt.value == "auto";
+                                                                            Some(opt.value.as_str()) == full_access_mode;
                                                                         let title =
-                                                                            display_mode_zh(
-                                                                                &opt.value,
-                                                                            );
-                                                                        let desc =
-                                                                            display_mode_desc_zh(
-                                                                                &opt.value,
-                                                                                opt.description
-                                                                                    .as_deref(),
-                                                                            );
+                                                                            opt.name.clone();
+                                                                        let desc = opt.description.clone().unwrap_or_default();
                                                                         let val = opt.value.clone();
                                                                         let pop_c = pop.clone();
                                                                         let app_c = app.clone();
@@ -1382,7 +1378,7 @@ impl AioApp {
                                                                                             cx,
                                                                                             |a, cx| {
                                                                                                 a.set_config(
-                                                                                                    "mode",
+                                                                                                    ConfigKey::Mode,
                                                                                                     v,
                                                                                                     cx,
                                                                                                 );
@@ -1572,7 +1568,7 @@ impl AioApp {
                                                                                             cx,
                                                                                             |a, cx| {
                                                                                                 a.set_config(
-                                                                                                    "model",
+                                                                                                    ConfigKey::Model,
                                                                                                     v,
                                                                                                     cx,
                                                                                                 );
@@ -1680,13 +1676,8 @@ impl AioApp {
                                                                             opt.value == cur;
                                                                         let val = opt.value.clone();
                                                                         let title =
-                                                                            display_thought_zh(
-                                                                                &opt.value,
-                                                                            );
-                                                                        let desc =
-                                                                            display_thought_desc_zh(
-                                                                                &opt.value,
-                                                                            );
+                                                                            opt.name.clone();
+                                                                        let desc = opt.description.clone().unwrap_or_default();
                                                                         let pop_c = pop.clone();
                                                                         let app_c = app.clone();
                                                                         div()
@@ -1729,7 +1720,7 @@ impl AioApp {
                                                                                             cx,
                                                                                             |a, cx| {
                                                                                                 a.set_config(
-                                                                                                    "thought_level",
+                                                                                                    ConfigKey::ThoughtLevel,
                                                                                                     v,
                                                                                                     cx,
                                                                                                 );
@@ -2917,66 +2908,28 @@ fn summarize_tool_group(tools: &[(usize, &ToolCallState)]) -> String {
     parts.join(" · ")
 }
 
-fn display_mode_zh(mode: &str) -> &'static str {
-    match mode {
-        "default" => "请求批准",
-        "accept-edits" => "自动编辑",
-        "auto" => "完全访问权限",
-        "plan" => "规划模式",
-        _ => "请求批准",
+fn localized_options(available: &[SelectOption], labels: Vec<SelectOption>) -> Vec<SelectOption> {
+    if available.is_empty() {
+        return labels;
     }
-}
-
-fn display_mode_desc_zh(mode: &str, raw_desc: Option<&str>) -> String {
-    match mode {
-        "default" => "编辑文件与执行命令前始终询问".to_string(),
-        "accept-edits" => "自动批准文件修改，终端命令仍需确认".to_string(),
-        "auto" => "自动执行文件修改与命令，不再逐项确认".to_string(),
-        "plan" => "仅分析与制定计划，不直接改动文件".to_string(),
-        _ => raw_desc.unwrap_or("自定义权限模式").to_string(),
-    }
-}
-
-fn display_thought_zh(level: &str) -> &'static str {
-    match level {
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "极高",
-        _ => "高",
-    }
-}
-
-fn display_thought_desc_zh(level: &str) -> &'static str {
-    match level {
-        "low" => "快速响应，轻量推理",
-        "medium" => "均衡速度与分析深度",
-        "high" => "深度推理，适合复杂编码",
-        "xhigh" => "极限推理，适合疑难架构",
-        _ => "标准推理档位",
-    }
-}
-
-fn fallback_mode_options() -> Vec<SelectOption> {
-    ["default", "accept-edits", "auto", "plan"]
-        .into_iter()
-        .map(|v| SelectOption {
-            value: v.to_string(),
-            name: display_mode_zh(v).to_string(),
-            description: None,
+    available
+        .iter()
+        .map(|option| {
+            labels
+                .iter()
+                .find(|label| label.value == option.value)
+                .unwrap_or(option)
+                .clone()
         })
         .collect()
 }
 
-fn fallback_thought_options() -> Vec<SelectOption> {
-    ["low", "medium", "high", "xhigh"]
-        .into_iter()
-        .map(|v| SelectOption {
-            value: v.to_string(),
-            name: display_thought_zh(v).to_string(),
-            description: None,
-        })
-        .collect()
+fn option_label(options: &[SelectOption], value: &str, native: &str) -> String {
+    options
+        .iter()
+        .find(|o| o.value == value)
+        .map(|o| o.name.clone())
+        .unwrap_or_else(|| if value.is_empty() { native } else { value }.to_owned())
 }
 
 fn popover_shadow() -> Vec<BoxShadow> {

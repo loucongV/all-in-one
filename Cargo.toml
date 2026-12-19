@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/agent",
+    "crates/agent-codex",
     "crates/platform",
     "crates/agent-agy",
     "crates/workbench",
@@ -13,6 +15,9 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+async-trait = "0.1"
+aio-agent = { path = "crates/agent" }
+aio-agent-codex = { path = "crates/agent-codex" }
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6.0"

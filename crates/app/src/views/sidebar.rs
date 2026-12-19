@@ -18,6 +18,7 @@ impl AioApp {
     /// Unified 2-level collapsible workspace tree: Project (Workspace) -> Sessions.
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let projects = self.service.list_projects();
+        let multiple = self.service.agent_settings().enabled().count() > 1;
         let archived_total = self
             .service
             .list_sessions(None)
@@ -608,6 +609,11 @@ impl AioApp {
                                                                 .rounded_full()
                                                                 .bg(status_color(sess.status)),
                                                         )
+                                                        .when(multiple, |d| {
+                                                            d.child(div().px_1().rounded_sm().bg(c(BG_CARD))
+                                                                .text_size(px(10.0)).text_color(c(TEXT_SECONDARY))
+                                                                .child(sess.agent_kind.name()))
+                                                        })
                                                         .when(is_pinned, |d| {
                                                             d.child(
                                                                 icon(IconName::Pin, 10.0)

@@ -74,6 +74,11 @@ pub fn parse_usage_json(raw: &str) -> Result<QuotaSnapshot> {
     let val: Value =
         serde_json::from_str(json_slice).context("failed to parse agy usage --json output")?;
 
+    anyhow::ensure!(
+        val.pointer("/command/data/groups")
+            .is_some_and(Value::is_array),
+        "agy usage 未返回有效配额"
+    );
     let groups = val
         .pointer("/command/data/groups")
         .and_then(Value::as_array)

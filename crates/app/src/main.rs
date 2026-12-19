@@ -4,7 +4,7 @@ mod views;
 
 use std::sync::Arc;
 
-use aio_platform::{Database, ExecutionEnv, logging};
+use aio_platform::{Database, logging};
 use aio_workbench::WorkbenchService;
 use gpui::{
     AppContext, Application, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
@@ -24,12 +24,15 @@ fn main() -> anyhow::Result<()> {
         .thread_name("aio-io")
         .build()?;
     let db = Database::open_default()?;
-    let service = WorkbenchService::new(db, runtime.handle().clone())?;
+    let registry = aio_workbench::AgentRegistry::new([
+        Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
+        Arc::new(aio_agent_codex::Codex),
+    ])?;
+    let service = WorkbenchService::new(db, runtime.handle().clone(), registry)?;
 
     if let Ok(cwd) = std::env::current_dir() {
         let _ = service.ensure_default_project(&cwd.to_string_lossy());
     }
-    service.spawn_refresh_cli_health(ExecutionEnv::Local);
 
     let service_for_ui = Arc::clone(&service);
     let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);

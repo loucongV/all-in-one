@@ -1,12 +1,13 @@
-use aio_agent_agy::{RepoKind, worktree::detect_repo_kind_local};
 use aio_platform::ExecutionEnv;
-use aio_workbench::{discover_native_mcp_servers, is_image_path};
+use aio_platform::worktree::{RepoKind, detect_repo_kind_local};
+use aio_workbench::is_image_path;
 use gpui::{
     BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::Sizable as _;
+use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState};
 
 use crate::app_view::{ActiveModal, AioApp, DomainTab, ModalErrorField};
@@ -526,19 +527,6 @@ impl AioApp {
             Some(format!("{proj_name}  ·  {proj_path}"))
         };
 
-        let health = self.service.cli_health();
-        let agy_ver = health
-            .version
-            .as_deref()
-            .map(|v| format!("v{v}"))
-            .unwrap_or_else(|| {
-                if health.installed {
-                    "已就绪".to_string()
-                } else {
-                    "未检测到".to_string()
-                }
-            });
-
         let repo_kind = self.service.project_repo_kind(project_id);
         let multi_repos: Vec<String> = match &repo_kind {
             RepoKind::MultiRepo(list) => list.clone(),
@@ -577,61 +565,7 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(
-                        // Monochrome Agent selector
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(field_label("Agent", None, false))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("agent-provider-agy")
-                                            .h(px(34.0))
-                                            .px_3()
-                                            .rounded_md()
-                                            .bg(c(BG_ACTIVE))
-                                            .border_1()
-                                            .border_color(c(TEXT_MUTED))
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .w(px(6.0))
-                                                    .h(px(6.0))
-                                                    .rounded_full()
-                                                    .bg(if health.installed {
-                                                        c(ACCENT_GREEN)
-                                                    } else {
-                                                        c(ACCENT_RED)
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child("Agy"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(agy_ver),
-                                            )
-                                            .child(
-                                                icon(IconName::Check, 12.0)
-                                                    .text_color(c(TEXT_SECONDARY)),
-                                            ),
-                                    ),
-                            ),
-                    )
+                    .child(self.session_agent_picker(project_id,cx))
                     .child(
                         div()
                             .flex()
@@ -1088,10 +1022,48 @@ impl AioApp {
                                             cx,
                                         );
                                     }))
-                                    .child("创建会话"),
+                                    .child(if self.creating_session {"创建中…"} else {"创建会话"}),
                             ),
                     ),
             )
+    }
+
+    fn session_agent_picker(&self, project_id: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.service.agent_settings();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(field_label("Agent", None, false))
+            .children(settings.enabled().map(|kind| {
+                let selected = self.session_agent == kind;
+                let project = project_id.to_owned();
+                let report = self.service.agent_report(kind, Some(project_id));
+                let label = if selected {
+                    format!("✓ {}", kind.name())
+                } else {
+                    kind.name().to_owned()
+                };
+                Button::new(SharedString::from(format!("choose-{}", kind.id())))
+                    .small()
+                    .outline()
+                    .w(px(84.0))
+                    .label(label)
+                    .when(selected, |button| {
+                        button.bg(c(BG_ACTIVE)).border_color(c(TEXT_MUTED))
+                    })
+                    .tooltip(format!("{} · {}", kind.name(), report.state()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.creating_session {
+                            return;
+                        }
+                        this.session_agent = kind;
+                        if matches!(this.active_modal, Some(ActiveModal::ImportNative { .. })) {
+                            this.query_history(project.clone(), cx);
+                        }
+                        cx.notify();
+                    }))
+            }))
     }
 
     fn render_import_native_modal(
@@ -1138,9 +1110,14 @@ impl AioApp {
                 cx,
             ))
             .child(
-                // Fixed-height body so loading, empty, and loaded states have identical geometry (zero jump)
                 div()
-                    .h(px(400.0))
+                    .px_4()
+                    .pt_3()
+                    .child(self.session_agent_picker(project_id, cx)),
+            )
+            .child(
+                div()
+                    .h(px(310.0))
                     .id("modal-import-scroll")
                     .overflow_y_scroll()
                     .p_4()
@@ -1498,16 +1475,14 @@ impl AioApp {
                                     .gap_2()
                                     .text_xs()
                                     .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_modal(cx);
-                                        this.domain = DomainTab::Settings;
-                                        cx.notify();
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(window, cx)
                                     }))
                                     .child(
                                         icon(IconName::Settings, 13.0)
                                             .text_color(c(TEXT_SECONDARY)),
                                     )
-                                    .child("打开环境健康与配额设置"),
+                                    .child("打开 Agent 接入设置"),
                             ),
                     )
                     .when(!sessions.is_empty(), |d| {
@@ -1560,8 +1535,9 @@ impl AioApp {
 
     fn render_usage_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.current_snapshot();
-        let health = self.service.cli_health();
-        let quota = self.service.quota();
+        let report = self.current_report();
+        let health = report.health;
+        let quota = report.quota;
 
         let (ctx_used, ctx_size, in_tok, out_tok, thought_tok, cached_tok, sess_title) = match &snap
         {
@@ -1600,7 +1576,14 @@ impl AioApp {
         let fetched_hint = quota
             .as_ref()
             .map(|q| format!("更新于 {}", q.fetched_at))
-            .unwrap_or_else(|| "正在获取最新配额...".to_string());
+            .unwrap_or_else(|| {
+                if report.probing {
+                    "正在获取最新配额…"
+                } else {
+                    "暂无可用配额"
+                }
+                .to_string()
+            });
 
         let stat_cell = |label: &'static str, value: String| {
             div()
@@ -1754,8 +1737,7 @@ impl AioApp {
                                             .text_size(px(11.0))
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                let env = this.current_project_env();
-                                                this.service.spawn_refresh_quota(env);
+                                                this.refresh_current_agent(true);
                                                 cx.notify();
                                             }))
                                             .child(
@@ -1765,7 +1747,7 @@ impl AioApp {
                                             .child("刷新"),
                                     ),
                             )
-                            .when(quota.is_none(), |d| {
+                            .when(quota.is_none() && report.probing, |d| {
                                 d.children((0..2).map(|_| {
                                     div()
                                         .p_3()
@@ -1915,12 +1897,8 @@ impl AioApp {
     }
 
     fn render_mcp_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let project_root = self
-            .selected_project_id
-            .as_deref()
-            .and_then(|pid| self.service.get_project(pid))
-            .map(|p| p.root_path);
-        let servers = discover_native_mcp_servers(project_root.as_deref());
+        let report = self.current_report();
+        let servers = report.servers;
         let count = servers.len();
 
         div()
@@ -1936,7 +1914,7 @@ impl AioApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_modal_header(
                 "MCP 服务器",
-                Some("只读透传本机原生配置（~/.gemini 与项目 .mcp.json），环境变量密钥已脱敏".to_string()),
+                Some(format!("{} · 只读原生配置", self.current_scope().0.name())),
                 "modal-close-mcp",
                 cx,
             ))
@@ -1971,17 +1949,18 @@ impl AioApp {
                                         .justify_center()
                                         .child(icon(IconName::Plug, 16.0).text_color(c(TEXT_MUTED))),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child("暂未检测到已配置的 MCP 服务器"),
-                                )
+                                .child(div().text_xs().text_color(c(TEXT_SECONDARY)).child(
+                                    if report.probing {
+                                        "正在探测…"
+                                    } else {
+                                        "暂无可用 MCP 服务器"
+                                    },
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(11.0))
                                         .text_color(c(TEXT_MUTED))
-                                        .child("可在 ~/.gemini/config/mcp_config.json 或项目 .mcp.json 中配置"),
+                                        .child("可前往设置中的 Agent 详情查看探测状态"),
                                 ),
                         )
                     })
@@ -2633,7 +2612,7 @@ fn usage_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(fill))
 }
 
-fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
+pub(super) fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
     div()
         .h(px(34.0))
         .w_full()

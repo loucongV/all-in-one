@@ -239,8 +239,11 @@ impl AioApp {
     }
 
     fn render_telemetry_cards(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let health = self.service.cli_health();
-        let quota = self.service.quota();
+        let report = self.current_report();
+        let state = report.state();
+        let ready = report.ready();
+        let health = report.health;
+        let quota = report.quota;
         let snap = self.current_snapshot();
 
         let (ctx_used, ctx_size, in_tok, out_tok, thought_tok, cache_tok, msg_count) = match &snap {
@@ -270,7 +273,7 @@ impl AioApp {
             .flex_col()
             .gap_2p5()
             .child(
-                // Card 1: Agy Runtime Card (inspired by iShell Pro 'Ub api-01 · 运行正常')
+                // Card 1: Agent Runtime Card (inspired by iShell Pro 'Ub api-01 · 运行正常')
                 div()
                     .p_3()
                     .rounded_lg()
@@ -307,20 +310,18 @@ impl AioApp {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(format!(
-                                                "Antigravity {}",
+                                                "{} {}",
+                                                self.current_scope().0.name(),
                                                 health.version.as_deref().unwrap_or("CLI")
                                             )),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(
-                                                health
-                                                    .tier_name
-                                                    .clone()
-                                                    .unwrap_or_else(|| "ACP 复用本机登录态".to_string()),
-                                            ),
+                                        div().text_size(px(11.0)).text_color(c(TEXT_MUTED)).child(
+                                            health
+                                                .tier_name
+                                                .clone()
+                                                .unwrap_or_else(|| "复用原生登录态".to_string()),
+                                        ),
                                     ),
                             ),
                     )
@@ -334,13 +335,13 @@ impl AioApp {
                             .items_center()
                             .gap_1()
                             .text_size(px(11.0))
-                            .text_color(if health.installed {
+                            .text_color(if ready {
                                 c(ACCENT_GREEN)
                             } else {
                                 c(ACCENT_RED)
                             })
                             .child("●")
-                            .child(if health.installed { "运行正常" } else { "未就绪" }),
+                            .child(state),
                     ),
             )
             .child(
@@ -435,20 +436,20 @@ impl AioApp {
                                     .text_size(px(11.0))
                                     .text_color(c(ACCENT_BLUE))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let env = this.current_project_env();
-                                        this.service.spawn_refresh_quota(env);
+                                        this.refresh_current_agent(true);
                                         cx.notify();
                                     }))
                                     .child(icon(IconName::RefreshCw, 12.0).text_color(c(ACCENT_BLUE))),
                             ),
                     )
                     .when(quota.is_none(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child("后台获取配额快照中..."),
-                        )
+                        d.child(div().text_xs().text_color(c(TEXT_MUTED)).child(
+                            if report.probing {
+                                "正在查询配额…"
+                            } else {
+                                "暂无可用配额"
+                            },
+                        ))
                     })
                     .children(quota.into_iter().flat_map(|q| q.groups).map(|g| {
                         div()
@@ -756,176 +757,6 @@ impl AioApp {
             }))
     }
 
-    pub fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let health = self.service.cli_health();
-        let quota = self.service.quota();
-        let commands = self
-            .current_snapshot()
-            .map(|s| s.commands)
-            .unwrap_or_default();
-
-        div()
-            .flex_1()
-            .h_full()
-            .id("settings-scroll")
-            .overflow_y_scroll()
-            .bg(c(BG_CANVAS))
-            .p_6()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT_PRIMARY))
-                    .child("已接入 Agent、配额与配置概览"),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("已接入 Agent · Agy CLI"),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-reprobe-btn")
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(c(ACCENT_BLUE))
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let env = this.current_project_env();
-                                        this.service.spawn_refresh_cli_health(env);
-                                        cx.notify();
-                                    }))
-                                    .child("重新探测"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(format!(
-                                "状态: {} · 路径: {} · 版本: {} · 订阅: {}",
-                                if health.installed { "已就绪" } else { "未找到" },
-                                health.binary_path.as_deref().unwrap_or("--"),
-                                health.version.as_deref().unwrap_or("--"),
-                                health.tier_name.as_deref().unwrap_or("--"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
-                            .child("第一版配置策略：登录态、MCP、Skills、Rules 完全复用本机 ~/.gemini/antigravity-cli/ 原生配置。"),
-                    ),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("账号配额详情"),
-                    )
-                    .children(quota.into_iter().flat_map(|q| q.groups).map(|g| {
-                        div()
-                            .p_2p5()
-                            .rounded_md()
-                            .bg(c(BG_PANEL))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(g.name),
-                            )
-                            .children(g.buckets.into_iter().map(|b| {
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(format!(
-                                        "{}: 剩余 {}  {}",
-                                        b.name,
-                                        format_pct_int(b.remaining_fraction),
-                                        b.reset_time
-                                            .map(|t| format!("(重置: {t})"))
-                                            .unwrap_or_default()
-                                    ))
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(format!("已透传斜杠命令与 Skills ({})", commands.len())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(commands.into_iter().map(|cmd| {
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(c(BG_PANEL))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(format!("/{}", cmd.name))
-                            })),
-                    ),
-            )
-    }
 }
 
 fn render_progress_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {

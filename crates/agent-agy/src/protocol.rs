@@ -6,23 +6,7 @@ use crate::types::{
     SelectOption, SessionConfigState, SlashCommandInfo, ToolCallState, ToolLocation, TurnUsage,
 };
 
-/// ACP JSON-RPC 2.0 ID. `agy acp` uses numeric IDs from clients and string IDs (e.g. `"1"`)
-/// for server-initiated requests like `session/request_permission`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RpcId {
-    Number(i64),
-    String(String),
-}
-
-impl std::fmt::Display for RpcId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Number(n) => write!(f, "{n}"),
-            Self::String(s) => write!(f, "{s}"),
-        }
-    }
-}
+pub use aio_agent::RpcId;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OutgoingRequest<'a> {

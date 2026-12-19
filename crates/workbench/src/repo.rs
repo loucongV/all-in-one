@@ -1,11 +1,12 @@
-use aio_agent_agy::QuotaSnapshot;
+use crate::agents::AgentSettings;
+use aio_agent::AgentKind;
 use aio_platform::{Database, ExecutionEnv};
 use anyhow::Result;
 use rusqlite::params;
 
 use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem, UiPrefs};
 
-const QUOTA_CACHE_KEY: &str = "agy.quota_snapshot";
+const SETTINGS_KEY: &str = "workbench.agents";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 
 pub struct WorkbenchRepo {
@@ -41,7 +42,13 @@ impl WorkbenchRepo {
             )?;
             let rows = stmt.query_map([], |row| {
                 let env_json: String = row.get(3)?;
-                let env = serde_json::from_str(&env_json).unwrap_or(ExecutionEnv::Local);
+                let env: ExecutionEnv = serde_json::from_str(&env_json).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
                 Ok(ProjectRecord {
                     id: row.get(0)?,
                     name: row.get(1)?,
@@ -97,14 +104,14 @@ impl WorkbenchRepo {
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
                         total_cached_tokens, last_error, pinned, archived, title_locked,
-                        created_at, updated_at
+                        created_at, updated_at, agent_kind
                  FROM sessions WHERE project_id = ?1 ORDER BY pinned DESC, updated_at DESC"
             } else {
                 "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
                         total_cached_tokens, last_error, pinned, archived, title_locked,
-                        created_at, updated_at
+                        created_at, updated_at, agent_kind
                  FROM sessions ORDER BY pinned DESC, updated_at DESC"
             };
             let mut stmt = conn.prepare(sql)?;
@@ -133,6 +140,16 @@ impl WorkbenchRepo {
                     title_locked: row.get::<_, i64>(19)? != 0,
                     created_at: row.get(20)?,
                     updated_at: row.get(21)?,
+                    agent_kind: serde_json::from_value::<AgentKind>(
+                        row.get::<_, String>(22)?.into(),
+                    )
+                    .map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            22,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?,
                 })
             };
             let mut out = Vec::new();
@@ -157,8 +174,8 @@ impl WorkbenchRepo {
                     model_id, thought_level, mode_id, context_used, context_size,
                     total_input_tokens, total_output_tokens, total_thought_tokens,
                     total_cached_tokens, last_error, pinned, archived, title_locked,
-                    created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                    created_at, updated_at, agent_kind
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                 ON CONFLICT(id) DO UPDATE SET
                     native_session_id = excluded.native_session_id,
                     title = excluded.title,
@@ -202,6 +219,7 @@ impl WorkbenchRepo {
                     i64::from(session.title_locked),
                     session.created_at,
                     session.updated_at,
+                    session.agent_kind.id(),
                 ],
             )?;
             Ok(())
@@ -256,17 +274,16 @@ impl WorkbenchRepo {
         })
     }
 
-    pub fn load_cached_quota(&self) -> Option<QuotaSnapshot> {
-        self.db
-            .get_kv(QUOTA_CACHE_KEY)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
+    pub fn load_agent_settings(&self) -> Result<AgentSettings> {
+        match self.db.get_kv(SETTINGS_KEY)? {
+            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            None => Ok(AgentSettings::default()),
+        }
     }
 
-    pub fn save_cached_quota(&self, snap: &QuotaSnapshot) -> Result<()> {
-        let json = serde_json::to_string(snap)?;
-        self.db.set_kv(QUOTA_CACHE_KEY, &json)
+    pub fn save_agent_settings(&self, settings: &AgentSettings) -> Result<()> {
+        self.db
+            .set_kv(SETTINGS_KEY, &serde_json::to_string(settings)?)
     }
 
     pub fn load_ui_prefs(&self) -> UiPrefs {

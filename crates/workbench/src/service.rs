@@ -2,45 +2,54 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use aio_agent_agy::{
-    AgyAcpClient, ChangedFile, CliHealth, ImageAttachment, NativeSessionSummary, PromptInput,
-    QuotaSnapshot, RepoKind, RpcId, SessionConfigState, fetch_quota, probe_cli_health, worktree,
+use crate::agents::{AgentRegistry, Agents};
+use aio_agent::{
+    AgentClient, AgentEvent, AgentKind, ConfigKey, Connection, ImageAttachment,
+    NativeSessionSummary, PromptInput, RpcId, SessionConfigState, Target,
 };
+use aio_platform::worktree::{self, ChangedFile, RepoKind};
 use aio_platform::{Database, ExecutionEnv};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use tokio::sync::broadcast;
 
 use crate::models::{
-    McpServerSummary, NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus,
-    SessionViewSnapshot, TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
+    NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus, SessionViewSnapshot,
+    TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
 
 struct LiveSession {
-    client: Arc<AgyAcpClient>,
+    client: Arc<dyn AgentClient>,
     native_session_id: String,
 }
 
-/// Core orchestrator for projects, Agy ACP sessions, worktrees, quota, and file/image preview.
+/// Core orchestrator for projects, agent sessions, worktrees, quota, and file/image preview.
 /// Thread-safe and UI-agnostic so GPUI views stay purely reactive and non-blocking.
 pub struct WorkbenchService {
-    repo: WorkbenchRepo,
-    runtime: tokio::runtime::Handle,
-    events_tx: broadcast::Sender<WorkbenchEvent>,
+    pub(crate) repo: WorkbenchRepo,
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) events_tx: broadcast::Sender<WorkbenchEvent>,
     projects: RwLock<Vec<ProjectRecord>>,
-    sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
+    pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
     live: RwLock<HashMap<String, LiveSession>>,
-    cli_health: RwLock<CliHealth>,
-    quota: RwLock<Option<QuotaSnapshot>>,
+    pub(crate) agents: Agents,
+    connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl WorkbenchService {
-    pub fn new(db: Database, runtime: tokio::runtime::Handle) -> Result<Arc<Self>> {
+    pub fn new(
+        db: Database,
+        runtime: tokio::runtime::Handle,
+        registry: AgentRegistry,
+    ) -> Result<Arc<Self>> {
         let repo = WorkbenchRepo::new(db);
         let recovered = repo.recover_stale_running_sessions()?;
         if recovered > 0 {
-            tracing::info!(recovered, "marked stale sessions from prior run as interrupted");
+            tracing::info!(
+                recovered,
+                "marked stale sessions from prior run as interrupted"
+            );
         }
 
         let projects = repo.list_projects()?;
@@ -67,7 +76,7 @@ impl WorkbenchService {
             );
         }
 
-        let cached_quota = repo.load_cached_quota();
+        let agents = Agents::new(registry, repo.load_agent_settings()?)?;
         let (events_tx, _) = broadcast::channel(512);
 
         Ok(Arc::new(Self {
@@ -77,8 +86,8 @@ impl WorkbenchService {
             projects: RwLock::new(projects),
             sessions: RwLock::new(sessions_map),
             live: RwLock::new(HashMap::new()),
-            cli_health: RwLock::new(CliHealth::default()),
-            quota: RwLock::new(cached_quota),
+            agents,
+            connecting: Default::default(),
         }))
     }
 
@@ -88,14 +97,6 @@ impl WorkbenchService {
 
     pub fn subscribe(&self) -> broadcast::Receiver<WorkbenchEvent> {
         self.events_tx.subscribe()
-    }
-
-    pub fn cli_health(&self) -> CliHealth {
-        self.cli_health.read().expect("cli_health lock").clone()
-    }
-
-    pub fn quota(&self) -> Option<QuotaSnapshot> {
-        self.quota.read().expect("quota lock").clone()
     }
 
     pub fn load_ui_prefs(&self) -> UiPrefs {
@@ -196,6 +197,7 @@ impl WorkbenchService {
             .collect();
         for sid in session_ids {
             let _ = self.disconnect_session(&sid);
+            self.connecting.lock().unwrap().remove(&sid);
             self.sessions.write().expect("sessions lock").remove(&sid);
         }
         self.repo.delete_project(project_id)?;
@@ -276,11 +278,16 @@ impl WorkbenchService {
         if let Some(model) = &snap.record.model_id {
             md.push_str(&format!("- 模型: `{model}`\n"));
         }
-        md.push_str(&format!("- 导出时间: {}\n\n---\n\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+        md.push_str(&format!(
+            "- 导出时间: {}\n\n---\n\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
+        ));
 
         for item in &snap.timeline {
             match item {
-                TimelineItem::UserMessage { text, image_paths, .. } => {
+                TimelineItem::UserMessage {
+                    text, image_paths, ..
+                } => {
                     md.push_str("## User\n\n");
                     md.push_str(text);
                     md.push_str("\n\n");
@@ -311,7 +318,10 @@ impl WorkbenchService {
                         md.push_str("\n```\n\n");
                     }
                 }
-                TimelineItem::Permission { request, resolved_option } => {
+                TimelineItem::Permission {
+                    request,
+                    resolved_option,
+                } => {
                     let status = resolved_option.as_deref().unwrap_or("pending");
                     md.push_str(&format!(
                         "> Permission `{}` -> `{status}`\n\n",
@@ -332,7 +342,13 @@ impl WorkbenchService {
             .record
             .title
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .take(36)
             .collect();
         let slug = if slug.trim_matches('_').is_empty() {
@@ -346,55 +362,38 @@ impl WorkbenchService {
         Ok(path)
     }
 
+    pub fn session_agent(&self, id: &str) -> Option<(AgentKind, String)> {
+        self.sessions
+            .read()
+            .unwrap()
+            .get(id)
+            .map(|s| (s.record.agent_kind, s.record.project_id.clone()))
+    }
+
+    pub fn agent_commands(
+        &self,
+        kind: AgentKind,
+        project_id: Option<&str>,
+    ) -> Vec<aio_agent::SlashCommandInfo> {
+        self.sessions
+            .read()
+            .unwrap()
+            .values()
+            .filter(|s| {
+                s.record.agent_kind == kind
+                    && Some(s.record.project_id.as_str()) == project_id
+                    && s.connected
+            })
+            .flat_map(|s| s.commands.clone())
+            .collect()
+    }
+
     pub fn session_snapshot(&self, session_id: &str) -> Option<SessionViewSnapshot> {
         self.sessions
             .read()
             .expect("sessions lock")
             .get(session_id)
             .cloned()
-    }
-
-    pub fn spawn_refresh_cli_health(self: &Arc<Self>, env: ExecutionEnv) {
-        let this = Arc::clone(self);
-        self.runtime.spawn(async move {
-            let health = probe_cli_health(&env).await;
-            let bin_opt = health.binary_path.clone();
-            {
-                *this.cli_health.write().expect("cli_health lock") = health;
-            }
-            let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
-
-            if let Some(bin) = bin_opt {
-                this.refresh_quota_inner(&env, &bin).await;
-            }
-        });
-    }
-
-    pub fn spawn_refresh_quota(self: &Arc<Self>, env: ExecutionEnv) {
-        let this = Arc::clone(self);
-        self.runtime.spawn(async move {
-            let bin = match this.cli_health().binary_path {
-                Some(b) => b,
-                None => match env.resolve_binary("agy").await {
-                    Ok(b) => b,
-                    Err(_) => return,
-                },
-            };
-            this.refresh_quota_inner(&env, &bin).await;
-        });
-    }
-
-    async fn refresh_quota_inner(&self, env: &ExecutionEnv, agy_bin: &str) {
-        match fetch_quota(env, agy_bin).await {
-            Ok(snap) => {
-                let _ = self.repo.save_cached_quota(&snap);
-                *self.quota.write().expect("quota lock") = Some(snap);
-                let _ = self.events_tx.send(WorkbenchEvent::QuotaUpdated);
-            }
-            Err(err) => {
-                tracing::warn!(%err, "background agy quota fetch failed");
-            }
-        }
     }
 
     pub fn project_repo_kind(&self, project_id: &str) -> RepoKind {
@@ -407,6 +406,7 @@ impl WorkbenchService {
     pub async fn create_session(
         self: &Arc<Self>,
         project_id: &str,
+        agent_kind: AgentKind,
         title: Option<String>,
         use_worktree: bool,
         branch_name: Option<String>,
@@ -416,6 +416,7 @@ impl WorkbenchService {
             .get_project(project_id)
             .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
 
+        let defaults = self.require_enabled(agent_kind)?;
         let (cwd, worktree_branch) = if use_worktree {
             let short_id = &uuid::Uuid::new_v4().to_string()[..6];
             let branch = branch_name
@@ -469,6 +470,7 @@ impl WorkbenchService {
         let title_locked = custom_title.is_some();
         let now = chrono::Utc::now().to_rfc3339();
         let record = SessionRecord {
+            agent_kind,
             id: uuid::Uuid::new_v4().to_string(),
             project_id: project.id.clone(),
             native_session_id: None,
@@ -476,9 +478,9 @@ impl WorkbenchService {
             cwd,
             worktree_branch,
             status: SessionStatus::Idle,
-            model_id: None,
-            thought_level: None,
-            mode_id: None,
+            model_id: defaults.model,
+            thought_level: defaults.effort,
+            mode_id: defaults.mode,
             context_used: 0,
             context_size: 0,
             total_input_tokens: 0,
@@ -497,7 +499,12 @@ impl WorkbenchService {
             record.id.clone(),
             SessionViewSnapshot {
                 record: record.clone(),
-                config: SessionConfigState::default(),
+                config: SessionConfigState {
+                    mode: record.mode_id.clone(),
+                    model: record.model_id.clone(),
+                    thought_level: record.thought_level.clone(),
+                    ..self.provider(agent_kind).options()
+                },
                 commands: Vec::new(),
                 timeline: Vec::new(),
                 pending_permissions: Vec::new(),
@@ -508,35 +515,51 @@ impl WorkbenchService {
         Ok(record)
     }
 
-    pub async fn list_native_sessions(&self, project_id: &str) -> Result<Vec<NativeSessionSummary>> {
+    pub async fn list_native_sessions(
+        &self,
+        project_id: &str,
+        kind: AgentKind,
+    ) -> Result<Vec<NativeSessionSummary>> {
         let project = self
             .get_project(project_id)
             .ok_or_else(|| anyhow!("project not found"))?;
-        let agy_bin = self.resolve_agy_bin(&project.env).await?;
-        let (client, _init, _rx) =
-            AgyAcpClient::connect(&project.env, &agy_bin, &project.root_path).await?;
-        let list = client.list_sessions(&project.root_path).await;
-        client.shutdown().await;
-        list
+        let binary = self.binary(kind, &project.env).await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            self.provider(kind).list_sessions(Target {
+                env: &project.env,
+                binary: &binary,
+                cwd: &project.root_path,
+            }),
+        )
+        .await
+        .context("历史会话查询超时")?
     }
 
     pub fn import_native_session(
         &self,
         project_id: &str,
+        agent_kind: AgentKind,
         summary: NativeSessionSummary,
     ) -> Result<SessionRecord> {
-        if let Some(existing) = self
-            .sessions
-            .read()
-            .expect("sessions lock")
-            .values()
-            .find(|s| s.record.native_session_id.as_deref() == Some(&summary.session_id))
-        {
+        self.require_enabled(agent_kind)?;
+        self.get_project(project_id).context("项目不存在")?;
+        anyhow::ensure!(
+            !summary.session_id.trim().is_empty() && !summary.cwd.trim().is_empty(),
+            "原生会话无效"
+        );
+        let mut sessions = self.sessions.write().unwrap();
+        if let Some(existing) = sessions.values().find(|s| {
+            s.record.project_id == project_id
+                && s.record.agent_kind == agent_kind
+                && s.record.native_session_id.as_deref() == Some(&summary.session_id)
+        }) {
             return Ok(existing.record.clone());
         }
 
         let now = chrono::Utc::now().to_rfc3339();
         let record = SessionRecord {
+            agent_kind,
             id: uuid::Uuid::new_v4().to_string(),
             project_id: project_id.to_string(),
             native_session_id: Some(summary.session_id),
@@ -561,7 +584,7 @@ impl WorkbenchService {
             updated_at: summary.updated_at.unwrap_or(now),
         };
         self.repo.upsert_session(&record)?;
-        self.sessions.write().expect("sessions lock").insert(
+        sessions.insert(
             record.id.clone(),
             SessionViewSnapshot {
                 record: record.clone(),
@@ -577,178 +600,180 @@ impl WorkbenchService {
     }
 
     pub async fn ensure_connected(self: &Arc<Self>, session_id: &str) -> Result<()> {
-        if self.live.read().expect("live lock").contains_key(session_id) {
+        let gate = self
+            .connecting
+            .lock()
+            .unwrap()
+            .entry(session_id.to_owned())
+            .or_default()
+            .clone();
+        let _guard = gate.lock().await;
+        let record = self
+            .session_snapshot(session_id)
+            .context("会话不存在")?
+            .record;
+        self.require_enabled(record.agent_kind)?;
+        if self.live.read().unwrap().contains_key(session_id) {
             return Ok(());
         }
-
-        let (project, cwd, existing_native_id, saved_model, saved_thought, saved_mode) = {
-            let snap = self
-                .session_snapshot(session_id)
-                .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
-            let project = self
-                .get_project(&snap.record.project_id)
-                .ok_or_else(|| anyhow!("project not found"))?;
-            (
-                project,
-                snap.record.cwd,
-                snap.record.native_session_id,
-                snap.record.model_id,
-                snap.record.thought_level,
-                snap.record.mode_id,
-            )
-        };
-
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Connecting;
             s.record.last_error = None;
         });
-
-        let agy_bin = match self.resolve_agy_bin(&project.env).await {
-            Ok(b) => b,
-            Err(err) => {
-                self.record_session_error(session_id, err.to_string());
-                return Err(err);
-            }
-        };
-
-        let (client, init, mut event_rx) =
-            match AgyAcpClient::connect(&project.env, &agy_bin, &cwd).await {
-                Ok(v) => v,
-                Err(err) => {
-                    self.record_session_error(session_id, format!("连接 agy acp 失败: {err}"));
-                    return Err(err);
-                }
-            };
-
-        // Enrich CLI health with server info & auth methods.
-        {
-            let mut health = self.cli_health.write().expect("cli_health lock");
-            health.installed = true;
-            health.binary_path = Some(agy_bin);
-            health.version = Some(init.server_version.clone());
-            health.auth_methods = init.auth_methods.clone();
+        let start = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            self.open_session(&record),
+        )
+        .await
+        .context("初始化会话超时")
+        .and_then(|started| started);
+        if let Err(err) = &start {
+            self.record_session_error(
+                session_id,
+                format!("{} 初始化失败 · {err:#}", record.agent_kind.name()),
+            );
         }
-        let _ = self.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+        start
+    }
 
-        // Start event pump BEFORE calling new_session / load_session so replayed history
-        // and initial notifications (`available_commands_update`, `usage_update`) are captured.
-        let is_reloading = existing_native_id.is_some();
-        if is_reloading {
-            self.mutate_session(session_id, |s| {
-                s.timeline.clear();
-            });
+    async fn open_session(self: &Arc<Self>, record: &SessionRecord) -> Result<()> {
+        let project = self.get_project(&record.project_id).context("项目不存在")?;
+        let kind = record.agent_kind;
+        let binary = self.binary(kind, &project.env).await?;
+        let Connection { client, mut events } = self
+            .provider(kind)
+            .connect(Target {
+                env: &project.env,
+                binary: &binary,
+                cwd: &record.cwd,
+            })
+            .await?;
+        let config = client
+            .start(&record.cwd, record.native_session_id.as_deref())
+            .await?;
+
+        // Buffer the replay until initialization and all saved settings have succeeded.
+        // A failed resume must leave the user's local timeline intact.
+        let mut initial = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            initial.push(event);
         }
-
-        let this_pump = Arc::clone(self);
-        let sid_pump = session_id.to_string();
-        self.runtime.spawn(async move {
-            while let Some(ev) = event_rx.recv().await {
-                let mut should_persist = false;
-                let mut tier_update: Option<String> = None;
-                let mut exited = false;
-
-                if let aio_agent_agy::AgentEvent::SessionInitialized { tier_name, .. } = &ev {
-                    tier_update = tier_name.clone();
-                    should_persist = true;
-                }
-                if matches!(
-                    ev,
-                    aio_agent_agy::AgentEvent::TitleUpdated { .. }
-                        | aio_agent_agy::AgentEvent::ConfigUpdated { .. }
-                        | aio_agent_agy::AgentEvent::UsageUpdated { .. }
-                        | aio_agent_agy::AgentEvent::TurnFinished { .. }
-                        | aio_agent_agy::AgentEvent::ToolCall { .. }
-                        | aio_agent_agy::AgentEvent::PermissionRequested { .. }
-                        | aio_agent_agy::AgentEvent::PermissionResolved { .. }
-                        | aio_agent_agy::AgentEvent::ProcessExited { .. }
-                        | aio_agent_agy::AgentEvent::Error { .. }
-                ) {
-                    should_persist = true;
-                }
-                if matches!(ev, aio_agent_agy::AgentEvent::ProcessExited { .. }) {
-                    exited = true;
-                }
-
-                this_pump.mutate_session(&sid_pump, |snap| {
-                    apply_agent_event(snap, &ev);
+        let native_id = initial
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::SessionInitialized { session_id, .. } => Some(session_id.clone()),
+                _ => None,
+            })
+            .context("Agent 未返回会话 ID")?;
+        for (key, saved, current) in [
+            (ConfigKey::Mode, &record.mode_id, &config.mode),
+            (ConfigKey::Model, &record.model_id, &config.model),
+            (
+                ConfigKey::ThoughtLevel,
+                &record.thought_level,
+                &config.thought_level,
+            ),
+        ] {
+            if let Some(value) = saved
+                && saved != current
+                && let Err(err) = client.configure(&native_id, key, value).await
+            {
+                // Keep server choices available so a rejected default can be corrected.
+                self.mutate_session(&record.id, |s| {
+                    s.config.available_modes = config.available_modes.clone();
+                    s.config.available_models = config.available_models.clone();
+                    s.config.available_thought_levels = config.available_thought_levels.clone();
                 });
+                return Err(err).context("恢复会话参数失败，请检查本会话的审批、模型和推理选项");
+            }
+        }
+        while let Ok(event) = events.try_recv() {
+            initial.push(event);
+        }
+        anyhow::ensure!(
+            !initial
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ProcessExited { .. })),
+            "Agent 已退出"
+        );
+        if let Some(tier) = initial.iter().find_map(|event| match event {
+            AgentEvent::SessionInitialized { tier_name, .. } => tier_name.clone(),
+            _ => None,
+        }) {
+            self.set_tier(kind, &project.id, tier);
+        }
 
-                if let Some(tier) = tier_update {
-                    this_pump.cli_health.write().expect("cli_health lock").tier_name = Some(tier);
-                    let _ = this_pump.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+        let sid = record.id.clone();
+        let has_replay = initial.iter().any(|event| {
+            matches!(
+                event,
+                AgentEvent::UserMessageReplayed { .. }
+                    | AgentEvent::MessageDelta { .. }
+                    | AgentEvent::ToolCall { .. }
+            )
+        });
+        self.require_enabled(kind)?;
+        {
+            let mut live = self.live.write().unwrap();
+            let mut sessions = self.sessions.write().unwrap();
+            let snapshot = sessions.get_mut(&sid).context("会话已删除")?;
+            anyhow::ensure!(
+                snapshot.record.status == SessionStatus::Connecting,
+                "连接已取消"
+            );
+            if record.native_session_id.is_some() && has_replay {
+                snapshot.timeline.clear();
+            }
+            for event in initial {
+                apply_agent_event(snapshot, &event);
+            }
+            live.insert(
+                sid.clone(),
+                LiveSession {
+                    client: client.clone(),
+                    native_session_id: native_id,
+                },
+            );
+        }
+        self.persist_session(&sid);
+        let _ = self.events_tx.send(WorkbenchEvent::SessionUpdated {
+            session_id: sid.clone(),
+        });
+        let this = Arc::downgrade(self);
+        let client = Arc::downgrade(&client);
+        self.runtime.spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(this) = this.upgrade() else {
+                    break;
+                };
+                let exited = matches!(event, AgentEvent::ProcessExited { .. });
+                {
+                    let mut live = this.live.write().unwrap();
+                    if !live
+                        .get(&sid)
+                        .is_some_and(|session| client.ptr_eq(&Arc::downgrade(&session.client)))
+                    {
+                        break;
+                    }
+                    this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
+                    if exited {
+                        live.remove(&sid);
+                    }
                 }
-
+                if !matches!(
+                    event,
+                    AgentEvent::MessageDelta { .. }
+                        | AgentEvent::ThoughtDelta { .. }
+                        | AgentEvent::AvailableCommands { .. }
+                ) {
+                    this.persist_session(&sid);
+                }
                 if exited {
-                    this_pump.live.write().expect("live lock").remove(&sid_pump);
-                }
-
-                if should_persist {
-                    this_pump.persist_session(&sid_pump);
+                    break;
                 }
             }
         });
-
-        let start_res = match existing_native_id {
-            Some(native_id) => client.load_session(&native_id, &cwd).await,
-            None => client.new_session(&cwd).await,
-        };
-
-        match start_res {
-            Ok(started) => {
-                // Re-apply persisted session preferences (mode / model / thought_level) onto the
-                // freshly spawned ACP process so restarts never silently revert user choices.
-                let replay_pairs: [(&str, Option<String>, Option<&str>); 3] = [
-                    ("mode", saved_mode, started.config.mode.as_deref()),
-                    ("model", saved_model, started.config.model.as_deref()),
-                    (
-                        "thought_level",
-                        saved_thought,
-                        started.config.thought_level.as_deref(),
-                    ),
-                ];
-                for (cfg_id, wanted, current_on_server) in replay_pairs {
-                    if let Some(val) = wanted
-                        && current_on_server != Some(val.as_str())
-                        && let Err(err) = client
-                            .set_config_option(&started.session_id, cfg_id, &val)
-                            .await
-                    {
-                        tracing::warn!(%err, cfg_id, %val, "failed to restore saved config option");
-                        let fallback = current_on_server.map(ToString::to_string);
-                        self.mutate_session(session_id, |s| match cfg_id {
-                            "mode" => {
-                                s.record.mode_id = fallback.clone();
-                                s.config.mode = fallback;
-                            }
-                            "model" => {
-                                s.record.model_id = fallback.clone();
-                                s.config.model = fallback;
-                            }
-                            "thought_level" => {
-                                s.record.thought_level = fallback.clone();
-                                s.config.thought_level = fallback;
-                            }
-                            _ => {}
-                        });
-                    }
-                }
-
-                self.live.write().expect("live lock").insert(
-                    session_id.to_string(),
-                    LiveSession {
-                        client,
-                        native_session_id: started.session_id,
-                    },
-                );
-                self.persist_session(session_id);
-                Ok(())
-            }
-            Err(err) => {
-                client.shutdown().await;
-                self.record_session_error(session_id, format!("初始化会话失败: {err}"));
-                Err(err)
-            }
-        }
+        Ok(())
     }
 
     pub fn spawn_send_prompt(
@@ -759,6 +784,10 @@ impl WorkbenchService {
     ) {
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
+            // ensure_connected records initialization failures once for every entry point.
+            if this.ensure_connected(&session_id).await.is_err() {
+                return;
+            }
             if let Err(err) = this.send_prompt_inner(&session_id, text, image_paths).await {
                 this.record_session_error(&session_id, err.to_string());
             }
@@ -771,8 +800,6 @@ impl WorkbenchService {
         text: String,
         image_paths: Vec<String>,
     ) -> Result<()> {
-        self.ensure_connected(session_id).await?;
-
         let project = {
             let snap = self
                 .session_snapshot(session_id)
@@ -843,46 +870,47 @@ impl WorkbenchService {
     pub fn spawn_set_config_option(
         self: &Arc<Self>,
         session_id: String,
-        config_id: String,
+        key: ConfigKey,
         value: String,
     ) {
-        // Optimistically update and persist immediately so closing/restarting the app right
-        // after switching mode/model/thought_level never loses the selection.
-        self.mutate_session(&session_id, |s| match config_id.as_str() {
-            "model" => {
-                s.record.model_id = Some(value.clone());
-                s.config.model = Some(value.clone());
-            }
-            "thought_level" => {
-                s.record.thought_level = Some(value.clone());
-                s.config.thought_level = Some(value.clone());
-            }
-            "mode" => {
-                s.record.mode_id = Some(value.clone());
-                s.config.mode = Some(value.clone());
-            }
-            _ => {}
-        });
-        self.persist_session(&session_id);
-
-        let this = Arc::clone(self);
+        let Some(snap) = self.session_snapshot(&session_id) else {
+            return;
+        };
+        if self.require_enabled(snap.record.agent_kind).is_err() {
+            return;
+        }
+        let this = self.clone();
         self.runtime.spawn(async move {
-            if let Err(err) = this.ensure_connected(&session_id).await {
-                this.record_session_error(&session_id, err.to_string());
+            let connection = this
+                .live
+                .read()
+                .unwrap()
+                .get(&session_id)
+                .map(|session| (session.client.clone(), session.native_session_id.clone()));
+            if let Some((client, id)) = &connection
+                && let Err(err) = client.configure(id, key, &value).await
+            {
+                this.record_session_error(&session_id, format!("切换配置失败 · {err}"));
                 return;
             }
-            let pair = {
-                let guard = this.live.read().expect("live lock");
-                guard
-                    .get(&session_id)
-                    .map(|l| (Arc::clone(&l.client), l.native_session_id.clone()))
-            };
-            if let Some((client, native_id)) = pair
-                && let Err(err) = client
-                    .set_config_option(&native_id, &config_id, &value)
-                    .await
-            {
-                this.record_session_error(&session_id, format!("切换配置失败: {err}"));
+            // ACP may acknowledge the change without echoing a configuration event.
+            this.mutate_session(&session_id, |s| match key {
+                ConfigKey::Model => {
+                    s.config.model = Some(value.clone());
+                    s.record.model_id = Some(value);
+                }
+                ConfigKey::Mode => {
+                    s.config.mode = Some(value.clone());
+                    s.record.mode_id = Some(value);
+                }
+                ConfigKey::ThoughtLevel => {
+                    s.config.thought_level = Some(value.clone());
+                    s.record.thought_level = Some(value);
+                }
+            });
+            this.persist_session(&session_id);
+            if connection.is_none() {
+                let _ = this.ensure_connected(&session_id).await;
             }
         });
     }
@@ -927,7 +955,11 @@ impl WorkbenchService {
             }
         }
 
-        match project.env.read_file_bytes(&resolved, 2 * 1024 * 1024).await {
+        match project
+            .env
+            .read_file_bytes(&resolved, 2 * 1024 * 1024)
+            .await
+        {
             Ok(bytes) => PreviewContent::Text {
                 path: resolved,
                 content: String::from_utf8_lossy(&bytes).into_owned(),
@@ -976,9 +1008,12 @@ impl WorkbenchService {
         }
         self.mutate_session(session_id, |s| {
             s.connected = false;
+            s.pending_permissions.clear();
             if matches!(
                 s.record.status,
-                SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
+                SessionStatus::Running
+                    | SessionStatus::Connecting
+                    | SessionStatus::WaitingPermission
             ) {
                 s.record.status = SessionStatus::Interrupted;
             }
@@ -1004,6 +1039,7 @@ impl WorkbenchService {
             .await;
         }
         self.repo.delete_session(session_id)?;
+        self.connecting.lock().unwrap().remove(session_id);
         self.sessions
             .write()
             .expect("sessions lock")
@@ -1028,15 +1064,6 @@ impl WorkbenchService {
                 live.client.shutdown().await;
             }
         });
-    }
-
-    async fn resolve_agy_bin(&self, env: &ExecutionEnv) -> Result<String> {
-        if let Some(cached) = self.cli_health().binary_path {
-            return Ok(cached);
-        }
-        env.resolve_binary("agy")
-            .await
-            .context("未在目标环境中找到 agy CLI，请先安装并登录 agy")
     }
 
     fn mutate_session(&self, session_id: &str, f: impl FnOnce(&mut SessionViewSnapshot)) {
@@ -1103,74 +1130,6 @@ fn guess_image_mime(path: &str) -> &'static str {
     }
 }
 
-/// Read-only discovery of native MCP server entries (global + project) without exposing env secrets.
-pub fn discover_native_mcp_servers(project_root: Option<&str>) -> Vec<McpServerSummary> {
-    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        candidates.push((home.join(".gemini/config/mcp_config.json"), "全局 MCP"));
-        candidates.push((home.join(".gemini/antigravity-cli/settings.json"), "Agy 设置"));
-    }
-    if let Some(root) = project_root {
-        let p = Path::new(root);
-        candidates.push((p.join(".mcp.json"), "项目 .mcp.json"));
-        candidates.push((p.join(".gemini/mcp_config.json"), "项目 MCP"));
-    }
-
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (path, source) in candidates {
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
-        };
-        let Some(servers) = json.get("mcpServers").and_then(|v| v.as_object()) else {
-            continue;
-        };
-        for (name, cfg) in servers {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            let (transport, target) = if let Some(url) = cfg
-                .get("url")
-                .or_else(|| cfg.get("serverUrl"))
-                .and_then(|v| v.as_str())
-            {
-                let kind = cfg
-                    .get("type")
-                    .or_else(|| cfg.get("transport"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("http")
-                    .to_string();
-                (kind, url.to_string())
-            } else if let Some(cmd) = cfg.get("command").and_then(|v| v.as_str()) {
-                let args: Vec<&str> = cfg
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
-                    .unwrap_or_default();
-                let summary = if args.is_empty() {
-                    cmd.to_string()
-                } else {
-                    format!("{cmd} {}", args.join(" "))
-                };
-                ("stdio".to_string(), summary)
-            } else {
-                ("unknown".to_string(), "--".to_string())
-            };
-            out.push(McpServerSummary {
-                name: name.clone(),
-                transport,
-                target,
-                source: source.to_string(),
-            });
-        }
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
 /// Fast bounded file walk for `@` file path autocomplete (skips VCS & build output folders).
 pub fn list_workspace_files(root_dir: &str, max_files: usize) -> Vec<String> {
     let root = Path::new(root_dir);
@@ -1229,17 +1188,33 @@ pub fn list_workspace_files(root_dir: &str, max_files: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aio_agent_agy::{AgentEvent, ContextUsage, TurnUsage};
+    use aio_agent::{AgentProvider, ContextUsage, TurnUsage};
+
+    fn registry() -> AgentRegistry {
+        AgentRegistry::new([
+            Arc::new(aio_agent_agy::Agy) as Arc<dyn AgentProvider>,
+            Arc::new(aio_agent_codex::Codex),
+        ])
+        .unwrap()
+    }
 
     #[tokio::test]
     async fn recovers_stale_running_sessions_and_persists_timeline() {
         let db = Database::open_in_memory().expect("db");
-        let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current()).expect("svc");
+        let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current(), registry())
+            .expect("svc");
         let project = svc
             .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
             .expect("add project");
         let session = svc
-            .create_session(&project.id, Some("测试会话".into()), false, None, Vec::new())
+            .create_session(
+                &project.id,
+                AgentKind::Agy,
+                Some("测试会话".into()),
+                false,
+                None,
+                Vec::new(),
+            )
             .await
             .expect("create session");
 
@@ -1273,8 +1248,8 @@ mod tests {
         svc.persist_session(&session.id);
 
         // Simulate restart against the same DB
-        let restarted =
-            WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("restarted");
+        let restarted = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+            .expect("restarted");
         let snap = restarted
             .session_snapshot(&session.id)
             .expect("restored session");
@@ -1290,12 +1265,13 @@ mod tests {
     #[tokio::test]
     async fn flags_empty_reply_and_unexpected_exit_cleanly() {
         let db = Database::open_in_memory().expect("db");
-        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("svc");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
         let project = svc
             .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
             .expect("add project");
         let session = svc
-            .create_session(&project.id, None, false, None, Vec::new())
+            .create_session(&project.id, AgentKind::Agy, None, false, None, Vec::new())
             .await
             .expect("create");
 
@@ -1340,7 +1316,8 @@ mod tests {
         assert_eq!(files, vec!["src/main.rs".to_string()]);
 
         let db = Database::open_in_memory().expect("db");
-        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("svc");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
         let proj = svc
             .add_project(
                 "orig".into(),
@@ -1354,11 +1331,25 @@ mod tests {
         assert_eq!(renamed_proj.name, "renamed-proj");
 
         let s1 = svc
-            .create_session(&proj.id, Some("first".into()), false, None, vec![])
+            .create_session(
+                &proj.id,
+                AgentKind::Agy,
+                Some("first".into()),
+                false,
+                None,
+                vec![],
+            )
             .await
             .expect("s1");
         let s2 = svc
-            .create_session(&proj.id, Some("second".into()), false, None, vec![])
+            .create_session(
+                &proj.id,
+                AgentKind::Agy,
+                Some("second".into()),
+                false,
+                None,
+                vec![],
+            )
             .await
             .expect("s2");
 
@@ -1385,16 +1376,17 @@ mod tests {
     #[tokio::test]
     async fn preserves_custom_title_and_saved_config_across_session_reinit() {
         let db = Database::open_in_memory().expect("db");
-        let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current()).expect("svc");
+        let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current(), registry())
+            .expect("svc");
         let proj = svc
             .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
             .expect("proj");
         let auto_sess = svc
-            .create_session(&proj.id, None, false, None, vec![])
+            .create_session(&proj.id, AgentKind::Agy, None, false, None, vec![])
             .await
             .expect("auto_sess");
         let custom_sess = svc
-            .create_session(&proj.id, None, false, None, vec![])
+            .create_session(&proj.id, AgentKind::Agy, None, false, None, vec![])
             .await
             .expect("custom_sess");
 
@@ -1409,12 +1401,13 @@ mod tests {
         svc.persist_session(&custom_sess.id);
 
         // Simulate app restart from SQLite + ACP replaying default SessionInitialized & TitleUpdated.
-        let reloaded =
-            WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("reload");
+        let reloaded = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+            .expect("reload");
         reloaded.mutate_session(&custom_sess.id, |snap| {
             apply_agent_event(
                 snap,
                 &AgentEvent::SessionInitialized {
+                    resumable: true,
                     session_id: "native-1".into(),
                     config: SessionConfigState {
                         model: Some("gemini-4-neon".into()),
@@ -1450,7 +1443,11 @@ mod tests {
             );
         });
         assert_eq!(
-            reloaded.session_snapshot(&auto_sess.id).unwrap().record.title,
+            reloaded
+                .session_snapshot(&auto_sess.id)
+                .unwrap()
+                .record
+                .title,
             "自动生成标题"
         );
     }

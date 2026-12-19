@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-aio-agent-agy.workspace = true
+aio-agent.workspace = true
 aio-platform.workspace = true
 anyhow.workspace = true
 base64 = "0.22"
@@ -17,3 +17,8 @@ serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+aio-agent-agy.workspace = true
+aio-agent-codex.workspace = true
+tempfile = "3.19"

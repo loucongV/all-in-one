@@ -83,7 +83,7 @@ impl ExecutionEnv {
     /// still locate binaries like `~/.local/bin/agy`.
     pub async fn resolve_binary(&self, bin_name: &str) -> Result<String> {
         let script = format!(
-            "command -v {bin} 2>/dev/null || ( [ -x \"$HOME/.local/bin/{bin}\" ] && printf '%s\\n' \"$HOME/.local/bin/{bin}\" )",
+            r#"command -v {bin} 2>/dev/null || ( path="$HOME/.local/bin/"{bin}; [ -x "$path" ] && printf '%s\n' "$path" )"#,
             bin = shell_single_quote(bin_name)
         );
         let output = match self {
@@ -122,6 +122,7 @@ impl ExecutionEnv {
         cwd: Option<&str>,
     ) -> Result<CommandOutput> {
         let mut cmd = self.build_command(program, args, cwd);
+        cmd.kill_on_drop(true);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -158,6 +159,25 @@ impl ExecutionEnv {
 
     /// Reads up to `max_bytes` from a file inside the target environment for preview/image display.
     pub async fn read_file_bytes(&self, env_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        // A Linux host can drive another WSL distribution. Its /home is not ours.
+        if self.is_wsl() && !cfg!(windows) {
+            let limit = max_bytes.saturating_add(1).to_string();
+            let output = self
+                .build_command("head", &["-c", &limit, "--", env_path], None)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .output()
+                .await?;
+            if !output.status.success() {
+                let exists = self.exec("test", &["-e", env_path], None).await?;
+                if exists.status_code == Some(1) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+                }
+                bail!("无法从 {} 读取文件", self.label());
+            }
+            anyhow::ensure!(output.stdout.len() <= max_bytes, "文件超过读取上限");
+            return Ok(output.stdout);
+        }
         let host_path = self.to_host_path(env_path);
         let meta = tokio::fs::metadata(&host_path)
             .await

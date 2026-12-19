@@ -3,8 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId, SlashCommandInfo};
+use aio_agent::{AgentKind, AgentReport, ConfigKey, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::ExecutionEnv;
+use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
     PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, WorkbenchEvent, WorkbenchService,
     list_workspace_files,
@@ -109,6 +110,10 @@ pub struct AioApp {
     pub delete_worktree_on_remove: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
     pub native_loading: bool,
+    pub session_agent: AgentKind,
+    native_query: u64,
+    pub editor: crate::views::settings::AgentEditor,
+    pub creating_session: bool,
 
     pub pending_images: Vec<String>,
     pub image_browse_dir: String,
@@ -358,7 +363,12 @@ impl AioApp {
         })
         .detach();
 
+        let session_agent = service.agent_settings().default;
         let mut app = Self {
+            editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
+            session_agent,
+            creating_session: false,
+            native_query: 0,
             service,
             domain: DomainTab::Agent,
             selected_project_id,
@@ -416,6 +426,7 @@ impl AioApp {
             copied_key: None,
         };
 
+        app.refresh_current_agent(false);
         if let Some(sid) = app.selected_session_id.clone() {
             app.timeline_scroll_handle.scroll_to_bottom();
             app.connect_session(sid, cx);
@@ -424,8 +435,33 @@ impl AioApp {
         app
     }
 
+    pub fn current_scope(&self) -> (AgentKind, Option<String>) {
+        if let Some((kind, project)) = self
+            .selected_session_id
+            .as_deref()
+            .and_then(|sid| self.service.session_agent(sid))
+        {
+            return (kind, Some(project));
+        }
+        (
+            self.service.agent_settings().default,
+            self.selected_project_id.clone(),
+        )
+    }
+
+    pub fn current_report(&self) -> AgentReport {
+        let (kind, project) = self.current_scope();
+        self.service.agent_report(kind, project.as_deref())
+    }
+
+    pub fn refresh_current_agent(&self, force: bool) {
+        let (kind, project) = self.current_scope();
+        self.service.refresh_agent(kind, project, force);
+    }
+
     pub fn current_project_env(&self) -> ExecutionEnv {
-        self.selected_project_id
+        self.current_scope()
+            .1
             .as_deref()
             .and_then(|pid| self.service.get_project(pid))
             .map(|p| p.env)
@@ -454,8 +490,7 @@ impl AioApp {
     }
 
     pub fn open_usage_modal(&mut self, cx: &mut Context<Self>) {
-        let env = self.current_project_env();
-        self.service.spawn_refresh_quota(env);
+        self.refresh_current_agent(true);
         self.modal_error = None;
         self.active_modal = Some(ActiveModal::Usage);
         cx.notify();
@@ -463,6 +498,7 @@ impl AioApp {
 
     pub fn open_mcp_modal(&mut self, cx: &mut Context<Self>) {
         self.modal_error = None;
+        self.refresh_current_agent(true);
         self.active_modal = Some(ActiveModal::Mcp);
         cx.notify();
     }
@@ -778,6 +814,11 @@ impl AioApp {
         self.expanded_projects.insert(project_id.clone());
         self.modal_error = None;
         self.selected_worktree_repos.clear();
+        self.session_agent = self.service.agent_settings().default;
+        for kind in self.service.agent_settings().enabled() {
+            self.service
+                .refresh_agent(kind, Some(project_id.clone()), false);
+        }
         self.active_modal = Some(ActiveModal::NewSession { project_id });
         self.session_title_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -807,6 +848,15 @@ impl AioApp {
         self.active_modal = Some(ActiveModal::ImportNative {
             project_id: project_id.clone(),
         });
+        self.session_agent = self.service.agent_settings().default;
+        self.query_history(project_id, cx);
+    }
+
+    pub fn query_history(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        let kind = self.session_agent;
+        self.native_query += 1;
+        let query = self.native_query;
         self.native_loading = true;
         self.native_sessions.clear();
         cx.notify();
@@ -815,9 +865,14 @@ impl AioApp {
         cx.spawn(async move |this, cx| {
             let rt = svc.runtime().clone();
             let res = rt
-                .spawn(async move { svc.list_native_sessions(&project_id).await })
+                .spawn(async move { svc.list_native_sessions(&project_id, kind).await })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                if query != app.native_query
+                    || !matches!(app.active_modal, Some(ActiveModal::ImportNative { .. }))
+                {
+                    return;
+                }
                 app.native_loading = false;
                 match res {
                     Ok(Ok(list)) => app.native_sessions = list,
@@ -894,7 +949,7 @@ impl AioApp {
     pub fn confirm_create_session(
         &mut self,
         project_id: String,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let title_raw = self.session_title_input.read(cx).value().trim().to_string();
@@ -921,7 +976,7 @@ impl AioApp {
         if use_wt
             && matches!(
                 self.service.project_repo_kind(&project_id),
-                aio_agent_agy::RepoKind::MultiRepo(_)
+                aio_platform::worktree::RepoKind::MultiRepo(_)
             )
             && selected_repos.is_empty()
         {
@@ -935,19 +990,18 @@ impl AioApp {
 
         let svc = Arc::clone(&self.service);
         self.modal_error = None;
-        self.session_title_input.update(cx, |st, cx| {
-            st.set_value("", window, cx);
-        });
-        self.worktree_branch_input.update(cx, |st, cx| {
-            st.set_value("", window, cx);
-        });
-
+        if self.creating_session {
+            return;
+        }
+        self.creating_session = true;
+        cx.notify();
+        let kind = self.session_agent;
         cx.spawn(async move |this, cx| {
             let rt = svc.runtime().clone();
             let pid_inner = project_id.clone();
             let handle = rt.spawn(async move {
                 let rec = svc
-                    .create_session(&pid_inner, title, use_wt, branch, selected_repos)
+                    .create_session(&pid_inner, kind, title, use_wt, branch, selected_repos)
                     .await?;
                 let sid = rec.id.clone();
                 let svc_conn = Arc::clone(&svc);
@@ -956,7 +1010,9 @@ impl AioApp {
                 });
                 Ok::<_, anyhow::Error>(rec)
             });
-            match handle.await {
+            let outcome = handle.await;
+            let _ = this.update(cx, |app, _| app.creating_session = false);
+            match outcome {
                 Ok(Ok(rec)) => {
                     let _ = this.update(cx, |app, cx| {
                         app.active_modal = None;
@@ -964,6 +1020,7 @@ impl AioApp {
                         app.domain = DomainTab::Agent;
                         app.selected_project_id = Some(project_id);
                         app.selected_session_id = Some(rec.id);
+                        app.refresh_current_agent(false);
                         app.save_ui_prefs();
                         app.refresh_changed_files(cx);
                         cx.notify();
@@ -998,7 +1055,10 @@ impl AioApp {
         item: NativeSessionSummary,
         cx: &mut Context<Self>,
     ) {
-        match self.service.import_native_session(project_id, item) {
+        match self
+            .service
+            .import_native_session(project_id, self.session_agent, item)
+        {
             Ok(rec) => {
                 self.active_modal = None;
                 self.modal_error = None;
@@ -1086,6 +1146,7 @@ impl AioApp {
         self.timeline_auto_follow = true;
         self.timeline_scroll_handle.scroll_to_bottom();
         self.save_ui_prefs();
+        self.refresh_current_agent(false);
         self.connect_session(sid, cx);
         self.refresh_changed_files(cx);
         cx.notify();
@@ -1135,6 +1196,11 @@ impl AioApp {
             cx.notify();
             return;
         };
+        if !self.service.agent_settings().agents[&self.current_scope().0].enabled {
+            self.banner_message = Some("当前 Agent 已停用，请在设置中启用后再发送".into());
+            cx.notify();
+            return;
+        }
         let images = std::mem::take(&mut self.pending_images);
         let prompt_text = if text.is_empty() {
             "请查看附带的图片。".to_string()
@@ -1211,12 +1277,11 @@ impl AioApp {
         }
     }
 
-    pub fn set_config(&mut self, config_id: &str, value: String, cx: &mut Context<Self>) {
+    pub fn set_config(&mut self, config_id: ConfigKey, value: String, cx: &mut Context<Self>) {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
-        self.service
-            .spawn_set_config_option(sid, config_id.to_string(), value);
+        self.service.spawn_set_config_option(sid, config_id, value);
         cx.notify();
     }
 
@@ -1226,12 +1291,12 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let full = format!("/{cmd_name}");
+        let full = command_text(cmd_name);
         if self.try_run_meta_command(&full, window, cx) {
             return;
         }
         self.slash_selected_idx = 0;
-        let text = format!("/{cmd_name} ");
+        let text = format!("{full} ");
         self.composer.update(cx, |st, cx| {
             st.set_value(text, window, cx);
             st.focus(window, cx);
@@ -1256,8 +1321,8 @@ impl AioApp {
         let agent_cmds = self
             .current_snapshot()
             .map(|s| s.commands)
-            .filter(|cmds| !cmds.is_empty())
-            .unwrap_or_else(default_slash_commands);
+            .unwrap_or_default();
+        let agent_cmds = agent_cmds.into_iter().chain(self.current_report().commands);
         for cmd in agent_cmds {
             if seen.insert(cmd.name.to_lowercase()) {
                 source.push(cmd);
@@ -1931,19 +1996,10 @@ fn default_meta_commands() -> Vec<SlashCommandInfo> {
     .collect()
 }
 
-fn default_slash_commands() -> Vec<SlashCommandInfo> {
-    [
-        ("plan", "先拆解步骤与设计方案，再动手实现"),
-        ("compact", "压缩并总结当前对话上下文以释放空间"),
-        ("grill-me", "通过交互式追问对齐方案细节与边界"),
-        ("learn", "将本次经验或规则沉淀为长期记忆"),
-        ("boost", "开启深度思考、多视角与严格验证模式"),
-        ("goal", "设定长程目标，持续推进直至完全达标"),
-    ]
-    .into_iter()
-    .map(|(name, desc)| SlashCommandInfo {
-        name: name.to_string(),
-        description: desc.to_string(),
-    })
-    .collect()
+pub fn command_text(name: &str) -> String {
+    if name.starts_with(['$', '/']) {
+        name.to_owned()
+    } else {
+        format!("/{name}")
+    }
 }

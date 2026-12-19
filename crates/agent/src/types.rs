@@ -1,11 +1,26 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::RpcId;
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RpcId {
+    Number(i64),
+    String(String),
+}
+
+impl std::fmt::Display for RpcId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(n) => write!(f, "{n}"),
+            Self::String(s) => write!(f, "{s}"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CliHealth {
     pub installed: bool,
+    pub signed_in: Option<bool>,
     pub binary_path: Option<String>,
     pub version: Option<String>,
     pub tier_name: Option<String>,
@@ -143,7 +158,11 @@ pub struct PromptInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    SessionPersisted {
+        session_id: String,
+    },
     SessionInitialized {
+        resumable: bool,
         session_id: String,
         config: SessionConfigState,
         tier_name: Option<String>,
@@ -195,4 +214,12 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServerSummary {
+    pub name: String,
+    pub transport: String,
+    pub target: String,
+    pub source: String,
 }

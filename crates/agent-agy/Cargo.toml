@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aio-agent.workspace = true
+async-trait.workspace = true
 aio-platform.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
