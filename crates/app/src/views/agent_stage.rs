@@ -11,6 +11,7 @@ use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::TextView;
 
 use crate::app_view::{AioApp, is_ui_meta_command};
@@ -329,6 +330,10 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
+        let timeline_max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
+        let timeline_cur_y = f32::from(self.timeline_scroll_handle.offset().y);
+        let show_scroll_to_bottom =
+            timeline_max_y > 24.0 && (timeline_max_y + timeline_cur_y) > 48.0;
 
         let running_status_text = if is_running {
             match snap.record.status {
@@ -513,63 +518,116 @@ impl AioApp {
                     }),
             )
             .child(
-                // Scrollable rich conversation canvas aligned to the same 860px centered column as composer
+                // Scrollable rich conversation canvas + vertical scrollbar + floating scroll-to-bottom button
                 div()
                     .flex_1()
-                    .id("timeline-scroll")
-                    .track_scroll(&self.timeline_scroll_handle)
-                    .overflow_y_scroll()
-                    .px_5()
-                    .py_5()
-                    .flex()
-                    .flex_col()
-                    .items_center()
+                    .min_h_0()
+                    .relative()
+                    .vertical_scrollbar(&self.timeline_scroll_handle)
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(860.0))
+                            .id("timeline-scroll")
+                            .size_full()
+                            .track_scroll(&self.timeline_scroll_handle)
+                            .overflow_y_scroll()
+                            .on_scroll(cx.listener(|this, ev, _, cx| {
+                                this.handle_timeline_scroll(ev, cx);
+                            }))
+                            .px_5()
+                            .pt_5()
+                            .pb_2()
                             .flex()
                             .flex_col()
-                            .gap_5()
-                            .children(self.render_timeline_blocks(
-                                &snap.timeline,
-                                &snap.record.cwd,
-                                cx,
-                            ))
-                            .when(is_running, |d| {
-                                d.child(
-                                    div().flex().items_center().child(
-                                        div()
-                                            .max_w(px(360.0))
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_full()
-                                            .bg(c(BG_PANEL))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
+                            .items_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(860.0))
+                                    .flex_none()
+                                    .pb_8()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_5()
+                                    .children(self.render_timeline_blocks(
+                                        &snap.timeline,
+                                        &snap.record.cwd,
+                                        cx,
+                                    ))
+                                    .when(is_running, |d| {
+                                        d.child(
+                                            div().flex().items_center().child(
                                                 div()
-                                                    .flex_shrink_0()
-                                                    .w(px(6.0))
-                                                    .h(px(6.0))
+                                                    .max_w(px(360.0))
+                                                    .px_2p5()
+                                                    .py_1()
                                                     .rounded_full()
-                                                    .bg(status_color(snap.record.status)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_size(px(11.0))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .child(running_status_text),
+                                                    .bg(c(BG_PANEL))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .w(px(6.0))
+                                                            .h(px(6.0))
+                                                            .rounded_full()
+                                                            .bg(status_color(snap.record.status)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(11.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(running_status_text),
+                                                    ),
                                             ),
-                                    ),
-                                )
-                            }),
-                    ),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(show_scroll_to_bottom, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(10.0))
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .id("scroll-to-bottom-btn")
+                                        .w(px(32.0))
+                                        .h(px(32.0))
+                                        .rounded_full()
+                                        .bg(c(BG_CARD))
+                                        .border_1()
+                                        .border_color(c(BORDER_STRONG))
+                                        .shadow(popover_shadow())
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(c(BG_HOVER)).border_color(c(TEXT_MUTED))
+                                        })
+                                        .tooltip(tip("回到底部"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.scroll_timeline_to_bottom(cx);
+                                        }))
+                                        .child(
+                                            icon(IconName::ArrowDown, 14.0)
+                                                .text_color(c(TEXT_PRIMARY)),
+                                        ),
+                                ),
+                        )
+                    }),
             )
             .child(
                 // Floating Codex-style rounded composer card + slash command popup above it

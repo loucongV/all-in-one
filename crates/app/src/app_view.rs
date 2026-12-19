@@ -12,7 +12,7 @@ use aio_workbench::{
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ImageFormat, InteractiveElement,
     IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
@@ -120,6 +120,7 @@ pub struct AioApp {
     pub slash_selected_idx: usize,
     pub slash_scroll_handle: ScrollHandle,
     pub timeline_scroll_handle: ScrollHandle,
+    pub timeline_auto_follow: bool,
 
     pub inspector_open: bool,
     pub inspector_width: f32,
@@ -306,7 +307,11 @@ impl AioApp {
                                 // Auto-follow bottom during streaming unless user scrolled up
                                 let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
                                 let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
-                                if max_y <= 1.0 || (-cur_y) >= (max_y - 96.0) {
+                                if app.timeline_auto_follow
+                                    || max_y <= 1.0
+                                    || (max_y + cur_y) <= 96.0
+                                {
+                                    app.timeline_auto_follow = true;
                                     app.timeline_scroll_handle.scroll_to_bottom();
                                 }
                                 if (app.inspector_open && app.inspector_tab == InspectorTab::Changes)
@@ -378,6 +383,7 @@ impl AioApp {
             slash_selected_idx: 0,
             slash_scroll_handle: ScrollHandle::new(),
             timeline_scroll_handle: ScrollHandle::new(),
+            timeline_auto_follow: true,
             inspector_open: false,
             inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
@@ -392,6 +398,7 @@ impl AioApp {
         };
 
         if let Some(sid) = app.selected_session_id.clone() {
+            app.timeline_scroll_handle.scroll_to_bottom();
             app.connect_session(sid, cx);
             app.refresh_changed_files(cx);
         }
@@ -1023,11 +1030,36 @@ impl AioApp {
         });
     }
 
+    pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.timeline_auto_follow = true;
+        let max_y = self.timeline_scroll_handle.max_offset().y;
+        if max_y > px(0.0) {
+            self.timeline_scroll_handle
+                .set_offset(point(px(0.0), -max_y));
+        }
+        self.timeline_scroll_handle.scroll_to_bottom();
+        cx.notify();
+    }
+
+    pub fn handle_timeline_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
+        let cur_y = f32::from(self.timeline_scroll_handle.offset().y);
+        let max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
+        if dy > 0.0 {
+            self.timeline_auto_follow = false;
+        } else if dy < 0.0 && (max_y + cur_y + dy) <= 48.0 {
+            self.timeline_auto_follow = true;
+        }
+        cx.notify();
+    }
+
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
         self.selected_session_id = Some(sid.clone());
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
         }
+        self.timeline_auto_follow = true;
+        self.timeline_scroll_handle.scroll_to_bottom();
         self.save_ui_prefs();
         self.connect_session(sid, cx);
         self.refresh_changed_files(cx);
@@ -1089,8 +1121,7 @@ impl AioApp {
         });
         self.banner_message = None;
         self.service.spawn_send_prompt(sid, prompt_text, images);
-        self.timeline_scroll_handle.scroll_to_bottom();
-        cx.notify();
+        self.scroll_timeline_to_bottom(cx);
     }
 
     fn try_run_meta_command(
