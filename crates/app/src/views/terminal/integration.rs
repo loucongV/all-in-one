@@ -115,7 +115,7 @@ impl AioApp {
                     cwd: None,
                     agent_session: None,
                 },
-                request.axis,
+                None,
                 &view.settings,
                 request.temporary.clone(),
             );

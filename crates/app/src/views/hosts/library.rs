@@ -1,5 +1,30 @@
 use super::*;
 
+const FAVORITE_WIDTH: f32 = 22.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowLayout {
+    Wide,
+    Compact,
+    Stacked,
+}
+
+impl RowLayout {
+    fn for_width(width: f32) -> Self {
+        if width < 510. {
+            Self::Stacked
+        } else if width < 740. {
+            Self::Compact
+        } else {
+            Self::Wide
+        }
+    }
+
+    fn actions_width(self) -> f32 {
+        if self == Self::Wide { 108. } else { 52. }
+    }
+}
+
 impl HostsView {
     fn reachable(&self, host: &Host) -> bool {
         self.connected(host) || self.delay(host).is_some()
@@ -364,7 +389,8 @@ impl HostsView {
         let selected = hosts.iter().copied().find(|h| Some(h.id) == self.selected);
         let stage_width = width - sidebar.map_or(0., |s| s.width);
         let available = stage_width - selected.map_or(0., |_| inspector.occupied_width());
-        let compact = available < 610.;
+        let layout = RowLayout::for_width(available);
+        let compact = layout != RowLayout::Wide;
         let cols = ((available - 40.) / 240.).floor().clamp(1., 5.) as u16;
         let mut body = column().flex_1().h_full().p_4().gap_3().child(self.toolbar(
             available,
@@ -429,14 +455,22 @@ impl HostsView {
                         .h(px(24.))
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
+                        .child(div().w(px(FAVORITE_WIDTH)).flex_shrink_0())
                         .child(div().flex_1().child("名称"))
-                        .child(div().flex_1().child("地址"))
+                        .when(layout != RowLayout::Stacked, |d| {
+                            d.child(div().flex_1().child("地址"))
+                        })
                         .when(!compact, |d| {
                             d.child(div().w(px(120.)).flex_shrink_0().child("标签"))
                         })
                         .child(div().w(px(70.)).child("状态 / 延迟"))
                         .when(!compact, |d| d.child(div().w(px(74.)).child("上次连接")))
-                        .child(div().w(px(26.))),
+                        .child(
+                            div()
+                                .w(px(layout.actions_width()))
+                                .flex_shrink_0()
+                                .child("操作"),
+                        ),
                 );
             }
             let mut remaining = hosts;
@@ -471,7 +505,7 @@ impl HostsView {
                         .flex_shrink_0()
                         .when(self.cards, |d| d.grid().grid_cols(cols).gap_2())
                         .when(!self.cards, |d| d.flex().flex_col().gap_0p5())
-                        .children(section.iter().map(|h| self.entry(h, compact, cx))),
+                        .children(section.iter().map(|h| self.entry(h, layout, cx))),
                 );
             }
             body = body.child(list);
@@ -531,27 +565,126 @@ impl HostsView {
             }))
     }
 
-    fn entry(&self, h: &Host, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn probe_host(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(host) = self.hosts.iter().find(|host| host.id == id) {
+            self.probe(host.clone(), cx);
+        }
+    }
+
+    fn host_actions(
+        &self,
+        id: Uuid,
+        layout: RowLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let compact = layout != RowLayout::Wide;
+        let view = cx.entity().downgrade();
+        let button = |action: &str, icon, label| {
+            tool(SharedString::from(format!("{action}-{id}")), icon, label)
+                .xsmall()
+                .w(px(24.))
+        };
+        row()
+            .id(SharedString::from(format!("host-actions-{id}")))
+            .gap_1()
+            .flex_shrink_0()
+            .w(px(layout.actions_width()))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                button("connect", IconName::Terminal, "打开终端")
+                    .on_click(cx.listener(move |this, _, _, cx| this.connect(id, None, cx))),
+            )
+            .when(!compact, |d| {
+                d.child(
+                    button("probe", IconName::Activity, "测试连接")
+                        .on_click(cx.listener(move |this, _, _, cx| this.probe_host(id, cx))),
+                )
+                .child(
+                    button("edit", IconName::Pencil, "编辑主机")
+                        .on_click(cx.listener(move |this, _, w, cx| this.edit(id, false, w, cx))),
+                )
+            })
+            .child(
+                button("more", IconName::Ellipsis, "更多操作").dropdown_menu(
+                    move |mut menu, _, _| {
+                        if compact {
+                            let probe = view.clone();
+                            let edit = view.clone();
+                            menu = menu
+                                .item(
+                                    PopupMenuItem::new("测试连接")
+                                        .icon(IconName::Activity)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = probe
+                                                .update(cx, |this, cx| this.probe_host(id, cx));
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("编辑主机")
+                                        .icon(IconName::Pencil)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = edit
+                                                .update(cx, |this, cx| this.edit(id, false, w, cx));
+                                        }),
+                                );
+                        }
+                        let tags = view.clone();
+                        let duplicate = view.clone();
+                        let delete = view.clone();
+                        menu.item(
+                            PopupMenuItem::new("编辑标签")
+                                .icon(IconName::Hash)
+                                .on_click(move |_, w, cx| {
+                                    let _ = tags.update(cx, |this, cx| this.edit_tags(id, w, cx));
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("复制主机")
+                                .icon(IconName::Copy)
+                                .on_click(move |_, w, cx| {
+                                    let _ =
+                                        duplicate.update(cx, |this, cx| this.edit(id, true, w, cx));
+                                }),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new("删除主机…").on_click(move |_, _, cx| {
+                            let _ = delete.update(cx, |this, cx| {
+                                this.dialog = Some(Dialog::Delete(id));
+                                this.error = None;
+                                cx.notify();
+                            });
+                        }))
+                    },
+                ),
+            )
+    }
+
+    fn entry(&self, h: &Host, layout: RowLayout, cx: &mut Context<Self>) -> AnyElement {
         let id = h.id;
         let selected = self.selected == Some(id);
         let (state, color) = self.state(h);
+        let compact = layout != RowLayout::Wide;
+        let label = if h.favorite { "取消收藏" } else { "收藏" };
+        let favorite = Button::new(SharedString::from(format!("favorite-{id}")))
+            .xsmall()
+            .ghost()
+            .w(px(FAVORITE_WIDTH))
+            .flex_shrink_0()
+            .accessibility_label(label)
+            .tooltip(label)
+            .child(icon(IconName::Star, 14.).text_color(c(if h.favorite {
+                ACCENT_AMBER
+            } else {
+                TEXT_MUTED
+            })))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.favorite(id, cx);
+            }));
         let name = row()
             .min_w_0()
             .child(dot(color))
-            .child(title(h.name.clone()).truncate().min_w_0())
-            .when(h.favorite, |d| {
-                d.child(icon(IconName::Star, 12.).text_color(c(ACCENT_AMBER)))
-            });
-        let connect = tool(
-            SharedString::from(format!("connect-{id}")),
-            IconName::Terminal,
-            "打开终端",
-        )
-        .xsmall()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.connect(id, None, cx);
-        }));
+            .child(title(h.name.clone()).truncate().min_w_0());
         let delay = self
             .delay(h)
             .map(|d| format!("{} ms", d.as_millis()))
@@ -582,7 +715,12 @@ impl HostsView {
                 .py_3()
                 .border_1()
                 .border_color(c(if selected { ACCENT_BLUE } else { BORDER_SUBTLE }))
-                .child(row().child(name.flex_1()).child(connect))
+                .child(
+                    row()
+                        .child(favorite)
+                        .child(name.flex_1())
+                        .child(self.host_actions(id, RowLayout::Compact, cx)),
+                )
                 .child(muted(h.endpoint()).truncate())
                 .child(
                     row()
@@ -595,16 +733,31 @@ impl HostsView {
                 .gap_2()
                 .h(px(49.))
                 .flex_shrink_0()
+                .child(favorite)
                 .child(
                     column()
                         .flex_1()
                         .gap_0p5()
-                        .child(name)
-                        .when(compact && !h.tags.is_empty(), |d| {
+                        .child(
+                            name.when(layout == RowLayout::Stacked && !h.tags.is_empty(), |d| {
+                                d.child(tag_list(h, 1).max_w(px(72.)))
+                            }),
+                        )
+                        .when(layout == RowLayout::Compact && !h.tags.is_empty(), |d| {
                             d.child(tag_list(h, 1).pl(px(14.)))
+                        })
+                        .when(layout == RowLayout::Stacked, |d| {
+                            d.child(
+                                muted(h.endpoint())
+                                    .text_size(px(11.))
+                                    .pl(px(14.))
+                                    .truncate(),
+                            )
                         }),
                 )
-                .child(muted(h.endpoint()).flex_1().min_w_0().truncate())
+                .when(layout != RowLayout::Stacked, |d| {
+                    d.child(muted(h.endpoint()).flex_1().min_w_0().truncate())
+                })
                 .when(!compact, |d| {
                     d.child(tag_list(h, 1).w(px(120.)).flex_shrink_0())
                 })
@@ -612,15 +765,13 @@ impl HostsView {
                 .when(!compact, |d| {
                     d.child(muted(last_used(h)).w(px(74.)).text_size(px(11.)))
                 })
-                .child(div().w(px(26.)).child(connect));
+                .child(self.host_actions(id, layout, cx));
         }
         entry.into_any_element()
     }
 
     fn details(&self, h: &Host, layout: InspectorLayout, cx: &mut Context<Self>) -> AnyElement {
-        let id = h.id;
         let (state, color) = self.state(h);
-        let view = cx.entity().downgrade();
         let panel = layout
             .panel()
             .id("host-detail")
@@ -628,27 +779,13 @@ impl HostsView {
             .overflow_y_scroll()
             .p_3()
             .gap_3()
-            .child(
-                row()
-                    .child(
-                        Button::new("edit-host")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Pencil)
-                            .label("编辑")
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.edit(id, false, w, cx)),
-                            ),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        tool("hide-details", IconName::X, "关闭详情").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.close_details(cx);
-                            },
-                        )),
-                    ),
-            )
+            .child(row().child(title("主机详情")).child(div().flex_1()).child(
+                tool("hide-details", IconName::X, "关闭详情").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_details(cx);
+                    },
+                )),
+            ))
             .child(
                 column()
                     .items_center()
@@ -671,91 +808,9 @@ impl HostsView {
                         row()
                             .child(dot(color))
                             .child(muted(format!("{state} · {}", h.env.label()))),
-                    )
-                    .child(
-                        row()
-                            .gap_1()
-                            .mt_1()
-                            .child(
-                                Button::new("open-remote")
-                                    .small()
-                                    .primary()
-                                    .icon(IconName::Terminal)
-                                    .label("打开终端")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.connect(id, None, cx)
-                                    })),
-                            )
-                            .child(
-                                tool(
-                                    "favorite-host",
-                                    if h.favorite {
-                                        IconName::StarOff
-                                    } else {
-                                        IconName::Star
-                                    },
-                                    if h.favorite { "取消收藏" } else { "收藏" },
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| this.favorite(id, cx))),
-                            )
-                            .child(
-                                tool("host-actions", IconName::Ellipsis, "更多操作").dropdown_menu(
-                                    move |mut menu, _, _| {
-                                        for (label, axis) in [
-                                            ("在当前终端左右分屏", Axis::Horizontal),
-                                            ("在当前终端上下分屏", Axis::Vertical),
-                                        ] {
-                                            let view = view.clone();
-                                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = view.update(cx, |this, cx| {
-                                                        this.connect(id, Some(axis), cx)
-                                                    });
-                                                },
-                                            ));
-                                        }
-                                        let duplicate = view.clone();
-                                        let delete = view.clone();
-                                        menu.separator()
-                                            .item(PopupMenuItem::new("复制主机").on_click(
-                                                move |_, w, cx| {
-                                                    let _ = duplicate.update(cx, |this, cx| {
-                                                        this.edit(id, true, w, cx)
-                                                    });
-                                                },
-                                            ))
-                                            .item(PopupMenuItem::new("删除主机…").on_click(
-                                                move |_, _, cx| {
-                                                    let _ = delete.update(cx, |this, cx| {
-                                                        this.dialog = Some(Dialog::Delete(id));
-                                                        this.error = None;
-                                                        cx.notify();
-                                                    });
-                                                },
-                                            ))
-                                    },
-                                ),
-                            ),
                     ),
             )
-            .child(
-                row()
-                    .mt_2()
-                    .child(muted("SSH 服务"))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("probe")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Activity)
-                            .label("测试连接")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(host) = this.hosts.iter().find(|h| h.id == id) {
-                                    this.probe(host.clone(), cx);
-                                }
-                            })),
-                    ),
-            )
+            .child(muted("SSH 服务"))
             .child(
                 self.probe_label(h)
                     .p_3()
@@ -783,16 +838,8 @@ impl HostsView {
                 ("主机分组", filters::group_label(&h.group).to_owned()),
                 ("备注", h.notes.clone()),
             ]))
-            .child(
-                row().child(muted("标签")).child(div().flex_1()).child(
-                    Button::new("edit-host-tags")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .label("添加标签")
-                        .on_click(cx.listener(move |this, _, w, cx| this.edit_tags(id, w, cx))),
-                ),
-            )
+            .child(muted("标签"))
+            .when(h.tags.is_empty(), |d| d.child(muted("暂无标签")))
             .when(!h.tags.is_empty(), |d| {
                 d.child(row().flex_wrap().flex_shrink_0().gap_1p5().children(
                     h.tags.iter().enumerate().map(|(i, tag)| {

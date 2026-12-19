@@ -375,7 +375,7 @@ impl HostsView {
         }
         self.selected = Some(id);
         if connect {
-            self.connect_with_credential(id, None, temporary, cx);
+            self.connect(id, temporary, cx);
         }
     }
 

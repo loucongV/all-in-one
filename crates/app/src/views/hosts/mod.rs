@@ -12,10 +12,7 @@ use aio_platform::{
     ExecutionEnv,
     ssh::{self, Auth, Host, Import},
 };
-use aio_workbench::{
-    WorkbenchService,
-    terminal::{Axis, PaneId},
-};
+use aio_workbench::{WorkbenchService, terminal::PaneId};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{
@@ -35,7 +32,6 @@ use filters::Category;
 pub struct Connect {
     pub host: Host,
     pub temporary: Option<Arc<ssh::OneTimeCredential>>,
-    pub axis: Option<Axis>,
     pub latency: Option<Duration>,
 }
 
@@ -190,31 +186,24 @@ impl HostsView {
         let mut hosts = self.hosts.clone();
         if let Some(h) = hosts.iter_mut().find(|h| h.id == id) {
             h.favorite = !h.favorite;
-            self.persist(hosts);
+            let leaves_favorites = self.category == Category::Favorites && !h.favorite;
+            if self.persist(hosts) && leaves_favorites && self.selected == Some(id) {
+                self.selected = None;
+            }
         }
         cx.notify();
     }
 
-    fn connect(&self, id: Uuid, axis: Option<Axis>, cx: &mut Context<Self>) {
-        self.connect_with_credential(id, axis, None, cx);
-    }
-
-    fn connect_with_credential(
+    fn connect(
         &self,
         id: Uuid,
-        axis: Option<Axis>,
         temporary: Option<Arc<ssh::OneTimeCredential>>,
         cx: &mut Context<Self>,
     ) {
         if let Some(host) = self.hosts.iter().find(|h| h.id == id) {
-            let mut login = host.clone();
-            if temporary.is_some() {
-                login.credential = None;
-            }
             cx.emit(Connect {
-                host: login,
+                host: host.clone(),
                 temporary,
-                axis,
                 latency: self.delay(host),
             });
         }
