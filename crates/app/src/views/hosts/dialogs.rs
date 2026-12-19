@@ -117,7 +117,7 @@ impl HostsView {
                 } else {
                     "新建主机"
                 };
-                content = content.child(self.editor_view(editor, cx));
+                content = content.child(self.editor_view(editor, height, cx));
                 submit = submit
                     .label("保存并连接")
                     .on_click(cx.listener(|this, _, w, cx| this.save_editor(true, w, cx)));
@@ -168,7 +168,7 @@ impl HostsView {
                 heading = "导入 SSH 主机";
                 let hosts = &preview.hosts;
                 content = content.child(muted(
-                    "仅读取 ~/.ssh/config 中明确的 Host 别名和基本连接参数。不会执行脚本。",
+                    "从 ~/.ssh/config 读取明确指定的主机、端口、用户和身份文件。不会执行脚本。",
                 ));
                 content = content.child(muted(format!(
                     "可导入 {} 台，已跳过 {} 个重复、通配或不支持的配置",
@@ -294,13 +294,6 @@ impl HostsView {
                             .id("ssh-form-scroll")
                             .min_h_0()
                             .overflow_y_scroll()
-                            .when_some(
-                                match dialog {
-                                    Dialog::Edit(e) => Some(&e.scroll),
-                                    _ => None,
-                                },
-                                |d, scroll| d.track_scroll(scroll),
-                            )
                             .py_4()
                             .px_5()
                             .child(content),

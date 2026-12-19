@@ -114,6 +114,7 @@ fn options(history: usize) -> Config {
 pub struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn Child + Send + Sync>>,
+    ssh_credential: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
     writer: Arc<mpsc::Sender<Vec<u8>>>,
     size: Arc<Mutex<Size>>,
     screen: Arc<Mutex<Term<Replies>>>,
@@ -129,8 +130,16 @@ impl Terminal {
     }
 
     pub fn spawn_ssh(host: &aio_platform::ssh::Host, history: usize) -> Result<Self> {
+        Self::spawn_ssh_with_credential(host, history, None)
+    }
+
+    pub fn spawn_ssh_with_credential(
+        host: &aio_platform::ssh::Host,
+        history: usize,
+        temporary: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
+    ) -> Result<Self> {
         use aio_platform::{ExecutionEnv, ssh::ASKPASS_ID};
-        let args = host.arguments()?;
+        let invocation = host.invocation(temporary.as_deref())?;
         let mut command = match &host.env {
             ExecutionEnv::Local => portable_pty::CommandBuilder::new("ssh"),
             ExecutionEnv::Wsl { distro } => {
@@ -139,17 +148,20 @@ impl Terminal {
                 cmd
             }
         };
-        command.args(args);
+        command.args(invocation.args);
         command.env("TERM", "xterm-256color");
         command.env("TERM_PROGRAM", "AIO");
         command.env_remove("SSH_ASKPASS");
         command.env("SSH_ASKPASS_REQUIRE", "never");
-        if let Some(id) = host.credential {
-            command.env(ASKPASS_ID, id.to_string());
+        command.env_remove(ASKPASS_ID);
+        if let Some(reference) = invocation.askpass_id {
+            command.env(ASKPASS_ID, reference);
             command.env("SSH_ASKPASS", std::env::current_exe()?);
             command.env("SSH_ASKPASS_REQUIRE", "force");
         }
-        Self::spawn_command(command, history)
+        let mut terminal = Self::spawn_command(command, history)?;
+        terminal.ssh_credential = temporary;
+        Ok(terminal)
     }
 
     pub fn remote_session(&self) -> (bool, Option<String>) {
@@ -214,6 +226,7 @@ impl Terminal {
         Ok(Self {
             master: pair.master,
             child: Some(child),
+            ssh_credential: None,
             writer,
             size: viewport,
             screen,
@@ -241,6 +254,9 @@ impl Terminal {
     }
 
     pub fn poll(&mut self) -> bool {
+        if self.ssh_credential.is_some() && self.commands.lock().unwrap().authenticated {
+            self.ssh_credential = None;
+        }
         if let Some(child) = &mut self.child {
             match child.try_wait() {
                 Ok(Some(exit)) => self.exit = Some(format!("已退出 · {}", exit.exit_code())),
@@ -248,6 +264,7 @@ impl Terminal {
                 Err(err) => self.exit = Some(err.to_string()),
             }
             self.child = None;
+            self.ssh_credential = None;
             return true;
         }
         self.dirty.swap(false, Ordering::AcqRel)

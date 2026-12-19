@@ -60,9 +60,6 @@ impl HostsView {
             .px_2()
             .overflow_y_scroll();
         for (heading, filters) in self.filters() {
-            if filters.is_empty() {
-                continue;
-            }
             panel = panel.child(
                 row()
                     .flex_shrink_0()
@@ -81,6 +78,14 @@ impl HostsView {
                         )
                     }),
             );
+            if filters.is_empty() {
+                panel = panel.child(
+                    muted("在主机资料中添加标签")
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.)),
+                );
+            }
             for (i, filter) in filters.into_iter().enumerate() {
                 let active = self.category == filter;
                 let label = filter.name();
@@ -413,7 +418,9 @@ impl HostsView {
                         .border_color(c(BORDER_SUBTLE))
                         .child(div().flex_1().child("名称"))
                         .child(div().flex_1().child("地址"))
-                        .when(!compact, |d| d.child(div().w(px(100.)).child("标签")))
+                        .when(!compact, |d| {
+                            d.child(div().w(px(120.)).flex_shrink_0().child("标签"))
+                        })
                         .child(div().w(px(70.)).child("状态 / 延迟"))
                         .when(!compact, |d| d.child(div().w(px(74.)).child("上次连接")))
                         .child(div().w(px(26.))),
@@ -468,10 +475,6 @@ impl HostsView {
         let id = h.id;
         let selected = self.selected == Some(id);
         let (state, color) = self.state(h);
-        let taglist = row()
-            .gap_1()
-            .overflow_hidden()
-            .children(h.tags.iter().take(2).cloned().map(chip));
         let name = row()
             .min_w_0()
             .child(dot(color))
@@ -523,7 +526,7 @@ impl HostsView {
                 .child(muted(h.endpoint()).truncate())
                 .child(
                     row()
-                        .child(taglist.flex_1())
+                        .child(tag_list(h, 2).flex_1())
                         .child(muted(delay).text_size(px(11.))),
                 );
         } else {
@@ -532,9 +535,19 @@ impl HostsView {
                 .gap_2()
                 .h(px(49.))
                 .flex_shrink_0()
-                .child(name.flex_1())
+                .child(
+                    column()
+                        .flex_1()
+                        .gap_0p5()
+                        .child(name)
+                        .when(compact && !h.tags.is_empty(), |d| {
+                            d.child(tag_list(h, 1).pl(px(14.)))
+                        }),
+                )
                 .child(muted(h.endpoint()).flex_1().min_w_0().truncate())
-                .when(!compact, |d| d.child(taglist.w(px(100.))))
+                .when(!compact, |d| {
+                    d.child(tag_list(h, 1).w(px(120.)).flex_shrink_0())
+                })
                 .child(muted(delay).w(px(70.)).text_size(px(11.)))
                 .when(!compact, |d| {
                     d.child(muted(last_used(h)).w(px(74.)).text_size(px(11.)))
@@ -709,22 +722,35 @@ impl HostsView {
                     },
                 ),
                 ("认证", h.auth.label().into()),
-                (
-                    "跳板机",
-                    if h.jump.is_empty() {
-                        "直连".into()
-                    } else {
-                        h.jump.clone()
-                    },
-                ),
                 ("上次连接", last_used(h)),
             ]))
             .child(muted("资料"))
             .child(info(&[
                 ("主机分组", filters::group_label(&h.group).to_owned()),
-                ("标签", h.tags.join("、")),
                 ("备注", h.notes.clone()),
-            ]));
+            ]))
+            .child(
+                row().child(muted("标签")).child(div().flex_1()).child(
+                    Button::new("edit-host-tags")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Plus)
+                        .label("添加标签")
+                        .on_click(cx.listener(move |this, _, w, cx| this.edit_tags(id, w, cx))),
+                ),
+            )
+            .when(!h.tags.is_empty(), |d| {
+                d.child(row().flex_wrap().flex_shrink_0().gap_1p5().children(
+                    h.tags.iter().enumerate().map(|(i, tag)| {
+                        let tag = tag.clone();
+                        chip(tag.clone())
+                            .id(("detail-tag", i))
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tag.clone()).build(window, cx)
+                            })
+                    }),
+                ))
+            });
         panel.into_any_element()
     }
 
@@ -744,6 +770,34 @@ impl HostsView {
             }) => div().text_color(c(ACCENT_AMBER)).child(error.clone()),
         }
     }
+}
+
+fn tag_list(h: &Host, limit: usize) -> Stateful<Div> {
+    let tags = h.tags.join("、");
+    row()
+        .id(SharedString::from(format!("host-tags-{}", h.id)))
+        .gap_1()
+        .min_w_0()
+        .overflow_hidden()
+        .children(
+            h.tags
+                .iter()
+                .take(limit)
+                .cloned()
+                .map(|tag| chip(tag).min_w_0()),
+        )
+        .when(h.tags.len() > limit, |d| {
+            d.child(
+                muted(format!("+{}", h.tags.len() - limit))
+                    .text_size(px(11.))
+                    .flex_shrink_0(),
+            )
+        })
+        .when(!tags.is_empty(), |d| {
+            d.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tags.clone()).build(window, cx)
+            })
+        })
 }
 
 fn last_used(h: &Host) -> String {

@@ -1,7 +1,8 @@
 //! Tabs arrange panes. Only closing a pane releases its shell, regardless of the visible domain.
-use aio_platform::ssh::Host;
+use aio_platform::ssh::{Host, OneTimeCredential};
 use aio_terminal::{Shell, Terminal, TerminalSettings};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub type PaneId = usize;
@@ -140,12 +141,16 @@ pub struct Pane {
 }
 
 impl Pane {
-    fn new(mut launch: Launch, settings: &TerminalSettings) -> Self {
+    fn new(
+        mut launch: Launch,
+        settings: &TerminalSettings,
+        temporary: Option<Arc<OneTimeCredential>>,
+    ) -> Self {
         let terminal = match &launch.target {
             Target::Shell(shell) => Terminal::spawn(shell, launch.cwd.as_deref(), settings),
             Target::Ssh(host) => {
                 launch.cwd = None;
-                Terminal::spawn_ssh(host, settings.history)
+                Terminal::spawn_ssh_with_credential(host, settings.history, temporary)
             }
         }
         .map_err(|err| format!("{err:#}"));
@@ -230,7 +235,17 @@ impl TerminalWorkspace {
     }
 
     pub fn open(&mut self, launch: Launch, split: Option<Axis>, settings: &TerminalSettings) {
-        let pane = Pane::new(launch, settings);
+        self.open_with_credential(launch, split, settings, None);
+    }
+
+    pub fn open_with_credential(
+        &mut self,
+        launch: Launch,
+        split: Option<Axis>,
+        settings: &TerminalSettings,
+        temporary: Option<Arc<OneTimeCredential>>,
+    ) {
+        let pane = Pane::new(launch, settings, temporary);
         self.next_id += 1;
         let id = self.next_id;
         self.panes.insert(id, pane);
@@ -256,7 +271,7 @@ impl TerminalWorkspace {
         if let Some(pane) = self.panes.get_mut(&id)
             && !pane.running()
         {
-            *pane = Pane::new(pane.launch.clone(), settings);
+            *pane = Pane::new(pane.launch.clone(), settings, None);
         }
     }
 

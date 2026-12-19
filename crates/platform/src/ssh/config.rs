@@ -89,22 +89,8 @@ impl Import {
                         .map_or(22, |p| p.parse().unwrap_or_default()),
                     user: get("user").into(),
                     identity: get("identityfile").into(),
-                    jump: get("proxyjump").into(),
                     ..Host::default()
                 };
-                if host.jump == "none" {
-                    host.jump.clear();
-                }
-                if let Some(v) = options.get("connecttimeout") {
-                    host.timeout = v.parse().unwrap_or(0);
-                }
-                if let Some(v) = options.get("serveraliveinterval") {
-                    let Ok(value) = v.parse() else {
-                        imported.skipped += 1;
-                        continue;
-                    };
-                    host.keepalive = value;
-                }
                 if host.identity == "none" {
                     host.auth = Auth::Agent;
                     host.identity.clear();
@@ -114,7 +100,9 @@ impl Import {
                     host.auth = Auth::Password;
                 }
                 if name.contains(['*', '?', '!'])
+                    // Never turn a routed connection into a direct connection.
                     || options.contains_key("proxycommand")
+                    || options.contains_key("proxyjump")
                     || host.validate().is_err()
                     || imported.hosts.iter().any(|h| h.name == host.name)
                 {

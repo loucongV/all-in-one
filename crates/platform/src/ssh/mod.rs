@@ -1,8 +1,10 @@
 //! Profiles are safe to persist. A secret only crosses the OS keyring / askpass boundary.
 mod config;
 mod credentials;
+mod once;
 pub use config::{Import, discover};
 pub use credentials::{ASKPASS_ID, answer_askpass, forget, remember};
+pub use once::OneTimeCredential;
 
 use crate::ExecutionEnv;
 use anyhow::{Context, Result, ensure};
@@ -40,9 +42,6 @@ pub struct Host {
     pub identity: String,
     pub credential: Option<Uuid>,
     pub env: ExecutionEnv,
-    pub timeout: u16,
-    pub keepalive: u16,
-    pub jump: String,
     pub group: String,
     pub tags: Vec<String>,
     pub notes: String,
@@ -62,9 +61,6 @@ impl Default for Host {
             identity: String::new(),
             credential: None,
             env: ExecutionEnv::Local,
-            timeout: 10,
-            keepalive: 30,
-            jump: String::new(),
             group: String::new(),
             tags: Vec::new(),
             notes: String::new(),
@@ -72,6 +68,12 @@ impl Default for Host {
             last_connected: None,
         }
     }
+}
+
+/// Keep the askpass reference separate from the arguments visible in the process list.
+pub struct Invocation {
+    pub args: Vec<String>,
+    pub askpass_id: Option<String>,
 }
 
 impl Host {
@@ -104,7 +106,6 @@ impl Host {
         self.address == other.address
             && self.port == other.port
             && self.user == other.user
-            && self.jump == other.jump
             && self.env == other.env
             && self.auth == other.auth
             && self.identity == other.identity
@@ -112,7 +113,6 @@ impl Host {
 
     pub fn can_remember(&self) -> bool {
         !self.env.is_wsl()
-            && self.jump.is_empty()
             && match self.auth {
                 Auth::Password => !self.user.is_empty(),
                 Auth::Key => std::path::Path::new(&self.identity).is_absolute(),
@@ -131,10 +131,6 @@ impl Host {
             "用户名格式无效"
         );
         ensure!(self.port > 0, "端口应为 1 到 65535");
-        ensure!(
-            (1..=300).contains(&self.timeout),
-            "连接超时应为 1 到 300 秒"
-        );
         if let ExecutionEnv::Wsl { distro } = &self.env {
             ensure!(
                 !distro.is_empty()
@@ -142,9 +138,6 @@ impl Host {
                     && !distro.contains(char::is_control),
                 "WSL 发行版无效"
             );
-        }
-        if !self.jump.is_empty() {
-            Jump::parse(&self.jump)?;
         }
         if !self.identity.is_empty() {
             ensure!(
@@ -163,13 +156,21 @@ impl Host {
         }
         ensure!(
             self.credential.is_none() || self.can_remember(),
-            "当前连接参数无法使用已保存的凭据"
+            "当前主机无法使用已保存的凭据"
         );
         Ok(())
     }
 
     pub fn arguments(&self) -> Result<Vec<String>> {
+        Ok(self.invocation(None)?.args)
+    }
+
+    pub fn invocation(&self, temporary: Option<&OneTimeCredential>) -> Result<Invocation> {
         self.validate()?;
+        let askpass_id = match temporary {
+            Some(credential) => Some(credential.reference(self)?.to_owned()),
+            None => self.credential.map(|id| id.to_string()),
+        };
         // Do not evaluate Match exec, ProxyCommand, forwards or other directives from an imported file.
         let mut args = vec![
             "-F".into(),
@@ -179,9 +180,6 @@ impl Host {
             "none".into(),
             "-oStrictHostKeyChecking=ask".into(),
             "-oPermitLocalCommand=yes".into(),
-            "-oServerAliveCountMax=3".into(),
-            format!("-oConnectTimeout={}", self.timeout),
-            format!("-oServerAliveInterval={}", self.keepalive),
             "-p".into(),
             self.port.to_string(),
         ];
@@ -193,9 +191,6 @@ impl Host {
         });
         if !self.user.is_empty() {
             args.extend(["-l".into(), self.user.clone()]);
-        }
-        if !self.jump.is_empty() {
-            args.extend(["-J".into(), self.jump.clone()]);
         }
         match self.auth {
             Auth::Agent => args.extend([
@@ -211,63 +206,31 @@ impl Host {
                     args.extend(["-i".into(), self.identity.clone()]);
                 }
             }
-            Auth::Password if self.credential.is_some() => {
+            Auth::Password if askpass_id.is_some() => {
                 args.push("-oPreferredAuthentications=password".into())
             }
             Auth::Password => {
                 args.push("-oPreferredAuthentications=password,keyboard-interactive".into())
             }
         }
-        if self.credential.is_some() {
+        if askpass_id.is_some() {
             args.push("-oNumberOfPasswordPrompts=1".into());
         }
         args.extend(["--".into(), self.address.clone()]);
-        Ok(args)
+        Ok(Invocation { args, askpass_id })
     }
 
     /// Test only the selected endpoint. Do not submit credentials or accept new keys.
     pub async fn probe(&self) -> Result<Duration> {
         self.validate()?;
-        tokio::time::timeout(Duration::from_secs(self.timeout.into()), self.read_banner())
+        tokio::time::timeout(Duration::from_secs(10), self.read_banner())
             .await
             .context("SSH 服务响应超时")?
     }
 
     async fn read_banner(&self) -> Result<Duration> {
         let start = Instant::now();
-        let valid = if !self.jump.is_empty() {
-            let jump = Jump::parse(&self.jump)?;
-            let target = if self.address.contains(':') {
-                format!("[{}]:{}", self.address, self.port)
-            } else {
-                format!("{}:{}", self.address, self.port)
-            };
-            let mut cmd = self.env.build_command(
-                "ssh",
-                &[
-                    "-F",
-                    "none",
-                    "-oBatchMode=yes",
-                    "-oStrictHostKeyChecking=yes",
-                    "-W",
-                    &target,
-                    "-p",
-                    &jump.port.to_string(),
-                    "--",
-                    jump.login,
-                ],
-                None,
-            );
-            let mut child = cmd
-                .kill_on_drop(true)
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
-                .spawn()?;
-            banner(child.stdout.take().context("无法读取跳板机响应")?)
-                .await
-                .context("跳板机探测需要已信任的主机和免交互认证")?
-        } else if self.env.is_wsl() {
+        let valid = if self.env.is_wsl() {
             let output = self
                 .env
                 .exec(
@@ -313,32 +276,6 @@ fn valid_name(value: &str) -> bool {
 
 fn valid_address(value: &str) -> bool {
     valid_name(value) || value.parse::<std::net::Ipv6Addr>().is_ok()
-}
-
-struct Jump<'a> {
-    login: &'a str,
-    port: u16,
-}
-
-impl<'a> Jump<'a> {
-    fn parse(text: &'a str) -> Result<Self> {
-        let (login, port) = if let Some((login, port)) = text.rsplit_once(':') {
-            (login, port.parse::<u16>().context("跳板机端口无效")?)
-        } else {
-            (text, 22)
-        };
-        let address = if let Some((user, host)) = login.split_once('@') {
-            ensure!(valid_name(user), "跳板机用户名无效");
-            host
-        } else {
-            login
-        };
-        ensure!(
-            valid_name(address) && port > 0,
-            "跳板机格式应为 [用户@]主机[:端口]"
-        );
-        Ok(Self { login, port })
-    }
 }
 
 #[cfg(test)]

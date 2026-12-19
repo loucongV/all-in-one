@@ -34,6 +34,7 @@ use filters::Category;
 
 pub struct Connect {
     pub host: Host,
+    pub temporary: Option<Arc<ssh::OneTimeCredential>>,
     pub axis: Option<Axis>,
     pub latency: Option<Duration>,
 }
@@ -188,9 +189,20 @@ impl HostsView {
     }
 
     fn connect(&self, id: Uuid, axis: Option<Axis>, cx: &mut Context<Self>) {
+        self.connect_with_credential(id, axis, None, cx);
+    }
+
+    fn connect_with_credential(
+        &self,
+        id: Uuid,
+        axis: Option<Axis>,
+        temporary: Option<Arc<ssh::OneTimeCredential>>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(host) = self.hosts.iter().find(|h| h.id == id) {
             cx.emit(Connect {
                 host: host.clone(),
+                temporary,
                 axis,
                 latency: self.delay(host),
             });

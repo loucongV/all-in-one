@@ -79,30 +79,30 @@ impl AioApp {
 
     pub fn connect_host(
         &mut self,
-        host: &Host,
-        axis: Option<Axis>,
-        latency: Option<Duration>,
+        request: &crate::views::hosts::Connect,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let host = &request.host;
         self.domain = DomainTab::Terminal;
         self.terminal.update(cx, |view, cx| {
             view.dock_launch = None;
-            if let Some(delay) = latency {
+            if let Some(delay) = request.latency {
                 view.latency.insert(host.id, delay);
             } else {
                 view.latency.remove(&host.id);
             }
-            view.open(
+            view.workspace.open_with_credential(
                 Launch {
                     target: Target::Ssh(Box::new(host.clone())),
                     cwd: None,
                     agent_session: None,
                 },
-                axis,
-                window,
-                cx,
+                request.axis,
+                &view.settings,
+                request.temporary.clone(),
             );
+            view.focus_opened_pane(window, cx);
         });
         cx.notify();
     }

@@ -172,9 +172,10 @@ impl AioApp {
                 cx.notify();
             }
         });
-        let sub_hosts = cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
-            this.connect_host(&request.host, request.axis, request.latency, window, cx);
-        });
+        let sub_hosts =
+            cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
+                this.connect_host(request, window, cx);
+            });
         let sub_terminal = cx.subscribe_in(
             &terminal,
             window,

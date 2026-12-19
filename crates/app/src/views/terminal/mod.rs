@@ -288,6 +288,10 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.workspace.open(launch, split, &self.settings);
+        self.focus_opened_pane(window, cx);
+    }
+
+    fn focus_opened_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.poll_task.get_or_insert_with(|| Self::poll_panes(cx));
         self.focus_grid(window, cx);
     }
