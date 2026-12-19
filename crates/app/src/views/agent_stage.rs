@@ -335,15 +335,12 @@ impl AioApp {
         let show_scroll_to_bottom =
             timeline_max_y > 24.0 && (timeline_max_y + timeline_cur_y) > 48.0;
 
-        let running_status_text = if is_running {
+        let running_status_text: Option<String> = if is_running {
             match snap.record.status {
-                SessionStatus::Connecting => "连接中...".to_string(),
-                SessionStatus::WaitingPermission => "等待审批...".to_string(),
-                _ => snap
-                    .timeline
-                    .iter()
-                    .rev()
-                    .find_map(|item| match item {
+                SessionStatus::Connecting => Some("连接中...".to_string()),
+                SessionStatus::WaitingPermission => Some("等待审批...".to_string()),
+                _ => {
+                    let active_tool = snap.timeline.iter().rev().find_map(|item| match item {
                         TimelineItem::ToolCall(tc)
                             if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
                         {
@@ -355,11 +352,22 @@ impl AioApp {
                             Some(format!("执行 · {title}"))
                         }
                         _ => None,
-                    })
-                    .unwrap_or_else(|| "思考中...".to_string()),
+                    });
+                    if active_tool.is_some() {
+                        active_tool
+                    } else {
+                        // Hide "思考中..." once the assistant has started streaming reply text at the tail.
+                        let streaming_answer = matches!(
+                            snap.timeline.last(),
+                            Some(TimelineItem::AssistantMessage { text, .. })
+                                if !text.trim().is_empty()
+                        );
+                        (!streaming_answer).then(|| "思考中...".to_string())
+                    }
+                }
             }
         } else {
-            String::new()
+            None
         };
 
         let mode_options: Vec<SelectOption> = if snap.config.available_modes.is_empty() {
@@ -552,7 +560,7 @@ impl AioApp {
                                         &snap.record.cwd,
                                         cx,
                                     ))
-                                    .when(is_running, |d| {
+                                    .when_some(running_status_text, |d, status_text| {
                                         d.child(
                                             div().flex().items_center().child(
                                                 div()
@@ -580,7 +588,7 @@ impl AioApp {
                                                             .truncate()
                                                             .text_size(px(11.0))
                                                             .text_color(c(TEXT_SECONDARY))
-                                                            .child(running_status_text),
+                                                            .child(status_text),
                                                     ),
                                             ),
                                         )
