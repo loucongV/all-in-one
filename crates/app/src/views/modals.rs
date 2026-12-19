@@ -1,5 +1,6 @@
 use aio_agent_agy::{RepoKind, worktree::detect_repo_kind_local};
 use aio_platform::ExecutionEnv;
+use aio_workbench::{discover_native_mcp_servers, is_image_path};
 use gpui::{
     BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
@@ -34,6 +35,23 @@ impl AioApp {
                 self.render_command_palette_modal(cx).into_any_element()
             }
             ActiveModal::Usage => self.render_usage_modal(cx).into_any_element(),
+            ActiveModal::Mcp => self.render_mcp_modal(cx).into_any_element(),
+            ActiveModal::AttachImage => self.render_attach_image_modal(cx).into_any_element(),
+            ActiveModal::RenameProject { .. } => self
+                .render_rename_modal("重命名项目", "项目名称", cx)
+                .into_any_element(),
+            ActiveModal::RenameSession { .. } => self
+                .render_rename_modal("重命名会话", "会话标题", cx)
+                .into_any_element(),
+            ActiveModal::ConfirmDeleteProject { project_id } => self
+                .render_confirm_delete_project_modal(&project_id, cx)
+                .into_any_element(),
+            ActiveModal::ConfirmDeleteSession {
+                session_id,
+                has_worktree,
+            } => self
+                .render_confirm_delete_session_modal(&session_id, has_worktree, cx)
+                .into_any_element(),
         };
 
         div()
@@ -1448,6 +1466,27 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .id("pal-mcp")
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_mcp_modal(cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::Plug, 13.0).text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child("查看 MCP 服务器状态 (/mcp)"),
+                            )
+                            .child(
+                                div()
                                     .id("pal-settings")
                                     .h(px(32.0))
                                     .px_2p5()
@@ -1874,6 +1913,713 @@ impl AioApp {
                     ),
             )
     }
+
+    fn render_mcp_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let project_root = self
+            .selected_project_id
+            .as_deref()
+            .and_then(|pid| self.service.get_project(pid))
+            .map(|p| p.root_path);
+        let servers = discover_native_mcp_servers(project_root.as_deref());
+        let count = servers.len();
+
+        div()
+            .w(px(ModalSize::Md.width_px()))
+            .max_w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header(
+                "MCP 服务器",
+                Some("只读透传本机原生配置（~/.gemini 与项目 .mcp.json），环境变量密钥已脱敏".to_string()),
+                "modal-close-mcp",
+                cx,
+            ))
+            .child(
+                div()
+                    .h(px(340.0))
+                    .id("modal-mcp-scroll")
+                    .overflow_y_scroll()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(servers.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .h(px(300.0))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(36.0))
+                                        .h(px(36.0))
+                                        .rounded_lg()
+                                        .bg(c(BG_CHROME))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon(IconName::Plug, 16.0).text_color(c(TEXT_MUTED))),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("暂未检测到已配置的 MCP 服务器"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("可在 ~/.gemini/config/mcp_config.json 或项目 .mcp.json 中配置"),
+                                ),
+                        )
+                    })
+                    .children(servers.into_iter().map(|srv| {
+                        div()
+                            .px_3p5()
+                            .py_2p5()
+                            .rounded_lg()
+                            .bg(c(BG_CHROME))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(6.0))
+                                                    .h(px(6.0))
+                                                    .rounded_full()
+                                                    .bg(c(ACCENT_GREEN)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(srv.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(c(BG_CARD))
+                                                    .text_size(px(10.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(srv.transport),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .truncate()
+                                            .child(srv.target),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(srv.source),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!("共 {count} 个已配置 MCP")),
+                    )
+                    .child(
+                        div()
+                            .id("modal-close-mcp-footer")
+                            .h(px(30.0))
+                            .px_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("关闭"),
+                    ),
+            )
+    }
+
+    fn render_attach_image_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dir = self.image_browse_dir.clone();
+        let entries = list_dirs_and_images(&dir);
+
+        div()
+            .w(px(ModalSize::Lg.width_px()))
+            .max_w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header(
+                "添加图片附件",
+                Some(dir.clone()),
+                "modal-close-attach-img",
+                cx,
+            ))
+            .child(
+                div()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("支持 PNG / JPG / WebP / GIF，也可直接在输入框按 Ctrl+V 粘贴截图"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .id("img-browse-up")
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .tooltip(tip("返回上级目录"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(p) = std::path::Path::new(&this.image_browse_dir).parent() {
+                                                    let s = p.to_string_lossy().into_owned();
+                                                    if !s.is_empty() {
+                                                        this.image_browse_dir = s;
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }))
+                                            .child(icon(IconName::ArrowUp, 13.0).text_color(c(TEXT_SECONDARY))),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("img-browse-home")
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .tooltip(tip("跳转到主目录"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Ok(home) = std::env::var("HOME") {
+                                                    this.image_browse_dir = home;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(icon(IconName::House, 13.0).text_color(c(TEXT_SECONDARY))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(320.0))
+                            .id("img-browser-scroll")
+                            .overflow_y_scroll()
+                            .rounded_lg()
+                            .bg(c(BG_CHROME))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .p_1p5()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .when(entries.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .h(px(290.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("该目录下没有子目录或图片文件"),
+                                )
+                            })
+                            .children(entries.into_iter().enumerate().map(|(i, (name, full, is_dir))| {
+                                div()
+                                    .id(SharedString::from(format!("img-entry-{i}")))
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_dir {
+                                            this.image_browse_dir = full.clone();
+                                            cx.notify();
+                                        } else {
+                                            this.attach_image_path(full.clone(), cx);
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                icon(
+                                                    if is_dir {
+                                                        IconName::Folder
+                                                    } else {
+                                                        IconName::Image
+                                                    },
+                                                    13.0,
+                                                )
+                                                .text_color(if is_dir {
+                                                    c(TEXT_MUTED)
+                                                } else {
+                                                    c(ACCENT_BLUE)
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(name),
+                                            ),
+                                    )
+                                    .when(!is_dir, |d| {
+                                        d.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(c(BG_PANEL))
+                                                .text_size(px(10.0))
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .child("选择"),
+                                        )
+                                    })
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id("modal-close-attach-img-footer")
+                            .h(px(30.0))
+                            .px_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("取消"),
+                    ),
+            )
+    }
+
+    fn render_rename_modal(
+        &self,
+        title: &'static str,
+        field: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let err = self.field_error(ModalErrorField::RenameValue);
+
+        div()
+            .w(px(ModalSize::Sm.width_px()))
+            .max_w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header(title, None, "modal-close-rename", cx))
+            .child(
+                div()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(field_label_with_error(field, None, true, err.clone()))
+                    .child(form_input(&self.rename_input, err.is_some())),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_3p5()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("modal-cancel-rename")
+                            .h(px(32.0))
+                            .px_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("取消"),
+                    )
+                    .child(
+                        div()
+                            .id("modal-confirm-rename")
+                            .h(px(32.0))
+                            .px_4()
+                            .rounded_md()
+                            .bg(c(ACCENT_BLUE))
+                            .hover(|s| s.opacity(0.92))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_active_rename(window, cx);
+                            }))
+                            .child("保存"),
+                    ),
+            )
+    }
+
+    fn render_confirm_delete_project_modal(
+        &self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let proj = self.service.get_project(project_id);
+        let name = proj
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "该项目".to_string());
+        let sess_count = self.service.list_sessions(Some(project_id)).len();
+        let pid = project_id.to_string();
+
+        div()
+            .w(px(ModalSize::Sm.width_px()))
+            .max_w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header("移除项目", None, "modal-close-del-proj", cx))
+            .child(
+                div()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("确认从工作台移除「{name}」吗？")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "不会删除磁盘上的源码目录，仅移除本工作台中的项目记录及关联的 {sess_count} 条会话记录。"
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_3p5()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("modal-cancel-del-proj")
+                            .h(px(32.0))
+                            .px_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("取消"),
+                    )
+                    .child(
+                        div()
+                            .id("modal-confirm-del-proj")
+                            .h(px(32.0))
+                            .px_4()
+                            .rounded_md()
+                            .bg(c(ACCENT_RED))
+                            .hover(|s| s.opacity(0.92))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_modal = None;
+                                this.delete_project(pid.clone(), cx);
+                            }))
+                            .child("确认移除"),
+                    ),
+            )
+    }
+
+    fn render_confirm_delete_session_modal(
+        &self,
+        session_id: &str,
+        has_worktree: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let snap = self.service.session_snapshot(session_id);
+        let title = snap
+            .as_ref()
+            .map(|s| s.record.title.clone())
+            .unwrap_or_else(|| "该会话".to_string());
+        let branch = snap.as_ref().and_then(|s| s.record.worktree_branch.clone());
+        let sid = session_id.to_string();
+        let cleanup_wt = self.delete_worktree_on_remove;
+
+        div()
+            .w(px(ModalSize::Sm.width_px()))
+            .max_w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header("删除会话", None, "modal-close-del-sess", cx))
+            .child(
+                div()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("确认删除会话「{title}」吗？")),
+                    )
+                    .when(has_worktree, |d| {
+                        d.child(
+                            div()
+                                .id("toggle-cleanup-worktree")
+                                .p_3()
+                                .rounded_lg()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(if cleanup_wt {
+                                    c(ACCENT_AMBER)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_start()
+                                .gap_2p5()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.delete_worktree_on_remove =
+                                        !this.delete_worktree_on_remove;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .mt_0p5()
+                                        .w(px(15.0))
+                                        .h(px(15.0))
+                                        .rounded_sm()
+                                        .bg(if cleanup_wt {
+                                            c(ACCENT_AMBER)
+                                        } else {
+                                            c(BG_PANEL)
+                                        })
+                                        .border_1()
+                                        .border_color(if cleanup_wt {
+                                            c(ACCENT_AMBER)
+                                        } else {
+                                            c(BORDER_STRONG)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(cleanup_wt, |cbox| {
+                                            cbox.child(
+                                                icon(IconName::Check, 11.0)
+                                                    .text_color(c(BG_CANVAS)),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(format!(
+                                                    "同时删除 Git Worktree 目录与分支{}",
+                                                    branch
+                                                        .as_deref()
+                                                        .map(|b| format!(" ({b})"))
+                                                        .unwrap_or_default()
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("默认不勾选以防丢失未提交改动；勾选后将强制清理工作目录"),
+                                        ),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .py_3p5()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("modal-cancel-del-sess")
+                            .h(px(32.0))
+                            .px_3()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child("取消"),
+                    )
+                    .child(
+                        div()
+                            .id("modal-confirm-del-sess")
+                            .h(px(32.0))
+                            .px_4()
+                            .rounded_md()
+                            .bg(c(ACCENT_RED))
+                            .hover(|s| s.opacity(0.92))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let del_wt = has_worktree && this.delete_worktree_on_remove;
+                                this.active_modal = None;
+                                this.delete_session(sid.clone(), del_wt, cx);
+                            }))
+                            .child("确认删除"),
+                    ),
+            )
+    }
 }
 
 fn usage_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
@@ -2020,4 +2766,36 @@ fn list_subdirectories(dir_path: &str, include_hidden: bool) -> Vec<(String, Str
     dirs.sort_by_key(|a| a.0.to_lowercase());
     dirs.truncate(200);
     dirs
+}
+
+fn list_dirs_and_images(dir_path: &str) -> Vec<(String, String, bool)> {
+    let trimmed = dir_path.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(trimmed) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let full = path.to_string_lossy().into_owned();
+        if path.is_dir() {
+            out.push((name.to_string(), full, true));
+        } else if path.is_file() && is_image_path(&full) {
+            out.push((name.to_string(), full, false));
+        }
+    }
+    out.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    out.truncate(200);
+    out
 }

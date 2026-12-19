@@ -12,7 +12,7 @@ use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
-use crate::app_view::{AioApp, InspectorTab};
+use crate::app_view::{AioApp, InspectorTab, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
@@ -306,14 +306,60 @@ impl AioApp {
         let thought_label = display_thought_zh(&thought_raw);
 
         let draft = self.composer.read(cx).value().to_string();
-        let has_draft = !draft.trim().is_empty();
+        let has_draft = !draft.trim().is_empty() || !self.pending_images.is_empty();
 
-        // Filter and rank slash commands using the shared helper (matches keyboard navigation)
+        // Filter and rank slash commands & `@` workspace files (matches keyboard navigation)
         let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = if slash_suggestions.is_empty() {
             0
         } else {
             self.slash_selected_idx.min(slash_suggestions.len() - 1)
+        };
+        let at_suggestions = if slash_suggestions.is_empty() {
+            self.current_at_file_suggestions(cx)
+        } else {
+            Vec::new()
+        };
+        let at_active_idx = if at_suggestions.is_empty() {
+            0
+        } else {
+            self.slash_selected_idx.min(at_suggestions.len() - 1)
+        };
+
+        let full_cwd = snap.record.cwd.clone();
+        let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
+        let changed_count = self.changed_files.len();
+        let diff_label = if changed_count == 0 {
+            "变更 Diff".to_string()
+        } else {
+            format!("变更 · {changed_count}")
+        };
+
+        let running_status_text = if is_running {
+            match snap.record.status {
+                SessionStatus::Connecting => "正在建立会话连接...".to_string(),
+                SessionStatus::WaitingPermission => "等待权限审批...".to_string(),
+                _ => snap
+                    .timeline
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        TimelineItem::ToolCall(tc)
+                            if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
+                        {
+                            let title = tc
+                                .title
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&tc.name);
+                            Some(format!("正在执行 · {title}"))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "Agent 正在思考与输出...".to_string()),
+            }
+        } else {
+            String::new()
         };
 
         let mode_options: Vec<SelectOption> = if snap.config.available_modes.is_empty() {
@@ -328,6 +374,7 @@ impl AioApp {
             snap.config.available_thought_levels.clone()
         };
 
+        let weak_plus = cx.entity().downgrade();
         let weak_mode = cx.entity().downgrade();
         let weak_model = cx.entity().downgrade();
         let weak_thought = cx.entity().downgrade();
@@ -404,15 +451,49 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .id("subbar-cwd-copy")
                                     .min_w_0()
-                                    .truncate()
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded_sm()
                                     .bg(c(BG_CARD))
-                                    .text_size(px(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(short_cwd),
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .cursor_pointer()
+                                    .tooltip(tip("点击复制当前工作目录路径"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text_with_feedback(
+                                            "subbar-cwd",
+                                            full_cwd.clone(),
+                                            Some("已复制工作目录路径"),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(short_cwd),
+                                    )
+                                    .child(
+                                        icon(
+                                            if cwd_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(if cwd_copied {
+                                            c(ACCENT_GREEN)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }),
+                                    ),
                             ),
                     )
                     .child(
@@ -448,15 +529,23 @@ impl AioApp {
                                     .rounded_sm()
                                     .bg(c(BG_CARD))
                                     .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
+                                    .border_color(if changed_count > 0 {
+                                        c(BORDER_STRONG)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                                     .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
+                                    .text_color(if changed_count > 0 {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_inspector_tab(InspectorTab::Changes, cx);
                                     }))
-                                    .child("变更 Diff"),
+                                    .child(diff_label),
                             ),
                     ),
             )
@@ -482,7 +571,55 @@ impl AioApp {
                             .children(snap.timeline.iter().enumerate().map(|(idx, item)| {
                                 self.render_timeline_item(idx, item, &snap.record.cwd, cx)
                                     .into_any_element()
-                            })),
+                            }))
+                            .when(is_running, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .bg(c(BG_PANEL))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .w(px(7.0))
+                                                        .h(px(7.0))
+                                                        .rounded_full()
+                                                        .bg(status_color(snap.record.status)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_SECONDARY))
+                                                        .child(running_status_text),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("流式运行中"),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -520,6 +657,7 @@ impl AioApp {
                                         let is_selected = i == slash_active_idx;
                                         let cmd_name = cmd.name.clone();
                                         let cmd_name_click = cmd.name.clone();
+                                        let is_meta = is_ui_meta_command(&cmd_name);
                                         let desc = cmd.description.clone();
                                         div()
                                             .id(SharedString::from(format!(
@@ -590,7 +728,135 @@ impl AioApp {
                                                             .child(desc),
                                                     ),
                                             )
-                                            .child(if is_selected {
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .when(is_meta, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py_0p5()
+                                                                .rounded_sm()
+                                                                .bg(c(BG_CARD))
+                                                                .text_size(px(10.0))
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child("面板"),
+                                                        )
+                                                    })
+                                                    .child(if is_selected {
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_sm()
+                                                            .bg(c(BG_PANEL))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_SUBTLE))
+                                                            .text_size(px(10.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child("Enter")
+                                                            .into_any_element()
+                                                    } else {
+                                                        icon(IconName::ChevronRight, 12.0)
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .into_any_element()
+                                                    }),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
+                    .when(!at_suggestions.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(px(860.0))
+                                .max_h(px(268.0))
+                                .id("composer-at-popup")
+                                .track_scroll(&self.slash_scroll_handle)
+                                .overflow_y_scroll()
+                                .rounded_xl()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .shadow(popover_shadow())
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .children(at_suggestions.into_iter().enumerate().map(|(i, rel)| {
+                                    let is_selected = i == at_active_idx;
+                                    let rel_click = rel.clone();
+                                    let (dir_part, file_part) = match rel.rsplit_once('/') {
+                                        Some((d, f)) => (Some(d.to_string()), f.to_string()),
+                                        None => (None, rel.clone()),
+                                    };
+                                    div()
+                                        .id(SharedString::from(format!("at-file-{i}")))
+                                        .h(px(32.0))
+                                        .px_3()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .bg(if is_selected {
+                                            c(BG_ACTIVE)
+                                        } else {
+                                            c(BG_PANEL)
+                                        })
+                                        .hover(|s| s.bg(c(BG_CARD)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                            if *hovered && this.slash_selected_idx != i {
+                                                this.slash_selected_idx = i;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_at_file(&rel_click, window, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    icon(IconName::FileText, 13.0).text_color(
+                                                        if is_selected {
+                                                            c(TEXT_PRIMARY)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        },
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(file_part),
+                                                )
+                                                .when_some(dir_part, |d, dir_s| {
+                                                    d.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(px(11.0))
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child(dir_s),
+                                                    )
+                                                }),
+                                        )
+                                        .when(is_selected, |d| {
+                                            d.child(
                                                 div()
                                                     .px_1p5()
                                                     .py_0p5()
@@ -600,15 +866,10 @@ impl AioApp {
                                                     .border_color(c(BORDER_SUBTLE))
                                                     .text_size(px(10.0))
                                                     .text_color(c(TEXT_SECONDARY))
-                                                    .child("Enter")
-                                                    .into_any_element()
-                                            } else {
-                                                icon(IconName::ChevronRight, 12.0)
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .into_any_element()
-                                            })
-                                    },
-                                )),
+                                                    .child("Tab"),
+                                            )
+                                        })
+                                })),
                         )
                     })
                     .child(
@@ -633,6 +894,78 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .when(!self.pending_images.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .children(self.pending_images.iter().enumerate().map(
+                                            |(idx, path)| {
+                                                let fname = std::path::Path::new(path)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("image")
+                                                    .to_string();
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pending-img-{idx}"
+                                                    )))
+                                                    .h(px(40.0))
+                                                    .pl_1()
+                                                    .pr_2()
+                                                    .rounded_lg()
+                                                    .bg(c(BG_CARD))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        img(PathBuf::from(path))
+                                                            .w(px(30.0))
+                                                            .h(px(30.0))
+                                                            .rounded_md(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(140.0))
+                                                            .truncate()
+                                                            .text_size(px(11.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(fname),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rm-pending-img-{idx}"
+                                                            )))
+                                                            .w(px(18.0))
+                                                            .h(px(18.0))
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_pending_image(
+                                                                        idx, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::X, 11.0)
+                                                                    .text_color(c(TEXT_MUTED)),
+                                                            ),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            })
                             .child(
                                 // Borderless multi-line input area
                                 div()
@@ -648,37 +981,233 @@ impl AioApp {
                                     .justify_between()
                                     .gap_2()
                                     .child(
-                                        // Left: '+' slash trigger + upward Mode Popover
+                                        // Left: '+' actions Popover (image / clipboard / @file / slash) + upward Mode Popover
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
                                             .child(
-                                                div()
-                                                    .id("composer-slash-btn")
-                                                    .w(px(26.0))
-                                                    .h(px(26.0))
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                    .tooltip(tip("查看斜杠命令 /"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.composer.update(cx, |st, cx| {
-                                                            let cur = st.value().to_string();
-                                                            if cur.trim().is_empty() {
-                                                                st.set_value("/", window, cx);
-                                                            }
-                                                            st.focus(window, cx);
-                                                        });
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        icon(IconName::Plus, 14.0)
-                                                            .text_color(c(TEXT_SECONDARY)),
-                                                    ),
+                                                Popover::new("composer-plus-popover")
+                                                    .anchor(Anchor::BottomLeft)
+                                                    .appearance(false)
+                                                    .trigger(
+                                                        Button::new("composer-plus-trigger")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .compact()
+                                                            .tooltip("添加图片、引用文件或命令")
+                                                            .child(
+                                                                icon(IconName::Plus, 14.0)
+                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                            ),
+                                                    )
+                                                    .content(move |_, _, cx| {
+                                                        let pop = cx.entity();
+                                                        let app = weak_plus.clone();
+                                                        let pop_img = pop.clone();
+                                                        let app_img = app.clone();
+                                                        let pop_paste = pop.clone();
+                                                        let app_paste = app.clone();
+                                                        let pop_at = pop.clone();
+                                                        let app_at = app.clone();
+                                                        let pop_slash = pop;
+                                                        let app_slash = app;
+                                                        div()
+                                                            .w(px(224.0))
+                                                            .p_1p5()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .shadow(popover_shadow())
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-attach-img")
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_img.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_img.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.open_attach_image_modal(cx);
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::Image, 13.0)
+                                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                                            )
+                                                                            .child("添加图片附件"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-paste-img")
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_paste.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_paste.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                if !a.paste_clipboard_image(cx) {
+                                                                                    a.show_toast("剪贴板中未检测到图片", cx);
+                                                                                }
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::ClipboardPaste, 13.0)
+                                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                                            )
+                                                                            .child("粘贴剪贴板图片"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(10.0))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("Ctrl+V"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-at-file")
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_at.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_at.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.ensure_at_file_cache();
+                                                                                a.composer.update(cx, |st, cx| {
+                                                                                    let cur = st.value().to_string();
+                                                                                    let next = if cur.is_empty()
+                                                                                        || cur.ends_with(char::is_whitespace)
+                                                                                    {
+                                                                                        format!("{cur}@")
+                                                                                    } else {
+                                                                                        format!("{cur} @")
+                                                                                    };
+                                                                                    st.set_value(next, window, cx);
+                                                                                    st.focus(window, cx);
+                                                                                });
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::AtSign, 13.0)
+                                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                                            )
+                                                                            .child("引用项目文件"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(10.0))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("@"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-slash-cmd")
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_slash.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_slash.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.composer.update(cx, |st, cx| {
+                                                                                    let cur = st.value().to_string();
+                                                                                    if cur.trim().is_empty() {
+                                                                                        st.set_value("/", window, cx);
+                                                                                    }
+                                                                                    st.focus(window, cx);
+                                                                                });
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::Terminal, 13.0)
+                                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                                            )
+                                                                            .child("斜杠命令"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(10.0))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("/"),
+                                                                    ),
+                                                            )
+                                                    }),
                                             )
                                             .child(
                                                 Popover::new("composer-mode-popover")
@@ -1382,6 +1911,10 @@ impl AioApp {
             TimelineItem::AssistantMessage { text, .. } => {
                 let inline_images = extract_existing_image_paths(text, cwd);
                 let weak_app = cx.entity().downgrade();
+                let copy_key = format!("msg-{idx}");
+                let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
+                let copy_text = text.clone();
+                let copy_key_click = copy_key.clone();
 
                 // Clean borderless editorial column directly on canvas
                 div()
@@ -1439,6 +1972,54 @@ impl AioApp {
                                 })),
                         )
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("copy-btn-{idx}")))
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(11.0))
+                                    .text_color(if is_copied {
+                                        c(ACCENT_GREEN)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text_with_feedback(
+                                            copy_key_click.clone(),
+                                            copy_text.clone(),
+                                            None,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        icon(
+                                            if is_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(if is_copied {
+                                            c(ACCENT_GREEN)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }),
+                                    )
+                                    .child(if is_copied { "已复制" } else { "复制" }),
+                            ),
+                    )
                     .into_any_element()
             }
 
@@ -1586,6 +2167,14 @@ impl AioApp {
         let key = format!("{idx}-{}", tc.tool_call_id);
         let expanded = self.expanded_tools.contains(&key);
         let toggle_key = key.clone();
+        let toggle_key_diff = key.clone();
+        let copy_out_key = format!("tool-out-{key}");
+        let out_copied = self.copied_key.as_deref() == Some(copy_out_key.as_str());
+        let out_lines = tc
+            .raw_output
+            .as_deref()
+            .map(|s| s.lines().count())
+            .unwrap_or(0);
         let dot_color = match tc.status.as_str() {
             "completed" => c(ACCENT_GREEN),
             "failed" | "error" => c(ACCENT_RED),
@@ -1596,6 +2185,16 @@ impl AioApp {
             .clone()
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| tc.name.clone());
+        let right_meta = if out_lines > 0 {
+            format!(
+                "{} · {} 行 · {}",
+                tc.status,
+                out_lines,
+                if expanded { "收起" } else { "展开" }
+            )
+        } else {
+            format!("{} · {}", tc.status, if expanded { "收起" } else { "详情" })
+        };
 
         div()
             .p_2p5()
@@ -1613,6 +2212,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded_tools.remove(&toggle_key) {
                             this.expanded_tools.insert(toggle_key.clone());
@@ -1621,12 +2221,22 @@ impl AioApp {
                     }))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(dot_color),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
@@ -1634,6 +2244,9 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(header_title),
@@ -1641,13 +2254,10 @@ impl AioApp {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(c(TEXT_MUTED))
-                            .child(format!(
-                                "{} · {}",
-                                tc.status,
-                                if expanded { "收起" } else { "详情" }
-                            )),
+                            .child(right_meta),
                     ),
             )
             .when(!tc.locations.is_empty(), |d| {
@@ -1680,21 +2290,112 @@ impl AioApp {
                 )
             })
             .when_some(tc.diff_preview.as_ref(), |d, diff| {
-                d.child(render_diff_block(diff))
+                let total_diff_lines = diff.lines().count();
+                let limit = if expanded { 200 } else { 14 };
+                let truncated = !expanded && total_diff_lines > limit;
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(render_diff_block_limited(diff, limit))
+                        .when(truncated, |inner| {
+                            inner.child(
+                                div()
+                                    .id(SharedString::from(format!("expand-diff-{key}")))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .text_color(c(ACCENT_BLUE))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded_tools.insert(toggle_key_diff.clone());
+                                        cx.notify();
+                                    }))
+                                    .child(format!("展开剩余 {} 行变更...", total_diff_lines - limit)),
+                            )
+                        }),
+                )
             })
             .when(expanded, |d| {
                 d.when_some(tc.raw_output.as_ref(), |inner, out| {
-                    let clipped: String = out.chars().take(2000).collect();
+                    let clipped: String = out.chars().take(8000).collect();
+                    let full_out = out.clone();
+                    let copy_key_btn = copy_out_key.clone();
                     inner.child(
                         div()
-                            .p_2()
                             .rounded_sm()
                             .bg(c(BG_CANVAS))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(clipped),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("工具输出 · {out_lines} 行")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("copy-tool-{key}")))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_CARD)))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(px(10.0))
+                                            .text_color(if out_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_text_with_feedback(
+                                                    copy_key_btn.clone(),
+                                                    full_out.clone(),
+                                                    None,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(
+                                                    if out_copied {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Copy
+                                                    },
+                                                    10.0,
+                                                )
+                                                .text_color(if out_copied {
+                                                    c(ACCENT_GREEN)
+                                                } else {
+                                                    c(TEXT_MUTED)
+                                                }),
+                                            )
+                                            .child(if out_copied { "已复制" } else { "复制输出" }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("tool-out-scroll-{key}")))
+                                    .max_h(px(300.0))
+                                    .overflow_y_scroll()
+                                    .p_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(clipped),
+                            ),
                     )
                 })
             })
@@ -1702,6 +2403,10 @@ impl AioApp {
 }
 
 pub fn render_diff_block(diff: &str) -> impl IntoElement {
+    render_diff_block_limited(diff, 120)
+}
+
+fn render_diff_block_limited(diff: &str, max_lines: usize) -> impl IntoElement {
     div()
         .p_2()
         .rounded_md()
@@ -1711,7 +2416,7 @@ pub fn render_diff_block(diff: &str) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_0p5()
-        .children(diff.lines().take(120).map(|line| {
+        .children(diff.lines().take(max_lines).map(|line| {
             let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
                 (c(ACCENT_GREEN_BG), c(ACCENT_GREEN))
             } else if line.starts_with('-') && !line.starts_with("---") {

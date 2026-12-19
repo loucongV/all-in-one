@@ -95,14 +95,14 @@ impl WorkbenchRepo {
                 "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, created_at, updated_at
-                 FROM sessions WHERE project_id = ?1 ORDER BY updated_at DESC"
+                        total_cached_tokens, last_error, pinned, archived, created_at, updated_at
+                 FROM sessions WHERE project_id = ?1 ORDER BY pinned DESC, updated_at DESC"
             } else {
                 "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, created_at, updated_at
-                 FROM sessions ORDER BY updated_at DESC"
+                        total_cached_tokens, last_error, pinned, archived, created_at, updated_at
+                 FROM sessions ORDER BY pinned DESC, updated_at DESC"
             };
             let mut stmt = conn.prepare(sql)?;
             let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SessionRecord> {
@@ -125,8 +125,10 @@ impl WorkbenchRepo {
                     total_thought_tokens: row.get::<_, i64>(14)?.max(0) as u64,
                     total_cached_tokens: row.get::<_, i64>(15)?.max(0) as u64,
                     last_error: row.get(16)?,
-                    created_at: row.get(17)?,
-                    updated_at: row.get(18)?,
+                    pinned: row.get::<_, i64>(17)? != 0,
+                    archived: row.get::<_, i64>(18)? != 0,
+                    created_at: row.get(19)?,
+                    updated_at: row.get(20)?,
                 })
             };
             let mut out = Vec::new();
@@ -150,8 +152,8 @@ impl WorkbenchRepo {
                     id, project_id, native_session_id, title, cwd, worktree_branch, status,
                     model_id, thought_level, mode_id, context_used, context_size,
                     total_input_tokens, total_output_tokens, total_thought_tokens,
-                    total_cached_tokens, last_error, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                    total_cached_tokens, last_error, pinned, archived, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                 ON CONFLICT(id) DO UPDATE SET
                     native_session_id = excluded.native_session_id,
                     title = excluded.title,
@@ -168,6 +170,8 @@ impl WorkbenchRepo {
                     total_thought_tokens = excluded.total_thought_tokens,
                     total_cached_tokens = excluded.total_cached_tokens,
                     last_error = excluded.last_error,
+                    pinned = excluded.pinned,
+                    archived = excluded.archived,
                     updated_at = excluded.updated_at",
                 params![
                     session.id,
@@ -187,6 +191,8 @@ impl WorkbenchRepo {
                     session.total_thought_tokens as i64,
                     session.total_cached_tokens as i64,
                     session.last_error,
+                    i64::from(session.pinned),
+                    i64::from(session.archived),
                     session.created_at,
                     session.updated_at,
                 ],

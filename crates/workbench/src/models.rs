@@ -81,8 +81,20 @@ pub struct SessionRecord {
     pub total_thought_tokens: u64,
     pub total_cached_tokens: u64,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpServerSummary {
+    pub name: String,
+    pub transport: String,
+    pub target: String,
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

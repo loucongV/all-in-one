@@ -18,6 +18,12 @@ impl AioApp {
     /// Unified 2-level collapsible workspace tree: Project (Workspace) -> Sessions.
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let projects = self.service.list_projects();
+        let archived_total = self
+            .service
+            .list_sessions(None)
+            .into_iter()
+            .filter(|s| s.archived)
+            .count();
         let weak_app = cx.entity().downgrade();
 
         div()
@@ -128,12 +134,19 @@ impl AioApp {
                         let pid = proj.id.clone();
                         let pid_new = proj.id.clone();
                         let pid_menu = proj.id.clone();
+                        let proj_root_copy = proj.root_path.clone();
                         let pid_empty_new = proj.id.clone();
                         let app_for_menu = weak_app.clone();
+                        let app_for_sess = weak_app.clone();
                         let expanded = self.expanded_projects.contains(&proj.id);
                         let is_selected_proj =
                             self.selected_project_id.as_deref() == Some(&proj.id);
-                        let sessions = self.service.list_sessions(Some(&proj.id));
+                        let sessions: Vec<_> = self
+                            .service
+                            .list_sessions(Some(&proj.id))
+                            .into_iter()
+                            .filter(|s| self.show_archived_sessions || !s.archived)
+                            .collect();
                         let sess_count = sessions.len();
 
                         div()
@@ -189,6 +202,8 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_xs()
                                                     .font_weight(gpui::FontWeight::MEDIUM)
                                                     .text_color(if is_selected_proj {
@@ -266,15 +281,22 @@ impl AioApp {
                                                     let pop1 = pop_entity.clone();
                                                     let pop2 = pop_entity.clone();
                                                     let pop3 = pop_entity.clone();
+                                                    let pop4 = pop_entity.clone();
+                                                    let pop5 = pop_entity.clone();
                                                     let app1 = app_for_menu.clone();
                                                     let app2 = app_for_menu.clone();
                                                     let app3 = app_for_menu.clone();
+                                                    let app4 = app_for_menu.clone();
+                                                    let app5 = app_for_menu.clone();
                                                     let pid1 = pid_menu.clone();
                                                     let pid2 = pid_menu.clone();
                                                     let pid3 = pid_menu.clone();
+                                                    let pid4 = pid_menu.clone();
+                                                    let pid5 = pid_menu.clone();
+                                                    let root4 = proj_root_copy.clone();
 
                                                     div()
-                                                        .w(px(152.0))
+                                                        .w(px(164.0))
                                                         .p_1()
                                                         .rounded_lg()
                                                         .bg(c(BG_CARD))
@@ -361,6 +383,77 @@ impl AioApp {
                                                         )
                                                         .child(
                                                             div()
+                                                                .id(SharedString::from(format!(
+                                                                    "pop-ren-{pid3}"
+                                                                )))
+                                                                .h(px(28.0))
+                                                                .px_2()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .text_xs()
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop3.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    if let Some(app) = app3.upgrade() {
+                                                                        app.update(cx, |this, cx| {
+                                                                            this.open_rename_project_modal(
+                                                                                pid3.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        });
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    icon(IconName::Pencil, 12.0)
+                                                                        .text_color(c(TEXT_SECONDARY)),
+                                                                )
+                                                                .child("重命名项目"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "pop-copy-{pid4}"
+                                                                )))
+                                                                .h(px(28.0))
+                                                                .px_2()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .text_xs()
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop4.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    if let Some(app) = app4.upgrade() {
+                                                                        app.update(cx, |this, cx| {
+                                                                            this.copy_text_with_feedback(
+                                                                                format!("proj-{pid4}"),
+                                                                                root4.clone(),
+                                                                                Some("已复制项目路径"),
+                                                                                cx,
+                                                                            );
+                                                                        });
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    icon(IconName::Copy, 12.0)
+                                                                        .text_color(c(TEXT_SECONDARY)),
+                                                                )
+                                                                .child("复制目录路径"),
+                                                        )
+                                                        .child(
+                                                            div()
                                                                 .h(px(1.0))
                                                                 .w_full()
                                                                 .bg(c(BORDER_SUBTLE))
@@ -369,7 +462,7 @@ impl AioApp {
                                                         .child(
                                                             div()
                                                                 .id(SharedString::from(format!(
-                                                                    "pop-del-{pid3}"
+                                                                    "pop-del-{pid5}"
                                                                 )))
                                                                 .h(px(28.0))
                                                                 .px_2()
@@ -382,13 +475,13 @@ impl AioApp {
                                                                 .text_xs()
                                                                 .text_color(c(ACCENT_RED))
                                                                 .on_click(move |_, window, cx| {
-                                                                    pop3.update(cx, |st, cx| {
+                                                                    pop5.update(cx, |st, cx| {
                                                                         st.dismiss(window, cx);
                                                                     });
-                                                                    if let Some(app) = app3.upgrade() {
+                                                                    if let Some(app) = app5.upgrade() {
                                                                         app.update(cx, |this, cx| {
-                                                                            this.delete_project(
-                                                                                pid3.clone(),
+                                                                            this.open_confirm_delete_project(
+                                                                                pid5.clone(),
                                                                                 cx,
                                                                             );
                                                                         });
@@ -454,9 +547,12 @@ impl AioApp {
                                             let selected = self.selected_session_id.as_deref()
                                                 == Some(&sess.id);
                                             let sid = sess.id.clone();
-                                            let sid_del = sess.id.clone();
+                                            let sid_menu = sess.id.clone();
                                             let pid_sess = sess.project_id.clone();
                                             let has_wt = sess.worktree_branch.is_some();
+                                            let is_pinned = sess.pinned;
+                                            let is_archived = sess.archived;
+                                            let app_sess = app_for_sess.clone();
                                             let ctx_pct = if sess.context_size > 0 {
                                                 format!(
                                                     " · {}%",
@@ -507,11 +603,14 @@ impl AioApp {
                                                         .gap_1()
                                                         .child(
                                                             div()
+                                                                .flex_1()
+                                                                .min_w_0()
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap_1p5()
                                                                 .child(
                                                                     div()
+                                                                        .flex_shrink_0()
                                                                         .w(px(6.0))
                                                                         .h(px(6.0))
                                                                         .rounded_full()
@@ -519,15 +618,28 @@ impl AioApp {
                                                                             sess.status,
                                                                         )),
                                                                 )
+                                                                .when(is_pinned, |d| {
+                                                                    d.child(
+                                                                        icon(IconName::Pin, 10.0)
+                                                                            .text_color(c(
+                                                                                TEXT_MUTED,
+                                                                            )),
+                                                                    )
+                                                                })
                                                                 .child(
                                                                     div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .truncate()
                                                                         .text_xs()
                                                                         .font_weight(if selected {
                                                                             gpui::FontWeight::MEDIUM
                                                                         } else {
                                                                             gpui::FontWeight::NORMAL
                                                                         })
-                                                                        .text_color(if selected {
+                                                                        .text_color(if is_archived {
+                                                                            c(TEXT_MUTED)
+                                                                        } else if selected {
                                                                             c(TEXT_PRIMARY)
                                                                         } else {
                                                                             c(TEXT_SECONDARY)
@@ -537,31 +649,223 @@ impl AioApp {
                                                         )
                                                         .child(
                                                             div()
-                                                                .id(SharedString::from(format!(
-                                                                    "del-{}",
-                                                                    sess.id
-                                                                )))
-                                                                .w(px(18.0))
-                                                                .h(px(18.0))
-                                                                .rounded_sm()
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                                                .tooltip(tip("删除此会话"))
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
+                                                                .flex_shrink_0()
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| {
                                                                         cx.stop_propagation();
-                                                                        this.delete_session(
-                                                                            sid_del.clone(),
-                                                                            has_wt,
-                                                                            cx,
-                                                                        );
                                                                     },
-                                                                ))
+                                                                )
                                                                 .child(
-                                                                    icon(IconName::X, 10.0)
-                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    Popover::new(SharedString::from(
+                                                                        format!(
+                                                                            "sess-pop-{sid_menu}"
+                                                                        ),
+                                                                    ))
+                                                                    .anchor(Anchor::TopRight)
+                                                                    .appearance(false)
+                                                                    .trigger(
+                                                                        Button::new(
+                                                                            SharedString::from(
+                                                                                format!(
+                                                                                    "sess-more-{sid_menu}"
+                                                                                ),
+                                                                            ),
+                                                                        )
+                                                                        .ghost()
+                                                                        .xsmall()
+                                                                        .icon(IconName::Ellipsis)
+                                                                        .tooltip("会话操作"),
+                                                                    )
+                                                                    .content(move |_, _, cx| {
+                                                                        let pop = cx.entity();
+                                                                        let p1 = pop.clone();
+                                                                        let p2 = pop.clone();
+                                                                        let p3 = pop.clone();
+                                                                        let p4 = pop.clone();
+                                                                        let p5 = pop.clone();
+                                                                        let a1 = app_sess.clone();
+                                                                        let a2 = app_sess.clone();
+                                                                        let a3 = app_sess.clone();
+                                                                        let a4 = app_sess.clone();
+                                                                        let a5 = app_sess.clone();
+                                                                        let s1 = sid_menu.clone();
+                                                                        let s2 = sid_menu.clone();
+                                                                        let s3 = sid_menu.clone();
+                                                                        let s4 = sid_menu.clone();
+                                                                        let s5 = sid_menu.clone();
+
+                                                                        div()
+                                                                            .w(px(156.0))
+                                                                            .p_1()
+                                                                            .rounded_lg()
+                                                                            .bg(c(BG_CARD))
+                                                                            .border_1()
+                                                                            .border_color(c(
+                                                                                BORDER_STRONG,
+                                                                            ))
+                                                                            .shadow(vec![BoxShadow {
+                                                                                color: hsla(
+                                                                                    0.0, 0.0, 0.0,
+                                                                                    0.45,
+                                                                                ),
+                                                                                offset: point(
+                                                                                    px(0.0),
+                                                                                    px(6.0),
+                                                                                ),
+                                                                                blur_radius: px(
+                                                                                    16.0,
+                                                                                ),
+                                                                                spread_radius: px(
+                                                                                    0.0,
+                                                                                ),
+                                                                                inset: false,
+                                                                            }])
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .gap_0p5()
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("sp-ren-{s1}")))
+                                                                                    .h(px(28.0))
+                                                                                    .px_2()
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(TEXT_PRIMARY))
+                                                                                    .on_click(move |_, window, cx| {
+                                                                                        p1.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                                        if let Some(app) = a1.upgrade() {
+                                                                                            app.update(cx, |this, cx| {
+                                                                                                this.open_rename_session_modal(s1.clone(), window, cx);
+                                                                                            });
+                                                                                        }
+                                                                                    })
+                                                                                    .child(icon(IconName::Pencil, 12.0).text_color(c(TEXT_SECONDARY)))
+                                                                                    .child("重命名"),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("sp-pin-{s2}")))
+                                                                                    .h(px(28.0))
+                                                                                    .px_2()
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(TEXT_PRIMARY))
+                                                                                    .on_click(move |_, window, cx| {
+                                                                                        p2.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                                        if let Some(app) = a2.upgrade() {
+                                                                                            app.update(cx, |this, cx| {
+                                                                                                this.toggle_pin_session(s2.clone(), cx);
+                                                                                            });
+                                                                                        }
+                                                                                    })
+                                                                                    .child(icon(IconName::Pin, 12.0).text_color(c(TEXT_SECONDARY)))
+                                                                                    .child(if is_pinned { "取消置顶" } else { "置顶会话" }),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("sp-arch-{s3}")))
+                                                                                    .h(px(28.0))
+                                                                                    .px_2()
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(TEXT_PRIMARY))
+                                                                                    .on_click(move |_, window, cx| {
+                                                                                        p3.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                                        if let Some(app) = a3.upgrade() {
+                                                                                            app.update(cx, |this, cx| {
+                                                                                                this.toggle_archive_session(s3.clone(), cx);
+                                                                                            });
+                                                                                        }
+                                                                                    })
+                                                                                    .child(
+                                                                                        icon(
+                                                                                            if is_archived {
+                                                                                                IconName::ArchiveRestore
+                                                                                            } else {
+                                                                                                IconName::Archive
+                                                                                            },
+                                                                                            12.0,
+                                                                                        )
+                                                                                        .text_color(c(TEXT_SECONDARY)),
+                                                                                    )
+                                                                                    .child(if is_archived { "取消归档" } else { "归档会话" }),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("sp-exp-{s4}")))
+                                                                                    .h(px(28.0))
+                                                                                    .px_2()
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(TEXT_PRIMARY))
+                                                                                    .on_click(move |_, window, cx| {
+                                                                                        p4.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                                        if let Some(app) = a4.upgrade() {
+                                                                                            app.update(cx, |this, cx| {
+                                                                                                this.export_session(s4.clone(), cx);
+                                                                                            });
+                                                                                        }
+                                                                                    })
+                                                                                    .child(icon(IconName::FileDown, 12.0).text_color(c(TEXT_SECONDARY)))
+                                                                                    .child("导出 Markdown"),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .h(px(1.0))
+                                                                                    .w_full()
+                                                                                    .bg(c(BORDER_SUBTLE))
+                                                                                    .my_0p5(),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(format!("sp-del-{s5}")))
+                                                                                    .h(px(28.0))
+                                                                                    .px_2()
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(ACCENT_RED))
+                                                                                    .on_click(move |_, window, cx| {
+                                                                                        p5.update(cx, |st, cx| st.dismiss(window, cx));
+                                                                                        if let Some(app) = a5.upgrade() {
+                                                                                            app.update(cx, |this, cx| {
+                                                                                                this.open_confirm_delete_session(
+                                                                                                    s5.clone(),
+                                                                                                    has_wt,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            });
+                                                                                        }
+                                                                                    })
+                                                                                    .child(icon(IconName::X, 13.0).text_color(c(ACCENT_RED)))
+                                                                                    .child("删除会话"),
+                                                                            )
+                                                                    }),
                                                                 ),
                                                         ),
                                                 )
@@ -570,16 +874,19 @@ impl AioApp {
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
+                                                        .gap_1()
                                                         .text_size(px(10.0))
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(format!(
-                                                            "{}{}",
+                                                            "{}{}{}",
+                                                            if is_archived { "已归档 · " } else { "" },
                                                             sess.status.display_zh(),
                                                             ctx_pct
                                                         ))
                                                         .when_some(sess.worktree_branch, |d, br| {
                                                             d.child(
                                                                 div()
+                                                                    .max_w(px(110.0))
                                                                     .px_1()
                                                                     .py_0p5()
                                                                     .rounded_sm()
@@ -595,7 +902,9 @@ impl AioApp {
                                                                         )
                                                                         .text_color(c(ACCENT_AMBER)),
                                                                     )
-                                                                    .child(br),
+                                                                    .child(
+                                                                        div().truncate().child(br),
+                                                                    ),
                                                             )
                                                         }),
                                                 )
@@ -615,7 +924,37 @@ impl AioApp {
                     .justify_between()
                     .text_size(px(10.0))
                     .text_color(c(TEXT_MUTED))
-                    .child("项目 → 会话")
+                    .child(if archived_total > 0 || self.show_archived_sessions {
+                        div()
+                            .id("sidebar-toggle-archived")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if self.show_archived_sessions {
+                                c(BG_CARD)
+                            } else {
+                                c(BG_PANEL)
+                            })
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_color(if self.show_archived_sessions {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_archived_sessions = !this.show_archived_sessions;
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::Archive, 10.0).text_color(c(TEXT_MUTED)))
+                            .child(format!("已归档 · {archived_total}"))
+                            .into_any_element()
+                    } else {
+                        div().child("项目 → 会话").into_any_element()
+                    })
                     .child("Ctrl+B 折叠"),
             )
     }

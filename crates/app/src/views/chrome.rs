@@ -484,6 +484,18 @@ impl AioApp {
                                 .text_color(c(ACCENT_AMBER))
                                 .child(format!("待审批 · {pending_perms}")),
                         )
+                    })
+                    .when_some(self.toast_message.clone(), |d, msg| {
+                        d.child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(c(BG_CARD))
+                                .text_color(c(TEXT_PRIMARY))
+                                .truncate()
+                                .child(msg),
+                        )
                     }),
             )
             .child(

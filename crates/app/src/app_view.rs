@@ -1,15 +1,18 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::ExecutionEnv;
-use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
+use aio_workbench::{
+    PreviewContent, SessionStatus, SessionViewSnapshot, WorkbenchEvent, WorkbenchService,
+    list_workspace_files,
+};
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder as _, px,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ImageFormat, InteractiveElement,
+    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{window_border, window_corner_radii};
@@ -42,6 +45,15 @@ pub enum ActiveModal {
     ImportNative { project_id: String },
     CommandPalette,
     Usage,
+    Mcp,
+    AttachImage,
+    RenameProject { project_id: String },
+    RenameSession { session_id: String },
+    ConfirmDeleteProject { project_id: String },
+    ConfirmDeleteSession {
+        session_id: String,
+        has_worktree: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +61,7 @@ pub enum ModalErrorField {
     ProjectName,
     ProjectPath,
     WorktreeRepos,
+    RenameValue,
     General,
 }
 
@@ -71,10 +84,12 @@ pub struct AioApp {
     pub session_title_input: Entity<InputState>,
     pub worktree_branch_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
+    pub rename_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 
     pub sidebar_open: bool,
     pub sidebar_seam_hovered: bool,
+    pub show_archived_sessions: bool,
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<ModalError>,
     pub new_project_env: ExecutionEnv,
@@ -82,8 +97,13 @@ pub struct AioApp {
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
     pub selected_worktree_repos: HashSet<String>,
+    pub delete_worktree_on_remove: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
     pub native_loading: bool,
+
+    pub pending_images: Vec<String>,
+    pub image_browse_dir: String,
+    pub at_file_cache: Option<(String, Vec<String>)>,
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
@@ -96,6 +116,8 @@ pub struct AioApp {
     pub preview: Option<PreviewContent>,
     pub changed_files: Vec<ChangedFile>,
     pub banner_message: Option<String>,
+    pub toast_message: Option<String>,
+    pub copied_key: Option<String>,
 }
 
 impl AioApp {
@@ -116,7 +138,7 @@ impl AioApp {
             TextareaState::new(window, cx)
                 .auto_grow(2, 7)
                 .submit_on_enter(true)
-                .placeholder("输入任务或 / 命令，Enter 发送 · Shift+Enter 换行")
+                .placeholder("输入任务、/ 命令或 @ 引用文件，Enter 发送 · Shift+Enter 换行")
         });
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
@@ -133,6 +155,7 @@ impl AioApp {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索会话或快速操作...")
         });
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
 
         let sub_composer = cx.subscribe_in(
             &composer,
@@ -141,6 +164,9 @@ impl AioApp {
                 InputEvent::Change => {
                     this.slash_selected_idx = 0;
                     this.slash_scroll_handle.scroll_to_item(0);
+                    if this.active_at_query(cx).is_some() {
+                        this.ensure_at_file_cache();
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { shift: false, .. } => {
@@ -183,13 +209,27 @@ impl AioApp {
             },
         );
 
+        let sub_rename = cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.modal_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_active_rename(window, cx);
+                }
+                _ => {}
+            },
+        );
         let weak_keys = cx.entity().downgrade();
         let sub_keys = cx.intercept_keystrokes(move |ev, window, cx| {
             let Some(app) = weak_keys.upgrade() else {
                 return;
             };
             let handled = app.update(cx, |this, cx| {
-                this.handle_slash_keystroke(&ev.keystroke, window, cx)
+                this.handle_composer_keystroke(&ev.keystroke, window, cx)
             });
             if handled {
                 window.prevent_default();
@@ -228,7 +268,10 @@ impl AioApp {
                                 if max_y <= 1.0 || (-cur_y) >= (max_y - 96.0) {
                                     app.timeline_scroll_handle.scroll_to_bottom();
                                 }
-                                if app.inspector_open && app.inspector_tab == InspectorTab::Changes
+                                if (app.inspector_open && app.inspector_tab == InspectorTab::Changes)
+                                    || app
+                                        .current_snapshot()
+                                        .is_some_and(|s| s.record.status == SessionStatus::Idle)
                                 {
                                     app.refresh_changed_files(cx);
                                 }
@@ -262,15 +305,18 @@ impl AioApp {
             session_title_input,
             worktree_branch_input,
             search_input,
+            rename_input,
             _subscriptions: vec![
                 sub_composer,
                 sub_project_path,
                 sub_project_name,
                 sub_search,
+                sub_rename,
                 sub_keys,
             ],
             sidebar_open: true,
             sidebar_seam_hovered: false,
+            show_archived_sessions: false,
             active_modal: None,
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
@@ -278,8 +324,12 @@ impl AioApp {
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
             selected_worktree_repos: HashSet::new(),
+            delete_worktree_on_remove: false,
             native_sessions: Vec::new(),
             native_loading: false,
+            pending_images: Vec::new(),
+            image_browse_dir: std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
+            at_file_cache: None,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             slash_selected_idx: 0,
@@ -290,6 +340,8 @@ impl AioApp {
             preview: None,
             changed_files: Vec::new(),
             banner_message: None,
+            toast_message: None,
+            copied_key: None,
         };
 
         if let Some(sid) = app.selected_session_id.clone() {
@@ -334,6 +386,269 @@ impl AioApp {
         self.modal_error = None;
         self.active_modal = Some(ActiveModal::Usage);
         cx.notify();
+    }
+
+    pub fn open_mcp_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::Mcp);
+        cx.notify();
+    }
+
+    pub fn open_attach_image_modal(&mut self, cx: &mut Context<Self>) {
+        let start = self
+            .current_snapshot()
+            .map(|s| s.record.cwd)
+            .or_else(|| {
+                self.selected_project_id
+                    .as_deref()
+                    .and_then(|pid| self.service.get_project(pid))
+                    .map(|p| p.root_path)
+            })
+            .or_else(|| std::env::var("HOME").ok())
+            .unwrap_or_else(|| "/".to_string());
+        self.image_browse_dir = start;
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::AttachImage);
+        cx.notify();
+    }
+
+    pub fn open_rename_project_modal(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .service
+            .get_project(&project_id)
+            .map(|p| p.name)
+            .unwrap_or_default();
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::RenameProject { project_id });
+        self.rename_input.update(cx, |st, cx| {
+            st.set_value(current, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_rename_session_modal(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| s.record.title)
+            .unwrap_or_default();
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::RenameSession { session_id });
+        self.rename_input.update(cx, |st, cx| {
+            st.set_value(current, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_confirm_delete_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::ConfirmDeleteProject { project_id });
+        cx.notify();
+    }
+
+    pub fn open_confirm_delete_session(
+        &mut self,
+        session_id: String,
+        has_worktree: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal_error = None;
+        self.delete_worktree_on_remove = false;
+        self.active_modal = Some(ActiveModal::ConfirmDeleteSession {
+            session_id,
+            has_worktree,
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_active_rename(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.rename_input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::RenameValue,
+                message: "名称不能为空".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        let res = match self.active_modal.clone() {
+            Some(ActiveModal::RenameProject { project_id }) => {
+                self.service.rename_project(&project_id, value).map(|_| ())
+            }
+            Some(ActiveModal::RenameSession { session_id }) => {
+                self.service.rename_session(&session_id, value).map(|_| ())
+            }
+            _ => return,
+        };
+        match res {
+            Ok(()) => {
+                self.active_modal = None;
+                self.modal_error = None;
+            }
+            Err(err) => {
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::RenameValue,
+                    message: err.to_string(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_pin_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let next = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| !s.record.pinned)
+            .unwrap_or(true);
+        if let Err(err) = self.service.set_session_pinned(&session_id, next) {
+            self.banner_message = Some(format!("置顶操作失败: {err}"));
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_archive_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let next = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| !s.record.archived)
+            .unwrap_or(true);
+        match self.service.set_session_archived(&session_id, next) {
+            Ok(_) => {
+                if next && self.selected_session_id.as_deref() == Some(&session_id) {
+                    self.selected_session_id = None;
+                }
+                self.show_toast(
+                    if next { "会话已归档" } else { "已取消归档" },
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.banner_message = Some(format!("归档操作失败: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn export_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        match self.service.export_session_markdown(&session_id) {
+            Ok(path) => {
+                let p_str = path.to_string_lossy().into_owned();
+                cx.write_to_clipboard(ClipboardItem::new_string(p_str.clone()));
+                self.show_toast(format!("已导出 Markdown（路径已复制）: {p_str}"), cx);
+            }
+            Err(err) => {
+                self.banner_message = Some(format!("导出 Markdown 失败: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn copy_text_with_feedback(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        toast: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let key_s = key.into();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied_key = Some(key_s.clone());
+        if let Some(msg) = toast {
+            self.show_toast(msg, cx);
+        } else {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.copied_key.as_deref() == Some(&key_s) {
+                    app.copied_key = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let text = msg.into();
+        self.toast_message = Some(text.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast_message.as_deref() == Some(&text) {
+                    app.toast_message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn attach_image_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.pending_images.contains(&path) {
+            self.pending_images.push(path);
+        }
+        self.active_modal = None;
+        self.show_toast("已添加图片附件", cx);
+    }
+
+    pub fn remove_pending_image(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.pending_images.len() {
+            self.pending_images.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn paste_clipboard_image(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(img) = entry {
+                let ext = match img.format() {
+                    ImageFormat::Jpeg => "jpg",
+                    ImageFormat::Webp => "webp",
+                    ImageFormat::Gif => "gif",
+                    _ => "png",
+                };
+                let dir = std::env::temp_dir()
+                    .join("all-in-one")
+                    .join("clipboard");
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let file = dir.join(format!("paste-{ts}-{}.{ext}", self.pending_images.len()));
+                    if std::fs::write(&file, img.bytes()).is_ok() {
+                        let p = file.to_string_lossy().into_owned();
+                        self.pending_images.push(p);
+                        self.show_toast("已粘贴剪贴板图片", cx);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn open_add_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -689,16 +1004,11 @@ impl AioApp {
 
     pub fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.pending_images.is_empty() {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
-        if text.eq_ignore_ascii_case("/usage") {
-            self.slash_selected_idx = 0;
-            self.composer.update(cx, |st, cx| {
-                st.set_value("", window, cx);
-            });
-            self.open_usage_modal(cx);
+        if self.pending_images.is_empty() && self.try_run_meta_command(&text, window, cx) {
             return;
         }
         let Some(sid) = self.selected_session_id.clone() else {
@@ -706,13 +1016,58 @@ impl AioApp {
             cx.notify();
             return;
         };
+        let images = std::mem::take(&mut self.pending_images);
+        let prompt_text = if text.is_empty() {
+            "请查看附带的图片。".to_string()
+        } else {
+            text
+        };
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
         self.banner_message = None;
-        self.service.spawn_send_prompt(sid, text, Vec::new());
+        self.service.spawn_send_prompt(sid, prompt_text, images);
         self.timeline_scroll_handle.scroll_to_bottom();
         cx.notify();
+    }
+
+    fn try_run_meta_command(
+        &mut self,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cmd = raw.trim().to_ascii_lowercase();
+        match cmd.as_str() {
+            "/usage" => {
+                self.clear_composer_after_meta(window, cx);
+                self.open_usage_modal(cx);
+                true
+            }
+            "/mcp" => {
+                self.clear_composer_after_meta(window, cx);
+                self.open_mcp_modal(cx);
+                true
+            }
+            "/diff" => {
+                self.clear_composer_after_meta(window, cx);
+                self.open_inspector_tab(InspectorTab::Changes, cx);
+                true
+            }
+            "/new" => {
+                self.clear_composer_after_meta(window, cx);
+                self.open_new_session_modal_for_current(window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn clear_composer_after_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slash_selected_idx = 0;
+        self.composer.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
     }
 
     pub fn cancel_current_turn(&mut self, cx: &mut Context<Self>) {
@@ -753,14 +1108,11 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.slash_selected_idx = 0;
-        if cmd_name.eq_ignore_ascii_case("usage") {
-            self.composer.update(cx, |st, cx| {
-                st.set_value("", window, cx);
-            });
-            self.open_usage_modal(cx);
+        let full = format!("/{cmd_name}");
+        if self.try_run_meta_command(&full, window, cx) {
             return;
         }
+        self.slash_selected_idx = 0;
         let text = format!("/{cmd_name} ");
         self.composer.update(cx, |st, cx| {
             st.set_value(text, window, cx);
@@ -781,11 +1133,18 @@ impl AioApp {
         };
 
         let q = prefix.to_lowercase();
-        let source = self
+        let mut source = default_meta_commands();
+        let mut seen: HashSet<String> = source.iter().map(|c| c.name.to_lowercase()).collect();
+        let agent_cmds = self
             .current_snapshot()
             .map(|s| s.commands)
             .filter(|cmds| !cmds.is_empty())
             .unwrap_or_else(default_slash_commands);
+        for cmd in agent_cmds {
+            if seen.insert(cmd.name.to_lowercase()) {
+                source.push(cmd);
+            }
+        }
 
         let mut matches: Vec<(u8, SlashCommandInfo)> = source
             .into_iter()
@@ -807,8 +1166,93 @@ impl AioApp {
         matches.into_iter().map(|(_, cmd)| cmd).collect()
     }
 
-    /// Handles Up / Down / Tab / Enter / Escape before Textarea keybindings consume them.
-    pub fn handle_slash_keystroke(
+    /// Extracts trailing `@<query>` token at the end of composer text for file autocomplete.
+    pub fn active_at_query(&self, cx: &Context<Self>) -> Option<(usize, String)> {
+        let draft = self.composer.read(cx).value().to_string();
+        let at_pos = draft.rfind('@')?;
+        if at_pos > 0 {
+            let prev = draft[..at_pos].chars().next_back()?;
+            if !prev.is_whitespace() {
+                return None;
+            }
+        }
+        let query = &draft[at_pos + 1..];
+        if query.contains(char::is_whitespace) {
+            return None;
+        }
+        Some((at_pos, query.to_string()))
+    }
+
+    pub fn ensure_at_file_cache(&mut self) {
+        let Some(cwd) = self
+            .current_snapshot()
+            .map(|s| s.record.cwd)
+            .or_else(|| {
+                self.selected_project_id
+                    .as_deref()
+                    .and_then(|pid| self.service.get_project(pid))
+                    .map(|p| p.root_path)
+            })
+        else {
+            return;
+        };
+        let needs_refresh = self
+            .at_file_cache
+            .as_ref()
+            .is_none_or(|(cached_cwd, _)| cached_cwd != &cwd);
+        if needs_refresh {
+            let files = list_workspace_files(&cwd, 1200);
+            self.at_file_cache = Some((cwd, files));
+        }
+    }
+
+    pub fn current_at_file_suggestions(&self, cx: &Context<Self>) -> Vec<String> {
+        let Some((_, query)) = self.active_at_query(cx) else {
+            return Vec::new();
+        };
+        let files = self
+            .at_file_cache
+            .as_ref()
+            .map(|(_, f)| f.as_slice())
+            .unwrap_or(&[]);
+        let q = query.to_lowercase();
+        let mut ranked: Vec<(u8, String)> = files
+            .iter()
+            .filter_map(|rel| {
+                let lower = rel.to_lowercase();
+                let fname = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+                if q.is_empty() || fname.starts_with(&q) {
+                    Some((0, rel.clone()))
+                } else if lower.starts_with(&q) {
+                    Some((1, rel.clone()))
+                } else if lower.contains(&q) {
+                    Some((2, rel.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ranked.into_iter().take(40).map(|(_, p)| p).collect()
+    }
+
+    pub fn apply_at_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).value().to_string();
+        let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+            format!("{}@{} ", &draft[..at_pos], rel_path)
+        } else {
+            format!("{draft}@{rel_path} ")
+        };
+        self.slash_selected_idx = 0;
+        self.composer.update(cx, |st, cx| {
+            st.set_value(replaced, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Handles `/` slash menu, `@` file menu, and `Ctrl+V` clipboard image paste before Textarea keybindings.
+    pub fn handle_composer_keystroke(
         &mut self,
         keystroke: &Keystroke,
         window: &mut Window,
@@ -817,57 +1261,114 @@ impl AioApp {
         if self.active_modal.is_some() || self.domain != DomainTab::Agent {
             return false;
         }
-        let suggestions = self.current_slash_suggestions(cx);
-        if suggestions.is_empty() {
-            return false;
+        if keystroke.key == "v"
+            && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && self.paste_clipboard_image(cx)
+        {
+            return true;
         }
-        let len = suggestions.len();
-        match keystroke.key.as_str() {
-            "up" => {
-                let cur = self.slash_selected_idx.min(len - 1);
-                self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
-                self.slash_scroll_handle
-                    .scroll_to_item(self.slash_selected_idx);
-                cx.notify();
-                true
-            }
-            "down" => {
-                let cur = self.slash_selected_idx.min(len - 1);
-                self.slash_selected_idx = (cur + 1) % len;
-                self.slash_scroll_handle
-                    .scroll_to_item(self.slash_selected_idx);
-                cx.notify();
-                true
-            }
-            "tab" => {
-                let idx = self.slash_selected_idx.min(len - 1);
-                let name = suggestions[idx].name.clone();
-                self.apply_slash_command(&name, window, cx);
-                true
-            }
-            "enter" if !keystroke.modifiers.shift => {
-                let idx = self.slash_selected_idx.min(len - 1);
-                let selected = &suggestions[idx];
-                let draft = self.composer.read(cx).value().to_string();
-                let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
-                if !selected.name.eq_ignore_ascii_case(prefix) {
-                    let name = selected.name.clone();
+
+        let slash_items = self.current_slash_suggestions(cx);
+        if !slash_items.is_empty() {
+            let len = slash_items.len();
+            return match keystroke.key.as_str() {
+                "up" => {
+                    let cur = self.slash_selected_idx.min(len - 1);
+                    self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
+                    self.slash_scroll_handle
+                        .scroll_to_item(self.slash_selected_idx);
+                    cx.notify();
+                    true
+                }
+                "down" => {
+                    let cur = self.slash_selected_idx.min(len - 1);
+                    self.slash_selected_idx = (cur + 1) % len;
+                    self.slash_scroll_handle
+                        .scroll_to_item(self.slash_selected_idx);
+                    cx.notify();
+                    true
+                }
+                "tab" => {
+                    let idx = self.slash_selected_idx.min(len - 1);
+                    let name = slash_items[idx].name.clone();
                     self.apply_slash_command(&name, window, cx);
                     true
-                } else {
-                    false
                 }
-            }
-            "escape" => {
-                self.slash_selected_idx = 0;
-                self.composer.update(cx, |st, cx| {
-                    st.set_value("", window, cx);
-                });
-                cx.notify();
-                true
-            }
-            _ => false,
+                "enter" if !keystroke.modifiers.shift => {
+                    let idx = self.slash_selected_idx.min(len - 1);
+                    let selected = &slash_items[idx];
+                    let draft = self.composer.read(cx).value().to_string();
+                    let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
+                    if is_ui_meta_command(&selected.name)
+                        || !selected.name.eq_ignore_ascii_case(prefix)
+                    {
+                        let name = selected.name.clone();
+                        self.apply_slash_command(&name, window, cx);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                "escape" => {
+                    self.slash_selected_idx = 0;
+                    self.composer.update(cx, |st, cx| {
+                        st.set_value("", window, cx);
+                    });
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            };
         }
+
+        if self.active_at_query(cx).is_some() {
+            self.ensure_at_file_cache();
+        }
+        let at_items = self.current_at_file_suggestions(cx);
+        if !at_items.is_empty() {
+            let len = at_items.len();
+            return match keystroke.key.as_str() {
+                "up" => {
+                    let cur = self.slash_selected_idx.min(len - 1);
+                    self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
+                    self.slash_scroll_handle
+                        .scroll_to_item(self.slash_selected_idx);
+                    cx.notify();
+                    true
+                }
+                "down" => {
+                    let cur = self.slash_selected_idx.min(len - 1);
+                    self.slash_selected_idx = (cur + 1) % len;
+                    self.slash_scroll_handle
+                        .scroll_to_item(self.slash_selected_idx);
+                    cx.notify();
+                    true
+                }
+                "tab" | "enter" if !keystroke.modifiers.shift => {
+                    let idx = self.slash_selected_idx.min(len - 1);
+                    let rel = at_items[idx].clone();
+                    self.apply_at_file(&rel, window, cx);
+                    true
+                }
+                "escape" => {
+                    if let Some((at_pos, _)) = self.active_at_query(cx) {
+                        let draft = self.composer.read(cx).value().to_string();
+                        let trimmed = draft[..at_pos].to_string();
+                        self.slash_selected_idx = 0;
+                        self.composer.update(cx, |st, cx| {
+                            st.set_value(trimmed, window, cx);
+                        });
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+        }
+
+        false
     }
 
     pub fn open_preview(&mut self, raw_path: String, is_diff: bool, cx: &mut Context<Self>) {
@@ -1134,9 +1635,30 @@ impl Render for AioApp {
     }
 }
 
-fn default_slash_commands() -> Vec<SlashCommandInfo> {
+pub fn is_ui_meta_command(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "usage" | "mcp" | "diff" | "new"
+    )
+}
+
+fn default_meta_commands() -> Vec<SlashCommandInfo> {
     [
         ("usage", "打开用量与配额弹窗"),
+        ("mcp", "查看本机已配置的 MCP 服务器状态"),
+        ("diff", "打开当前工作区变更 Diff 面板"),
+        ("new", "为当前项目新建会话"),
+    ]
+    .into_iter()
+    .map(|(name, desc)| SlashCommandInfo {
+        name: name.to_string(),
+        description: desc.to_string(),
+    })
+    .collect()
+}
+
+fn default_slash_commands() -> Vec<SlashCommandInfo> {
+    [
         ("plan", "先拆解步骤与设计方案，再动手实现"),
         ("compact", "压缩并总结当前对话上下文以释放空间"),
         ("grill-me", "通过交互式追问对齐方案细节与边界"),

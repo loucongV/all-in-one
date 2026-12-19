@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use aio_agent_agy::{
@@ -12,8 +12,8 @@ use base64::Engine;
 use tokio::sync::broadcast;
 
 use crate::models::{
-    NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus, SessionViewSnapshot,
-    TimelineItem, WorkbenchEvent, apply_agent_event,
+    McpServerSummary, NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus,
+    SessionViewSnapshot, TimelineItem, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
 
@@ -148,6 +148,27 @@ impl WorkbenchService {
         Ok(project)
     }
 
+    pub fn rename_project(&self, project_id: &str, new_name: String) -> Result<ProjectRecord> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            bail!("项目名称不能为空");
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = {
+            let mut guard = self.projects.write().expect("projects lock");
+            let proj = guard
+                .iter_mut()
+                .find(|p| p.id == project_id)
+                .ok_or_else(|| anyhow!("项目不存在"))?;
+            proj.name = trimmed.to_string();
+            proj.updated_at = now;
+            proj.clone()
+        };
+        self.repo.upsert_project(&updated)?;
+        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        Ok(updated)
+    }
+
     pub fn delete_project(&self, project_id: &str) -> Result<()> {
         let session_ids: Vec<String> = self
             .sessions
@@ -180,8 +201,132 @@ impl WorkbenchService {
             .filter(|s| project_id.is_none_or(|pid| s.record.project_id == pid))
             .map(|s| s.record.clone())
             .collect();
-        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
         list
+    }
+
+    pub fn rename_session(&self, session_id: &str, new_title: String) -> Result<SessionRecord> {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            bail!("会话标题不能为空");
+        }
+        self.mutate_session(session_id, |s| {
+            s.record.title = trimmed.to_string();
+        });
+        self.persist_session(session_id);
+        self.session_snapshot(session_id)
+            .map(|s| s.record)
+            .ok_or_else(|| anyhow!("会话不存在"))
+    }
+
+    pub fn set_session_pinned(&self, session_id: &str, pinned: bool) -> Result<SessionRecord> {
+        self.mutate_session(session_id, |s| {
+            s.record.pinned = pinned;
+        });
+        self.persist_session(session_id);
+        self.session_snapshot(session_id)
+            .map(|s| s.record)
+            .ok_or_else(|| anyhow!("会话不存在"))
+    }
+
+    pub fn set_session_archived(&self, session_id: &str, archived: bool) -> Result<SessionRecord> {
+        self.mutate_session(session_id, |s| {
+            s.record.archived = archived;
+            if archived {
+                s.record.pinned = false;
+            }
+        });
+        self.persist_session(session_id);
+        self.session_snapshot(session_id)
+            .map(|s| s.record)
+            .ok_or_else(|| anyhow!("会话不存在"))
+    }
+
+    pub fn export_session_markdown(&self, session_id: &str) -> Result<PathBuf> {
+        let snap = self
+            .session_snapshot(session_id)
+            .ok_or_else(|| anyhow!("会话不存在"))?;
+        let mut md = String::new();
+        md.push_str(&format!("# {}\n\n", snap.record.title));
+        md.push_str(&format!("- 目录: `{}`\n", snap.record.cwd));
+        if let Some(br) = &snap.record.worktree_branch {
+            md.push_str(&format!("- Worktree 分支: `{br}`\n"));
+        }
+        if let Some(model) = &snap.record.model_id {
+            md.push_str(&format!("- 模型: `{model}`\n"));
+        }
+        md.push_str(&format!("- 导出时间: {}\n\n---\n\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
+
+        for item in &snap.timeline {
+            match item {
+                TimelineItem::UserMessage { text, image_paths, .. } => {
+                    md.push_str("## User\n\n");
+                    md.push_str(text);
+                    md.push_str("\n\n");
+                    for img in image_paths {
+                        md.push_str(&format!("![attachment]({img})\n\n"));
+                    }
+                }
+                TimelineItem::AssistantMessage { text, .. } => {
+                    md.push_str("## Assistant\n\n");
+                    md.push_str(text);
+                    md.push_str("\n\n");
+                }
+                TimelineItem::Thought { text, .. } => {
+                    md.push_str("<details>\n<summary>Thinking</summary>\n\n");
+                    md.push_str(text);
+                    md.push_str("\n\n</details>\n\n");
+                }
+                TimelineItem::ToolCall(tc) => {
+                    let label = tc.title.as_deref().unwrap_or(&tc.name);
+                    md.push_str(&format!("### Tool: `{label}` ({})\n\n", tc.status));
+                    if let Some(diff) = &tc.diff_preview {
+                        md.push_str("```diff\n");
+                        md.push_str(diff);
+                        md.push_str("\n```\n\n");
+                    } else if let Some(out) = &tc.raw_output {
+                        md.push_str("```text\n");
+                        md.push_str(out);
+                        md.push_str("\n```\n\n");
+                    }
+                }
+                TimelineItem::Permission { request, resolved_option } => {
+                    let status = resolved_option.as_deref().unwrap_or("pending");
+                    md.push_str(&format!(
+                        "> Permission `{}` -> `{status}`\n\n",
+                        request.tool_call.name
+                    ));
+                }
+                TimelineItem::SystemNotice { message, .. } => {
+                    md.push_str(&format!("> {message}\n\n"));
+                }
+            }
+        }
+
+        let base = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("aio-exports");
+        std::fs::create_dir_all(&base)?;
+        let slug: String = snap
+            .record
+            .title
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .take(36)
+            .collect();
+        let slug = if slug.trim_matches('_').is_empty() {
+            "session".to_string()
+        } else {
+            slug
+        };
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let path = base.join(format!("{slug}-{ts}.md"));
+        std::fs::write(&path, md)?;
+        Ok(path)
     }
 
     pub fn session_snapshot(&self, session_id: &str) -> Option<SessionViewSnapshot> {
@@ -321,6 +466,8 @@ impl WorkbenchService {
             total_thought_tokens: 0,
             total_cached_tokens: 0,
             last_error: None,
+            pinned: false,
+            archived: false,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -386,6 +533,8 @@ impl WorkbenchService {
             total_thought_tokens: 0,
             total_cached_tokens: 0,
             last_error: None,
+            pinned: false,
+            archived: false,
             created_at: now.clone(),
             updated_at: summary.updated_at.unwrap_or(now),
         };
@@ -476,6 +625,7 @@ impl WorkbenchService {
                 if matches!(
                     ev,
                     aio_agent_agy::AgentEvent::TitleUpdated { .. }
+                        | aio_agent_agy::AgentEvent::UsageUpdated { .. }
                         | aio_agent_agy::AgentEvent::TurnFinished { .. }
                         | aio_agent_agy::AgentEvent::ToolCall { .. }
                         | aio_agent_agy::AgentEvent::PermissionRequested { .. }
@@ -887,6 +1037,129 @@ fn guess_image_mime(path: &str) -> &'static str {
     }
 }
 
+/// Read-only discovery of native MCP server entries (global + project) without exposing env secrets.
+pub fn discover_native_mcp_servers(project_root: Option<&str>) -> Vec<McpServerSummary> {
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        candidates.push((home.join(".gemini/config/mcp_config.json"), "全局 MCP"));
+        candidates.push((home.join(".gemini/antigravity-cli/settings.json"), "Agy 设置"));
+    }
+    if let Some(root) = project_root {
+        let p = Path::new(root);
+        candidates.push((p.join(".mcp.json"), "项目 .mcp.json"));
+        candidates.push((p.join(".gemini/mcp_config.json"), "项目 MCP"));
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (path, source) in candidates {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(servers) = json.get("mcpServers").and_then(|v| v.as_object()) else {
+            continue;
+        };
+        for (name, cfg) in servers {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let (transport, target) = if let Some(url) = cfg
+                .get("url")
+                .or_else(|| cfg.get("serverUrl"))
+                .and_then(|v| v.as_str())
+            {
+                let kind = cfg
+                    .get("type")
+                    .or_else(|| cfg.get("transport"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http")
+                    .to_string();
+                (kind, url.to_string())
+            } else if let Some(cmd) = cfg.get("command").and_then(|v| v.as_str()) {
+                let args: Vec<&str> = cfg
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect())
+                    .unwrap_or_default();
+                let summary = if args.is_empty() {
+                    cmd.to_string()
+                } else {
+                    format!("{cmd} {}", args.join(" "))
+                };
+                ("stdio".to_string(), summary)
+            } else {
+                ("unknown".to_string(), "--".to_string())
+            };
+            out.push(McpServerSummary {
+                name: name.clone(),
+                transport,
+                target,
+                source: source.to_string(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Fast bounded file walk for `@` file path autocomplete (skips VCS & build output folders).
+pub fn list_workspace_files(root_dir: &str, max_files: usize) -> Vec<String> {
+    let root = Path::new(root_dir);
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    const SKIP_DIRS: &[&str] = &[
+        ".git",
+        "target",
+        "node_modules",
+        "dist",
+        "build",
+        ".next",
+        ".venv",
+        "__pycache__",
+        ".idea",
+        ".cache",
+        "vendor",
+    ];
+    let mut stack = vec![root.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(dir) = stack.pop() {
+        if out.len() >= max_files {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut child_dirs = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if path.is_dir() {
+                if !SKIP_DIRS.contains(&name) {
+                    child_dirs.push(path);
+                }
+            } else if path.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+            {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+                if out.len() >= max_files {
+                    break;
+                }
+            }
+        }
+        for d in child_dirs.into_iter().rev() {
+            stack.push(d);
+        }
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -987,5 +1260,59 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn renames_pins_archives_exports_and_lists_workspace_files() {
+        let root = std::env::temp_dir().join(format!("aio-wb-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("src")).expect("src dir");
+        std::fs::create_dir_all(root.join("target")).expect("target dir");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").expect("main.rs");
+        std::fs::write(root.join("target/ignored.o"), "bin").expect("ignored");
+
+        let files = list_workspace_files(&root.to_string_lossy(), 100);
+        assert_eq!(files, vec!["src/main.rs".to_string()]);
+
+        let db = Database::open_in_memory().expect("db");
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("svc");
+        let proj = svc
+            .add_project(
+                "orig".into(),
+                root.to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .expect("add project");
+        let renamed_proj = svc
+            .rename_project(&proj.id, "renamed-proj".into())
+            .expect("rename project");
+        assert_eq!(renamed_proj.name, "renamed-proj");
+
+        let s1 = svc
+            .create_session(&proj.id, Some("first".into()), false, None, vec![])
+            .await
+            .expect("s1");
+        let s2 = svc
+            .create_session(&proj.id, Some("second".into()), false, None, vec![])
+            .await
+            .expect("s2");
+
+        svc.rename_session(&s1.id, "first-renamed".into())
+            .expect("rename session");
+        svc.set_session_pinned(&s1.id, true).expect("pin s1");
+        let ordered = svc.list_sessions(Some(&proj.id));
+        assert_eq!(ordered[0].id, s1.id);
+        assert!(ordered[0].pinned);
+        assert_eq!(ordered[0].title, "first-renamed");
+
+        svc.set_session_archived(&s2.id, true).expect("archive s2");
+        assert!(svc.session_snapshot(&s2.id).unwrap().record.archived);
+
+        let exported = svc
+            .export_session_markdown(&s1.id)
+            .expect("export markdown");
+        let content = std::fs::read_to_string(&exported).expect("read exported md");
+        assert!(content.contains("# first-renamed"));
+        let _ = std::fs::remove_file(exported);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
