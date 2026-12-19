@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
+use gpui_component::checkbox::Checkbox;
 
 pub(super) struct Editor {
     pub host: Host,
@@ -17,6 +18,10 @@ pub(super) struct Editor {
     notes: Entity<InputState>,
     keys: Vec<String>,
     remember: bool,
+    advanced: bool,
+    details: bool,
+    pub(super) scroll: ScrollHandle,
+    _watch_inputs: Vec<Subscription>,
 }
 
 impl Editor {
@@ -28,31 +33,59 @@ impl Editor {
                     .default_value(value.to_owned())
             })
         };
-        Self {
-            name: input("例如 生产 API 01", &host.name),
+        let defaults = Host::default();
+        let advanced = !host.jump.is_empty()
+            || host.timeout != defaults.timeout
+            || host.keepalive != defaults.keepalive;
+        let details = !host.group.is_empty()
+            || !host.tags.is_empty()
+            || !host.projects.is_empty()
+            || !host.notes.is_empty()
+            || (!host.name.is_empty() && host.name != host.address);
+        let mut editor = Self {
+            _watch_inputs: Vec::new(),
+            advanced,
+            details,
+            scroll: ScrollHandle::new(),
             address: input("主机名或 IP 地址", &host.address),
             port: input("22", &host.port.to_string()),
-            user: input("留空使用当前用户", &host.user),
-            identity: input("自动尝试 OpenSSH 默认私钥", &host.identity),
+            user: input("留空使用当前系统用户名", &host.user),
+            identity: input("留空使用 OpenSSH 默认私钥", &host.identity),
             timeout: input("10", &host.timeout.to_string()),
-            keepalive: input("0 表示关闭", &host.keepalive.to_string()),
+            keepalive: input("0", &host.keepalive.to_string()),
             jump: input("可选 · [用户@]主机[:端口]", &host.jump),
-            group: input("留空则不分组", &host.group),
-            tags: input("多个标签用逗号分隔", &host.tags.join(", ")),
-            notes: input("可选", &host.notes),
+            name: input("留空使用主机地址", &host.name),
+            group: input("未分组", &host.group),
+            tags: input("用逗号分隔，例如 api, linux", &host.tags.join(", ")),
+            notes: input("添加备注", &host.notes),
             secret: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder(if host.credential.is_some() {
-                        "已保存，留空保留原凭据"
-                    } else {
-                        "只保存在系统凭据管理器中"
-                    })
+                    .placeholder(credential_hint(host.credential.is_some()))
             }),
             remember: host.credential.is_some(),
             host,
             keys: vec![],
+        };
+        // A previous probe must not appear to validate a different endpoint.
+        for field in [
+            &editor.address,
+            &editor.port,
+            &editor.user,
+            &editor.jump,
+            &editor.identity,
+            &editor.timeout,
+        ] {
+            editor
+                ._watch_inputs
+                .push(cx.subscribe(field, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.error = None;
+                        cx.notify();
+                    }
+                }));
         }
+        editor
     }
 
     fn read(&self, cx: &App) -> Result<Host> {
@@ -95,7 +128,10 @@ impl Editor {
 
 impl HostsView {
     pub(super) fn new_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let mut host = Host::default();
+        let mut host = Host {
+            auth: Auth::Password,
+            ..Host::default()
+        };
         match &self.filter {
             Filter::Project(pid) => host.projects.push(pid.clone()),
             Filter::Tag(t) => host.tags.push(t.clone()),
@@ -123,7 +159,7 @@ impl HostsView {
         self.dialog = Some(Dialog::Edit(Box::new(editor)));
         cx.on_next_frame(w, |this, w, cx| {
             if let Some(Dialog::Edit(editor)) = &this.dialog {
-                editor.name.update(cx, |input, cx| input.focus(w, cx));
+                editor.address.update(cx, |input, cx| input.focus(w, cx));
             }
         });
         self.discover_keys(cx);
@@ -226,7 +262,13 @@ impl HostsView {
             if e.remember {
                 ensure!(
                     host.can_remember(),
-                    "保存凭据需要本地直连并指定用户名或私钥绝对路径"
+                    if !host.jump.is_empty() {
+                        "经跳板机连接时，请取消勾选保存凭据，连接时在终端输入"
+                    } else if host.auth == Auth::Key {
+                        "请先选择私钥文件，再保存口令"
+                    } else {
+                        "请先填写登录用户，再保存密码"
+                    }
                 );
                 let input = e.secret.read(cx).value();
                 if !input.is_empty() {
@@ -234,7 +276,7 @@ impl HostsView {
                 }
                 ensure!(
                     secret.is_some() || host.credential.is_some(),
-                    "请填写新凭据，或取消保存凭据并在终端认证"
+                    "请填写凭据，或取消勾选并在连接时输入"
                 );
             } else {
                 host.credential = None;
@@ -315,185 +357,377 @@ impl HostsView {
     }
 
     pub(super) fn editor_view(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
-        let mut body = column()
-            .gap_3()
-            .flex_shrink_0()
-            .child(
-                row()
-                    .child(field("主机名称", &e.name))
-                    .child(field("分组", &e.group)),
-            )
-            .child(
-                row()
-                    .child(field("地址", &e.address))
-                    .child(div().w(px(84.)).child(field("端口", &e.port)))
-                    .child(field("用户名", &e.user)),
-            );
+        let mut body = column().gap_3().flex_shrink_0();
         if self.environments().len() > 1 || e.host.env.is_wsl() {
-            body = body.child(row().flex_wrap().child(muted("运行环境")).children(
-                self.environments().into_iter().enumerate().map(|(i, env)| {
-                    choice(("ssh-env", i), env.label(), env == e.host.env).on_click(cx.listener(
-                        move |this, _, w, cx| {
-                            if let Some(Dialog::Edit(e)) = &mut this.dialog
-                                && env != e.host.env
-                            {
-                                e.host.env = env.clone();
-                                e.identity.update(cx, |st, cx| st.set_value("", w, cx));
-                                e.keys.clear();
-                                e.remember = false;
-                                e.secret.update(cx, |st, cx| st.set_value("", w, cx));
-                                this.discover_keys(cx);
-                                cx.notify();
-                            }
-                        },
-                    ))
-                }),
-            ));
-        }
-        body = body.child(
-            row().child(muted("认证方式")).children(
-                [Auth::Key, Auth::Agent, Auth::Password]
-                    .into_iter()
-                    .map(|auth| {
-                        choice(auth.label(), auth.label(), auth == e.host.auth).on_click(
+            body = body.child(form_row(
+                "运行环境",
+                row()
+                    .flex_wrap()
+                    .children(self.environments().into_iter().enumerate().map(|(i, env)| {
+                        choice(("ssh-env", i), env.label(), env == e.host.env).on_click(
                             cx.listener(move |this, _, w, cx| {
                                 if let Some(Dialog::Edit(e)) = &mut this.dialog
-                                    && auth != e.host.auth
+                                    && env != e.host.env
                                 {
-                                    e.host.auth = auth;
+                                    e.host.env = env.clone();
+                                    e.identity.update(cx, |st, cx| st.set_value("", w, cx));
+                                    e.keys.clear();
                                     e.remember = false;
                                     e.secret.update(cx, |st, cx| st.set_value("", w, cx));
-                                    this.error = None;
+                                    this.discover_keys(cx);
                                     cx.notify();
                                 }
                             }),
                         )
-                    }),
-            ),
-        );
-        if e.host.auth == Auth::Key {
-            let keys = e.keys.clone();
-            let input = e.identity.clone();
-            body = body.child(
+                    })),
+            ));
+        }
+
+        body = body
+            .child(form_row(
+                "主机地址",
                 row()
+                    .w_full()
+                    .gap_3()
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
-                            .child(form_input(&e.identity, false)),
+                            .flex_1()
+                            .child(form_input(&e.address, false)),
                     )
-                    .when(!keys.is_empty(), |d| {
-                        d.child(
-                            tool("identity-discovered", IconName::ChevronDown, "已探测的私钥")
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for key in &keys {
-                                        let input = input.clone();
-                                        let path = key.clone();
-                                        menu = menu.item(PopupMenuItem::new(key.clone()).on_click(
-                                            move |_, w, cx| {
-                                                input.update(cx, |state, cx| {
-                                                    state.set_value(path.clone(), w, cx)
-                                                });
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                }),
-                        )
-                    })
+                    .child(muted("端口").flex_shrink_0())
                     .child(
-                        tool("pick-identity", IconName::FolderOpen, "选择私钥")
-                            .on_click(cx.listener(|this, _, w, cx| this.pick_key(w, cx))),
+                        div()
+                            .w(px(96.))
+                            .flex_shrink_0()
+                            .child(form_input(&e.port, false)),
                     ),
-            );
+            ))
+            .child(form_row("登录用户", form_input(&e.user, false)))
+            .child(form_row("认证方式", self.auth_selector(e.host.auth, cx)));
+
+        if e.host.auth == Auth::Key {
+            body = body.child(form_row("私钥文件", self.identity_picker(e, cx)));
         }
         if e.host.auth != Auth::Agent {
-            if !e.host.env.is_wsl() {
-                body = body.child(
-                    row()
-                        .child(
-                            choice(
-                                "remember-ssh",
-                                if e.remember {
-                                    "✓ 保存到系统凭据管理器"
-                                } else {
-                                    "保存到系统凭据管理器"
-                                },
-                                e.remember,
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                if let Some(Dialog::Edit(e)) = &mut this.dialog {
-                                    e.remember = !e.remember;
-                                    if !e.remember {
-                                        e.secret.update(cx, |st, cx| st.set_value("", w, cx));
-                                    }
+            body = body.child(self.credential_row(e, cx));
+        }
+        let check = Button::new("test-editor")
+            .small()
+            .outline()
+            .icon(IconName::Activity)
+            .label("测试连接")
+            .tooltip("检测服务响应，不验证登录")
+            .on_click(cx.listener(|this, _, _, cx| this.test_editor(cx)));
+        let result = self.probes.get(&e.host.id).filter(|probe| {
+            e.read(cx).is_ok_and(|host| {
+                host.same_login(&probe.host) && host.timeout == probe.host.timeout
+            })
+        });
+        body = body
+            .child(form_row(
+                "",
+                row()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(check)
+                    .when_some(result, |d, probe| d.child(self.probe_label(&probe.host))),
+            ))
+            .child(
+                disclosure("ssh-advanced", "连接参数", e.advanced).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                            e.advanced = !e.advanced;
+                            if e.advanced && !e.details {
+                                e.scroll.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+        if e.advanced {
+            body = body
+                .child(form_row("跳板机", form_input(&e.jump, false)))
+                .child(form_row("连接超时", duration_input(&e.timeout, "秒")))
+                .child(form_row(
+                    "保活间隔",
+                    duration_input(&e.keepalive, "秒，设为 0 时关闭"),
+                ));
+        }
+        body = body.child(
+            disclosure("ssh-details", "主机资料", e.details).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                        e.details = !e.details;
+                        if e.details {
+                            e.scroll.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    }
+                },
+            )),
+        );
+        if e.details {
+            let projects = self.service.list_projects();
+            body = body
+                .child(form_row("显示名称", form_input(&e.name, false)))
+                .child(form_row("分组", form_input(&e.group, false)))
+                .child(form_row("标签", form_input(&e.tags, false)))
+                .child(form_row("备注", form_input(&e.notes, false)))
+                .when(!projects.is_empty(), |d| {
+                    d.child(form_row(
+                        "关联项目",
+                        row()
+                            .flex_wrap()
+                            .children(projects.into_iter().enumerate().map(|(i, project)| {
+                                let pid = project.id;
+                                choice(("link", i), project.name, e.host.projects.contains(&pid))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                                            if e.host.projects.contains(&pid) {
+                                                e.host.projects.retain(|id| *id != pid);
+                                            } else {
+                                                e.host.projects.push(pid.clone());
+                                            }
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    ))
+                });
+        }
+        body
+    }
+
+    fn auth_selector(&self, selected: Auth, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let (name, description) = auth_text(selected);
+        Button::new("ssh-auth-type")
+            .ghost()
+            .small()
+            .w_full()
+            .h(px(34.))
+            .px_2p5()
+            .rounded_md()
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .bg(c(BG_INPUT))
+            .accessibility_label(format!("认证方式，{name}，{description}"))
+            .child(
+                row()
+                    .w_full()
+                    .gap_3()
+                    .child(title(name).flex_shrink_0())
+                    .child(muted(description).truncate().min_w_0().flex_1())
+                    .child(icon(IconName::ChevronDown, 14.).text_color(c(TEXT_SECONDARY))),
+            )
+            .dropdown_menu(move |mut menu, w, _| {
+                for method in [Auth::Password, Auth::Key, Auth::Agent] {
+                    let view = view.clone();
+                    let (name, description) = auth_text(method);
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            row()
+                                .w_full()
+                                .gap_3()
+                                .child(div().w(px(80.)).flex_shrink_0().child(name))
+                                .child(muted(description).min_w_0().flex_1().truncate())
+                        })
+                        .accessibility_label(format!("{name}，{description}"))
+                        .checked(selected == method)
+                        .on_click(move |_, w, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if let Some(Dialog::Edit(e)) = &mut this.dialog
+                                    && e.host.auth != method
+                                {
+                                    e.host.auth = method;
+                                    // Never reuse a password as a private key passphrase.
+                                    e.remember = this.hosts.iter().any(|h| {
+                                        h.id == e.host.id
+                                            && h.env == e.host.env
+                                            && h.auth == method
+                                            && h.credential.is_some()
+                                    });
+                                    e.secret.update(cx, |st, cx| {
+                                        st.set_value("", w, cx);
+                                        st.set_placeholder(credential_hint(e.remember), w, cx);
+                                    });
                                     this.error = None;
                                     cx.notify();
                                 }
-                            })),
-                        )
-                        .when(!e.remember, |d| {
-                            d.child(muted(if e.host.credential.is_some() {
-                                "保存时清除旧凭据"
-                            } else {
-                                "需要时在终端输入"
-                            }))
-                        })
-                        .when(e.remember, |d| {
-                            d.child(field(
-                                if e.host.auth == Auth::Key {
-                                    "私钥口令"
-                                } else {
-                                    "登录密码"
-                                },
-                                &e.secret,
-                            ))
+                            });
                         }),
-                );
-            } else {
-                body = body.child(muted("在 WSL 终端中完成认证"));
-            }
+                    );
+                }
+                let width = (f32::from(w.viewport_size().width) - RAIL_WIDTH - 40.)
+                    .min(ModalSize::Md.width_px());
+                let menu_width = px(width - 42. - LABEL_WIDTH - 12.);
+                menu.min_w(menu_width).max_w(menu_width)
+            })
+            .into_any_element()
+    }
+
+    fn credential_row(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
+        let key = e.host.auth == Auth::Key;
+        let label = if key { "私钥口令" } else { "登录密码" };
+        let save = if key { "保存口令" } else { "保存密码" };
+        if e.host.env.is_wsl() {
+            return form_row(label, muted("连接时在 WSL 终端输入"));
         }
-        let projects = self.service.list_projects();
-        body.child(
-            row()
-                .child(field("跳板机", &e.jump))
-                .child(div().w(px(114.)).child(field("超时（秒）", &e.timeout)))
-                .child(div().w(px(114.)).child(field("保活（秒）", &e.keepalive))),
-        )
-        .child(
-            row()
-                .child(field("标签", &e.tags))
-                .child(field("备注", &e.notes)),
-        )
-        .when(!projects.is_empty(), |d| {
-            d.child(row().flex_wrap().child(muted("关联项目")).children(
-                projects.into_iter().enumerate().map(|(i, project)| {
-                    let pid = project.id;
-                    choice(("link", i), project.name, e.host.projects.contains(&pid)).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(Dialog::Edit(e)) = &mut this.dialog {
-                                if e.host.projects.contains(&pid) {
-                                    e.host.projects.retain(|id| *id != pid);
-                                } else {
-                                    e.host.projects.push(pid.clone());
-                                }
-                                cx.notify();
+        let remember = Checkbox::new("remember-ssh")
+            .small()
+            .label(save)
+            .tooltip("勾选后在这里填写，凭据仅保存到本机系统凭据管理器")
+            .checked(e.remember)
+            .on_change(cx.listener(|this, checked: &bool, w, cx| {
+                if let Some(Dialog::Edit(e)) = &mut this.dialog {
+                    e.remember = *checked;
+                    if !e.remember {
+                        e.secret.update(cx, |st, cx| st.set_value("", w, cx));
+                    } else {
+                        cx.on_next_frame(w, |this, w, cx| {
+                            if let Some(Dialog::Edit(e)) = &this.dialog
+                                && e.remember
+                            {
+                                e.secret.update(cx, |st, cx| st.focus(w, cx));
                             }
+                        });
+                    }
+                    this.error = None;
+                    cx.notify();
+                }
+            }));
+        let input = if e.remember {
+            form_input(&e.secret, false).into_any_element()
+        } else {
+            let hint = if e.host.credential.is_some() {
+                "保存后清除原凭据，连接时输入"
+            } else if key {
+                "私钥已加密时，在终端输入口令"
+            } else {
+                "连接时在终端输入密码"
+            };
+            muted(hint)
+                .id("credential-on-connect")
+                .tooltip(tip("默认在终端中输入。勾选右侧选项后可在这里填写并保存。"))
+                .w_full()
+                .flex()
+                .items_center()
+                .h(px(34.))
+                .rounded_md()
+                .px_3()
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .bg(c(BG_CHROME))
+                .into_any_element()
+        };
+        form_row(
+            label,
+            row()
+                .w_full()
+                .gap_3()
+                .child(div().min_w_0().flex_1().child(input))
+                .child(remember),
+        )
+    }
+
+    fn identity_picker(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
+        let keys = e.keys.clone();
+        let input = e.identity.clone();
+        row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(form_input(&e.identity, false)),
+            )
+            .when(!keys.is_empty(), |d| {
+                d.child(
+                    tool("identity-discovered", IconName::ChevronDown, "已探测的私钥")
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for key in &keys {
+                                let input = input.clone();
+                                let path = key.clone();
+                                menu = menu.item(PopupMenuItem::new(key.clone()).on_click(
+                                    move |_, w, cx| {
+                                        input.update(cx, |state, cx| {
+                                            state.set_value(path.clone(), w, cx)
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
                         }),
-                    )
-                }),
-            ))
-        })
+                )
+            })
+            .child(
+                Button::new("pick-identity")
+                    .small()
+                    .outline()
+                    .h(px(34.))
+                    .icon(IconName::FolderOpen)
+                    .label("选择文件")
+                    .on_click(cx.listener(|this, _, w, cx| this.pick_key(w, cx))),
+            )
     }
 }
 
-fn field(label: &'static str, input: &Entity<InputState>) -> Div {
-    column()
-        .flex_1()
-        .gap_1()
-        .child(muted(label))
-        .child(form_input(input, false))
+const LABEL_WIDTH: f32 = 86.;
+
+fn form_row(label: &'static str, control: impl IntoElement) -> Div {
+    row()
+        .w_full()
+        .gap_3()
+        .child(div().w(px(LABEL_WIDTH)).flex_shrink_0().child(label))
+        .child(div().min_w_0().flex_1().child(control))
+}
+
+fn disclosure(id: &'static str, label: &'static str, open: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .w_full()
+        .px_0()
+        .h(px(26.))
+        .accessibility_label(format!("{}{}", if open { "收起" } else { "展开" }, label))
+        .child(
+            row()
+                .w_full()
+                .child(icon(
+                    if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    14.,
+                ))
+                .child(title(label))
+                .child(div().ml_1().flex_1().h(px(1.)).bg(c(BORDER_STRONG))),
+        )
+}
+
+fn duration_input(input: &Entity<InputState>, unit: &'static str) -> Div {
+    row()
+        .gap_3()
+        .child(div().w(px(90.)).child(form_input(input, false)))
+        .child(muted(unit))
+}
+
+fn credential_hint(saved: bool) -> &'static str {
+    if saved {
+        "已保存，留空保留原凭据"
+    } else {
+        "仅保存到本机系统凭据管理器"
+    }
+}
+
+fn auth_text(method: Auth) -> (&'static str, &'static str) {
+    match method {
+        Auth::Password => ("密码", "使用远程账号的登录密码"),
+        Auth::Key => ("私钥文件", "选择 .pem 或 id_ed25519 等私钥文件"),
+        Auth::Agent => ("SSH Agent", "使用已通过 ssh-add 等工具加载的密钥"),
+    }
 }
 
 fn choice(
@@ -510,8 +744,12 @@ fn choice(
         .max_w(px(185.))
         .truncate()
         .cursor_pointer()
-        .border_color(c(if selected { ACCENT_BLUE } else { BORDER_STRONG }))
-        .bg(c(if selected { ACCENT_BLUE_BG } else { BG_CARD }))
+        .border_color(c(if selected { TEXT_MUTED } else { BORDER_STRONG }))
+        .bg(c(if selected { BG_ACTIVE } else { BG_INPUT }))
+        .flex()
+        .items_center()
+        .gap_1()
+        .when(selected, |d| d.child(icon(IconName::Check, 12.)))
         .hover(|s| s.bg(c(BG_HOVER)))
         .child(text.into())
 }

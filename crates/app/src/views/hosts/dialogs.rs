@@ -153,27 +153,9 @@ impl HostsView {
                     "新建主机"
                 };
                 content = content.child(self.editor_view(editor, cx));
-                if let Some(test) = self.probes.get(&editor.host.id) {
-                    content = content.child(
-                        row()
-                            .child(muted(test.host.endpoint()).truncate())
-                            .child(self.probe_label(&test.host)),
-                    );
-                }
                 submit = submit
                     .label("保存并连接")
                     .on_click(cx.listener(|this, _, w, cx| this.save_editor(true, w, cx)));
-                actions = actions
-                    .child(
-                        Button::new("test-editor")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Activity)
-                            .label("测试连接")
-                            .tooltip("检测服务响应，不验证登录")
-                            .on_click(cx.listener(|this, _, _, cx| this.test_editor(cx))),
-                    )
-                    .child(div().flex_1());
             }
             Dialog::Delete(id) => {
                 heading = "删除主机？";
@@ -305,13 +287,11 @@ impl HostsView {
             .justify_center()
             .child(
                 column()
-                    .w(px((width - 40.).min(
-                        if matches!(dialog, Dialog::Delete(_)) {
-                            420.
-                        } else {
-                            610.
-                        },
-                    )))
+                    .w(px((width - 40.).min(match dialog {
+                        Dialog::Edit(_) => ModalSize::Md.width_px(),
+                        Dialog::Delete(_) => 420.,
+                        Dialog::Choose(..) => 610.,
+                    })))
                     .max_h(px(height - 106.))
                     .rounded_lg()
                     .border_1()
@@ -322,7 +302,8 @@ impl HostsView {
                         row()
                             .flex_shrink_0()
                             .justify_between()
-                            .p_3()
+                            .py_3()
+                            .px_5()
                             .border_b_1()
                             .border_color(c(BORDER_SUBTLE))
                             .child(title(heading).text_sm())
@@ -336,16 +317,25 @@ impl HostsView {
                             .id("ssh-form-scroll")
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p_4()
+                            .when_some(
+                                match dialog {
+                                    Dialog::Edit(e) => Some(&e.scroll),
+                                    _ => None,
+                                },
+                                |d, scroll| d.track_scroll(scroll),
+                            )
+                            .py_4()
+                            .px_5()
                             .child(content),
                     )
                     .when_some(self.error.clone(), |d, msg| {
-                        d.child(div().px_4().pb_2().text_color(c(ACCENT_AMBER)).child(msg))
+                        d.child(div().px_5().pb_2().text_color(c(ACCENT_AMBER)).child(msg))
                     })
                     .child(
                         div()
                             .flex_shrink_0()
-                            .p_3()
+                            .py_3()
+                            .px_5()
                             .border_t_1()
                             .border_color(c(BORDER_SUBTLE))
                             .when(self.busy, |d| d.child(muted("正在处理…")))
