@@ -10,8 +10,8 @@ use gpui_component::popover::Popover;
 use crate::app_view::{AioApp, ResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
-    icon, status_color, tip,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon, status_color, tip,
 };
 
 impl AioApp {
@@ -44,7 +44,7 @@ impl AioApp {
                 // Sidebar header
                 div()
                     .px_3()
-                    .h(px(34.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()

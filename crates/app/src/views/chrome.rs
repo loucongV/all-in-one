@@ -269,7 +269,10 @@ impl AioApp {
             .bg(c(BG_CHROME))
             .border_r_1()
             .border_color(c(BORDER_SUBTLE))
-            .py_2()
+            // Align top 30x30 icon center (4 + 15 = 19px) with the 38px subbar row so
+            // the horizontal divider under "项目" sits cleanly between the first two icons.
+            .pt(px(4.0))
+            .pb_2()
             .flex()
             .flex_col()
             .items_center()
@@ -279,14 +282,14 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .children(top_items.into_iter().map(|(tab, key, ic, label, show_badge)| {
                         let active = self.domain == tab;
                         div()
                             .id(SharedString::from(format!("rail-{key}")))
                             .relative()
-                            .w(px(34.0))
-                            .h(px(34.0))
+                            .w(px(30.0))
+                            .h(px(30.0))
                             .rounded_md()
                             .flex()
                             .items_center()
@@ -305,7 +308,7 @@ impl AioApp {
                                 this.domain = tab;
                                 cx.notify();
                             }))
-                            .child(icon(ic, 16.0).text_color(if active {
+                            .child(icon(ic, 15.0).text_color(if active {
                                 c(TEXT_PRIMARY)
                             } else {
                                 c(TEXT_MUTED)
@@ -314,9 +317,14 @@ impl AioApp {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .bottom(px(1.0))
-                                        .right(px(1.0))
-                                        .px_1()
+                                        .bottom(px(-2.0))
+                                        .right(px(-2.0))
+                                        .min_w(px(14.0))
+                                        .h(px(14.0))
+                                        .px(px(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded_full()
                                         .bg(c(ACCENT_BLUE))
                                         .text_color(c(TEXT_PRIMARY))
@@ -332,12 +340,12 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
                             .id("rail-search-btn")
-                            .w(px(34.0))
-                            .h(px(34.0))
+                            .w(px(30.0))
+                            .h(px(30.0))
                             .rounded_md()
                             .flex()
                             .items_center()
@@ -348,13 +356,13 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 16.0).text_color(c(TEXT_MUTED))),
+                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_MUTED))),
                     )
                     .child(
                         div()
                             .id("rail-settings-btn")
-                            .w(px(34.0))
-                            .h(px(34.0))
+                            .w(px(30.0))
+                            .h(px(30.0))
                             .rounded_md()
                             .flex()
                             .items_center()
@@ -371,7 +379,7 @@ impl AioApp {
                                 this.domain = DomainTab::Settings;
                                 cx.notify();
                             }))
-                            .child(icon(IconName::Settings, 16.0).text_color(
+                            .child(icon(IconName::Settings, 15.0).text_color(
                                 if self.domain == DomainTab::Settings {
                                     c(TEXT_PRIMARY)
                                 } else {

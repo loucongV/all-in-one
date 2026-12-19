@@ -71,7 +71,7 @@ impl AioApp {
             .flex()
             .flex_col()
             .child(
-                // Single unified 34px header row (no stacked second toolbar)
+                // Single unified subbar header row (no stacked second toolbar)
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .px_4()
