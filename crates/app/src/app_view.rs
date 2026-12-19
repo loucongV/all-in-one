@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::ExecutionEnv;
 use aio_workbench::{
-    PreviewContent, SessionStatus, SessionViewSnapshot, WorkbenchEvent, WorkbenchService,
+    PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, WorkbenchEvent, WorkbenchService,
     list_workspace_files,
 };
 use gpui::{
@@ -141,12 +141,39 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let projects = service.list_projects();
+        let prefs = service.load_ui_prefs();
         let expanded_projects: HashSet<String> = projects.iter().map(|p| p.id.clone()).collect();
-        let selected_project_id = projects.first().map(|p| p.id.clone());
-        let selected_session_id = selected_project_id
-            .as_deref()
-            .and_then(|pid| service.list_sessions(Some(pid)).into_iter().next())
-            .map(|s| s.id);
+        let selected_project_id = prefs
+            .selected_project_id
+            .filter(|pid| projects.iter().any(|p| &p.id == pid))
+            .or_else(|| projects.first().map(|p| p.id.clone()));
+        let selected_session_id = prefs
+            .selected_session_id
+            .filter(|sid| {
+                service
+                    .session_snapshot(sid)
+                    .is_some_and(|s| !s.record.archived)
+            })
+            .or_else(|| {
+                selected_project_id
+                    .as_deref()
+                    .and_then(|pid| {
+                        service
+                            .list_sessions(Some(pid))
+                            .into_iter()
+                            .find(|s| !s.archived)
+                    })
+                    .map(|s| s.id)
+            });
+        let saved_sidebar_open = prefs.sidebar_open.unwrap_or(true);
+        let saved_sidebar_width = prefs
+            .sidebar_width
+            .map(|w| w.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH))
+            .unwrap_or(SIDEBAR_WIDTH);
+        let saved_inspector_width = prefs
+            .inspector_width
+            .map(|w| w.clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH))
+            .unwrap_or(INSPECTOR_WIDTH);
 
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -328,8 +355,8 @@ impl AioApp {
                 sub_rename,
                 sub_keys,
             ],
-            sidebar_open: true,
-            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_open: saved_sidebar_open,
+            sidebar_width: saved_sidebar_width,
             sidebar_seam_hovered: false,
             show_archived_sessions: false,
             active_modal: None,
@@ -352,7 +379,7 @@ impl AioApp {
             slash_scroll_handle: ScrollHandle::new(),
             timeline_scroll_handle: ScrollHandle::new(),
             inspector_open: false,
-            inspector_width: INSPECTOR_WIDTH,
+            inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
             resizing: None,
             inspector_tab: InspectorTab::Telemetry,
@@ -911,6 +938,7 @@ impl AioApp {
                         app.domain = DomainTab::Agent;
                         app.selected_project_id = Some(project_id);
                         app.selected_session_id = Some(rec.id);
+                        app.save_ui_prefs();
                         app.refresh_changed_files(cx);
                         cx.notify();
                     });
@@ -985,8 +1013,22 @@ impl AioApp {
         cx.notify();
     }
 
+    pub fn save_ui_prefs(&self) {
+        self.service.save_ui_prefs(&UiPrefs {
+            sidebar_open: Some(self.sidebar_open),
+            sidebar_width: Some(self.sidebar_width),
+            inspector_width: Some(self.inspector_width),
+            selected_project_id: self.selected_project_id.clone(),
+            selected_session_id: self.selected_session_id.clone(),
+        });
+    }
+
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
         self.selected_session_id = Some(sid.clone());
+        if let Some(snap) = self.service.session_snapshot(&sid) {
+            self.selected_project_id = Some(snap.record.project_id);
+        }
+        self.save_ui_prefs();
         self.connect_session(sid, cx);
         self.refresh_changed_files(cx);
         cx.notify();
@@ -1499,6 +1541,7 @@ impl Render for AioApp {
                         };
                         if ev.pressed_button != Some(MouseButton::Left) {
                             this.resizing = None;
+                            this.save_ui_prefs();
                             cx.notify();
                             return;
                         }
@@ -1536,6 +1579,7 @@ impl Render for AioApp {
                         cx.listener(|this, _, _, cx| {
                             if this.resizing.is_some() {
                                 this.resizing = None;
+                                this.save_ui_prefs();
                                 cx.notify();
                             }
                         }),
@@ -1553,6 +1597,7 @@ impl Render for AioApp {
                         {
                             this.sidebar_open = !this.sidebar_open;
                             this.sidebar_seam_hovered = false;
+                            this.save_ui_prefs();
                             cx.notify();
                         } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                             this.close_modal(cx);
@@ -1690,6 +1735,7 @@ impl Render for AioApp {
                                                                                 !this.sidebar_open;
                                                                             this.sidebar_seam_hovered =
                                                                                 false;
+                                                                            this.save_ui_prefs();
                                                                             cx.notify();
                                                                         },
                                                                     ))

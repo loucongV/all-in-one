@@ -3,9 +3,10 @@ use aio_platform::{Database, ExecutionEnv};
 use anyhow::Result;
 use rusqlite::params;
 
-use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem};
+use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem, UiPrefs};
 
 const QUOTA_CACHE_KEY: &str = "agy.quota_snapshot";
+const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 
 pub struct WorkbenchRepo {
     db: Database,
@@ -95,13 +96,15 @@ impl WorkbenchRepo {
                 "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, pinned, archived, created_at, updated_at
+                        total_cached_tokens, last_error, pinned, archived, title_locked,
+                        created_at, updated_at
                  FROM sessions WHERE project_id = ?1 ORDER BY pinned DESC, updated_at DESC"
             } else {
                 "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
                         model_id, thought_level, mode_id, context_used, context_size,
                         total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, pinned, archived, created_at, updated_at
+                        total_cached_tokens, last_error, pinned, archived, title_locked,
+                        created_at, updated_at
                  FROM sessions ORDER BY pinned DESC, updated_at DESC"
             };
             let mut stmt = conn.prepare(sql)?;
@@ -127,8 +130,9 @@ impl WorkbenchRepo {
                     last_error: row.get(16)?,
                     pinned: row.get::<_, i64>(17)? != 0,
                     archived: row.get::<_, i64>(18)? != 0,
-                    created_at: row.get(19)?,
-                    updated_at: row.get(20)?,
+                    title_locked: row.get::<_, i64>(19)? != 0,
+                    created_at: row.get(20)?,
+                    updated_at: row.get(21)?,
                 })
             };
             let mut out = Vec::new();
@@ -152,8 +156,9 @@ impl WorkbenchRepo {
                     id, project_id, native_session_id, title, cwd, worktree_branch, status,
                     model_id, thought_level, mode_id, context_used, context_size,
                     total_input_tokens, total_output_tokens, total_thought_tokens,
-                    total_cached_tokens, last_error, pinned, archived, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                    total_cached_tokens, last_error, pinned, archived, title_locked,
+                    created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                 ON CONFLICT(id) DO UPDATE SET
                     native_session_id = excluded.native_session_id,
                     title = excluded.title,
@@ -172,6 +177,7 @@ impl WorkbenchRepo {
                     last_error = excluded.last_error,
                     pinned = excluded.pinned,
                     archived = excluded.archived,
+                    title_locked = excluded.title_locked,
                     updated_at = excluded.updated_at",
                 params![
                     session.id,
@@ -193,6 +199,7 @@ impl WorkbenchRepo {
                     session.last_error,
                     i64::from(session.pinned),
                     i64::from(session.archived),
+                    i64::from(session.title_locked),
                     session.created_at,
                     session.updated_at,
                 ],
@@ -260,5 +267,19 @@ impl WorkbenchRepo {
     pub fn save_cached_quota(&self, snap: &QuotaSnapshot) -> Result<()> {
         let json = serde_json::to_string(snap)?;
         self.db.set_kv(QUOTA_CACHE_KEY, &json)
+    }
+
+    pub fn load_ui_prefs(&self) -> UiPrefs {
+        self.db
+            .get_kv(UI_PREFS_KEY)
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
+        let json = serde_json::to_string(prefs)?;
+        self.db.set_kv(UI_PREFS_KEY, &json)
     }
 }

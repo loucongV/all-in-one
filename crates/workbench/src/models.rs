@@ -85,8 +85,19 @@ pub struct SessionRecord {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub title_locked: bool,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UiPrefs {
+    pub sidebar_open: Option<bool>,
+    pub sidebar_width: Option<f32>,
+    pub inspector_width: Option<f32>,
+    pub selected_project_id: Option<String>,
+    pub selected_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,17 +187,35 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             session_id, config, ..
         } => {
             snapshot.record.native_session_id = Some(session_id.clone());
-            snapshot.record.model_id = config.model.clone();
-            snapshot.record.thought_level = config.thought_level.clone();
-            snapshot.record.mode_id = config.mode.clone();
-            snapshot.config = config.clone();
+            // Preserve user-saved session preferences instead of overwriting them with
+            // fresh ACP process defaults; only fill gaps when not yet chosen.
+            if snapshot.record.model_id.is_none() {
+                snapshot.record.model_id = config.model.clone();
+            }
+            if snapshot.record.thought_level.is_none() {
+                snapshot.record.thought_level = config.thought_level.clone();
+            }
+            if snapshot.record.mode_id.is_none() {
+                snapshot.record.mode_id = config.mode.clone();
+            }
+            let mut merged_cfg = config.clone();
+            if snapshot.record.model_id.is_some() {
+                merged_cfg.model = snapshot.record.model_id.clone();
+            }
+            if snapshot.record.thought_level.is_some() {
+                merged_cfg.thought_level = snapshot.record.thought_level.clone();
+            }
+            if snapshot.record.mode_id.is_some() {
+                merged_cfg.mode = snapshot.record.mode_id.clone();
+            }
+            snapshot.config = merged_cfg;
             snapshot.connected = true;
             if matches!(snapshot.record.status, SessionStatus::Connecting) {
                 snapshot.record.status = SessionStatus::Idle;
             }
         }
         AgentEvent::TitleUpdated { title } => {
-            if !title.trim().is_empty() {
+            if !snapshot.record.title_locked && !title.trim().is_empty() {
                 snapshot.record.title = title.clone();
             }
         }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 /// Single-writer SQLite wrapper (WAL mode) shared across workspace crates.
 /// Each domain owns its tables; cross-domain access flows through public APIs.
@@ -177,6 +177,21 @@ fn configure_and_migrate(conn: &Connection) -> Result<()> {
         if !cols.iter().any(|c| c == "archived") {
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        conn.pragma_update(None, "user_version", 2)?;
+    }
+
+    if current < 3 {
+        let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        if !cols.iter().any(|c| c == "title_locked") {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }

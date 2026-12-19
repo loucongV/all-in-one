@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 
 use crate::models::{
     McpServerSummary, NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus,
-    SessionViewSnapshot, TimelineItem, WorkbenchEvent, apply_agent_event,
+    SessionViewSnapshot, TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
 
@@ -48,11 +48,17 @@ impl WorkbenchService {
         for rec in repo.list_sessions(None)? {
             let timeline = repo.load_timeline(&rec.id).unwrap_or_default();
             let id = rec.id.clone();
+            let initial_config = SessionConfigState {
+                model: rec.model_id.clone(),
+                thought_level: rec.thought_level.clone(),
+                mode: rec.mode_id.clone(),
+                ..Default::default()
+            };
             sessions_map.insert(
                 id,
                 SessionViewSnapshot {
                     record: rec,
-                    config: SessionConfigState::default(),
+                    config: initial_config,
                     commands: Vec::new(),
                     timeline,
                     pending_permissions: Vec::new(),
@@ -90,6 +96,16 @@ impl WorkbenchService {
 
     pub fn quota(&self) -> Option<QuotaSnapshot> {
         self.quota.read().expect("quota lock").clone()
+    }
+
+    pub fn load_ui_prefs(&self) -> UiPrefs {
+        self.repo.load_ui_prefs()
+    }
+
+    pub fn save_ui_prefs(&self, prefs: &UiPrefs) {
+        if let Err(err) = self.repo.save_ui_prefs(prefs) {
+            tracing::warn!(%err, "failed to persist ui prefs");
+        }
     }
 
     pub fn list_projects(&self) -> Vec<ProjectRecord> {
@@ -216,6 +232,7 @@ impl WorkbenchService {
         }
         self.mutate_session(session_id, |s| {
             s.record.title = trimmed.to_string();
+            s.record.title_locked = true;
         });
         self.persist_session(session_id);
         self.session_snapshot(session_id)
@@ -445,14 +462,17 @@ impl WorkbenchService {
             (project.root_path.clone(), None)
         };
 
+        let custom_title = title.and_then(|t| {
+            let trimmed = t.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        let title_locked = custom_title.is_some();
         let now = chrono::Utc::now().to_rfc3339();
         let record = SessionRecord {
             id: uuid::Uuid::new_v4().to_string(),
             project_id: project.id.clone(),
             native_session_id: None,
-            title: title
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| "新会话".to_string()),
+            title: custom_title.unwrap_or_else(|| "新会话".to_string()),
             cwd,
             worktree_branch,
             status: SessionStatus::Idle,
@@ -468,6 +488,7 @@ impl WorkbenchService {
             last_error: None,
             pinned: false,
             archived: false,
+            title_locked,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -535,6 +556,7 @@ impl WorkbenchService {
             last_error: None,
             pinned: false,
             archived: false,
+            title_locked: false,
             created_at: now.clone(),
             updated_at: summary.updated_at.unwrap_or(now),
         };
@@ -559,14 +581,21 @@ impl WorkbenchService {
             return Ok(());
         }
 
-        let (project, cwd, existing_native_id) = {
+        let (project, cwd, existing_native_id, saved_model, saved_thought, saved_mode) = {
             let snap = self
                 .session_snapshot(session_id)
                 .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
             let project = self
                 .get_project(&snap.record.project_id)
                 .ok_or_else(|| anyhow!("project not found"))?;
-            (project, snap.record.cwd, snap.record.native_session_id)
+            (
+                project,
+                snap.record.cwd,
+                snap.record.native_session_id,
+                snap.record.model_id,
+                snap.record.thought_level,
+                snap.record.mode_id,
+            )
         };
 
         self.mutate_session(session_id, |s| {
@@ -625,6 +654,7 @@ impl WorkbenchService {
                 if matches!(
                     ev,
                     aio_agent_agy::AgentEvent::TitleUpdated { .. }
+                        | aio_agent_agy::AgentEvent::ConfigUpdated { .. }
                         | aio_agent_agy::AgentEvent::UsageUpdated { .. }
                         | aio_agent_agy::AgentEvent::TurnFinished { .. }
                         | aio_agent_agy::AgentEvent::ToolCall { .. }
@@ -665,6 +695,44 @@ impl WorkbenchService {
 
         match start_res {
             Ok(started) => {
+                // Re-apply persisted session preferences (mode / model / thought_level) onto the
+                // freshly spawned ACP process so restarts never silently revert user choices.
+                let replay_pairs: [(&str, Option<String>, Option<&str>); 3] = [
+                    ("mode", saved_mode, started.config.mode.as_deref()),
+                    ("model", saved_model, started.config.model.as_deref()),
+                    (
+                        "thought_level",
+                        saved_thought,
+                        started.config.thought_level.as_deref(),
+                    ),
+                ];
+                for (cfg_id, wanted, current_on_server) in replay_pairs {
+                    if let Some(val) = wanted
+                        && current_on_server != Some(val.as_str())
+                        && let Err(err) = client
+                            .set_config_option(&started.session_id, cfg_id, &val)
+                            .await
+                    {
+                        tracing::warn!(%err, cfg_id, %val, "failed to restore saved config option");
+                        let fallback = current_on_server.map(ToString::to_string);
+                        self.mutate_session(session_id, |s| match cfg_id {
+                            "mode" => {
+                                s.record.mode_id = fallback.clone();
+                                s.config.mode = fallback;
+                            }
+                            "model" => {
+                                s.record.model_id = fallback.clone();
+                                s.config.model = fallback;
+                            }
+                            "thought_level" => {
+                                s.record.thought_level = fallback.clone();
+                                s.config.thought_level = fallback;
+                            }
+                            _ => {}
+                        });
+                    }
+                }
+
                 self.live.write().expect("live lock").insert(
                     session_id.to_string(),
                     LiveSession {
@@ -778,6 +846,25 @@ impl WorkbenchService {
         config_id: String,
         value: String,
     ) {
+        // Optimistically update and persist immediately so closing/restarting the app right
+        // after switching mode/model/thought_level never loses the selection.
+        self.mutate_session(&session_id, |s| match config_id.as_str() {
+            "model" => {
+                s.record.model_id = Some(value.clone());
+                s.config.model = Some(value.clone());
+            }
+            "thought_level" => {
+                s.record.thought_level = Some(value.clone());
+                s.config.thought_level = Some(value.clone());
+            }
+            "mode" => {
+                s.record.mode_id = Some(value.clone());
+                s.config.mode = Some(value.clone());
+            }
+            _ => {}
+        });
+        self.persist_session(&session_id);
+
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
             if let Err(err) = this.ensure_connected(&session_id).await {
@@ -790,33 +877,12 @@ impl WorkbenchService {
                     .get(&session_id)
                     .map(|l| (Arc::clone(&l.client), l.native_session_id.clone()))
             };
-            if let Some((client, native_id)) = pair {
-                match client
+            if let Some((client, native_id)) = pair
+                && let Err(err) = client
                     .set_config_option(&native_id, &config_id, &value)
                     .await
-                {
-                    Ok(_) => {
-                        this.mutate_session(&session_id, |s| match config_id.as_str() {
-                            "model" => {
-                                s.record.model_id = Some(value.clone());
-                                s.config.model = Some(value.clone());
-                            }
-                            "thought_level" => {
-                                s.record.thought_level = Some(value.clone());
-                                s.config.thought_level = Some(value.clone());
-                            }
-                            "mode" => {
-                                s.record.mode_id = Some(value.clone());
-                                s.config.mode = Some(value.clone());
-                            }
-                            _ => {}
-                        });
-                        this.persist_session(&session_id);
-                    }
-                    Err(err) => {
-                        this.record_session_error(&session_id, format!("切换配置失败: {err}"));
-                    }
-                }
+            {
+                this.record_session_error(&session_id, format!("切换配置失败: {err}"));
             }
         });
     }
@@ -1314,5 +1380,78 @@ mod tests {
         assert!(content.contains("# first-renamed"));
         let _ = std::fs::remove_file(exported);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn preserves_custom_title_and_saved_config_across_session_reinit() {
+        let db = Database::open_in_memory().expect("db");
+        let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current()).expect("svc");
+        let proj = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("proj");
+        let auto_sess = svc
+            .create_session(&proj.id, None, false, None, vec![])
+            .await
+            .expect("auto_sess");
+        let custom_sess = svc
+            .create_session(&proj.id, None, false, None, vec![])
+            .await
+            .expect("custom_sess");
+
+        // User renames custom_sess and saves mode/model/thought preferences.
+        svc.rename_session(&custom_sess.id, "我的自定义标题".into())
+            .expect("rename");
+        svc.mutate_session(&custom_sess.id, |s| {
+            s.record.mode_id = Some("accept-edits".into());
+            s.record.model_id = Some("gemini-4-carbon".into());
+            s.record.thought_level = Some("xhigh".into());
+        });
+        svc.persist_session(&custom_sess.id);
+
+        // Simulate app restart from SQLite + ACP replaying default SessionInitialized & TitleUpdated.
+        let reloaded =
+            WorkbenchService::new(db, tokio::runtime::Handle::current()).expect("reload");
+        reloaded.mutate_session(&custom_sess.id, |snap| {
+            apply_agent_event(
+                snap,
+                &AgentEvent::SessionInitialized {
+                    session_id: "native-1".into(),
+                    config: SessionConfigState {
+                        model: Some("gemini-4-neon".into()),
+                        thought_level: Some("high".into()),
+                        mode: Some("default".into()),
+                        ..Default::default()
+                    },
+                    tier_name: None,
+                },
+            );
+            apply_agent_event(
+                snap,
+                &AgentEvent::TitleUpdated {
+                    title: "服务器旧标题".into(),
+                },
+            );
+        });
+        let snap = reloaded.session_snapshot(&custom_sess.id).unwrap();
+        assert_eq!(snap.record.title, "我的自定义标题");
+        assert!(snap.record.title_locked);
+        assert_eq!(snap.record.mode_id.as_deref(), Some("accept-edits"));
+        assert_eq!(snap.record.model_id.as_deref(), Some("gemini-4-carbon"));
+        assert_eq!(snap.record.thought_level.as_deref(), Some("xhigh"));
+        assert_eq!(snap.config.mode.as_deref(), Some("accept-edits"));
+
+        // Auto-titled session (title_locked == false) still accepts server title updates.
+        reloaded.mutate_session(&auto_sess.id, |snap| {
+            apply_agent_event(
+                snap,
+                &AgentEvent::TitleUpdated {
+                    title: "自动生成标题".into(),
+                },
+            );
+        });
+        assert_eq!(
+            reloaded.session_snapshot(&auto_sess.id).unwrap().record.title,
+            "自动生成标题"
+        );
     }
 }
