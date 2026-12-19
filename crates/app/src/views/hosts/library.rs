@@ -628,17 +628,9 @@ impl HostsView {
                                         }),
                                 );
                         }
-                        let tags = view.clone();
                         let duplicate = view.clone();
                         let delete = view.clone();
                         menu.item(
-                            PopupMenuItem::new("编辑标签")
-                                .icon(IconName::Hash)
-                                .on_click(move |_, w, cx| {
-                                    let _ = tags.update(cx, |this, cx| this.edit_tags(id, w, cx));
-                                }),
-                        )
-                        .item(
                             PopupMenuItem::new("复制主机")
                                 .icon(IconName::Copy)
                                 .on_click(move |_, w, cx| {
@@ -647,13 +639,17 @@ impl HostsView {
                                 }),
                         )
                         .separator()
-                        .item(PopupMenuItem::new("删除主机…").on_click(move |_, _, cx| {
-                            let _ = delete.update(cx, |this, cx| {
-                                this.dialog = Some(Dialog::Delete(id));
-                                this.error = None;
-                                cx.notify();
-                            });
-                        }))
+                        .item(
+                            PopupMenuItem::new("删除主机…")
+                                .icon(IconName::Trash)
+                                .on_click(move |_, _, cx| {
+                                    let _ = delete.update(cx, |this, cx| {
+                                        this.dialog = Some(Dialog::Delete(id));
+                                        this.error = None;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
                     },
                 ),
             )
@@ -689,6 +685,18 @@ impl HostsView {
             .delay(h)
             .map(|d| format!("{} ms", d.as_millis()))
             .unwrap_or_else(|| state.into());
+        let failure = self
+            .result(h)
+            .and_then(|probe| probe.result.as_ref()?.as_ref().err());
+        let status = muted(delay)
+            .id(SharedString::from(format!("host-status-{id}")))
+            .text_size(px(11.))
+            .when_some(failure, |label, error| {
+                let error = error.clone();
+                label.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(error.clone()).build(window, cx)
+                })
+            });
         let mut entry = div()
             .id(SharedString::from(format!("host-{id}")))
             .min_w_0()
@@ -722,11 +730,7 @@ impl HostsView {
                         .child(self.host_actions(id, RowLayout::Compact, cx)),
                 )
                 .child(muted(h.endpoint()).truncate())
-                .child(
-                    row()
-                        .child(tag_list(h, 2).flex_1())
-                        .child(muted(delay).text_size(px(11.))),
-                );
+                .child(row().child(tag_list(h, 2).flex_1()).child(status));
         } else {
             entry = entry
                 .items_center()
@@ -761,7 +765,7 @@ impl HostsView {
                 .when(!compact, |d| {
                     d.child(tag_list(h, 1).w(px(120.)).flex_shrink_0())
                 })
-                .child(muted(delay).w(px(70.)).text_size(px(11.)))
+                .child(status.w(px(70.)))
                 .when(!compact, |d| {
                     d.child(muted(last_used(h)).w(px(74.)).text_size(px(11.)))
                 })
@@ -809,14 +813,6 @@ impl HostsView {
                             .child(dot(color))
                             .child(muted(format!("{state} · {}", h.env.label()))),
                     ),
-            )
-            .child(muted("SSH 服务"))
-            .child(
-                self.probe_label(h)
-                    .p_3()
-                    .bg(c(BG_CARD))
-                    .rounded_md()
-                    .flex_shrink_0(),
             )
             .child(muted("连接"))
             .child(info(&[

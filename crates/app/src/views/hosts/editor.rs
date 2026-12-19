@@ -141,7 +141,7 @@ impl Editor {
 
 impl HostsView {
     pub(super) fn new_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_editor(self.category.new_host(), false, w, cx);
+        self.show_editor(self.category.new_host(), w, cx);
     }
 
     pub(super) fn edit(
@@ -152,39 +152,17 @@ impl HostsView {
         cx: &mut Context<Self>,
     ) {
         if let Some(h) = self.hosts.iter().find(|h| h.id == id) {
-            self.show_editor(
-                if duplicate { h.duplicate() } else { h.clone() },
-                false,
-                w,
-                cx,
-            );
+            self.show_editor(if duplicate { h.duplicate() } else { h.clone() }, w, cx);
         }
     }
 
-    pub(super) fn edit_tags(&mut self, id: Uuid, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(host) = self.hosts.iter().find(|h| h.id == id) {
-            self.show_editor(host.clone(), true, w, cx);
-        }
-    }
-
-    fn show_editor(
-        &mut self,
-        host: Host,
-        focus_tags: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_editor(&mut self, host: Host, w: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         let editor = Editor::new(host, w, cx);
         self.dialog = Some(Dialog::Edit(Box::new(editor)));
-        cx.on_next_frame(w, move |this, w, cx| {
+        cx.on_next_frame(w, |this, w, cx| {
             if let Some(Dialog::Edit(editor)) = &this.dialog {
-                let field = if focus_tags {
-                    &editor.tag_input
-                } else {
-                    &editor.address
-                };
-                field.update(cx, |input, cx| input.focus(w, cx));
+                editor.address.update(cx, |input, cx| input.focus(w, cx));
             }
         });
         self.discover_keys(cx);
