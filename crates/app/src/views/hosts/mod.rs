@@ -65,6 +65,7 @@ pub struct HostsView {
     service: Arc<WorkbenchService>,
     hosts: Vec<Host>,
     groups: BTreeSet<String>,
+    group_expansion: groups::GroupExpansion,
     load_error: Option<String>,
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
@@ -96,8 +97,10 @@ impl HostsView {
         };
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、地址、用户名或标签"));
-        let sub = cx.subscribe(&search, |this, _, ev: &InputEvent, cx| {
+        let sub = cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
+                this.group_expansion
+                    .search_changed(!input.read(cx).value().trim().is_empty());
                 this.selected = None;
                 cx.notify();
             }
@@ -107,6 +110,7 @@ impl HostsView {
             selected: hosts.first().map(|h| h.id),
             hosts,
             groups,
+            group_expansion: groups::GroupExpansion::default(),
             load_error,
             active: HashMap::new(),
             probes: HashMap::new(),

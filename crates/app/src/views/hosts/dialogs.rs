@@ -93,7 +93,10 @@ impl HostsView {
         if self.persist(hosts) {
             self.dismiss(cx);
             self.reset(w, cx);
-            self.selected = self.hosts.get(at).map(|h| h.id);
+            if let Some(imported) = self.hosts.get(at) {
+                self.group_expansion.reveal(&imported.group);
+                self.selected = Some(imported.id);
+            }
         }
         cx.notify();
     }

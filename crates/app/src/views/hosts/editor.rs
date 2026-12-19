@@ -345,10 +345,11 @@ impl HostsView {
         }
         self.dismiss(cx);
         self.clear_search(w, cx);
-        if let Some(saved) = self.hosts.iter().find(|h| h.id == id)
-            && !self.category.matches(saved, || self.offline(saved))
-        {
-            self.category = Category::All;
+        if let Some(saved) = self.hosts.iter().find(|h| h.id == id) {
+            self.group_expansion.reveal(&saved.group);
+            if !self.category.matches(saved, || self.offline(saved)) {
+                self.category = Category::All;
+            }
         }
         self.selected = Some(id);
         if connect {

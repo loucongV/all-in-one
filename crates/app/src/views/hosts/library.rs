@@ -452,16 +452,19 @@ impl HostsView {
                 let (section, rest) = remaining.split_at(n);
                 remaining = rest;
                 if !recent && !matches!(self.category, Category::Group(_)) {
-                    list = list.child(
-                        row()
-                            .px_2()
-                            .h(px(30.))
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .child(icon(IconName::Folder, 13.).text_color(c(TEXT_MUTED)))
-                            .child(title(filters::group_label(&first.group).to_owned()))
-                            .child(muted(n.to_string())),
-                    );
+                    let collapsed = self.group_expansion.is_collapsed(&first.group);
+                    let selected_in_group =
+                        section.iter().any(|host| Some(host.id) == self.selected);
+                    list = list.child(self.group_header(
+                        &first.group,
+                        n,
+                        collapsed,
+                        selected_in_group,
+                        cx,
+                    ));
+                    if collapsed {
+                        continue;
+                    }
                 }
                 list = list.child(
                     div()
@@ -484,6 +487,48 @@ impl HostsView {
                 d.child(self.details(host, inspector, cx))
             })
             .into_any_element()
+    }
+
+    fn group_header(
+        &self,
+        group: &str,
+        count: usize,
+        collapsed: bool,
+        selected_in_group: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let name = group.to_owned();
+        let label = filters::group_label(group).to_owned();
+        let (arrow, action) = if collapsed {
+            (IconName::ChevronRight, "展开")
+        } else {
+            (IconName::ChevronDown, "收起")
+        };
+        Button::new(SharedString::from(format!("host-group-{group}")))
+            .ghost()
+            .small()
+            .h(px(30.))
+            .w_full()
+            .flex_shrink_0()
+            .px_1p5()
+            .accessibility_label(format!("{action}分组「{label}」，{count} 台主机"))
+            .child(
+                row()
+                    .w_full()
+                    .gap_1p5()
+                    .text_size(px(11.))
+                    .child(icon(arrow, 12.).text_color(c(TEXT_SECONDARY)))
+                    .child(icon(IconName::Folder, 13.).text_color(c(TEXT_MUTED)))
+                    .child(title(label).min_w_0().truncate())
+                    .child(muted(count.to_string()).flex_shrink_0()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.group_expansion.toggle(&name);
+                if selected_in_group {
+                    this.selected = None;
+                }
+                cx.notify();
+            }))
     }
 
     fn entry(&self, h: &Host, compact: bool, cx: &mut Context<Self>) -> AnyElement {

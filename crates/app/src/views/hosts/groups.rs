@@ -1,6 +1,49 @@
 use super::*;
 use anyhow::{Result, ensure};
 
+/// A search can temporarily reveal matching groups without changing the library view.
+#[derive(Default)]
+pub(super) struct GroupExpansion {
+    collapsed: HashSet<String>,
+    search: Option<HashSet<String>>,
+}
+
+impl GroupExpansion {
+    pub fn search_changed(&mut self, searching: bool) {
+        self.search = searching.then(HashSet::new);
+    }
+
+    pub fn is_collapsed(&self, name: &str) -> bool {
+        self.search
+            .as_ref()
+            .unwrap_or(&self.collapsed)
+            .contains(name)
+    }
+
+    pub fn toggle(&mut self, name: &str) {
+        let collapsed = self.search.as_mut().unwrap_or(&mut self.collapsed);
+        if !collapsed.remove(name) {
+            collapsed.insert(name.to_owned());
+        }
+    }
+
+    pub fn reveal(&mut self, name: &str) {
+        self.collapsed.remove(name);
+        if let Some(search) = &mut self.search {
+            search.remove(name);
+        }
+    }
+
+    fn rename(&mut self, original: &str, replacement: &str) {
+        // Dissolving a group must not transfer its state to the ungrouped hosts.
+        for collapsed in std::iter::once(&mut self.collapsed).chain(&mut self.search) {
+            if collapsed.remove(original) && !replacement.is_empty() {
+                collapsed.insert(replacement.to_owned());
+            }
+        }
+    }
+}
+
 pub(super) enum GroupDialog {
     Edit {
         original: Option<String>,
@@ -78,23 +121,28 @@ impl HostsView {
         };
         let mut groups = self.groups.clone();
         let mut hosts = self.hosts.clone();
-        let (change, category) = match dialog {
+        let (change, original, target) = match dialog {
             GroupDialog::Edit { original, name } => {
                 let name = name.read(cx).value().trim().to_owned();
                 (
                     save_group_name(&mut groups, &mut hosts, original.as_deref(), &name),
-                    Category::Group(name),
+                    original.clone(),
+                    name,
                 )
             }
             GroupDialog::Dissolve(original) => (
                 replace_group(&mut groups, &mut hosts, original, ""),
-                Category::Group(String::new()),
+                Some(original.clone()),
+                String::new(),
             ),
         };
         if let Err(err) = change {
             self.error = Some(err.to_string());
         } else if self.persist_library(hosts, groups) {
-            self.category = category;
+            if let Some(original) = original {
+                self.group_expansion.rename(&original, &target);
+            }
+            self.category = Category::Group(target);
             self.selected = None;
             self.dismiss(cx);
         }
@@ -130,7 +178,39 @@ impl HostsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{BTreeSet, Host, replace_group, save_group_name};
+    use super::{BTreeSet, GroupExpansion, Host, replace_group, save_group_name};
+
+    #[test]
+    fn search_temporarily_reveals_collapsed_groups_and_preserves_independent_toggles() {
+        let mut groups = GroupExpansion::default();
+        assert!(!groups.is_collapsed("prod"));
+        groups.toggle("prod");
+        groups.toggle("");
+        assert!(groups.is_collapsed("prod") && groups.is_collapsed(""));
+        assert!(!groups.is_collapsed("test"));
+        groups.search_changed(true);
+        assert!(!groups.is_collapsed("prod"));
+        groups.toggle("test");
+        assert!(groups.is_collapsed("test"));
+        groups.search_changed(false);
+        assert!(!groups.is_collapsed("test"));
+        assert!(groups.is_collapsed("prod"));
+        groups.toggle("prod");
+        assert!(!groups.is_collapsed("prod") && groups.is_collapsed(""));
+        groups.reveal("");
+        assert!(!groups.is_collapsed(""));
+    }
+
+    #[test]
+    fn collapsed_group_follows_renames_but_does_not_hide_ungrouped_hosts_on_dissolution() {
+        let mut groups = GroupExpansion::default();
+        groups.toggle("ops");
+        groups.rename("ops", "dev");
+        assert!(!groups.is_collapsed("ops"));
+        assert!(groups.is_collapsed("dev"));
+        groups.rename("dev", "");
+        assert!(!groups.is_collapsed("dev") && !groups.is_collapsed(""));
+    }
 
     #[test]
     fn renaming_and_dissolving_a_group_preserves_host_details() {
