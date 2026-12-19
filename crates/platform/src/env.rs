@@ -261,14 +261,14 @@ impl ExecutionEnv {
                 cmd
             }
             Self::Wsl { distro } => {
-                // On Linux/WSL host running inside the target distro, invoke directly if needed,
-                // otherwise bridge through `wsl.exe -d <distro> --cd <cwd> -- <program> <args>`.
+                // Pass native paths and arguments verbatim. A bare -- invokes the
+                // distro shell, which reinterprets spaces, parentheses and escapes.
                 let mut cmd = Command::new("wsl.exe");
                 cmd.arg("-d").arg(distro);
                 if let Some(dir) = cwd {
                     cmd.arg("--cd").arg(dir);
                 }
-                cmd.arg("--").arg(program).args(args);
+                cmd.arg("--exec").arg(program).args(args);
                 cmd
             }
         }
@@ -341,6 +341,28 @@ fn shell_single_quote(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_preserves_program_paths_and_arguments_without_a_shell() {
+        let env = ExecutionEnv::Wsl {
+            distro: "Ubuntu".into(),
+        };
+        let command = env.build_command("/opt/my cli", &["(test)", r"%f\0"], Some("/my project"));
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "-d",
+                "Ubuntu",
+                "--cd",
+                "/my project",
+                "--exec",
+                "/opt/my cli",
+                "(test)",
+                r"%f\0"
+            ]
+        );
+    }
 
     #[test]
     fn maps_wsl_paths_round_trip_for_windows_host() {

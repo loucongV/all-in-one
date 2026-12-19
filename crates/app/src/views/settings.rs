@@ -1,43 +1,82 @@
-use aio_agent::{AgentKind, SelectOption};
-use aio_workbench::AgentSettings;
-use gpui::StatefulInteractiveElement;
+mod cli_picker;
+
+use aio_agent::{AgentKind, AgentReport, SelectOption};
+use aio_workbench::{AgentConfig, AgentSettings};
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px, relative,
+    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::InputState,
+    input::{InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     switch::Switch,
 };
 
 use super::modals::form_input;
 use crate::app_view::{AioApp, DomainTab};
 use crate::theme::*;
+use cli_picker::CliPicker;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    General,
+    Native,
+}
 
 pub struct AgentEditor {
     kind: AgentKind,
-    path: Entity<InputState>,
+    page: Page,
+    path: Option<String>,
+    detected: Option<Result<String, String>>,
+    detection_id: u64,
+    picker: Option<CliPicker>,
     model: Entity<InputState>,
     mode: Option<String>,
     effort: Option<String>,
-    feedback: Option<Result<&'static str, String>>,
+    feedback: Option<Result<(), String>>,
 }
 
 impl AgentEditor {
     pub fn new(kind: AgentKind, window: &mut Window, cx: &mut Context<AioApp>) -> Self {
+        let model =
+            cx.new(|cx| InputState::new(window, cx).placeholder("跟随原生模型，或输入模型 ID"));
+        cx.subscribe(&model, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.editor.feedback = None;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             kind,
-            path: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("留空自动探测，或填写可执行文件的绝对路径")
-            }),
-            model: cx
-                .new(|cx| InputState::new(window, cx).placeholder("模型 ID，留空使用原生默认模型")),
+            page: Page::General,
+            path: None,
+            detected: None,
+            detection_id: 0,
+            picker: None,
+            model,
             mode: None,
             effort: None,
             feedback: None,
         }
+    }
+
+    fn displayed_path(&self) -> Option<&str> {
+        self.path
+            .as_deref()
+            .or_else(|| self.detected.as_ref()?.as_deref().ok())
+    }
+
+    fn model_id(&self, cx: &gpui::App) -> Option<String> {
+        let value = self.model.read(cx).value().trim().to_owned();
+        (!value.is_empty()).then_some(value)
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker = None;
     }
 }
 
@@ -61,18 +100,52 @@ impl AioApp {
     fn edit_agent(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.service.agent_settings();
         let config = &settings.agents[&kind];
-        let env = self.current_project_env();
         self.editor.kind = kind;
+        self.editor.page = Page::General;
         self.editor.mode = config.mode.clone();
         self.editor.effort = config.effort.clone();
         self.editor.feedback = None;
-        self.editor.path.update(cx, |input, cx| {
-            input.set_value(config.path(&env).unwrap_or_default().to_owned(), window, cx)
-        });
+        self.editor.path = config.path(&self.current_project_env()).map(str::to_owned);
         self.editor.model.update(cx, |input, cx| {
             input.set_value(config.model.clone().unwrap_or_default(), window, cx)
         });
+        let cached = self
+            .service
+            .agent_report(kind, self.current_scope().1.as_deref());
+        self.detect_cli(cached.health.binary_path, cx);
         cx.notify();
+    }
+
+    // A disabled Agent can still be configured. Looking up a path must not start its CLI.
+    fn detect_cli(&mut self, cached: Option<String>, cx: &mut Context<Self>) {
+        self.editor.detection_id += 1;
+        self.editor.detected = None;
+        if self.editor.path.is_some() {
+            return;
+        }
+        if let Some(path) = cached {
+            self.editor.detected = Some(Ok(path));
+            return;
+        }
+        let id = self.editor.detection_id;
+        let kind = self.editor.kind;
+        let env = self.current_project_env();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { env.resolve_binary(kind.id()).await })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r)
+                .map_err(|err| err.to_string());
+            let _ = this.update(cx, |this, cx| {
+                if this.editor.detection_id == id {
+                    this.editor.detected = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn save_settings(
@@ -87,7 +160,7 @@ impl AioApp {
                     self.service
                         .refresh_agent(kind, self.current_scope().1, true);
                 }
-                Ok("已保存")
+                Ok(())
             }
             Err(err) => Err(err.to_string()),
         });
@@ -97,14 +170,9 @@ impl AioApp {
     fn save_parameters(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.service.agent_settings();
         let kind = self.editor.kind;
-        let env = self.current_project_env();
         let config = settings.agents.get_mut(&kind).unwrap();
-        let read = |input: &Entity<InputState>| {
-            let value = input.read(cx).value().trim().to_owned();
-            (!value.is_empty()).then_some(value)
-        };
-        config.set_path(&env, read(&self.editor.path));
-        config.model = read(&self.editor.model);
+        config.set_path(&self.current_project_env(), self.editor.path.clone());
+        config.model = self.editor.model_id(cx);
         config.mode = self.editor.mode.clone();
         config.effort = self.editor.effort.clone();
         self.save_settings(settings, Some(kind), cx);
@@ -115,72 +183,68 @@ impl AioApp {
         choice: Choice,
         options: Vec<SelectOption>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let (prefix, current) = match choice {
-            Choice::Mode => ("mode", &self.editor.mode),
-            Choice::Effort => ("effort", &self.editor.effort),
+    ) -> impl IntoElement + use<> {
+        let (id, current) = match choice {
+            Choice::Mode => ("default-mode", self.editor.mode.clone()),
+            Choice::Effort => ("default-effort", self.editor.effort.clone()),
         };
-        let options = std::iter::once((None, "跟随原生".to_owned()))
-            .chain(options.into_iter().map(|o| (Some(o.value), o.name)));
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1p5()
-            .children(options.map(|(value, name)| {
-                let selected = &value == current;
-                Button::new(SharedString::from(format!(
-                    "default-{prefix}-{}",
-                    value.as_deref().unwrap_or("native")
-                )))
-                .small()
-                .outline()
-                .label(name)
-                .when(selected, |button| {
-                    button
-                        .bg(c(ACCENT_BLUE_BG))
-                        .border_color(c(ACCENT_BLUE))
-                        .text_color(c(TEXT_PRIMARY))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    match choice {
-                        Choice::Mode => this.editor.mode = value.clone(),
-                        Choice::Effort => this.editor.effort = value.clone(),
-                    }
-                    this.editor.feedback = None;
-                    cx.notify();
-                }))
-            }))
+        let label = options
+            .iter()
+            .find(|o| Some(&o.value) == current.as_ref())
+            .map(|o| o.name.clone())
+            .unwrap_or_else(|| "跟随原生".into());
+        let this = cx.entity().downgrade();
+        Button::new(id)
+            .small()
+            .outline()
+            .w_full()
+            .px_4()
+            .h(px(34.))
+            .bg(c(BG_INPUT))
+            .border_color(c(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .child(label)
+                    .child(icon(IconName::ChevronDown, 14.).text_color(c(TEXT_SECONDARY))),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                let choices = std::iter::once((None, "跟随原生".to_owned())).chain(
+                    options
+                        .iter()
+                        .map(|o| (Some(o.value.clone()), o.name.clone())),
+                );
+                for (value, name) in choices {
+                    let this = this.clone();
+                    menu = menu.item(PopupMenuItem::new(name).checked(value == current).on_click(
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                match choice {
+                                    Choice::Mode => app.editor.mode = value.clone(),
+                                    Choice::Effort => app.editor.effort = value.clone(),
+                                }
+                                app.editor.feedback = None;
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+                menu.min_w(px(220.)).max_h(px(240.)).scrollable(true)
+            })
     }
 
-    pub fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.service.agent_settings();
-        let kind = self.editor.kind;
-        let config = &settings.agents[&kind];
-        let project = self.current_scope().1;
-        let report = self.service.agent_report(kind, project.as_deref());
-        let state = if config.enabled {
-            report.state()
-        } else {
-            "已停用"
-        };
-        let health = &report.health;
-        let env = self.current_project_env();
-        let options = self.service.provider(kind).options();
-        let mut commands = self.service.agent_commands(kind, project.as_deref());
-        commands.extend(report.commands);
-        commands.sort_by(|a, b| a.name.cmp(&b.name));
-        commands.dedup_by(|a, b| a.name == b.name);
-        let groups = report.quota.map(|q| q.groups).unwrap_or_default();
-        let empty = if report.probing {
-            "正在探测…"
-        } else if !config.enabled {
-            "启用后可探测"
-        } else {
-            "暂无可用数据"
-        };
-
-        let navigation = div()
-            .w(px(206.))
+    fn agent_navigation(
+        &self,
+        settings: &AgentSettings,
+        project: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .w(px(202.))
             .h_full()
             .flex_shrink_0()
             .bg(c(BG_PANEL))
@@ -189,36 +253,44 @@ impl AioApp {
             .p_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
-                    .py_2()
-                    .px_1()
+                    .px_2()
+                    .py_3()
                     .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child("Agent 接入"),
             )
             .children(AgentKind::ALL.into_iter().map(|agent| {
                 let enabled = settings.agents[&agent].enabled;
-                let report = self.service.agent_report(agent, project.as_deref());
-                let selected = kind == agent;
-                let version = report
-                    .health
-                    .version
-                    .as_ref()
-                    .map(|v| format!(" · {v}"))
-                    .unwrap_or_default();
-                let protocol = self.service.provider(agent).protocol();
+                let report = self.service.agent_report(agent, project);
+                let selected = self.editor.kind == agent;
                 let status = if enabled { report.state() } else { "已停用" };
+                let color = if !enabled {
+                    TEXT_MUTED
+                } else if report.probing {
+                    ACCENT_BLUE
+                } else if report.ready() {
+                    ACCENT_GREEN
+                } else {
+                    ACCENT_AMBER
+                };
+                let symbol = match agent {
+                    AgentKind::Agy => IconName::Sparkles,
+                    AgentKind::Codex => IconName::Terminal,
+                };
                 div()
-                    .id(SharedString::from(format!("card-{}", agent.id())))
-                    .p_2p5()
+                    .id(SharedString::from(format!("agent-{}", agent.id())))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(|d| d.bg(c(ACCENT_BLUE_BG)))
+                    .px_2p5()
+                    .py_3()
                     .rounded_lg()
-                    .border_1()
-                    .border_color(c(if selected { BORDER_STRONG } else { BG_PANEL }))
-                    .bg(c(if selected { BG_ACTIVE } else { BG_PANEL }))
-                    .hover(|s| s.bg(c(BG_HOVER)))
                     .cursor_pointer()
+                    .when(selected, |d| d.bg(c(BG_ACTIVE)))
+                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
                     .flex()
                     .flex_col()
                     .gap_1p5()
@@ -231,11 +303,16 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(icon(IconName::Bot, 15.).text_color(c(TEXT_SECONDARY)))
+                            .gap_2()
+                            .child(icon(symbol, 16.).text_color(c(if selected {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_SECONDARY
+                            })))
                             .child(
                                 div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_sm()
                                     .child(agent.name()),
                             )
                             .when(settings.default == agent, |d| {
@@ -265,77 +342,131 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(format!("{protocol}{version}")),
+                            .flex()
+                            .pl_6()
+                            .items_center()
+                            .gap_1p5()
+                            .child(div().size(px(6.)).rounded_full().bg(c(color)))
+                            .child(hint(status)),
                     )
-                    .child(
-                        div()
-                            .text_color(c(if !enabled {
-                                TEXT_MUTED
-                            } else if report.ready() {
-                                ACCENT_GREEN
-                            } else {
-                                ACCENT_AMBER
-                            }))
-                            .child(status),
-                    )
-            }));
+            }))
+    }
 
-        let detail = div()
-            .w_full()
-            .max_w(px(844.))
-            .p_5()
+    pub fn render_settings_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.service.agent_settings();
+        let kind = self.editor.kind;
+        let config = &settings.agents[&kind];
+        let project = self.current_scope().1;
+        let report = self.service.agent_report(kind, project.as_deref());
+        let protocol = self.service.provider(kind).protocol();
+        let version = report
+            .health
+            .version
+            .as_ref()
+            .map(|v| format!(" · {v}"))
+            .unwrap_or_default();
+        let general = self.editor.page == Page::General;
+        let path_changed = self.editor.path.as_deref() != config.path(&self.current_project_env());
+        let header = div()
             .flex()
-            .flex_col()
-            .gap_4()
+            .items_center()
+            .gap_3()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
+                    .min_w_0()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(kind.name()),
                     )
                     .child(
-                        div()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(format!("{} · {state}", env.label())),
-                    )
-                    .child(div().flex_1())
-                    .when(settings.default != kind, |d| {
-                        d.child(
-                            Button::new("make-default")
-                                .small()
-                                .outline()
-                                .label("设为默认")
-                                .disabled(!config.enabled)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let mut settings = this.service.agent_settings();
-                                    settings.default = kind;
-                                    this.save_settings(settings, None, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("reprobe")
-                            .small()
-                            .outline()
-                            .disabled(report.probing || !config.enabled)
-                            .label(if report.probing {
-                                "探测中…"
-                            } else {
-                                "重新探测"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.service
-                                    .refresh_agent(kind, this.current_scope().1, true);
-                                cx.notify();
-                            })),
+                        hint(format!(
+                            "{protocol}{version}  ·  {}",
+                            self.current_project_env().label()
+                        ))
+                        .truncate(),
                     ),
             )
+            .child(div().flex_1())
+            .when(settings.default != kind && config.enabled, |d| {
+                d.child(
+                    Button::new("make-default")
+                        .small()
+                        .outline()
+                        .label("设为默认")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut settings = this.service.agent_settings();
+                            settings.default = kind;
+                            this.save_settings(settings, None, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("reprobe")
+                    .small()
+                    .ghost()
+                    .disabled(
+                        report.probing
+                            || path_changed
+                            || (!config.enabled && self.editor.path.is_some()),
+                    )
+                    .icon(IconName::RefreshCw)
+                    .label(if report.probing {
+                        "探测中…"
+                    } else if config.enabled {
+                        "重新探测"
+                    } else {
+                        "探测路径"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.detect_cli(None, cx);
+                        this.service
+                            .refresh_agent(kind, this.current_scope().1, true);
+                        cx.notify();
+                    })),
+            );
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap_6()
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .children(
+                [(Page::General, "常规设置"), (Page::Native, "环境与用量")].map(|(page, label)| {
+                    let active = self.editor.page == page;
+                    div()
+                        .id(label)
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(|d| d.text_color(c(ACCENT_BLUE)))
+                        .cursor_pointer()
+                        .py_2p5()
+                        .border_b_2()
+                        .border_color(c(if active { ACCENT_BLUE } else { BG_CANVAS }))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                        .hover(|s| s.text_color(c(TEXT_PRIMARY)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.editor.page = page;
+                            cx.notify();
+                        }))
+                }),
+            );
+        let detail = div()
+            .w_full()
+            .max_w(px(836.))
+            .p_6()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(header)
+            .child(tabs)
             .when_some(
                 self.editor
                     .feedback
@@ -344,45 +475,192 @@ impl AioApp {
                     .cloned(),
                 |d, message| d.child(div().text_color(c(ACCENT_RED)).child(message)),
             )
-            .when_some(health.error.clone(), |d, error| {
-                d.child(div().text_color(c(ACCENT_RED)).child(error))
-            })
-            .when(health.signed_in == Some(false), |d| {
-                d.child(
-                    div()
-                        .text_color(c(ACCENT_AMBER))
-                        .child(format!("请在当前环境运行 {} login 后重新探测", kind.id())),
-                )
-            })
-            .children(
+            .when_some(
                 report
-                    .warnings
-                    .into_iter()
-                    .map(|warning| div().text_color(c(ACCENT_AMBER)).child(warning)),
+                    .health
+                    .error
+                    .clone()
+                    .filter(|_| !general || !path_changed),
+                |d, error| d.child(div().text_color(c(ACCENT_RED)).child(error)),
             )
+            .when(
+                report.health.signed_in == Some(false) && (!general || !path_changed),
+                |d| {
+                    d.child(
+                        div()
+                            .text_color(c(ACCENT_AMBER))
+                            .child(format!("请在当前环境运行 {} login 后重新探测", kind.id())),
+                    )
+                },
+            )
+            .when(general, |d| {
+                d.child(self.general_settings(config, path_changed, cx))
+            })
+            .when(!general, |d| {
+                d.child(self.native_details(config.enabled, project.as_deref(), report))
+            });
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .text_xs()
+            .text_color(c(TEXT_PRIMARY))
+            .child(self.agent_navigation(&settings, project.as_deref(), cx))
             .child(
-                section("基础接入")
-                    .child(hint(format!("CLI 路径 · 仅用于 {}", env.label())))
-                    .child(form_input(&self.editor.path, false))
-                    .when_some(health.binary_path.clone(), |d, path| {
-                        d.child(hint(format!("当前路径  {path}")))
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-scroll-{}-{general}",
+                        kind.id()
+                    )))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(detail),
+            )
+    }
+
+    fn cli_path_selector(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let manual = self.editor.path.is_some();
+        let path = self
+            .editor
+            .displayed_path()
+            .unwrap_or(if self.editor.detected.is_none() {
+                "正在探测…"
+            } else {
+                "未找到可执行文件，请手动选择"
+            })
+            .to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .h(px(24.))
+                    .child(heading("CLI 路径"))
+                    .child(hint(if manual {
+                        "手动指定"
+                    } else {
+                        "自动探测"
+                    }))
+                    .when(manual, |d| {
+                        d.child(div().flex_1()).child(
+                            Button::new("reset-path")
+                                .small()
+                                .ghost()
+                                .label("恢复自动探测")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.editor.path = None;
+                                    this.editor.feedback = None;
+                                    this.detect_cli(None, cx);
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
             .child(
-                section("默认会话参数")
-                    .child(hint(format!(
-                        "仅应用于新建的 {} 会话，已有和导入的会话保留原参数。",
-                        kind.name()
-                    )))
-                    .child(hint("权限与审批"))
-                    .child(self.setting_choices(Choice::Mode, options.available_modes, cx))
-                    .child(hint("模型"))
-                    .child(form_input(&self.editor.model, false))
-                    .child(hint("推理强度"))
-                    .child(self.setting_choices(
-                        Choice::Effort,
-                        options.available_thought_levels,
-                        cx,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("cli-location")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(36.))
+                            .px_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .bg(c(BG_INPUT))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c(BORDER_STRONG)))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::Terminal, 15.).text_color(c(TEXT_SECONDARY)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .child(path.clone()),
+                            )
+                            .tooltip(path_tooltip(
+                                if !manual && let Some(Err(message)) = &self.editor.detected {
+                                    message.clone()
+                                } else {
+                                    path
+                                },
+                            ))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_cli_picker(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("change-cli")
+                            .small()
+                            .outline()
+                            .h(px(36.))
+                            .px_3()
+                            .icon(IconName::FolderOpen)
+                            .label("修改…")
+                            .accessibility_label("修改 CLI 路径")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_cli_picker(window, cx)),
+                            ),
+                    ),
+            )
+    }
+
+    fn general_settings(
+        &self,
+        config: &AgentConfig,
+        path_changed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let kind = self.editor.kind;
+        let options = self.service.provider(kind).options();
+        let dirty = path_changed
+            || self.editor.model_id(cx) != config.model
+            || self.editor.mode != config.mode
+            || self.editor.effort != config.effort;
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(self.cli_path_selector(cx))
+            .child(div().h_px().bg(c(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(heading("新会话默认值"))
+                            .child(hint(format!(
+                                "仅用于新建的 {} 会话，已有和导入的会话保留原参数。",
+                                kind.name()
+                            ))),
+                    )
+                    .child(field(
+                        "权限与审批",
+                        self.setting_choices(Choice::Mode, options.available_modes, cx),
+                    ))
+                    .child(field("模型", form_input(&self.editor.model, false)))
+                    .child(field(
+                        "推理强度",
+                        self.setting_choices(Choice::Effort, options.available_thought_levels, cx),
                     )),
             )
             .child(
@@ -390,18 +668,72 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when_some(self.editor.feedback.clone(), |d, message| match message {
-                        Ok(msg) => d.child(div().text_color(c(ACCENT_GREEN)).child(msg)),
-                        Err(msg) => d.child(div().text_color(c(ACCENT_RED)).child(msg)),
+                    .when(path_changed, |d| d.child(hint("保存后将使用新路径")))
+                    .when(!dirty && matches!(self.editor.feedback, Some(Ok(_))), |d| {
+                        d.child(hint("已保存"))
                     })
                     .child(div().flex_1())
+                    .when(dirty, |d| {
+                        d.child(
+                            Button::new("cancel-settings")
+                                .small()
+                                .ghost()
+                                .label("撤销更改")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_agent(kind, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("save-agent")
                             .small()
                             .primary()
-                            .label("保存配置")
+                            .px_4()
+                            .h(px(32.))
+                            .disabled(!dirty)
+                            .label("保存更改")
                             .on_click(cx.listener(|this, _, _, cx| this.save_parameters(cx))),
                     ),
+            )
+    }
+
+    fn native_details(
+        &self,
+        enabled: bool,
+        project: Option<&str>,
+        report: AgentReport,
+    ) -> impl IntoElement + use<> {
+        let mut commands = self.service.agent_commands(self.editor.kind, project);
+        commands.extend(report.commands);
+        commands.sort_by(|a, b| a.name.cmp(&b.name));
+        commands.dedup_by(|a, b| a.name == b.name);
+        let groups = report.quota.map(|q| q.groups).unwrap_or_default();
+        let empty = if report.probing {
+            "正在探测…"
+        } else if !enabled {
+            "启用后可探测"
+        } else {
+            "暂无可用数据"
+        };
+        let health = &report.health;
+        let state = if !enabled {
+            "已停用"
+        } else if health.signed_in == Some(true) {
+            "已登录"
+        } else if health.signed_in == Some(false) {
+            "未登录"
+        } else {
+            empty
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(
+                report
+                    .warnings
+                    .into_iter()
+                    .map(|warning| div().text_color(c(ACCENT_AMBER)).child(warning)),
             )
             .child(
                 section("原生环境与配额")
@@ -460,7 +792,7 @@ impl AioApp {
             .child(
                 section(format!("Skills 与斜杠命令 · {}", commands.len()))
                     .when(commands.is_empty(), |d| {
-                        d.child(hint(if config.enabled && !report.probing {
+                        d.child(hint(if enabled && !report.probing {
                             "暂无命令，部分命令需要先连接会话。"
                         } else {
                             empty
@@ -481,25 +813,32 @@ impl AioApp {
                                     .child(name)
                             })),
                     ),
-            );
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .text_xs()
-            .text_color(c(TEXT_PRIMARY))
-            .child(navigation)
-            .child(
-                div()
-                    .id(SharedString::from(format!("settings-scroll-{}", kind.id())))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(detail),
             )
     }
+}
+
+fn path_tooltip(path: String) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    move |window, cx| {
+        gpui_component::tooltip::Tooltip::new(path.clone())
+            .max_w(px(460.))
+            .build(window, cx)
+    }
+}
+
+fn heading(label: &'static str) -> gpui::Div {
+    div()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
+}
+
+fn field(label: &'static str, input: impl IntoElement) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(div().w(px(96.)).text_size(px(13.)).child(label))
+        .child(div().flex_1().min_w_0().child(input))
 }
 
 fn section(title: impl Into<String>) -> gpui::Div {

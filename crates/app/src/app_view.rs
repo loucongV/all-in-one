@@ -56,6 +56,7 @@ pub enum ActiveModal {
     Usage,
     Mcp,
     AttachImage,
+    CliPicker,
     RenameProject { project_id: String },
     RenameSession { session_id: String },
     ConfirmDeleteProject { project_id: String },
@@ -475,6 +476,7 @@ impl AioApp {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.editor.close_picker();
         self.active_modal = None;
         self.modal_error = None;
         cx.notify();

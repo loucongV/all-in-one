@@ -1,4 +1,5 @@
 pub mod env;
+pub mod executables;
 pub mod logging;
 pub mod storage;
 pub mod worktree;

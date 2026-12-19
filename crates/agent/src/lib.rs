@@ -3,7 +3,7 @@ pub mod types;
 pub use types::*;
 
 use aio_platform::ExecutionEnv;
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -81,18 +81,7 @@ pub struct Target<'a> {
 
 impl Target<'_> {
     pub async fn home(&self) -> Result<String> {
-        if !self.env.is_wsl() {
-            return Ok(dirs::home_dir()
-                .context("用户目录不可用")?
-                .to_string_lossy()
-                .into_owned());
-        }
-        let output = self.env.exec("printenv", &["HOME"], None).await?;
-        ensure!(
-            output.success() && output.stdout.trim().starts_with('/'),
-            "无法读取 WSL 用户目录"
-        );
-        Ok(output.stdout.trim().to_owned())
+        self.env.home_directory().await
     }
 }
 

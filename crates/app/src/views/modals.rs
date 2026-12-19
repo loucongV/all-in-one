@@ -25,6 +25,7 @@ impl AioApp {
         };
 
         let body = match modal {
+            ActiveModal::CliPicker => self.render_cli_picker(cx).into_any_element(),
             ActiveModal::AddProject => self.render_add_project_modal(cx).into_any_element(),
             ActiveModal::NewSession { project_id } => self
                 .render_new_session_modal(&project_id, cx)
@@ -71,7 +72,7 @@ impl AioApp {
             .into_any_element()
     }
 
-    fn render_modal_header(
+    pub(super) fn render_modal_header(
         &self,
         title: &'static str,
         subtitle: Option<String>,
@@ -2708,7 +2709,7 @@ fn inline_error(err: Option<String>) -> impl IntoElement {
         })
 }
 
-fn modal_shadow() -> Vec<BoxShadow> {
+pub(super) fn modal_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: hsla(0.0, 0.0, 0.0, 0.56),
         offset: point(px(0.0), px(14.0)),

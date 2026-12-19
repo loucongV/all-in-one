@@ -140,7 +140,6 @@ dependencies = [
  "aio-platform",
  "anyhow",
  "async-trait",
- "dirs",
  "serde",
  "serde_json",
  "tokio",
