@@ -7,8 +7,8 @@ use aio_agent_agy::{ChangedFile, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::ExecutionEnv;
 use aio_workbench::{PreviewContent, SessionViewSnapshot, WorkbenchEvent, WorkbenchService};
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
@@ -179,6 +179,20 @@ impl AioApp {
             },
         );
 
+        let weak_keys = cx.entity().downgrade();
+        let sub_keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            let Some(app) = weak_keys.upgrade() else {
+                return;
+            };
+            let handled = app.update(cx, |this, cx| {
+                this.handle_slash_keystroke(&ev.keystroke, window, cx)
+            });
+            if handled {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+
         // Discover WSL distros asynchronously for the Add Workspace modal
         let svc_wsl = Arc::clone(&service);
         cx.spawn(async move |this, cx| {
@@ -238,7 +252,13 @@ impl AioApp {
             session_title_input,
             worktree_branch_input,
             search_input,
-            _subscriptions: vec![sub_composer, sub_project_path, sub_project_name, sub_search],
+            _subscriptions: vec![
+                sub_composer,
+                sub_project_path,
+                sub_project_name,
+                sub_search,
+                sub_keys,
+            ],
             sidebar_open: true,
             sidebar_seam_hovered: false,
             active_modal: None,
@@ -750,6 +770,65 @@ impl AioApp {
         matches.into_iter().map(|(_, cmd)| cmd).collect()
     }
 
+    /// Handles Up / Down / Tab / Enter / Escape before Textarea keybindings consume them.
+    pub fn handle_slash_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_modal.is_some() || self.domain != DomainTab::Agent {
+            return false;
+        }
+        let suggestions = self.current_slash_suggestions(cx);
+        if suggestions.is_empty() {
+            return false;
+        }
+        let len = suggestions.len();
+        match keystroke.key.as_str() {
+            "up" => {
+                let cur = self.slash_selected_idx.min(len - 1);
+                self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
+                cx.notify();
+                true
+            }
+            "down" => {
+                let cur = self.slash_selected_idx.min(len - 1);
+                self.slash_selected_idx = (cur + 1) % len;
+                cx.notify();
+                true
+            }
+            "tab" => {
+                let idx = self.slash_selected_idx.min(len - 1);
+                let name = suggestions[idx].name.clone();
+                self.apply_slash_command(&name, window, cx);
+                true
+            }
+            "enter" if !keystroke.modifiers.shift => {
+                let idx = self.slash_selected_idx.min(len - 1);
+                let selected = &suggestions[idx];
+                let draft = self.composer.read(cx).value().to_string();
+                let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
+                if !selected.name.eq_ignore_ascii_case(prefix) {
+                    let name = selected.name.clone();
+                    self.apply_slash_command(&name, window, cx);
+                    true
+                } else {
+                    false
+                }
+            }
+            "escape" => {
+                self.slash_selected_idx = 0;
+                self.composer.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn open_preview(&mut self, raw_path: String, is_diff: bool, cx: &mut Context<Self>) {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
@@ -851,62 +930,6 @@ impl Render for AioApp {
                     .text_color(c(TEXT_PRIMARY))
                     .flex()
                     .flex_col()
-                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if this.active_modal.is_some() || this.domain != DomainTab::Agent {
-                            return;
-                        }
-                        let suggestions = this.current_slash_suggestions(cx);
-                        if suggestions.is_empty() {
-                            return;
-                        }
-                        let len = suggestions.len();
-                        let key = ev.keystroke.key.as_str();
-                        match key {
-                            "up" => {
-                                let cur = this.slash_selected_idx.min(len - 1);
-                                this.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            "down" => {
-                                let cur = this.slash_selected_idx.min(len - 1);
-                                this.slash_selected_idx = (cur + 1) % len;
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            "tab" => {
-                                let idx = this.slash_selected_idx.min(len - 1);
-                                let name = suggestions[idx].name.clone();
-                                this.apply_slash_command(&name, window, cx);
-                                cx.stop_propagation();
-                            }
-                            "enter" if !ev.keystroke.modifiers.shift => {
-                                let idx = this.slash_selected_idx.min(len - 1);
-                                let selected = &suggestions[idx];
-                                let draft = this.composer.read(cx).value().to_string();
-                                let prefix = draft
-                                    .trim_start()
-                                    .strip_prefix('/')
-                                    .unwrap_or("");
-                                // If the user already typed the exact command, let Enter send it directly;
-                                // otherwise complete the highlighted command first.
-                                if !selected.name.eq_ignore_ascii_case(prefix) {
-                                    let name = selected.name.clone();
-                                    this.apply_slash_command(&name, window, cx);
-                                    cx.stop_propagation();
-                                }
-                            }
-                            "escape" => {
-                                this.slash_selected_idx = 0;
-                                this.composer.update(cx, |st, cx| {
-                                    st.set_value("", window, cx);
-                                });
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                            _ => {}
-                        }
-                    }))
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if ev.keystroke.key == "f11" {
                             window.toggle_fullscreen();
