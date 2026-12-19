@@ -1,4 +1,4 @@
-//! Prompt setup is confined to the new interactive shell. No input is sent to the PTY.
+//! Shell integration is scoped to the new child process. No input is sent to its PTY.
 use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 
@@ -7,38 +7,58 @@ use crate::Shell;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptStyle {
+    // The old default was saved automatically even when users never changed it.
     #[default]
-    Aio,
+    #[serde(alias = "aio")]
     Shell,
+    Minimal,
 }
 
-// Keep the script a separate argument, including when wsl.exe forwards it. Bash reads
-// the rc file from a pipe before displaying its first prompt or reading any input.
+// Pass the startup script as a separate argument, including through wsl.exe.
+// The interactive Bash reads the rc file from a pipe before the first prompt.
 const BASH_INIT: &str = r#"exec "$BASH" --rcfile <(printf "%s\n" "$1") -i"#;
-const BASH_RC: &str = include_str!("prompt.bash");
-const ZSH_INIT: &str = include_str!("prompt.zsh");
 const FISH_INIT: &str = r#"
-function fish_prompt
-    set -l code $status
-    printf '\e[1;94;40m AIO \e[0;37m %s ' (prompt_pwd)
-    if test $code -eq 0
-        printf '\e[32m>'
-    else
-        printf '\e[31m%d >' $code
-    end
-    printf '\e[0m '
+function __aio_start --on-event fish_preexec
+    printf '\e]133;C\a'
 end
-function fish_right_prompt
+function __aio_finish --on-event fish_postexec
+    printf '\e]133;D;%d\a' $status
+end
+if test @STYLE@ = minimal
+    function fish_prompt
+        set -l dir $PWD
+        if test "$dir" = "$HOME"
+            set dir '~'
+        else if string match -q "$HOME/*" -- "$dir"
+            set dir (string replace "$HOME" '~' -- "$dir")
+        end
+        printf '\e[34m%s \e[32m❯\e[0m ' "$dir"
+    end
+    function fish_right_prompt
+    end
 end"#;
-const POWERSHELL_INIT: &str = r#"function global:prompt {
+const POWERSHELL_INIT: &str = r#"
+$global:__aioNativePrompt = $function:prompt
+if (Test-Path Function:PSConsoleHostReadLine) {
+    $global:__aioReadLine = $function:PSConsoleHostReadLine
+    function global:PSConsoleHostReadLine {
+        $line = & $global:__aioReadLine
+        if (![string]::IsNullOrWhiteSpace($line)) {
+            [Console]::Write(('{0}]133;C{1}' -f [char]27, [char]7))
+        }
+        return $line
+    }
+}
+function global:prompt {
     $ok = $?
     $esc = [char]27
+    [Console]::Write(('{0}]133;D;{1}{2}' -f $esc, [int](!$ok), [char]7))
+    if ('@STYLE@' -eq 'shell') { return & $global:__aioNativePrompt }
     $dir = $executionContext.SessionState.Path.CurrentLocation.Path
     if ($dir -eq $HOME) { $dir = '~' }
-    $marker = if ($ok) { "$esc[32m>" } else { "$esc[31m>" }
-    "$esc[1;94;40m AIO $esc[0;37m $dir $marker$esc[0m "
+    "$esc[34m$dir $esc[32m❯$esc[0m "
 }"#;
-const POSIX_PROMPT: &str = "\x1b[1;94;40m AIO \x1b[0;37m ${PWD} \x1b[32m>\x1b[0m ";
+const POSIX_MINIMAL: &str = "\x1b[34m${PWD} \x1b[32m❯\x1b[0m ";
 
 // Let the target distribution choose the executable. Never substitute a host shell.
 const WSL_INIT: &str = r#"
@@ -46,11 +66,19 @@ case "${SHELL##*/}" in
     bash) exec "$SHELL" -c "$1" aio "$2" ;;
     zsh) exec "$SHELL" -dfc "$3" aio "$SHELL" ;;
     fish) exec "$SHELL" -i -C "$4" ;;
-    sh|dash) PS1="$5" exec "$SHELL" -i ;;
-    *) exec "$SHELL" -i ;;
-esac"#;
+    sh|dash) if [ -n "$5" ]; then export PS1="$5"; fi ;;
+esac
+exec "$SHELL" -i"#;
 
-pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell) {
+pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell, style: PromptStyle) {
+    let mode = match style {
+        PromptStyle::Shell => "shell",
+        PromptStyle::Minimal => "minimal",
+    };
+    let init = |script: &str| script.replace("@STYLE@", mode);
+    let bash = || init(include_str!("prompt.bash"));
+    let zsh = || init(include_str!("prompt.zsh"));
+    let fish = || init(FISH_INIT);
     let Shell::Local(path) = shell else {
         command.args([
             "--exec",
@@ -59,30 +87,31 @@ pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell) {
             WSL_INIT,
             "aio",
             BASH_INIT,
-            BASH_RC,
-            ZSH_INIT,
-            FISH_INIT,
-            POSIX_PROMPT,
+            &bash(),
+            &zsh(),
+            &fish(),
+            if style == PromptStyle::Minimal {
+                POSIX_MINIMAL
+            } else {
+                ""
+            },
         ]);
         return;
     };
     match path.file_stem().and_then(|name| name.to_str()) {
-        Some("bash") => command.args(["-c", BASH_INIT, "aio", BASH_RC]),
+        Some("bash") => command.args(["-c", BASH_INIT, "aio", &bash()]),
         Some("zsh") => {
-            command.args(["-dfc", ZSH_INIT, "aio"]);
+            command.args(["-dfc", &zsh(), "aio"]);
             command.arg(path);
         }
-        Some("fish") => command.args(["-i", "-C", FISH_INIT]),
-        Some("sh" | "dash") => command.env("PS1", POSIX_PROMPT),
+        Some("fish") => command.args(["-i", "-C", &fish()]),
+        Some("sh" | "dash") if style == PromptStyle::Minimal => command.env("PS1", POSIX_MINIMAL),
         Some("pwsh" | "powershell") => {
-            command.args(["-NoLogo", "-NoExit", "-Command", POWERSHELL_INIT])
+            command.args(["-NoLogo", "-NoExit", "-Command", &init(POWERSHELL_INIT)])
         }
-        // Windows interop does not carry the WSL process's PROMPT environment variable.
-        Some("cmd") => command.args([
-            "/k",
-            "prompt",
-            "$E[1;94;40m$SAIO$S$E[0;37m$S$P$S$E[32m$G$E[0m$S",
-        ]),
+        Some("cmd") if style == PromptStyle::Minimal => {
+            command.args(["/k", "prompt", "$E[34m$P$S$E[32m$G$E[0m$S"])
+        }
         _ => {}
     }
 }

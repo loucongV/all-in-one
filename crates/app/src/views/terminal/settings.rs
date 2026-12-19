@@ -3,6 +3,8 @@ use crate::app_view::AioApp;
 use aio_terminal::PromptStyle;
 use gpui_component::switch::Switch;
 
+pub(super) const SYMBOL_FONT: &str = "Symbols Nerd Font Mono";
+
 impl TerminalView {
     pub(super) fn font_family(&self) -> String {
         if self.settings.font.is_empty() {
@@ -49,6 +51,9 @@ impl AioApp {
                 .all_font_names()
                 .into_iter()
                 .filter(|name| {
+                    if name == SYMBOL_FONT {
+                        return false;
+                    }
                     let name = name.to_ascii_lowercase();
                     [
                         "mono",
@@ -61,6 +66,7 @@ impl AioApp {
                         "fira code",
                         "source code",
                         "hack",
+                        "nerd font",
                     ]
                     .iter()
                     .any(|part| name.contains(part))
@@ -72,8 +78,8 @@ impl AioApp {
             .map(|n| (format!("{n} 行"), n))
             .to_vec();
         let prompts = vec![
-            ("AIO".into(), PromptStyle::Aio),
             ("跟随 Shell".into(), PromptStyle::Shell),
+            ("极简模式".into(), PromptStyle::Minimal),
         ];
         let sample = div()
             .flex()
@@ -87,17 +93,9 @@ impl AioApp {
             .py_3()
             .font_family(view.font_family())
             .text_size(px(prefs.font_size as f32))
-            .when(prefs.prompt == PromptStyle::Aio, |d| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .bg(c(TERMINAL_ANSI[0]))
-                        .text_color(c(TERMINAL_ANSI[12]))
-                        .font_weight(FontWeight::BOLD)
-                        .child(" AIO "),
-                )
-                .child(div().text_color(c(TERMINAL_ANSI[7])).child("~/project"))
-                .child(div().text_color(c(TERMINAL_ANSI[2])).child(">"))
+            .when(prefs.prompt == PromptStyle::Minimal, |d| {
+                d.child(div().text_color(c(TERMINAL_ANSI[4])).child("~/project"))
+                    .child(div().text_color(c(TERMINAL_ANSI[2])).child("❯"))
             })
             .child(
                 div()
@@ -117,7 +115,7 @@ impl AioApp {
             .child(hint("更改即时保存。独立工作区和 Agent 底部面板共用终端与偏好设置。"))
             .child(choice("默认 Shell", prefs.default_shell.clone(), profiles, |p, v| p.default_shell = v, cx))
             .child(choice("提示符", prefs.prompt, prompts, |p, v| p.prompt = v, cx))
-            .child(hint("Shell 和提示符仅对新建终端生效。Agent 终端沿用会话工作目录。"))
+            .child(hint("默认保留 Shell 主题。极简模式只显示目录和箭头。更改后新建终端生效。"))
             .child(choice("字体", prefs.font.clone(), fonts, |p, v| p.font = v, cx))
             .child(choice("字号", prefs.font_size, sizes, |p, v| p.font_size = v, cx))
             .child(sample)

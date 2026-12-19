@@ -38,6 +38,11 @@ fn main() -> anyhow::Result<()> {
     let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
+        if let Err(error) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            include_bytes!("../assets/terminal/SymbolsNerdFontMono-Regular.ttf"),
+        )]) {
+            tracing::warn!(%error, "无法加载终端符号字体");
+        }
         Theme::change(ThemeMode::Dark, None, cx);
         {
             let installed = cx.text_system().all_font_names();

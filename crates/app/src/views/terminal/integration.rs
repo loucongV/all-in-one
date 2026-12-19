@@ -249,11 +249,23 @@ impl TerminalView {
     pub(super) fn status_bar(&self) -> AnyElement {
         let pane = self.workspace.pane();
         let running = pane.is_some_and(|p| p.running());
+        let branch = self
+            .branch
+            .as_ref()
+            .filter(|b| Some(b.pane) == self.workspace.active_id())
+            .and_then(|b| b.name.clone());
         let title = pane
             .map(|p| {
+                let shell = &p.launch.shell;
+                let environment = match shell {
+                    Shell::Local(_) => {
+                        format!("{}    {}", shell.environment_label(), shell.label())
+                    }
+                    Shell::Wsl(_) => shell.environment_label(),
+                };
                 format!(
                     "{}    {}",
-                    p.launch.shell.label(),
+                    environment,
                     p.launch.cwd.as_deref().unwrap_or("~")
                 )
             })
@@ -282,7 +294,33 @@ impl TerminalView {
             } else {
                 "无终端"
             })
-            .child(div().min_w_0().flex_1().truncate().child(title))
+            .when_some(branch, |d, name| {
+                d.child(
+                    div()
+                        .id("terminal-branch")
+                        .max_w(px(230.))
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon(IconName::GitBranch, 13.))
+                        .child(div().truncate().child(name.clone()))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .id("terminal-location")
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(title.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    }),
+            )
             .child(format!(
                 "{} 个终端     UTF-8     {}px",
                 self.workspace.panes.len(),

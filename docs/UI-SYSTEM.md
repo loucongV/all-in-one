@@ -59,6 +59,7 @@
 - `Ctrl+Shift+D` 左右分屏，`Ctrl+Shift+E` 上下分屏。拖动分隔条调整比例，`Alt+方向键` 切换面板，`Ctrl+Shift+Enter` 最大化或还原。用 `Ctrl+Tab` 切换标签，`Ctrl+Shift+T` 新建，`Ctrl+Shift+W` 关闭当前面板。
 - `Ctrl+Shift+C / V` 复制或粘贴，`Ctrl+C` 传给前台程序。拖入文件会填入带引号的路径。按住 Ctrl 或 Command 点击 HTTP(S) 链接。用 `Ctrl+Shift+F` 搜索，Enter 和 Shift+Enter 切换匹配项，Esc 退出搜索。
 - 选中输出后按 `Ctrl+Shift+A` 或用右键菜单，将文字、目录和环境追加到关联会话的草稿。没有关联会话时使用当前选中的会话。检查内容后自行发送。Agent 回答中的 Shell 代码块可通过「填入终端」选择，填入后手动按回车执行。多行命令需要 Shell 支持括号粘贴。
-- 新建终端默认使用单行 AIO 提示符。蓝色 AIO 标记后显示目录和输入箭头。Bash、Zsh 和 Fish 用红色退出码标出失败，PowerShell 用红色箭头标出失败。sh 和 CMD 使用固定箭头。WSL 根据目标发行版的 Shell 选择样式，其他 Shell 沿用原生提示符。
-- 「设置 → 终端」可将提示符切换为「跟随 Shell」以使用 Starship 等原有主题。提示符与默认 Shell 仅在新建或重新启动终端时生效。启动脚本只在对应终端内使用，不修改用户配置文件。
+- 「设置 → 终端 → 提示符」默认选中「跟随 Shell」，保留 Starship 等原有主题。「极简模式」只显示当前目录和输入箭头，例如 `~/project ❯`。旧版默认的 AIO 样式自动转为「跟随 Shell」。切换只影响新建或重新启动的终端，启动脚本仅在子进程内生效。
+- 命令左侧的绿点表示执行成功，红点表示失败。标记跟随命令行滚动，不占用文本列，也不会被选中或复制。Bash 4.4+、Zsh、Fish 和使用 PSReadLine 的 PowerShell 通过 OSC 133 通知终端。没有收到命令边界和退出状态的行保持空白，包括普通 sh 和 CMD。
+- 独立工作区的状态栏显示活动面板的运行环境、Shell、工作目录和可用的 Git 分支。悬停查看完整路径和分支名。字体优先使用所选等宽字体，缺失的图标可由随应用内置的 [Symbols Nerd Font Mono](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1) 补齐，来源和许可见 `crates/app/assets/terminal/`。
 - 终端偏好还包括等宽字体、字号、滚动历史、选中自动复制、多行粘贴确认与关闭确认。按住 Ctrl 滚动鼠标可调整字号，`Ctrl+0` 还原。偏好即时保存，终端输出无需写入应用数据库。

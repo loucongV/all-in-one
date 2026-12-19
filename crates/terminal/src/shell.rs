@@ -35,6 +35,16 @@ impl Shell {
         }
     }
 
+    pub fn environment_label(&self) -> String {
+        match self {
+            Self::Wsl(distro) => format!("WSL · {distro}"),
+            Self::Local(path) if path.extension().is_some_and(|ext| ext == "exe") => {
+                "Windows".into()
+            }
+            Self::Local(_) => ExecutionEnv::current_local_label(),
+        }
+    }
+
     pub fn for_env(
         env: &ExecutionEnv,
         preferred: Option<&Self>,
@@ -80,9 +90,7 @@ impl Shell {
                 command
             }
         };
-        if style == PromptStyle::Aio {
-            prompt::configure(&mut command, self);
-        }
+        prompt::configure(&mut command, self, style);
         command.env("TERM_PROGRAM", "AIO");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -190,7 +198,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             default_shell: None,
-            prompt: PromptStyle::Aio,
+            prompt: PromptStyle::default(),
             font: String::new(),
             font_size: 14,
             history: 10_000,

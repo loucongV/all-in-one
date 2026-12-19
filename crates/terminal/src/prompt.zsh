@@ -15,11 +15,21 @@ unset AIO_ZDOTDIR AIO_STARTUP
 [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
 [[ -r ${ZDOTDIR:-$HOME}/.zshrc ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
 
-__aio_prompt() {
-    PROMPT='%B%F{12}%K{0} AIO %k%f%b %F{7}%2~%f %(?.%F{2}>.%F{1}%? >)%f '
-    RPROMPT=''
+__aio_start() { printf '\033]133;C\007' }
+__aio_finish() {
+    local code=$?
+    printf '\033]133;D;%d\007' "$code"
+    return "$code"
 }
-precmd_functions+=(__aio_prompt)
+preexec_functions+=(__aio_start)
+precmd_functions=(__aio_finish "${precmd_functions[@]}")
+if [[ @STYLE@ == minimal ]]; then
+    __aio_minimal() {
+        PROMPT='%F{4}%2~%f %F{2}❯%f '
+        RPROMPT=''
+    }
+    precmd_functions+=(__aio_minimal)
+fi
 AIO_ZSH
 export AIO_ZDOTDIR=$ZDOTDIR
 export AIO_STARTUP=$startup

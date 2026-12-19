@@ -274,6 +274,20 @@ impl TerminalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aio_terminal::PromptStyle;
+
+    #[test]
+    fn saved_terminal_preferences_preserve_fonts_and_retire_the_old_brand_prompt() {
+        for raw in [r#"{"font_size":17}"#, r#"{"prompt":"aio","font_size":17}"#] {
+            let settings: TerminalSettings = serde_json::from_str(raw).unwrap();
+            assert_eq!(settings.prompt, PromptStyle::Shell);
+            assert_eq!(settings.font_size, 17);
+        }
+        let minimal: TerminalSettings = serde_json::from_str(r#"{"prompt":"minimal"}"#).unwrap();
+        assert_eq!(minimal.prompt, PromptStyle::Minimal);
+        assert!(serde_json::from_str::<TerminalSettings>(r#"{"prompt":"other"}"#).is_err());
+    }
+
     #[test]
     fn nested_panes_resize_and_collapse_without_recreating_siblings() {
         let mut layout = Layout::Pane(1);

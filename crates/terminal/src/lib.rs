@@ -1,9 +1,12 @@
 //! Shell lifetime and VT emulation are independent of the view displaying the grid.
+mod commands;
 mod input;
 mod prompt;
 mod shell;
 pub use alacritty_terminal::term::cell::Flags;
 pub use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+pub use commands::CommandMark;
+use commands::{CommandHistory, OutputParser};
 pub use input::encode_key;
 pub use prompt::PromptStyle;
 pub use shell::{Shell, TerminalSettings, native_shells};
@@ -23,7 +26,7 @@ use alacritty_terminal::{
     index::{Boundary, Column, Line, Point, Side},
     selection::{Selection, SelectionType},
     term::{Config, Osc52, TermMode, search::RegexSearch},
-    vte::ansi::{Processor, Rgb},
+    vte::ansi::Rgb,
 };
 use anyhow::{Context, Result, ensure};
 use portable_pty::{Child, MasterPty, PtySize, native_pty_system};
@@ -114,6 +117,7 @@ pub struct Terminal {
     writer: Arc<mpsc::Sender<Vec<u8>>>,
     size: Arc<Mutex<Size>>,
     screen: Arc<Mutex<Term<Replies>>>,
+    commands: Arc<Mutex<CommandHistory>>,
     dirty: Arc<AtomicBool>,
     pub exit: Option<String>,
 }
@@ -161,9 +165,11 @@ impl Terminal {
             }
         });
         let grid = screen.clone();
+        let commands = Arc::new(Mutex::new(CommandHistory::default()));
+        let history = commands.clone();
         let pending = dirty.clone();
         thread::spawn(move || {
-            let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+            let mut parser = OutputParser::default();
             let mut bytes = [0u8; 16384];
             loop {
                 let n = match reader.read(&mut bytes) {
@@ -172,7 +178,7 @@ impl Terminal {
                     Err(_) => break,
                     Ok(n) => n,
                 };
-                parser.advance(&mut *grid.lock().unwrap(), &bytes[..n]);
+                parser.advance(&mut grid.lock().unwrap(), &history, &bytes[..n]);
                 pending.store(true, Ordering::Release);
             }
         });
@@ -182,6 +188,7 @@ impl Terminal {
             writer,
             size: viewport,
             screen,
+            commands,
             dirty,
             exit: None,
         })
@@ -189,6 +196,10 @@ impl Terminal {
 
     fn grid(&self) -> MutexGuard<'_, Term<Replies>> {
         self.screen.lock().unwrap()
+    }
+
+    pub fn command_revision(&self) -> u64 {
+        self.commands.lock().unwrap().revision
     }
 
     pub fn working_directory(&self) -> Option<String> {
@@ -429,7 +440,19 @@ impl Terminal {
         let view = screen.renderable_content();
         let offset = view.display_offset as i32;
         let mut cells = Vec::new();
+        let history = self.commands.lock().unwrap();
+        let mut commands = Vec::new();
         for entry in view.display_iter {
+            if let Some(exit_code) = entry
+                .extra
+                .as_deref()
+                .and_then(|extra| history.exit_code(extra))
+            {
+                commands.push(CommandMark {
+                    row: (entry.point.line.0 + offset) as usize,
+                    exit_code,
+                });
+            }
             let flags = entry.flags;
             if flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
@@ -469,6 +492,7 @@ impl Terminal {
         }
         Frame {
             cells,
+            commands,
             offset: view.display_offset,
             history: screen.history_size(),
         }
@@ -484,6 +508,7 @@ fn grid_point(screen: &Term<Replies>, col: usize, row: usize) -> Point {
 
 pub struct Frame {
     pub cells: Vec<Cell>,
+    pub commands: Vec<CommandMark>,
     pub offset: usize,
     pub history: usize,
 }
@@ -560,26 +585,38 @@ PROMPT_COMMAND=starship_precmd
             command.cwd(home.path());
             Terminal::spawn_command(command, 100).unwrap()
         };
-        let mut aio = launch(PromptStyle::default());
-        wait(&mut aio, |term| contents(term).contains("AIO ~>"));
-        aio.send("false\r").unwrap();
-        wait(&mut aio, |term| contents(term).contains("AIO ~1>"));
-        aio.send("echo status=$?; greeting; echo \"$hook\"; cd /\r")
-            .unwrap();
-        wait(&mut aio, |term| contents(term).contains("AIO />"));
-        let output = contents(&aio);
-        assert!(output.contains("status=1alias-okhook-ok"), "{output}");
-        assert!(!output.contains("native>"));
-        assert!(
-            aio.frame()
-                .cells
-                .iter()
-                .any(|cell| { cell.text == ">" && cell.fg == Color::Named(NamedColor::Red) })
-        );
-
-        let mut native = launch(PromptStyle::Shell);
+        let mut native = launch(PromptStyle::default());
         wait(&mut native, |term| contents(term).contains("native>"));
-        assert!(!contents(&native).contains("AIO"));
+        assert!(native.frame().commands.is_empty());
+        native.send("false\r").unwrap();
+        wait(&mut native, |term| {
+            contents(term).matches("native>").count() >= 2
+        });
+        native.send("echo status=$?; greeting\r").unwrap();
+        wait(&mut native, |term| {
+            contents(term).matches("native>").count() >= 3
+        });
+        // macOS still ships Bash 3, which predates the PS0 command-start hook.
+        #[cfg(target_os = "linux")]
+        {
+            let marks = native.frame().commands;
+            assert_eq!(marks.len(), 2);
+            assert_eq!(marks[0].exit_code, 1);
+            assert_eq!(marks[1].exit_code, 0);
+        }
+        let output = contents(&native);
+        assert!(output.contains("status=1alias-ok"), "{output}");
+        assert!(!output.contains("AIO"));
+        assert!(native.find("native> false", false));
+        assert_eq!(native.selected_text().as_deref(), Some("native> false"));
+
+        let mut minimal = launch(PromptStyle::Minimal);
+        wait(&mut minimal, |term| contents(term).contains("~❯"));
+        minimal.send("echo \"$hook\"; cd /\r").unwrap();
+        wait(&mut minimal, |term| contents(term).contains("/❯"));
+        let output = contents(&minimal);
+        assert!(output.contains("hook-ok"), "{output}");
+        assert!(!output.contains("native>") && !output.contains("AIO"));
         assert_eq!(std::fs::read_to_string(profile).unwrap(), rc);
     }
 
@@ -673,10 +710,8 @@ PROMPT_COMMAND=starship_precmd
         );
         let shell = Shell::Wsl("Ubuntu".into());
         let command = shell.command(Some("/tmp/a b"), PromptStyle::Shell).unwrap();
-        assert_eq!(command.get_argv().last().unwrap(), "/tmp/a b");
-        let aio = shell.command(Some("/tmp/a b"), PromptStyle::Aio).unwrap();
-        assert!(aio.get_argv().starts_with(command.get_argv()));
-        assert_eq!(aio.get_argv()[command.get_argv().len()], "--exec");
+        assert_eq!(command.get_argv()[4], "/tmp/a b");
+        assert_eq!(command.get_argv()[5], "--exec");
         assert_eq!(shell.quote_path("/tmp/a'b"), "'/tmp/a'\\''b'");
     }
 }

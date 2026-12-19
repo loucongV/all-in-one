@@ -110,7 +110,11 @@ impl TerminalView {
             Ok(term) => term.exit.clone(),
             Err(e) => Some(e.clone()),
         };
-        let font = font(self.font_family());
+        let mut font = font(self.font_family());
+        // The symbol face has no Latin metrics. Keep cell width tied to the primary font.
+        font.fallbacks = Some(FontFallbacks::from_fonts(vec![
+            super::settings::SYMBOL_FONT.into(),
+        ]));
         let font_size = px(self.settings.font_size.clamp(10, 32) as f32);
         let path = pane.launch.cwd.clone().unwrap_or_else(|| "~".into());
         let order = self
@@ -214,7 +218,8 @@ impl TerminalView {
             .w_full()
             .overflow_hidden()
             .cursor_text()
-            .px(px(12.))
+            .pl(px(22.))
+            .pr(px(10.))
             .py(px(8.))
             .on_mouse_down(
                 MouseButton::Left,
@@ -359,6 +364,22 @@ impl TerminalView {
                             return;
                         }
                         let frame = term.frame();
+                        // Keep decorations outside the PTY grid and its selection coordinates.
+                        for command in &frame.commands {
+                            let color = if command.exit_code == 0 {
+                                ACCENT_GREEN
+                            } else {
+                                ACCENT_RED
+                            };
+                            let dot = Bounds::new(
+                                point(
+                                    bounds.left() - px(14.),
+                                    bounds.top() + px((command.row as f32 + 0.5) * height - 3.),
+                                ),
+                                size(px(6.), px(6.)),
+                            );
+                            window.paint_quad(fill(dot, c(color)).corner_radii(px(3.)));
+                        }
                         let marked = if focused {
                             state.marked.clone()
                         } else {

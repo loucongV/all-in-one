@@ -161,7 +161,9 @@ impl AioApp {
     ) -> Self {
         let projects = service.list_projects();
         let prefs = service.load_ui_prefs();
-        let terminal = cx.new(|cx| TerminalView::new(prefs.terminal.clone(), window, cx));
+        let terminal = cx.new(|cx| {
+            TerminalView::new(prefs.terminal.clone(), service.runtime().clone(), window, cx)
+        });
         let sub_terminal = cx.subscribe_in(
             &terminal,
             window,

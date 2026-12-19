@@ -37,9 +37,19 @@ pub struct TerminalView {
     cursor: Option<Bounds<Pixels>>,
     marked: String,
     poll_task: Option<Task<()>>,
+    runtime: tokio::runtime::Handle,
+    branch: Option<BranchLookup>,
     pending_command: Option<Task<()>>,
     tab_scroll: ScrollHandle,
     _inputs: Vec<Subscription>,
+}
+
+struct BranchLookup {
+    pane: PaneId,
+    cwd: String,
+    revision: u64,
+    name: Option<String>,
+    _task: Task<()>,
 }
 
 pub enum TerminalEvent {
@@ -74,7 +84,12 @@ impl TerminalView {
         self.focus.contains_focused(window, cx)
     }
 
-    pub fn new(settings: TerminalSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        settings: TerminalSettings,
+        runtime: tokio::runtime::Handle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索终端输出"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("标签名称"));
         let search_input =
@@ -108,6 +123,8 @@ impl TerminalView {
             cursor: None,
             marked: String::new(),
             poll_task: None,
+            runtime,
+            branch: None,
             pending_command: None,
             tab_scroll: ScrollHandle::new(),
             _inputs: vec![search_input, rename_input],
@@ -132,6 +149,9 @@ impl TerminalView {
                                 changed = true;
                             }
                         }
+                        if changed || current != this.branch.as_ref().map(|b| b.pane) {
+                            this.refresh_branch(cx);
+                        }
                         if changed {
                             cx.notify();
                         }
@@ -142,6 +162,61 @@ impl TerminalView {
                 }
             }
         })
+    }
+
+    fn refresh_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.workspace.active_id() else {
+            return;
+        };
+        let pane = &self.workspace.panes[&id];
+        let (Ok(term), Some(dir)) = (&pane.terminal, &pane.launch.cwd) else {
+            self.branch = None;
+            return;
+        };
+        let revision = term.command_revision();
+        let previous = self
+            .branch
+            .as_ref()
+            .filter(|b| b.pane == id && b.cwd == *dir);
+        if previous.is_some_and(|b| b.revision == revision) {
+            return;
+        }
+        let env = pane.launch.shell.env();
+        let cwd = dir.clone();
+        let runtime = self.runtime.clone();
+        // Replacing the task cancels stale lookups on pane switches and rapid cd commands.
+        let task = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let branch = runtime
+                .spawn(async move {
+                    tokio::time::timeout(
+                        Duration::from_secs(3),
+                        aio_platform::worktree::current_branch(&env, &cwd),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                })
+                .await;
+            if let Ok(name) = branch {
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(lookup) = &mut this.branch {
+                        lookup.name = name;
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        self.branch = Some(BranchLookup {
+            pane: id,
+            cwd: dir.clone(),
+            revision,
+            name: previous.and_then(|b| b.name.clone()),
+            _task: task,
+        });
+        cx.notify();
     }
 
     fn focus_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,6 +313,7 @@ impl TerminalView {
         }
         if self.workspace.panes.is_empty() {
             self.poll_task = None;
+            self.branch = None;
         }
     }
 
@@ -322,7 +398,7 @@ impl TerminalView {
             cx.emit(TerminalEvent::Agent {
                 session: pane.launch.agent_session.clone(),
                 directory: pane.launch.cwd.clone().unwrap_or_default(),
-                environment: pane.launch.shell.env().label(),
+                environment: pane.launch.shell.environment_label(),
                 text,
             });
         } else {
