@@ -13,7 +13,7 @@ use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
-use crate::app_view::{AioApp, InspectorTab, is_ui_meta_command};
+use crate::app_view::{AioApp, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
@@ -329,12 +329,6 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
-        let changed_count = self.changed_files.len();
-        let diff_label = if changed_count == 0 {
-            "变更 Diff".to_string()
-        } else {
-            format!("变更 · {changed_count}")
-        };
 
         let running_status_text = if is_running {
             match snap.record.status {
@@ -497,58 +491,26 @@ impl AioApp {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .when(needs_reconnect, |d| {
-                                d.child(
-                                    div()
-                                        .id("reconnect-session-btn")
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(c(ACCENT_AMBER_BG))
-                                        .border_1()
-                                        .border_color(c(ACCENT_AMBER))
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(c(ACCENT_AMBER))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.connect_session(sid_reconnect.clone(), cx);
-                                        }))
-                                        .child("连接 / 原会话续接"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("subbar-diff-btn")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(if changed_count > 0 {
-                                        c(BORDER_STRONG)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .text_xs()
-                                    .text_color(if changed_count > 0 {
-                                        c(TEXT_PRIMARY)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_inspector_tab(InspectorTab::Changes, cx);
-                                    }))
-                                    .child(diff_label),
-                            ),
-                    ),
+                    .when(needs_reconnect, |d| {
+                        d.child(
+                            div()
+                                .id("reconnect-session-btn")
+                                .flex_shrink_0()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(c(ACCENT_AMBER_BG))
+                                .border_1()
+                                .border_color(c(ACCENT_AMBER))
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(c(ACCENT_AMBER))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.connect_session(sid_reconnect.clone(), cx);
+                                }))
+                                .child("连接 / 原会话续接"),
+                        )
+                    }),
             )
             .child(
                 // Scrollable rich conversation canvas aligned to the same 860px centered column as composer
