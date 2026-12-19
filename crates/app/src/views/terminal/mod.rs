@@ -22,6 +22,14 @@ use gpui_component::{
 
 use crate::theme::*;
 
+const GRID_CONTEXT: &str = "TerminalGrid";
+
+// GPUI dispatches focus navigation before on_key_down. Leave these keys
+// unbound in the grid so the existing terminal encoder receives them.
+pub fn tab_bindings() -> [KeyBinding; 2] {
+    ["tab", "shift-tab"].map(|key| KeyBinding::new(key, NoAction, Some(GRID_CONTEXT)))
+}
+
 pub struct TerminalView {
     workspace: TerminalWorkspace,
     pub settings: TerminalSettings,
@@ -501,6 +509,10 @@ fn sensitive_output(text: &str) -> bool {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let grid_focused = self.focus.is_focused(window)
+            && !self.searching
+            && self.dialog.is_none()
+            && self.workspace.terminal().is_some();
         let mut root = div()
             .id("terminal-workspace")
             .size_full()
@@ -514,7 +526,11 @@ impl Render for TerminalView {
             .bg(c(BG_CANVAS))
             .text_color(c(TEXT_PRIMARY))
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(if grid_focused {
+                GRID_CONTEXT
+            } else {
+                "Terminal"
+            })
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) {

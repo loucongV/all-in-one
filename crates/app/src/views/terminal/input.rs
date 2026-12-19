@@ -263,3 +263,36 @@ impl EntityInputHandler for TerminalView {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{GRID_CONTEXT, tab_bindings};
+    use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, actions};
+
+    #[test]
+    fn only_the_terminal_grid_receives_tab_instead_of_focus_navigation() {
+        actions!(test, [MoveFocus]);
+        let root = KeyContext::parse("Root").unwrap();
+        let grid = KeyContext::parse(GRID_CONTEXT).unwrap();
+        let form = KeyContext::parse("Terminal").unwrap();
+        let mut keymap = Keymap::default();
+        keymap.add_bindings(
+            ["tab", "shift-tab"].map(|key| KeyBinding::new(key, MoveFocus, Some("Root"))),
+        );
+        keymap.add_bindings(tab_bindings());
+        for (key, bytes) in [("tab", &b"\t"[..]), ("shift-tab", &b"\x1b[Z"[..])] {
+            let stroke = Keystroke::parse(key).unwrap();
+            let input = std::slice::from_ref(&stroke);
+            let (actions, pending) =
+                keymap.bindings_for_input(input, &[root.clone(), grid.clone()]);
+            assert!(actions.is_empty() && !pending);
+            assert_eq!(
+                aio_terminal::encode_key(&stroke.key, false, false, stroke.modifiers.shift, false)
+                    .as_deref(),
+                Some(bytes)
+            );
+            let (actions, _) = keymap.bindings_for_input(input, &[root.clone(), form.clone()]);
+            assert_eq!(actions.len(), 1);
+        }
+    }
+}

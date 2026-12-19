@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
     let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
+        cx.bind_keys(views::terminal::tab_bindings());
         if let Err(error) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
             include_bytes!("../assets/terminal/SymbolsNerdFontMono-Regular.ttf"),
         )]) {
