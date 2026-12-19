@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::text::{TextView, TextViewStyle};
 
-use crate::app_view::{AioApp, InspectorTab, ResizeTarget};
+use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
     BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
@@ -56,26 +56,14 @@ impl AioApp {
         };
         let is_preview_tab = self.inspector_tab == InspectorTab::Preview;
 
-        div()
-            .relative()
-            .when(layout.overlay, |d| d.absolute().top_0().right_0().occlude())
-            .w(px(layout.width))
-            .flex_shrink_0()
-            .h_full()
+        layout
+            .panel()
             .overflow_hidden()
             .bg(if is_preview_tab {
                 c(BG_CANVAS)
             } else {
                 c(BG_PANEL)
             })
-            .border_l_1()
-            .border_color(if self.resizing == Some(ResizeTarget::Inspector) {
-                c(ACCENT_BLUE)
-            } else {
-                c(BORDER_SUBTLE)
-            })
-            .flex()
-            .flex_col()
             .child(
                 // Single unified subbar header row (no stacked second toolbar)
                 div()

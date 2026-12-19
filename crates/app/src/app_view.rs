@@ -1863,7 +1863,6 @@ impl Render for AioApp {
             }))
             .child(self.render_titlebar(window, cx))
             .child({
-                        let is_agent = self.domain == DomainTab::Agent;
                         let seam_w = 10.0;
                         let paddings = window_paddings(window);
                         let workspace_width = f32::from(
@@ -1871,7 +1870,16 @@ impl Render for AioApp {
                         ) - RAIL_WIDTH;
                         let sidebar = self.sidebar_layout(workspace_width);
                         let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
-                        let inspector = InspectorLayout::new(stage_width, self.inspector_width);
+                        let inspector = InspectorLayout::new(
+                            stage_width,
+                            self.inspector_width,
+                            self.resizing == Some(ResizeTarget::Inspector),
+                        );
+                        let show_right_seam = !inspector.overlay && match self.domain {
+                            DomainTab::Agent => self.inspector_open,
+                            DomainTab::Ssh => self.hosts.read(cx).can_resize_details(cx),
+                            _ => false,
+                        };
                         let right_seam_r = inspector.width - seam_w / 2.0;
                         let show_right_btn =
                             self.inspector_seam_hovered && self.resizing.is_none();
@@ -1908,7 +1916,7 @@ impl Render for AioApp {
                                             .into_any_element(),
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
-                                            view.render_library(sidebar, workspace_width, window, cx)
+                                            view.render_library(sidebar, inspector, workspace_width, window, cx)
                                                 .into_any_element()
                                         }),
                                         DomainTab::Sql => self
@@ -1925,14 +1933,18 @@ impl Render for AioApp {
                             .when(self.can_toggle_sidebar(cx), |d| {
                                 d.child(self.render_sidebar_seam(sidebar, cx))
                             })
-                            .when(is_agent && self.inspector_open && !inspector.overlay, |d| {
+                            .when(show_right_seam, |d| {
                                 d.child(
                                     // Unified right seam centered on the inspector's left divider line
                                     div()
                                         .id("inspector-seam-trigger")
                                         .absolute()
                                         .top_0()
-                                        .bottom_0()
+                                        .bottom(px(if self.domain == DomainTab::Ssh {
+                                            crate::theme::STATUSBAR_HEIGHT
+                                        } else {
+                                            0.
+                                        }))
                                         .right(px(right_seam_r))
                                         .w(px(seam_w))
                                         .cursor_col_resize()
@@ -1980,7 +1992,11 @@ impl Render for AioApp {
                                                         },
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.inspector_open = false;
+                                                        if this.domain == DomainTab::Ssh {
+                                                            this.hosts.update(cx, |view, cx| view.close_details(cx));
+                                                        } else {
+                                                            this.inspector_open = false;
+                                                        }
                                                         this.inspector_seam_hovered = false;
                                                         cx.notify();
                                                     }))

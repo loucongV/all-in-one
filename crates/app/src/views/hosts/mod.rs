@@ -27,7 +27,7 @@ use gpui_component::{
 use uuid::Uuid;
 
 use super::modals::{form_input, modal_shadow};
-use super::workspace_sidebar::SidebarLayout;
+use super::workspace_sidebar::{InspectorLayout, SidebarLayout};
 use crate::theme::*;
 use editor::Editor;
 use filters::Category;
@@ -330,9 +330,15 @@ impl HostsView {
         self.dialog.is_none() && self.load_error.is_none()
     }
 
+    pub fn close_details(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        cx.notify();
+    }
+
     pub fn render_library(
         &self,
         sidebar: Option<SidebarLayout>,
+        inspector: InspectorLayout,
         width: f32,
         window: &Window,
         cx: &mut Context<Self>,
@@ -364,7 +370,7 @@ impl HostsView {
         }
         let hosts = self.visible_hosts(cx);
         root = root
-            .child(self.library(&hosts, width, sidebar, cx))
+            .child(self.library(&hosts, width, sidebar, inspector, cx))
             .child(self.status_bar(&hosts))
             .when(self.dialog.is_none(), |d| {
                 d.when_some(self.error.clone(), |d, msg| {

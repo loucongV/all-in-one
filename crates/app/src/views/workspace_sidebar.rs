@@ -97,11 +97,12 @@ impl SidebarLayout {
 pub(crate) struct InspectorLayout {
     pub width: f32,
     pub overlay: bool,
+    resizing: bool,
 }
 
 impl InspectorLayout {
-    pub fn new(stage_width: f32, preferred: f32) -> Self {
-        // 先给左栏和会话区留出空间。放不下三栏时，检视面板只覆盖会话区。
+    pub fn new(stage_width: f32, preferred: f32, resizing: bool) -> Self {
+        // 窗口放不下三栏时，只覆盖主区，保留左侧导航。
         let overlay = stage_width < STAGE_MIN_WIDTH + INSPECTOR_MIN_WIDTH;
         let limit = if overlay {
             stage_width
@@ -111,7 +112,31 @@ impl InspectorLayout {
         Self {
             width: preferred.min(limit),
             overlay,
+            resizing,
         }
+    }
+
+    pub fn occupied_width(self) -> f32 {
+        if self.overlay { 0. } else { self.width }
+    }
+
+    pub fn panel(self) -> Div {
+        div()
+            .relative()
+            .when(self.overlay, |d| d.absolute().top_0().right_0().occlude())
+            .w(px(self.width))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .min_w_0()
+            .border_l_1()
+            .border_color(c(if self.resizing {
+                ACCENT_BLUE
+            } else {
+                BORDER_SUBTLE
+            }))
+            .flex()
+            .flex_col()
     }
 
     pub fn max_width(stage_width: f32) -> f32 {
@@ -213,6 +238,7 @@ impl AioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::INSPECTOR_WIDTH;
 
     fn width(sidebars: &Sidebars, domain: DomainTab, workspace_width: f32) -> Option<f32> {
         sidebars
@@ -258,6 +284,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_and_ssh_reserve_the_same_width_at_default_and_after_resizing() {
+        let bars = Sidebars::from_prefs(&UiPrefs::default());
+        for page in [DomainTab::Agent, DomainTab::Ssh] {
+            let stage = 1480. - width(&bars, page, 1480.).unwrap();
+            for preferred in [INSPECTOR_WIDTH, 675.] {
+                let layout = InspectorLayout::new(stage, preferred, false);
+                assert_eq!(layout.width, preferred);
+                assert_eq!(layout.occupied_width(), preferred);
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_does_not_reserve_space_in_the_host_list() {
+        let threshold = STAGE_MIN_WIDTH + INSPECTOR_MIN_WIDTH;
+        let overlay = InspectorLayout::new(threshold - 1., INSPECTOR_WIDTH, false);
+        assert!(overlay.overlay);
+        assert_eq!(overlay.occupied_width(), 0.);
+        let inline = InspectorLayout::new(threshold, INSPECTOR_WIDTH, false);
+        assert!(!inline.overlay);
+        assert_eq!(threshold - inline.occupied_width(), STAGE_MIN_WIDTH);
+    }
+
+    #[test]
     fn narrow_windows_preserve_preferred_width_and_keep_the_divider_clear() {
         let bars = Sidebars::from_prefs(&UiPrefs {
             sidebar_width: Some(420.),
@@ -266,11 +316,11 @@ mod tests {
         let narrow = 760. - RAIL_WIDTH;
         let left = width(&bars, DomainTab::Agent, narrow).unwrap();
         assert_eq!(narrow - left, STAGE_MIN_WIDTH);
-        let inspector = InspectorLayout::new(narrow - left, 560.);
+        let inspector = InspectorLayout::new(narrow - left, INSPECTOR_WIDTH, false);
         assert!(inspector.overlay);
         assert_eq!(inspector.width, narrow - left);
         assert_eq!(width(&bars, DomainTab::Agent, 1200.), Some(420.));
-        let inspector = InspectorLayout::new(780., 560.);
+        let inspector = InspectorLayout::new(780., INSPECTOR_WIDTH, false);
         assert!(!inspector.overlay);
         assert_eq!(inspector.width, 780. - STAGE_MIN_WIDTH);
     }

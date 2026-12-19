@@ -307,24 +307,42 @@ impl HostsView {
             .child(controls)
     }
 
+    fn matches_filters(&self, host: &Host, query: &str) -> bool {
+        self.category.matches(host, || self.offline(host))
+            && match self.status {
+                Reachability::Online => self.reachable(host),
+                Reachability::Offline => self.offline(host),
+                Reachability::All => true,
+            }
+            && (query.is_empty()
+                || [&host.name, &host.address, &host.user, &host.group]
+                    .into_iter()
+                    .chain(host.tags.iter())
+                    .any(|s| s.to_lowercase().contains(query)))
+    }
+
+    fn search_query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    pub fn can_resize_details(&self, cx: &App) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        self.sidebar_available()
+            && self
+                .hosts
+                .iter()
+                .find(|host| host.id == id)
+                .is_some_and(|host| self.matches_filters(host, &self.search_query(cx)))
+    }
+
     pub(super) fn visible_hosts(&self, cx: &App) -> Vec<&Host> {
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.search_query(cx);
         let mut hosts: Vec<_> = self
             .hosts
             .iter()
-            .filter(|h| {
-                self.category.matches(h, || self.offline(h))
-                    && match self.status {
-                        Reachability::Online => self.reachable(h),
-                        Reachability::Offline => self.offline(h),
-                        Reachability::All => true,
-                    }
-                    && (query.is_empty()
-                        || [&h.name, &h.address, &h.user, &h.group]
-                            .into_iter()
-                            .chain(h.tags.iter())
-                            .any(|s| s.to_lowercase().contains(&query)))
-            })
+            .filter(|host| self.matches_filters(host, &query))
             .collect();
         if self.category == Category::Recent {
             hosts.sort_by_key(|h| std::cmp::Reverse(h.last_connected));
@@ -339,18 +357,13 @@ impl HostsView {
         hosts: &[&Host],
         width: f32,
         sidebar: Option<SidebarLayout>,
+        inspector: InspectorLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let recent = self.category == Category::Recent;
         let selected = hosts.iter().copied().find(|h| Some(h.id) == self.selected);
         let stage_width = width - sidebar.map_or(0., |s| s.width);
-        let overlay = stage_width < 680.;
-        let available = stage_width
-            - if selected.is_some() && !overlay {
-                268.
-            } else {
-                0.
-            };
+        let available = stage_width - selected.map_or(0., |_| inspector.occupied_width());
         let compact = available < 610.;
         let cols = ((available - 40.) / 240.).floor().clamp(1., 5.) as u16;
         let mut body = column().flex_1().h_full().p_4().gap_3().child(self.toolbar(
@@ -467,7 +480,9 @@ impl HostsView {
             .gap_0()
             .when_some(sidebar, |d, layout| d.child(self.sidebar(layout, cx)))
             .child(body)
-            .when_some(selected, |d, host| d.child(self.details(host, overlay, cx)))
+            .when_some(selected, |d, host| {
+                d.child(self.details(host, inspector, cx))
+            })
             .into_any_element()
     }
 
@@ -557,19 +572,14 @@ impl HostsView {
         entry.into_any_element()
     }
 
-    fn details(&self, h: &Host, overlay: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn details(&self, h: &Host, layout: InspectorLayout, cx: &mut Context<Self>) -> AnyElement {
         let id = h.id;
         let (state, color) = self.state(h);
         let view = cx.entity().downgrade();
-        let panel = column()
+        let panel = layout
+            .panel()
             .id("host-detail")
-            .w(px(268.))
-            .flex_shrink_0()
-            .h_full()
             .bg(c(BG_PANEL))
-            .when(overlay, |d| d.absolute().right_0().top_0().occlude())
-            .border_l_1()
-            .border_color(c(BORDER_SUBTLE))
             .overflow_y_scroll()
             .p_3()
             .gap_3()
@@ -589,8 +599,7 @@ impl HostsView {
                     .child(
                         tool("hide-details", IconName::X, "关闭详情").on_click(cx.listener(
                             |this, _, _, cx| {
-                                this.selected = None;
-                                cx.notify();
+                                this.close_details(cx);
                             },
                         )),
                     ),
