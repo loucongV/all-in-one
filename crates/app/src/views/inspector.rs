@@ -1,9 +1,11 @@
 use aio_workbench::PreviewContent;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px, relative,
+    StatefulInteractiveElement, StyleRefinement, Styled, div, img, prelude::FluentBuilder as _, px,
+    relative,
 };
-use gpui_component::text::TextView;
+use gpui_component::highlighter::HighlightTheme;
+use gpui_component::text::{TextView, TextViewStyle};
 
 use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
@@ -629,11 +631,12 @@ impl AioApp {
                     if *is_diff {
                         render_diff_block(content).into_any_element()
                     } else if self.preview_raw {
-                        let fenced = wrap_in_code_fence(content, "text");
+                        let fenced = wrap_in_code_fence(content, "");
                         TextView::markdown(
                             SharedString::from(format!("preview-raw-{path}")),
                             fenced,
                         )
+                        .style(borderless_code_style())
                         .selectable(true)
                         .into_any_element()
                     } else {
@@ -679,15 +682,17 @@ impl AioApp {
                                     SharedString::from(format!("preview-code-{path}")),
                                     fenced,
                                 )
+                                .style(borderless_code_style())
                                 .selectable(true)
                                 .into_any_element()
                             }
                             PreviewKind::Plain => {
-                                let fenced = wrap_in_code_fence(content, "text");
+                                let fenced = wrap_in_code_fence(content, "");
                                 TextView::markdown(
                                     SharedString::from(format!("preview-txt-{path}")),
                                     fenced,
                                 )
+                                .style(borderless_code_style())
                                 .selectable(true)
                                 .into_any_element()
                             }
@@ -1024,6 +1029,21 @@ fn detect_preview_kind(path: &str) -> PreviewKind {
         "ini" | "conf" | "env" => PreviewKind::Code("ini"),
         _ => PreviewKind::Plain,
     }
+}
+
+/// Seamless borderless code block style matching the rendered Markdown canvas.
+fn borderless_code_style() -> TextViewStyle {
+    let mut cb = StyleRefinement::default()
+        .bg(c(BG_CANVAS))
+        .p_0()
+        .rounded_none()
+        .border_0();
+    cb.margin.top = Some(px(0.0).into());
+    cb.margin.bottom = Some(px(0.0).into());
+    let mut style = TextViewStyle::default().code_block(cb);
+    style.highlight_theme = HighlightTheme::default_dark();
+    style.is_dark = true;
+    style
 }
 
 /// Wraps source text in a Markdown code fence guaranteed longer than any backtick run inside `content`.
