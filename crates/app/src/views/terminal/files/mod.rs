@@ -2,6 +2,7 @@ mod transfers;
 mod view;
 
 use super::*;
+use crate::views::workspace_sidebar::InspectorLayout;
 use aio_platform::ssh::sftp::{self, Directory, Document, Endpoint, Entry, Kind};
 use gpui_component::input::TextareaState;
 use std::time::Instant;
@@ -13,7 +14,8 @@ pub(super) struct FilePanels {
     visible: bool,
     pub(super) maximized: bool,
     height: Option<f32>,
-    pub(super) resize: Option<(f32, f32)>,
+    width: Option<f32>,
+    pub(super) resize: Option<(SftpDock, Point<Pixels>, f32)>,
 }
 
 impl FilePanels {
@@ -43,10 +45,27 @@ impl FilePanels {
         })
     }
 
-    pub(super) fn resize_to(&mut self, y: f32, window: &Window) {
-        if let Some((start, height)) = self.resize {
-            self.height = Some((height + start - y).clamp(165., Self::max_height(window)));
+    pub(super) fn resize_to(&mut self, position: Point<Pixels>, window: &Window) {
+        match self.resize {
+            Some((SftpDock::Bottom, start, height)) => {
+                self.height = Some(
+                    (height + f32::from(start.y - position.y))
+                        .clamp(165., Self::max_height(window)),
+                );
+            }
+            Some((SftpDock::Right, start, width)) => {
+                let limit = InspectorLayout::max_width(Self::stage_width(window));
+                self.width = Some(
+                    (width + f32::from(start.x - position.x)).clamp(INSPECTOR_MIN_WIDTH, limit),
+                );
+            }
+            None => {}
         }
+    }
+
+    fn stage_width(window: &Window) -> f32 {
+        let padding = gpui_component::window_paddings(window);
+        f32::from(window.viewport_size().width - padding.left - padding.right) - RAIL_WIDTH
     }
 
     fn max_height(window: &Window) -> f32 {
@@ -85,6 +104,17 @@ impl TerminalView {
         self.focus_grid(window, cx);
     }
 
+    fn move_files(&mut self, cx: &mut Context<Self>) {
+        self.files.resize = None;
+        self.files.maximized = false;
+        self.settings.sftp_dock = match self.settings.sftp_dock {
+            SftpDock::Bottom => SftpDock::Right,
+            SftpDock::Right => SftpDock::Bottom,
+        };
+        cx.emit(TerminalEvent::Preferences);
+        cx.notify();
+    }
+
     pub(super) fn file_panel(
         &mut self,
         window: &mut Window,
@@ -101,15 +131,39 @@ impl TerminalView {
             cx.new(|cx| FilePanel::new(parent, self.runtime.clone(), window, cx))
         });
         let maximized = self.files.maximized;
+        let dock = self.settings.sftp_dock;
+        let side = dock == SftpDock::Right;
+        let available = FilePanels::stage_width(window);
+        let size = match dock {
+            SftpDock::Right => self
+                .files
+                .width
+                .unwrap_or(INSPECTOR_WIDTH)
+                .min(InspectorLayout::max_width(available)),
+            SftpDock::Bottom => self
+                .files
+                .height
+                .unwrap_or(268.)
+                .min(FilePanels::max_height(window)),
+        };
+        let layout = FileLayout {
+            dock,
+            maximized,
+            width: if side && !maximized {
+                size - 4.
+            } else {
+                available
+            },
+        };
         let needs_sync = {
             let state = panel.read(cx);
             state.connected != pane.connected_since
                 || state.terminal_dir != pane.launch.cwd
-                || state.maximized != maximized
+                || state.layout != layout
         };
         if needs_sync {
             panel.update(cx, |files, cx| {
-                files.maximized = maximized;
+                files.layout = layout;
                 let reconnected = files.connected != pane.connected_since;
                 files.connected = pane.connected_since;
                 files.reload |= files.follow && files.terminal_dir != pane.launch.cwd;
@@ -124,39 +178,48 @@ impl TerminalView {
                 cx.notify();
             });
         }
-        let height = self
-            .files
-            .height
-            .unwrap_or(268.)
-            .min(FilePanels::max_height(window));
+        if maximized {
+            return Some(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(panel.clone())
+                    .into_any_element(),
+            );
+        }
+        let divider = div()
+            .id("resize-files")
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_color(c(BORDER_STRONG))
+            .when(side, |d| d.w(px(4.)).border_l_1().cursor_col_resize())
+            .when(!side, |d| d.h(px(4.)).border_t_1().cursor_row_resize())
+            .hover(|s| s.bg(c(ACCENT_BLUE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.files.resize = Some((dock, ev.position, size));
+                    cx.stop_propagation();
+                }),
+            );
         Some(
             div()
-                .w_full()
-                .min_h_0()
                 .flex()
-                .flex_col()
-                .when(maximized, |d| d.flex_1())
-                .when(!maximized, |d| {
-                    d.h(px(height)).flex_shrink_0().child(
-                        div()
-                            .id("resize-files")
-                            .h(px(4.))
-                            .flex_shrink_0()
-                            .cursor_row_resize()
-                            .bg(c(BG_CHROME))
-                            .border_t_1()
-                            .border_color(c(BORDER_STRONG))
-                            .hover(|s| s.bg(c(ACCENT_BLUE)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    this.files.resize = Some((f32::from(ev.position.y), height));
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    )
-                })
-                .child(panel.clone())
+                .min_w_0()
+                .min_h_0()
+                .flex_shrink_0()
+                .when(side, |d| d.w(px(size)).h_full())
+                .when(!side, |d| d.h(px(size)).w_full().flex_col())
+                .child(divider)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(panel.clone()),
+                )
                 .into_any_element(),
         )
     }
@@ -215,6 +278,13 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct FileLayout {
+    dock: SftpDock,
+    maximized: bool,
+    width: f32,
+}
+
 struct FilePanel {
     parent: WeakEntity<TerminalView>,
     runtime: tokio::runtime::Handle,
@@ -223,7 +293,7 @@ struct FilePanel {
     terminal_dir: Option<String>,
     follow: bool,
     reload: bool,
-    maximized: bool,
+    layout: FileLayout,
     directory: Option<Directory>,
     selected: Option<String>,
     focus: FocusHandle,
@@ -266,7 +336,7 @@ impl FilePanel {
             terminal_dir: None,
             follow: false,
             reload: true,
-            maximized: false,
+            layout: FileLayout::default(),
             directory: None,
             selected: None,
             focus: cx.focus_handle(),

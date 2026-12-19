@@ -366,6 +366,18 @@ mod tests {
     }
 
     #[test]
+    fn sftp_dock_defaults_to_bottom_and_remembers_the_selected_side() {
+        use aio_terminal::SftpDock;
+        let mut settings: TerminalSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.sftp_dock, SftpDock::Bottom);
+        settings.sftp_dock = SftpDock::Right;
+        let raw = serde_json::to_string(&settings).unwrap();
+        let saved: TerminalSettings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved.sftp_dock, SftpDock::Right);
+        assert!(serde_json::from_str::<TerminalSettings>(r#"{"sftp_dock":"left"}"#).is_err());
+    }
+
+    #[test]
     fn nested_panes_resize_and_collapse_without_recreating_siblings() {
         let mut layout = Layout::Pane(1);
         layout.split(1, 2, Axis::Horizontal);

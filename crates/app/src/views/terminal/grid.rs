@@ -117,30 +117,6 @@ impl TerminalView {
         ]));
         let font_size = px(self.settings.font_size.clamp(10, 32) as f32);
         let host = pane.launch.target.host();
-        let caption = if let Some(host) = host {
-            let delay = self
-                .latency
-                .get(&host.id)
-                .map(|d| format!("   {} ms", d.as_millis()))
-                .unwrap_or_default();
-            format!(
-                "SSH    {}{delay}    {}",
-                host.endpoint(),
-                pane.launch.cwd.as_deref().unwrap_or("")
-            )
-        } else {
-            format!(
-                "{}   {}",
-                pane.launch.target.label(),
-                pane.launch.cwd.as_deref().unwrap_or("~")
-            )
-        };
-        let order = self
-            .workspace
-            .tab()
-            .and_then(|t| t.layout.ids().iter().position(|&p| p == id))
-            .unwrap_or_default()
-            + 1;
         let mut body = div()
             .id(("terminal-pane", id))
             .size_full()
@@ -149,7 +125,33 @@ impl TerminalView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(headers || host.is_some(), |d| {
+            .when(headers, |d| {
+                let (badge, caption, details) = if let Some(host) = host {
+                    let mut details = vec![pane.launch.target.environment_label()];
+                    if !host.group.is_empty() {
+                        details.push(host.group.clone());
+                    }
+                    if let Some(delay) = self.latency.get(&host.id) {
+                        details.push(format!("{} ms", delay.as_millis()));
+                    }
+                    if let Some(path) = &pane.launch.cwd {
+                        details.push(path.clone());
+                    }
+                    (format!("#{id}"), host.name.clone(), details.join(" · "))
+                } else {
+                    let order = self
+                        .workspace
+                        .tab()
+                        .and_then(|t| t.layout.ids().iter().position(|&p| p == id))
+                        .unwrap_or_default()
+                        + 1;
+                    let caption = format!(
+                        "{}   {}",
+                        pane.launch.target.label(),
+                        pane.launch.cwd.as_deref().unwrap_or("~")
+                    );
+                    (order.to_string(), caption.clone(), caption)
+                };
                 d.child(
                     div()
                         .id(("pane-top", id))
@@ -175,41 +177,29 @@ impl TerminalView {
                                 .rounded_sm()
                                 .px_1()
                                 .bg(c(if active { ACCENT_BLUE } else { BG_ACTIVE }))
-                                .child(if host.is_some() {
-                                    format!("#{id}")
-                                } else {
-                                    order.to_string()
-                                }),
+                                .child(badge),
                         )
                         .child(
                             div()
+                                .id(("pane-title", id))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(caption),
+                                .child(caption)
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(details.clone())
+                                        .build(window, cx)
+                                }),
                         )
-                        .when_some(host.filter(|h| !h.group.is_empty()), |d, h| {
-                            d.child(
-                                div()
-                                    .rounded_sm()
-                                    .px_2()
-                                    .bg(c(ACCENT_AMBER_BG))
-                                    .text_color(c(ACCENT_AMBER))
-                                    .max_w(px(120.))
-                                    .truncate()
-                                    .child(h.group.clone()),
-                            )
-                        })
-                        .when(headers, |d| {
-                            d.child(
-                                tool(("pane-zoom", id), IconName::Maximize2, "最大化面板")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.workspace.focus(id);
-                                        this.zoom(cx);
-                                    })),
-                            )
-                        })
+                        .child(
+                            tool(("pane-zoom", id), IconName::Maximize2, "最大化面板").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.workspace.focus(id);
+                                    this.zoom(cx);
+                                }),
+                            ),
+                        )
                         .child(tool(("pane-close", id), IconName::X, "关闭面板").on_click(
                             cx.listener(move |this, _, w, cx| this.close_panes(vec![id], w, cx)),
                         )),

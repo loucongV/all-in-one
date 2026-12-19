@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use aio_platform::ssh::Host;
-use aio_terminal::{Shell, TerminalSettings};
+use aio_terminal::{SftpDock, Shell, TerminalSettings};
 use aio_workbench::terminal::{Axis, Launch, Layout, PaneId, TabId, Target, TerminalWorkspace};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -527,7 +527,7 @@ impl Render for TerminalView {
             && !self.searching
             && self.dialog.is_none()
             && self.workspace.terminal().is_some();
-        let mut root = div()
+        let root = div()
             .id("terminal-workspace")
             .size_full()
             .min_w_0()
@@ -553,7 +553,7 @@ impl Render for TerminalView {
                     return;
                 }
                 if this.files.resize.is_some() {
-                    this.files.resize_to(f32::from(ev.position.y), window);
+                    this.files.resize_to(ev.position, window);
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -584,6 +584,14 @@ impl Render for TerminalView {
             )
             .child(self.toolbar(window, cx))
             .when(self.searching, |d| d.child(self.search_bar(cx)));
+        let side = panel.is_some() && self.settings.sftp_dock == SftpDock::Right;
+        let mut content = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .overflow_hidden()
+            .when(!side, |d| d.flex_col());
         if let Some(tab) = self.workspace.tab() {
             let single = tab.zoom || matches!(tab.layout, Layout::Pane(_));
             let layout = if single {
@@ -591,10 +599,11 @@ impl Render for TerminalView {
             } else {
                 tab.layout.clone()
             };
-            root = root.when(!maximized, |d| {
+            content = content.when(!maximized, |d| {
                 d.child(
                     div()
                         .min_h_0()
+                        .min_w_0()
                         .flex_1()
                         .flex()
                         .overflow_hidden()
@@ -602,7 +611,7 @@ impl Render for TerminalView {
                 )
             });
         } else {
-            root = root.child(
+            content = content.child(
                 div().flex_1().flex().items_center().justify_center().child(
                     action_button("new-terminal")
                         .primary()
@@ -614,19 +623,19 @@ impl Render for TerminalView {
                 ),
             );
         }
-        root.when_some(self.notice.clone(), |d, message| {
-            d.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .flex_shrink_0()
-                    .bg(c(BG_CARD))
-                    .text_color(c(ACCENT_AMBER))
-                    .child(message),
-            )
-        })
-        .when_some(panel, |d, panel| d.child(panel))
-        .when(self.dock_launch.is_none(), |d| d.child(self.status_bar(cx)))
-        .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
+        root.child(content.when_some(panel, |d, panel| d.child(panel)))
+            .when_some(self.notice.clone(), |d, message| {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .flex_shrink_0()
+                        .bg(c(BG_CARD))
+                        .text_color(c(ACCENT_AMBER))
+                        .child(message),
+                )
+            })
+            .when(self.dock_launch.is_none(), |d| d.child(self.status_bar(cx)))
+            .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
     }
 }

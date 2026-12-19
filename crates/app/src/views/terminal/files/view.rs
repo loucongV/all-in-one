@@ -1,10 +1,26 @@
-use super::super::controls::tool;
+use super::super::controls;
 use super::*;
 use gpui_component::{
-    Disableable,
+    Disableable, Placement,
     input::{Input, Textarea},
 };
 use std::ops::Range;
+
+fn tool(id: impl Into<ElementId>, symbol: IconName, label: &'static str) -> Button {
+    controls::tool(id, symbol, label).tooltip_placement(Placement::Bottom)
+}
+
+impl FileLayout {
+    fn compact(self) -> bool {
+        self.width < 740.
+    }
+    fn show_mode(self) -> bool {
+        self.width >= 515.
+    }
+    fn show_modified(self) -> bool {
+        self.width >= 445.
+    }
+}
 
 fn row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
@@ -63,38 +79,26 @@ impl FilePanel {
         }
     }
 
-    fn navigation(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn navigation(&self, cx: &mut Context<Self>) -> AnyElement {
         let path = self.path().to_owned();
         let parent = parent_path(&path).to_owned();
         let crumbs = breadcrumbs(&path);
         // Keep the path editor and current directory reachable at the minimum window width.
-        let width = f32::from(window.viewport_size().width);
-        let depth = if width < 920. {
+        let room = self.layout.width - if self.layout.compact() { 175. } else { 500. };
+        let depth = if room < 410. {
             1
-        } else if width < 1100. {
+        } else if room < 585. {
             2
         } else {
             3
         };
         let ready = self.endpoint.is_some() && !self.busy;
-        let has_directory = ready && self.directory.is_some();
-        let chosen = self
-            .selected
-            .as_ref()
-            .and_then(|name| {
-                self.directory
-                    .as_ref()?
-                    .entries
-                    .iter()
-                    .find(|e| e.name == *name && e.kind == Kind::File)
-            })
-            .map(|e| e.name.clone());
         row()
             .flex_1()
             .gap_1()
             .child(
                 tool("sftp-up", IconName::ArrowUp, "上一级")
-                    .disabled(!has_directory || path == "/")
+                    .disabled(!ready || self.directory.is_none() || path == "/")
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.browse(parent.clone(), w, cx)),
                     ),
@@ -128,9 +132,10 @@ impl FilePanel {
                                         Button::new(("sftp-part", index))
                                             .ghost()
                                             .xsmall()
-                                            .max_w(px(155.))
+                                            .max_w(px((room - 76.).clamp(80., 155.)))
                                             .label(label.to_string())
                                             .tooltip(dest.clone())
+                                            .tooltip_placement(Placement::Bottom)
                                             .disabled(!ready)
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.browse(dest.clone(), w, cx)
@@ -146,9 +151,32 @@ impl FilePanel {
                             ),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ready = self.endpoint.is_some() && !self.busy;
+        let has_directory = ready && self.directory.is_some();
+        let chosen = self
+            .selected
+            .as_ref()
+            .and_then(|name| {
+                self.directory
+                    .as_ref()?
+                    .entries
+                    .iter()
+                    .find(|e| e.name == *name && e.kind == Kind::File)
+            })
+            .map(|e| e.name.clone());
+        row()
+            .gap_1()
+            .when(self.layout.compact(), |d| {
+                d.px_3().h(px(33.)).flex_shrink_0().bg(c(BG_PANEL))
+            })
             .child(
                 row()
-                    .w(px(166.))
+                    .when(self.layout.compact(), |d| d.flex_1())
+                    .when(!self.layout.compact(), |d| d.w(px(166.)))
                     .h(px(25.))
                     .px_2()
                     .rounded_md()
@@ -166,10 +194,10 @@ impl FilePanel {
                 tool(
                     "sftp-follow",
                     IconName::Link2,
-                    if self.follow {
-                        "停止跟随终端目录"
-                    } else {
-                        "跟随终端目录（需 Shell 上报 OSC 7）"
+                    match (self.follow, &self.terminal_dir) {
+                        (false, _) => "跟随终端目录",
+                        (true, None) => "等待终端提供当前目录，点击停止跟随",
+                        (true, Some(_)) => "停止跟随终端目录",
                     },
                 )
                 .when(self.follow, |b| b.primary())
@@ -211,21 +239,38 @@ impl FilePanel {
             .into_any_element()
     }
 
-    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, cx: &mut Context<Self>) -> Div {
         let parent = self.parent.clone();
         let close = self.parent.clone();
-        let maximized = self.maximized;
+        let maximized = self.layout.maximized;
+        let compact = self.layout.compact();
+        let (dock_icon, dock_label) = match self.layout.dock {
+            SftpDock::Bottom => (IconName::PanelRight, "移到右侧"),
+            SftpDock::Right => (IconName::PanelBottom, "移到底部"),
+        };
         let mut bar = row()
             .px_3()
             .h(px(36.))
             .flex_shrink_0()
             .bg(c(BG_PANEL))
             .gap_1()
-            .child(icon(IconName::FolderOpen, 14.).text_color(c(TEXT_SECONDARY)))
-            .child(div().pr_2().text_color(c(TEXT_SECONDARY)).child("SFTP"));
+            .when(
+                !compact || (self.editor.is_none() && self.form.is_none()),
+                |d| {
+                    d.child(icon(IconName::FolderOpen, 14.).text_color(c(TEXT_SECONDARY)))
+                        .when(!compact || self.layout.width >= 470., |d| {
+                            d.child(div().pr_2().text_color(c(TEXT_SECONDARY)).child("SFTP"))
+                        })
+                },
+            );
         if let Some(edit) = &self.editor {
             let dirty = self.dirty(cx);
             let path = edit.original.path.clone();
+            let label = if compact {
+                path.rsplit('/').next().unwrap_or(&path).to_owned()
+            } else {
+                path.clone()
+            };
             bar = bar
                 .child(
                     tool("back-to-files", IconName::ArrowLeft, "返回文件列表")
@@ -238,12 +283,12 @@ impl FilePanel {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(path.clone())
+                        .child(label)
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(path.clone()).build(window, cx)
                         }),
                 )
-                .when(dirty, |d| {
+                .when(dirty && !(compact && edit.confirm_discard), |d| {
                     d.child(div().text_color(c(ACCENT_AMBER)).child("未保存"))
                 })
                 .when(edit.confirm_discard, |d| {
@@ -261,6 +306,7 @@ impl FilePanel {
                         .label("保存")
                         .disabled(!dirty || self.busy || self.endpoint.is_none())
                         .tooltip("保存到远端 · Ctrl+S")
+                        .tooltip_placement(Placement::Bottom)
                         .on_click(cx.listener(|this, _, w, cx| this.save(w, cx))),
                 );
         } else if let Some(form) = &self.form {
@@ -301,9 +347,20 @@ impl FilePanel {
                         .on_click(cx.listener(|this, _, w, cx| this.confirm_form(w, cx))),
                 );
         } else {
-            bar = bar.child(self.navigation(window, cx));
+            bar = bar
+                .child(self.navigation(cx))
+                .when(!compact, |d| d.child(self.actions(cx)));
         }
         bar.child(div().mx_1().h(px(13.)).w(px(1.)).bg(c(BORDER_STRONG)))
+            .child(
+                tool("dock-files", dock_icon, dock_label).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let _ = this
+                            .parent
+                            .update(cx, |terminal, cx| terminal.move_files(cx));
+                    },
+                )),
+            )
             .child(
                 tool(
                     "zoom-files",
@@ -362,7 +419,11 @@ impl FilePanel {
         let item = entry.clone();
         let weak = cx.entity().downgrade();
         let directory = self.path().to_owned();
-        let tooltip = path.clone();
+        let tooltip = if self.layout.show_mode() {
+            path.clone()
+        } else {
+            format!("{path}\n权限 {mode}    修改时间 {modified}")
+        };
         row()
             .w_full()
             .id(("remote-entry", index))
@@ -385,13 +446,17 @@ impl FilePanel {
                     .child(div().flex_1().truncate().child(entry.name.clone())),
             )
             .child(div().w(px(93.)).text_color(c(TEXT_SECONDARY)).child(size))
-            .child(div().w(px(66.)).text_color(c(TEXT_SECONDARY)).child(mode))
-            .child(
-                div()
-                    .w(px(144.))
-                    .text_color(c(TEXT_SECONDARY))
-                    .child(modified),
-            )
+            .when(self.layout.show_mode(), |d| {
+                d.child(div().w(px(66.)).text_color(c(TEXT_SECONDARY)).child(mode))
+            })
+            .when(self.layout.show_modified(), |d| {
+                d.child(
+                    div()
+                        .w(px(144.))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(modified),
+                )
+            })
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
@@ -529,8 +594,12 @@ impl FilePanel {
                     .border_color(c(BORDER_SUBTLE))
                     .child(div().flex_1().child(format!("名称   {count}")))
                     .child(div().w(px(93.)).child("大小"))
-                    .child(div().w(px(66.)).child("权限"))
-                    .child(div().w(px(144.)).child("修改时间")),
+                    .when(self.layout.show_mode(), |d| {
+                        d.child(div().w(px(66.)).child("权限"))
+                    })
+                    .when(self.layout.show_modified(), |d| {
+                        d.child(div().w(px(144.)).child("修改时间"))
+                    }),
             )
             .child(div().w_full().min_h_0().flex_1().child(body))
             .when(self.can_upload(), |d| {
@@ -544,7 +613,7 @@ impl FilePanel {
 }
 
 impl Render for FilePanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div()
             .id("remote-files")
             .flex()
@@ -568,15 +637,17 @@ impl Render for FilePanel {
                 w.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(self.bar(window, cx));
+            .child(self.bar(cx))
+            .when(
+                self.layout.compact() && self.form.is_none() && self.editor.is_none(),
+                |d| d.child(self.actions(cx)),
+            );
         let notice = if self.endpoint.is_none() {
             Some("SSH 未连接，文件操作已暂停".to_owned())
         } else if self.busy {
             Some("正在处理…".to_owned())
         } else if self.error.is_some() {
             self.error.clone()
-        } else if self.follow && self.terminal_dir.is_none() {
-            Some("正在等待 Shell 通过 OSC 7 上报当前目录".into())
         } else {
             self.directory
                 .as_ref()

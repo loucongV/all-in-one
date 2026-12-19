@@ -181,9 +181,18 @@ pub fn native_shells() -> Vec<Shell> {
     shells
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SftpDock {
+    #[default]
+    Bottom,
+    Right,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
+    pub sftp_dock: SftpDock,
     pub default_shell: Option<Shell>,
     pub prompt: PromptStyle,
     pub font: String,
@@ -198,6 +207,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             default_shell: None,
+            sftp_dock: SftpDock::default(),
             prompt: PromptStyle::default(),
             font: String::new(),
             font_size: 14,

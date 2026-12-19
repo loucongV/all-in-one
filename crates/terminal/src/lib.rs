@@ -9,7 +9,7 @@ pub use commands::CommandMark;
 use commands::{CommandHistory, OutputParser};
 pub use input::encode_key;
 pub use prompt::PromptStyle;
-pub use shell::{Shell, TerminalSettings, native_shells};
+pub use shell::{SftpDock, Shell, TerminalSettings, native_shells};
 
 use std::io::{Read, Write};
 use std::sync::{
