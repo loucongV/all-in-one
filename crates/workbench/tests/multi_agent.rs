@@ -251,3 +251,116 @@ async fn bad_override_prevents_fallback_and_failed_resume_preserves_local_histor
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn commands_route_to_the_right_thread_without_sending_slash_text() -> Result<()> {
+    use aio_agent::{AgentCommand, ConfigKey};
+    use aio_workbench::{CommandOutcome, SessionCommand};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let binary = dir.path().join("cli");
+    std::fs::write(&binary, include_str!("fake_cli.py"))?;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    let db = Database::open_in_memory()?;
+    let svc = service(db.clone())?;
+    let project = svc.add_project(
+        "commands".into(),
+        dir.path().to_string_lossy().into_owned(),
+        ExecutionEnv::Local,
+    )?;
+    let mut settings = svc.agent_settings();
+    let cfg = settings.agents.get_mut(&Codex).unwrap();
+    cfg.enabled = true;
+    cfg.local_path = Some(binary.to_string_lossy().into_owned());
+    svc.save_agent_settings(settings)?;
+    assert!(
+        svc.provider(Codex)
+            .commands()
+            .contains(&AgentCommand::Compact)
+    );
+    assert!(svc.provider(Agy).commands().is_empty());
+    let agy = svc
+        .create_session(&project.id, Agy, None, false, None, vec![])
+        .await?;
+    assert!(
+        svc.execute_command(&agy.id, SessionCommand::Compact)
+            .await
+            .is_err()
+    );
+    let native = NativeSessionSummary {
+        session_id: "thread".into(),
+        title: "Origin".into(),
+        cwd: project.root_path,
+        updated_at: None,
+    };
+    let id = svc.import_native_session(&project.id, Codex, native)?.id;
+    let current = || svc.session_snapshot(&id).unwrap();
+    svc.ensure_connected(&id).await?;
+    assert!(
+        svc.execute_command(&id, SessionCommand::Fast(true))
+            .await
+            .is_err()
+    );
+    svc.spawn_set_config_option(id.clone(), ConfigKey::Model, "model-x".into());
+    wait_until(|| current().record.model_id.as_deref() == Some("model-x")).await;
+    svc.execute_command(&id, SessionCommand::Fast(true)).await?;
+    wait_until(|| current().config.fast_mode == Some(true)).await;
+    svc.execute_command(&id, SessionCommand::Fast(false))
+        .await?;
+    wait_until(|| current().config.fast_mode == Some(false)).await;
+    assert!(
+        svc.execute_command(&id, SessionCommand::Feedback(" ".into()))
+            .await
+            .is_err()
+    );
+    svc.execute_command(&id, SessionCommand::Feedback("test feedback".into()))
+        .await?;
+    svc.execute_command(&id, SessionCommand::Compact).await?;
+    wait_until(|| current().record.status == SessionStatus::Idle).await;
+    assert!(
+        matches!(current().timeline.last(),Some(TimelineItem::SystemNotice{message,..}) if message.contains("已压缩"))
+    );
+    assert_eq!(
+        current()
+            .timeline
+            .iter()
+            .filter(|i| matches!(i, TimelineItem::UserMessage { .. }))
+            .count(),
+        1
+    );
+    let result = svc.execute_command(&id, SessionCommand::Side).await?;
+    let CommandOutcome::Created {
+        session_id: child,
+        side: true,
+    } = result
+    else {
+        panic!("expected a side thread")
+    };
+    assert_ne!(id, child);
+    svc.ensure_connected(&child).await?;
+    let branch = || svc.session_snapshot(&child).unwrap();
+    assert_eq!(branch().record.native_session_id.as_deref(), Some("child"));
+    assert_eq!(branch().record.model_id.as_deref(), Some("model-x"));
+    assert!(
+        svc.execute_command(&child, SessionCommand::Compact)
+            .await
+            .is_err()
+    );
+    assert_eq!(branch().record.status, SessionStatus::Idle);
+    assert!(
+        svc.execute_command(&child, SessionCommand::Archive(true))
+            .await
+            .is_err()
+    );
+    assert!(!branch().record.archived);
+    svc.execute_command(&id, SessionCommand::Archive(true))
+        .await?;
+    assert!(current().record.archived && !current().connected);
+    let restarted = service(db)?;
+    restarted
+        .execute_command(&id, SessionCommand::Archive(false))
+        .await?;
+    assert!(!restarted.session_snapshot(&id).unwrap().record.archived);
+    Ok(())
+}

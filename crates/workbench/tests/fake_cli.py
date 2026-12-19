@@ -24,6 +24,7 @@ assert sys.argv[1:] in (["acp", "--stdio"], ["app-server", "--stdio"])
 is_acp = sys.argv[1] == "acp"
 is_initialized = False
 turn_number = 0
+loaded_thread = None
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get("method")
@@ -61,10 +62,33 @@ for line in sys.stdin:
             continue
         history = [{"type": "userMessage", "content": [{"type": "text", "text": "past"}]},
                    {"type": "agentMessage", "text": "answer", "id": "old"}]
-        reply = {"thread": {"id": "thread", "turns": [{"items": history}]},
+        loaded_thread = params.get("threadId", "thread")
+        reply = {"thread": {"id": loaded_thread, "turns": [{"items": history}]},
                  "approvalPolicy": "untrusted", "model": "native", "reasoningEffort": "low"}
     elif method == "model/list":
-        reply = {"data": [{"model": "model-x", "displayName": "Model X"}]}
+        reply = {"data": [{"model": "model-x", "displayName": "Model X",
+                           "serviceTiers": [{"id": "priority"}]}]}
+    elif method == "thread/fork":
+        assert loaded_thread is None and params["threadId"] == "thread"
+        reply = {"thread": {"id": "child", "cwd": params["cwd"]}}
+    elif method == "thread/compact/start":
+        assert params["threadId"] == loaded_thread
+        if loaded_thread == "child":
+            send({"id": request["id"], "error": {"code": -1, "message": "compact failed"}})
+            continue
+        notify("turn/started", turn={"id": "compaction"})
+        notify("turn/completed", turn={"status": "completed"})
+    elif method == "thread/archive":
+        if params["threadId"] == "child":
+            send({"id": request["id"], "error": {"code": -1, "message": "archive failed"}})
+            continue
+        assert params["threadId"] == loaded_thread
+    elif method == "thread/unarchive":
+        assert params["threadId"] == "thread" and loaded_thread is None
+    elif method == "feedback/upload":
+        assert params == {"threadId": "thread", "classification": "other",
+                          "includeLogs": False, "reason": "test feedback"}
+        reply = {"threadId": "thread"}
     elif method == "turn/start":
         assert params["model"] == "model-x" and params["effort"] == "high"
         assert params["approvalPolicy"] == "on-request" and params["threadId"] == "thread"

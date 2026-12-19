@@ -11,6 +11,7 @@ pub struct Stream {
     pub thread: Option<String>,
     turn: Option<String>,
     pub starting: bool,
+    compacting: bool,
     cancel_requested: bool,
     streamed: HashSet<String>,
     approvals: HashMap<RpcId, Vec<PermissionOption>>,
@@ -20,6 +21,17 @@ pub struct Stream {
 }
 
 impl Stream {
+    pub fn start_compaction(&mut self) {
+        self.starting = true;
+        self.compacting = true;
+    }
+
+    pub fn clear_compaction(&mut self) {
+        self.starting = false;
+        self.compacting = false;
+        self.cancel_requested = false;
+    }
+
     pub fn cancel(&mut self, rpc: &Rpc, thread: &str) -> Result<()> {
         if let Some(turn) = &self.turn {
             rpc.interrupt(thread, turn)?;
@@ -166,6 +178,7 @@ impl Stream {
                 }
                 let turn = &params["turn"];
                 let status = turn["status"].as_str();
+                let compacted = std::mem::take(&mut self.compacting);
                 match status {
                     Some("failed") => AgentEvent::Error {
                         message: turn["error"]["message"]
@@ -176,12 +189,14 @@ impl Stream {
                     Some("completed" | "interrupted") => AgentEvent::TurnFinished {
                         stop_reason: if status == Some("interrupted") {
                             "cancelled"
+                        } else if compacted {
+                            "compacted"
                         } else {
                             "end_turn"
                         }
                         .into(),
                         usage: self.usage.take(),
-                        empty_reply: !self.saw_output,
+                        empty_reply: !compacted && !self.saw_output,
                     },
                     _ => AgentEvent::Error {
                         message: "Codex 轮次状态无效".into(),

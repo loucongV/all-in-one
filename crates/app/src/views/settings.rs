@@ -674,6 +674,16 @@ impl AioApp {
                         "权限与审批",
                         self.setting_choices(Choice::Mode, options.available_modes, cx),
                     ))
+                    .when(
+                        self.editor.mode.as_deref().is_some_and(|mode| {
+                            Some(mode) == self.service.provider(kind).full_access_mode()
+                        }),
+                        |d| {
+                            d.child(div().text_color(c(ACCENT_AMBER)).child(
+                                "新会话将自动执行命令和修改文件，请仅在可信环境中启用完全访问。",
+                            ))
+                        },
+                    )
                     .child(field("模型", form_input(&self.editor.model, false)))
                     .child(field(
                         "推理强度",
@@ -723,6 +733,11 @@ impl AioApp {
     ) -> impl IntoElement + use<> {
         let mut commands = self.service.agent_commands(self.editor.kind, project);
         commands.extend(report.commands);
+        commands.extend(crate::app_view::default_meta_commands());
+        commands.extend(super::commands::agent_actions(
+            self.service.provider(self.editor.kind).commands(),
+            false,
+        ));
         commands.sort_by(|a, b| a.name.cmp(&b.name));
         commands.dedup_by(|a, b| a.name == b.name);
         let groups = report.quota.map(|q| q.groups).unwrap_or_default();

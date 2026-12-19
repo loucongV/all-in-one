@@ -25,6 +25,9 @@ impl AioApp {
         };
 
         let body = match modal {
+            ActiveModal::SessionAction { sid, dialog } => self
+                .render_command_dialog(sid, dialog, cx)
+                .into_any_element(),
             ActiveModal::CliPicker => self.render_cli_picker(cx).into_any_element(),
             ActiveModal::AddProject => self.render_add_project_modal(cx).into_any_element(),
             ActiveModal::NewSession { project_id } => self

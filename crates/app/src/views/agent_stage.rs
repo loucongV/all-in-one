@@ -441,6 +441,21 @@ impl AioApp {
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(snap.record.title.clone()),
                             )
+                            .when(self.side_parents.contains_key(&snap.record.id), |d| {
+                                let child = snap.record.id.clone();
+                                d.child(
+                                    Button::new("return-to-main")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("返回原会话")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.return_to_parent(&child, cx)
+                                        })),
+                                )
+                            })
+                            .when(snap.config.fast_mode == Some(true), |d| {
+                                d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
+                            })
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -631,7 +646,7 @@ impl AioApp {
                     )
                     // Mount scrollbar AFTER scroll viewport so the overlay paints & receives drags on top
                     .vertical_scrollbar(&self.timeline_scroll_handle)
-                    .when(show_scroll_to_bottom, |d| {
+                    .when(show_scroll_to_bottom && slash_suggestions.is_empty(), |d| {
                         // Align right-flush with the 860px content column & composer card
                         d.child(
                             div()
@@ -717,12 +732,16 @@ impl AioApp {
                                         let cmd_name = cmd.name.clone();
                                         let cmd_name_click = cmd.name.clone();
                                         let is_meta = is_ui_meta_command(&cmd_name);
+                                        let symbol = super::commands::command_icon(
+                                            &cmd_name, provider.commands(),
+                                        );
                                         let desc = cmd.description.clone();
                                         div()
                                             .id(SharedString::from(format!(
                                                 "slash-cmd-{cmd_name}"
                                             )))
                                             .h(px(34.0))
+                                            .flex_shrink_0()
                                             .px_3()
                                             .rounded_lg()
                                             .cursor_pointer()
@@ -757,7 +776,7 @@ impl AioApp {
                                                     .items_center()
                                                     .gap_2p5()
                                                     .child(
-                                                        icon(IconName::Terminal, 13.0).text_color(
+                                                        icon(symbol, 14.0).text_color(
                                                             if is_selected {
                                                                 c(TEXT_PRIMARY)
                                                             } else {

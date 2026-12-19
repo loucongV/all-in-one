@@ -6,4 +6,6 @@ pub mod service;
 
 pub use aio_agent::AgentKind;
 pub use models::*;
-pub use service::{WorkbenchService, is_image_path, list_workspace_files};
+pub use service::{
+    CommandOutcome, SessionCommand, WorkbenchService, is_image_path, list_workspace_files,
+};

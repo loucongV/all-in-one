@@ -286,6 +286,21 @@ impl WorkbenchRepo {
             .set_kv(SETTINGS_KEY, &serde_json::to_string(settings)?)
     }
 
+    pub(crate) fn native_archive(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .get_kv(&format!("session.native_archive.{id}"))?
+            .as_deref()
+            == Some("true"))
+    }
+
+    pub(crate) fn mark_native_archive(&self, id: &str, archived: bool) -> Result<()> {
+        self.db.set_kv(
+            &format!("session.native_archive.{id}"),
+            if archived { "true" } else { "false" },
+        )
+    }
+
     pub fn load_ui_prefs(&self) -> UiPrefs {
         self.db
             .get_kv(UI_PREFS_KEY)

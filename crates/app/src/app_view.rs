@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,6 +24,7 @@ use crate::theme::{
     INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
+use crate::views::commands::CommandDialog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
@@ -57,6 +58,7 @@ pub enum ActiveModal {
     Mcp,
     AttachImage,
     CliPicker,
+    SessionAction { sid: String, dialog: CommandDialog },
     RenameProject { project_id: String },
     RenameSession { session_id: String },
     ConfirmDeleteProject { project_id: String },
@@ -95,6 +97,9 @@ pub struct AioApp {
     pub worktree_branch_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     pub rename_input: Entity<InputState>,
+    pub feedback_input: Entity<InputState>,
+    pub command_busy: HashSet<String>,
+    pub side_parents: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 
     pub sidebar_open: bool,
@@ -382,6 +387,10 @@ impl AioApp {
             worktree_branch_input,
             search_input,
             rename_input,
+            feedback_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
+            command_busy: HashSet::new(),
+            side_parents: prefs.side_parents,
             _subscriptions: vec![
                 sub_composer,
                 sub_project_path,
@@ -636,21 +645,7 @@ impl AioApp {
             .session_snapshot(&session_id)
             .map(|s| !s.record.archived)
             .unwrap_or(true);
-        match self.service.set_session_archived(&session_id, next) {
-            Ok(_) => {
-                if next && self.selected_session_id.as_deref() == Some(&session_id) {
-                    self.selected_session_id = None;
-                }
-                self.show_toast(
-                    if next { "会话已归档" } else { "已取消归档" },
-                    cx,
-                );
-            }
-            Err(err) => {
-                self.banner_message = Some(format!("归档操作失败: {err}"));
-                cx.notify();
-            }
-        }
+        self.run_command(session_id, aio_workbench::SessionCommand::Archive(next), cx);
     }
 
     pub fn export_session(&mut self, session_id: String, cx: &mut Context<Self>) {
@@ -1103,6 +1098,7 @@ impl AioApp {
 
     pub fn save_ui_prefs(&self) {
         self.service.save_ui_prefs(&UiPrefs {
+            side_parents: self.side_parents.clone(),
             sidebar_open: Some(self.sidebar_open),
             sidebar_width: Some(self.sidebar_width),
             inspector_width: Some(self.inspector_width),
@@ -1190,7 +1186,7 @@ impl AioApp {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
-        if self.pending_images.is_empty() && self.try_run_meta_command(&text, window, cx) {
+        if self.try_run_meta_command(&text, window, cx) {
             return;
         }
         let Some(sid) = self.selected_session_id.clone() else {
@@ -1198,6 +1194,10 @@ impl AioApp {
             cx.notify();
             return;
         };
+        if self.command_busy.contains(&sid) {
+            self.show_toast("请等待当前指令完成", cx);
+            return;
+        }
         if !self.service.agent_settings().agents[&self.current_scope().0].enabled {
             self.banner_message = Some("当前 Agent 已停用，请在设置中启用后再发送".into());
             cx.notify();
@@ -1224,6 +1224,17 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let cmd = raw.trim().to_ascii_lowercase();
+        if !cmd.starts_with('/') {
+            return false;
+        }
+        if !self.pending_images.is_empty()
+            && (is_ui_meta_command(&cmd[1..])
+                || (!self.current_agent_actions().is_empty()
+                    && crate::views::commands::split_command(raw).is_some()))
+        {
+            self.show_toast("请移除附件后再执行指令", cx);
+            return true;
+        }
         match cmd.as_str() {
             "/usage" => {
                 self.clear_composer_after_meta(window, cx);
@@ -1245,11 +1256,15 @@ impl AioApp {
                 self.open_new_session_modal_for_current(window, cx);
                 true
             }
-            _ => false,
+            _ => self.try_agent_command(raw, window, cx),
         }
     }
 
-    fn clear_composer_after_meta(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn clear_composer_after_meta(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.slash_selected_idx = 0;
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -1283,7 +1298,20 @@ impl AioApp {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
-        self.service.spawn_set_config_option(sid, config_id, value);
+        if config_id == ConfigKey::Mode
+            && self
+                .service
+                .provider(self.current_scope().0)
+                .full_access_mode()
+                == Some(value.as_str())
+        {
+            self.active_modal = Some(ActiveModal::SessionAction {
+                sid,
+                dialog: CommandDialog::FullAccess(value),
+            });
+        } else {
+            self.service.spawn_set_config_option(sid, config_id, value);
+        }
         cx.notify();
     }
 
@@ -1297,6 +1325,10 @@ impl AioApp {
         if self.try_run_meta_command(&full, window, cx) {
             return;
         }
+        self.complete_slash_command(full, window, cx);
+    }
+
+    fn complete_slash_command(&mut self, full: String, window: &mut Window, cx: &mut Context<Self>) {
         self.slash_selected_idx = 0;
         let text = format!("{full} ");
         self.composer.update(cx, |st, cx| {
@@ -1319,11 +1351,26 @@ impl AioApp {
 
         let q = prefix.to_lowercase();
         let mut source = default_meta_commands();
+        let snapshot = self.current_snapshot();
+        let fast = snapshot
+            .as_ref()
+            .is_some_and(|s| s.config.fast_mode == Some(true));
+        source.extend(crate::views::commands::agent_actions(
+            self.current_agent_actions(),
+            fast,
+        ));
+        if self
+            .selected_session_id
+            .as_ref()
+            .is_some_and(|sid| self.side_parents.contains_key(sid))
+        {
+            source.push(SlashCommandInfo {
+                name: "back".into(),
+                description: "返回原会话".into(),
+            });
+        }
         let mut seen: HashSet<String> = source.iter().map(|c| c.name.to_lowercase()).collect();
-        let agent_cmds = self
-            .current_snapshot()
-            .map(|s| s.commands)
-            .unwrap_or_default();
+        let agent_cmds = snapshot.map(|s| s.commands).unwrap_or_default();
         let agent_cmds = agent_cmds.into_iter().chain(self.current_report().commands);
         for cmd in agent_cmds {
             if seen.insert(cmd.name.to_lowercase()) {
@@ -1347,7 +1394,7 @@ impl AioApp {
             })
             .collect();
 
-        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        matches.sort_by_key(|(rank, cmd)| (*rank, !cmd.name.eq_ignore_ascii_case(&q)));
         matches.into_iter().map(|(_, cmd)| cmd).collect()
     }
 
@@ -1491,8 +1538,7 @@ impl AioApp {
                 }
                 "tab" => {
                     let idx = self.slash_selected_idx.min(len - 1);
-                    let name = slash_items[idx].name.clone();
-                    self.apply_slash_command(&name, window, cx);
+                    self.complete_slash_command(command_text(&slash_items[idx].name), window, cx);
                     true
                 }
                 "enter" if !keystroke.modifiers.shift => {
@@ -1501,6 +1547,10 @@ impl AioApp {
                     let draft = self.composer.read(cx).value().to_string();
                     let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
                     if is_ui_meta_command(&selected.name)
+                        || self
+                            .current_agent_actions()
+                            .iter()
+                            .any(|c| c.name() == selected.name)
                         || !selected.name.eq_ignore_ascii_case(prefix)
                     {
                         let name = selected.name.clone();
@@ -1983,10 +2033,10 @@ pub fn is_ui_meta_command(name: &str) -> bool {
     )
 }
 
-fn default_meta_commands() -> Vec<SlashCommandInfo> {
+pub(crate) fn default_meta_commands() -> Vec<SlashCommandInfo> {
     [
         ("usage", "打开用量与配额弹窗"),
-        ("mcp", "查看本机已配置的 MCP 服务器状态"),
+        ("mcp", "查看当前 Agent 的 MCP 服务器状态"),
         ("diff", "打开当前工作区变更 Diff 面板"),
         ("new", "为当前项目新建会话"),
     ]

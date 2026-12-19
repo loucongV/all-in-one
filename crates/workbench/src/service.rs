@@ -1,3 +1,6 @@
+mod commands;
+pub use commands::{CommandOutcome, SessionCommand};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};

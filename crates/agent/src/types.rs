@@ -60,6 +60,8 @@ pub struct SelectOption {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SessionConfigState {
+    #[serde(default)]
+    pub fast_mode: Option<bool>,
     pub model: Option<String>,
     pub available_models: Vec<SelectOption>,
     pub thought_level: Option<String>,

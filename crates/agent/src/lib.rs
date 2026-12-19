@@ -1,4 +1,6 @@
 //! Protocol-independent contract shared by the workbench and CLI adapters.
+mod commands;
+pub use commands::AgentCommand;
 pub mod types;
 pub use types::*;
 
@@ -95,6 +97,9 @@ pub trait AgentProvider: Send + Sync {
     fn kind(&self) -> AgentKind;
     fn protocol(&self) -> &'static str;
     fn options(&self) -> SessionConfigState;
+    fn commands(&self) -> &'static [AgentCommand] {
+        &[]
+    }
     fn full_access_mode(&self) -> Option<&'static str> {
         None
     }
@@ -109,6 +114,21 @@ pub trait AgentClient: Send + Sync {
     async fn start(&self, cwd: &str, native_id: Option<&str>) -> Result<SessionConfigState>;
     async fn configure(&self, session_id: &str, key: ConfigKey, value: &str) -> Result<()>;
     async fn prompt(&self, session_id: &str, input: PromptInput) -> Result<()>;
+    async fn set_archived(&self, _session_id: &str, _archived: bool) -> Result<()> {
+        anyhow::bail!("当前 Agent 不支持原生归档")
+    }
+    async fn fork(&self, _session_id: &str, _cwd: &str) -> Result<NativeSessionSummary> {
+        anyhow::bail!("当前 Agent 不支持会话分支")
+    }
+    async fn compact(&self, _session_id: &str) -> Result<()> {
+        anyhow::bail!("当前 Agent 不支持上下文压缩")
+    }
+    fn set_fast(&self, _enabled: bool) -> Result<()> {
+        anyhow::bail!("当前 Agent 不支持快速模式")
+    }
+    async fn feedback(&self, _session_id: &str, _reason: &str) -> Result<()> {
+        anyhow::bail!("当前 Agent 不支持反馈")
+    }
     fn cancel(&self, session_id: &str) -> Result<()>;
     fn respond_permission(&self, id: RpcId, option: &str) -> Result<()>;
     async fn shutdown(&self);
