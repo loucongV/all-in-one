@@ -246,7 +246,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         div()
-            .w(px(202.))
+            .w(px(222.))
             .h_full()
             .flex_shrink_0()
             .bg(c(BG_PANEL))
@@ -278,11 +278,7 @@ impl AioApp {
                 } else {
                     ACCENT_AMBER
                 };
-                let symbol = match agent {
-                    AgentKind::Agy => IconName::Sparkles,
-                    AgentKind::Codex => IconName::Terminal,
-                };
-                let mut default_control = div().flex().flex_1().items_center();
+                let mut default_control = div().flex().flex_shrink_0().items_center();
                 if settings.default == agent {
                     default_control = default_control.child(
                         div()
@@ -315,15 +311,15 @@ impl AioApp {
                     .focusable()
                     .tab_stop(true)
                     .focus_visible(|d| d.bg(c(ACCENT_BLUE_BG)))
-                    .px_2p5()
-                    .py_3()
+                    .px_3()
+                    .py_3p5()
                     .rounded_lg()
                     .cursor_pointer()
                     .when(selected, |d| d.bg(c(BG_ACTIVE)))
                     .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap_2()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.editor.kind != agent {
                             this.edit_agent(agent, window, cx);
@@ -333,19 +329,15 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(icon(symbol, 16.).text_color(c(if selected {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_SECONDARY
-                            })))
+                            .gap_2()
+                            .child(agent_icon(agent, 24.))
                             .child(
                                 div()
+                                    .flex_1()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_sm()
                                     .child(agent.name()),
                             )
-                            .child(default_control)
                             .child(
                                 Switch::new(SharedString::from(format!("enable-{}", agent.id())))
                                     .small()
@@ -362,11 +354,13 @@ impl AioApp {
                     .child(
                         div()
                             .flex()
-                            .pl(px(22.))
+                            .h(px(20.))
+                            .px_1()
                             .items_center()
                             .gap_1p5()
                             .child(div().size(px(6.)).rounded_full().bg(c(color)))
-                            .child(hint(status)),
+                            .child(hint(status).min_w_0().flex_1().truncate())
+                            .child(default_control),
                     )
             }))
     }

@@ -105,3 +105,25 @@ pub fn format_pct(fraction: f64) -> String {
 pub fn format_pct_int(fraction: f64) -> String {
     format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
+
+pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
+    use gpui::{Image, ImageFormat};
+    use std::sync::{Arc, LazyLock};
+    static AGY: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/antigravity.png").to_vec(),
+        ))
+    });
+    static CODEX: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/codex.png").to_vec(),
+        ))
+    });
+    let image = match kind {
+        aio_agent::AgentKind::Agy => &*AGY,
+        aio_agent::AgentKind::Codex => &*CODEX,
+    };
+    gpui::img(image.clone()).size(px(size)).flex_shrink_0()
+}

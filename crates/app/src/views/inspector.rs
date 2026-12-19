@@ -297,7 +297,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(IconName::Bot, 16.0).text_color(c(TEXT_PRIMARY))),
+                                    .child(crate::theme::agent_icon(self.current_scope().0, 23.)),
                             )
                             .child(
                                 div()

@@ -1048,8 +1048,9 @@ impl AioApp {
                 Button::new(SharedString::from(format!("choose-{}", kind.id())))
                     .small()
                     .outline()
-                    .w(px(84.0))
-                    .label(label)
+                    .w(px(100.0))
+                    .child(crate::theme::agent_icon(kind, 17.))
+                    .child(label)
                     .when(selected, |button| {
                         button.bg(c(BG_ACTIVE)).border_color(c(TEXT_MUTED))
                     })
