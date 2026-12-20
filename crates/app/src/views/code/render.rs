@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use aio_code::TreeDirRole;
+use aio_code::{HttpMethod, TreeDirRole};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -1734,7 +1734,7 @@ impl CodeWorkbenchView {
                         div()
                             .text_size(px(10.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("Tab 切换页签 · Esc 关闭"),
+                            .child("Tab 切换 · Esc 关闭"),
                     ),
             )
             // Search input bar
@@ -1780,10 +1780,13 @@ impl CodeWorkbenchView {
                                         SearchEverywhereTab::Symbols => {
                                             "输入类名、方法名或函数名开始检索符号"
                                         }
+                                        SearchEverywhereTab::Endpoints => {
+                                            "当前工作空间未扫描到 Spring / FastAPI / Flask / Go HTTP 接口"
+                                        }
                                         SearchEverywhereTab::Text => {
                                             "输入关键字执行工作空间全文检索"
                                         }
-                                        _ => "输入文件名、类名或符号名开始搜索",
+                                        _ => "输入文件名、接口路径（如 /api/）或符号名开始搜索",
                                     }
                                 } else {
                                     "未找到匹配项（索引仍在初始化时请稍候片刻重试）"
@@ -1801,6 +1804,9 @@ impl CodeWorkbenchView {
                                 }
                                 SearchResultKind::Symbol => {
                                     badge_glyph("S", 0x223859, TREE_FILE_JVM, true)
+                                }
+                                SearchResultKind::Endpoint(method) => {
+                                    render_http_method_badge(method)
                                 }
                                 SearchResultKind::TextMatch => icon(IconName::Search, 12.5)
                                     .text_color(c(ACCENT_AMBER))
@@ -2225,6 +2231,32 @@ fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::Hsla) -> gpu
                     .border_color(badge),
             )
         })
+        .into_any_element()
+}
+
+fn render_http_method_badge(method: HttpMethod) -> gpui::AnyElement {
+    let (bg, fg) = match method {
+        HttpMethod::Get => (0x1B3326, ACCENT_GREEN),
+        HttpMethod::Post => (ACCENT_BLUE_BG, ACCENT_BLUE),
+        HttpMethod::Put => (ACCENT_AMBER_BG, ACCENT_AMBER),
+        HttpMethod::Delete => (ACCENT_RED_BG, ACCENT_RED),
+        HttpMethod::Patch => (0x2D2244, 0xC084FC),
+        HttpMethod::Head | HttpMethod::Options | HttpMethod::Any => (BG_CARD, TEXT_SECONDARY),
+    };
+    div()
+        .min_w(px(38.0))
+        .h(px(17.0))
+        .px_1()
+        .flex_shrink_0()
+        .rounded(px(3.0))
+        .bg(c(bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(9.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(c(fg))
+        .child(method.as_str())
         .into_any_element()
 }
 

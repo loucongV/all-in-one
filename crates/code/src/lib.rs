@@ -4,12 +4,15 @@
 //! indexing, searching, syntax analysis, and LSP lifecycle behind AIO's workspace and
 //! subproject resource governance layer.
 
+pub mod endpoints;
 pub mod highlight;
 pub mod history;
 pub mod kernel;
 pub mod state;
 pub mod subproject;
 pub mod tree;
+
+pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};
 pub use history::{NavHistory, NavLocation};

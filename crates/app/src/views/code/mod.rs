@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 use aio_code::ide_core::{LanguageId, Location};
 use aio_code::ide_lsp::types::{ServerInfo, VirtualDocument};
 use aio_code::{
-    CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, LspPoolConfig,
-    NavHistory, NavLocation, SavedCursor, SubprojectKey, TreeDirRole, TreeRow,
-    detect_subproject_root, expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
+    CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, EndpointEntry,
+    EndpointIndex, HttpMethod, LspPoolConfig, NavHistory, NavLocation, SavedCursor, SubprojectKey,
+    TreeDirRole, TreeRow, detect_subproject_root, expand_ancestors_to_file, flatten_tree,
+    load_file_text, save_file_text,
 };
 use aio_platform::Database;
 use gpui::{
@@ -76,17 +77,25 @@ pub enum SearchEverywhereTab {
     All,
     Files,
     Symbols,
+    Endpoints,
     Text,
 }
 
 impl SearchEverywhereTab {
-    pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Text];
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Files,
+        Self::Symbols,
+        Self::Endpoints,
+        Self::Text,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "全部",
             Self::Files => "文件",
             Self::Symbols => "符号",
+            Self::Endpoints => "接口",
             Self::Text => "全文",
         }
     }
@@ -96,6 +105,7 @@ impl SearchEverywhereTab {
             Self::All => "Shift×2",
             Self::Files => "Ctrl+Shift+N",
             Self::Symbols => "Ctrl+N",
+            Self::Endpoints => "Ctrl+\\",
             Self::Text => "Ctrl+Shift+F",
         }
     }
@@ -104,7 +114,8 @@ impl SearchEverywhereTab {
         match self {
             Self::All => Self::Files,
             Self::Files => Self::Symbols,
-            Self::Symbols => Self::Text,
+            Self::Symbols => Self::Endpoints,
+            Self::Endpoints => Self::Text,
             Self::Text => Self::All,
         }
     }
@@ -114,6 +125,7 @@ impl SearchEverywhereTab {
 pub enum SearchResultKind {
     File,
     Symbol,
+    Endpoint(HttpMethod),
     TextMatch,
 }
 
@@ -196,11 +208,15 @@ pub(super) struct DirBrowseItem {
     pub is_git_repo: bool,
 }
 
+pub type SharedEndpointIndex = Arc<RwLock<Option<Arc<EndpointIndex>>>>;
+
 pub struct CodeWorkbenchView {
     db: Database,
     pub(super) runtime: tokio::runtime::Handle,
     pub(super) kernel: Arc<CodeKernel>,
     pub(super) workspace_index: SharedProjectIndex,
+    pub(super) endpoint_index: SharedEndpointIndex,
+    endpoint_scan_seq: u64,
     highlighter_factory: InputHighlighterFactory,
     pub(super) store: CodeWorkbenchStoreState,
     pub(super) expanded_dirs: HashMap<String, HashSet<PathBuf>>,
@@ -266,7 +282,8 @@ impl CodeWorkbenchView {
             InputState::new(window, cx).placeholder("输入本地代码目录路径，例如 /home/user/workspace")
         });
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索文件、类、方法或全文内容...")
+            InputState::new(window, cx)
+                .placeholder("搜索文件、类、接口（如 /api/ 或 POST）、方法或全文...")
         });
         let recent_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选最近打开的文件...")
@@ -344,6 +361,8 @@ impl CodeWorkbenchView {
             runtime,
             kernel,
             workspace_index: Arc::new(RwLock::new(None)),
+            endpoint_index: Arc::new(RwLock::new(None)),
+            endpoint_scan_seq: 0,
             highlighter_factory,
             store,
             expanded_dirs,
@@ -561,6 +580,7 @@ impl CodeWorkbenchView {
                 *self.workspace_index.write().expect("index lock") = None;
             }
         }
+        self.spawn_endpoint_index_scan(ws.root(), window, cx);
 
         self.rebuild_tree();
 
@@ -595,6 +615,72 @@ impl CodeWorkbenchView {
             .map(PathBuf::from)
             .filter(|p| self.split_tabs.contains(p))
             .or_else(|| self.split_tabs.first().cloned());
+    }
+
+    fn spawn_endpoint_index_scan(
+        &mut self,
+        ws_root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.endpoint_scan_seq = self.endpoint_scan_seq.wrapping_add(1);
+        let seq = self.endpoint_scan_seq;
+        if let Ok(mut guard) = self.endpoint_index.write() {
+            *guard = None;
+        }
+        let holder = Arc::clone(&self.endpoint_index);
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let built = runtime
+                .spawn_blocking(move || Arc::new(EndpointIndex::scan(&ws_root)))
+                .await
+                .ok();
+            let Some(built) = built else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.endpoint_scan_seq != seq {
+                    return;
+                }
+                if let Ok(mut guard) = holder.write() {
+                    *guard = Some(built);
+                }
+                if matches!(view.overlay, Some(CodeOverlay::SearchEverywhere))
+                    && matches!(
+                        view.search_tab,
+                        SearchEverywhereTab::All | SearchEverywhereTab::Endpoints
+                    )
+                {
+                    view.refresh_search_everywhere(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_endpoint_index_for_file(&self, file_path: PathBuf) {
+        let is_route_candidate = file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                e.eq_ignore_ascii_case("java")
+                    || e.eq_ignore_ascii_case("py")
+                    || e.eq_ignore_ascii_case("go")
+            });
+        if !is_route_candidate {
+            return;
+        }
+        let holder = Arc::clone(&self.endpoint_index);
+        let runtime = self.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let current = holder.read().ok().and_then(|g| g.clone());
+            if let Some(idx) = current {
+                let updated = Arc::new(idx.with_updated_file(&file_path));
+                if let Ok(mut guard) = holder.write() {
+                    *guard = Some(updated);
+                }
+            }
+        });
     }
 
     pub fn select_workspace(
@@ -638,6 +724,9 @@ impl CodeWorkbenchView {
                 self.split_tabs.clear();
                 self.active_split = None;
                 self.tree_rows.clear();
+                if let Ok(mut guard) = self.endpoint_index.write() {
+                    *guard = None;
+                }
             }
         }
         let _ = self.store.save(&self.db);
@@ -1431,6 +1520,7 @@ impl CodeWorkbenchView {
                         kernel.lsp_pool().did_save(&doc, &current_text).await;
                     });
                 }
+                self.refresh_endpoint_index_for_file(path.clone());
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -1661,7 +1751,7 @@ impl CodeWorkbenchView {
             return;
         }
 
-        if query.is_empty() {
+        if query.is_empty() && tab != SearchEverywhereTab::Endpoints {
             self.search_results.clear();
             self.search_loading = false;
             cx.notify();
@@ -1673,6 +1763,7 @@ impl CodeWorkbenchView {
 
         let kernel = Arc::clone(&self.kernel);
         let index_holder = Arc::clone(&self.workspace_index);
+        let endpoint_holder = Arc::clone(&self.endpoint_index);
         let runtime = self.runtime.clone();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -1680,11 +1771,38 @@ impl CodeWorkbenchView {
                 .spawn_blocking(move || -> Vec<SearchEverywhereItem> {
                     let mut out = Vec::new();
                     let index = index_holder.read().ok().and_then(|g| g.clone());
+                    let endpoints = endpoint_holder
+                        .read()
+                        .ok()
+                        .and_then(|g| g.clone())
+                        .filter(|e| e.root() == ws_root.as_path());
+
+                    let endpoint_to_item = |ep: EndpointEntry| SearchEverywhereItem {
+                        kind: SearchResultKind::Endpoint(ep.method),
+                        title: ep.path,
+                        subtitle: format!("({}) · {}", ep.file_name, ep.handler),
+                        badge: if ep.module.is_empty() {
+                            ep.framework.label().to_owned()
+                        } else {
+                            ep.module
+                        },
+                        path: ep.file_path,
+                        line: Some(ep.line),
+                        col: Some(ep.col),
+                    };
 
                     match tab {
                         SearchEverywhereTab::All => {
+                            let url_like = query.starts_with('/');
+                            if url_like
+                                && let Some(ep_idx) = endpoints.as_deref()
+                            {
+                                for ep in ep_idx.search(&query, 18) {
+                                    out.push(endpoint_to_item(ep));
+                                }
+                            }
                             if let Some(idx) = index.as_deref() {
-                                for m in CodeKernel::find_files(idx, &query, 18) {
+                                for m in CodeKernel::find_files(idx, &query, 14) {
                                     let p = m.path.to_path_buf();
                                     let title = p
                                         .file_name()
@@ -1700,7 +1818,16 @@ impl CodeWorkbenchView {
                                         col: None,
                                     });
                                 }
-                                for s in CodeKernel::find_symbols(idx, &query, false, 18) {
+                            }
+                            if !url_like
+                                && let Some(ep_idx) = endpoints.as_deref()
+                            {
+                                for ep in ep_idx.search(&query, 12) {
+                                    out.push(endpoint_to_item(ep));
+                                }
+                            }
+                            if let Some(idx) = index.as_deref() {
+                                for s in CodeKernel::find_symbols(idx, &query, false, 14) {
                                     let subtitle = match s.container {
                                         Some(c) if !c.is_empty() => {
                                             format!("{c} · {}:{}", s.rel_path, s.range.start.line + 1)
@@ -1758,6 +1885,21 @@ impl CodeWorkbenchView {
                                         col: Some(s.range.start.col),
                                     });
                                 }
+                            }
+                        }
+                        SearchEverywhereTab::Endpoints => {
+                            let ep_idx = match endpoints {
+                                Some(cached) => cached,
+                                None => {
+                                    let built = Arc::new(EndpointIndex::scan(&ws_root));
+                                    if let Ok(mut guard) = endpoint_holder.write() {
+                                        *guard = Some(Arc::clone(&built));
+                                    }
+                                    built
+                                }
+                            };
+                            for ep in ep_idx.search(&query, 50) {
+                                out.push(endpoint_to_item(ep));
                             }
                         }
                         SearchEverywhereTab::Text => {
@@ -2120,6 +2262,11 @@ impl CodeWorkbenchView {
         // Ctrl+N: Go to Class / Symbol (IDEA)
         if ctrl && !alt && !shift && key.eq_ignore_ascii_case("n") {
             self.open_search_everywhere(SearchEverywhereTab::Symbols, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        // Ctrl+\: Go to Endpoint / URL Mapping (IDEA)
+        if ctrl && !alt && !shift && key == "\\" {
+            self.open_search_everywhere(SearchEverywhereTab::Endpoints, window, cx);
             return CodeKeyOutcome::Handled;
         }
         // Ctrl+Shift+F: Find in Files (IDEA)
