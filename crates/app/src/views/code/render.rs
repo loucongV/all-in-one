@@ -302,7 +302,7 @@ impl CodeWorkbenchView {
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_SECONDARY))
-                            .child("Project"),
+                            .child("文件"),
                     )
                     .child(
                         div()
@@ -341,7 +341,7 @@ impl CodeWorkbenchView {
                                     .tooltip(tip(if compact {
                                         "空包折叠已开启（点击展开层级）"
                                     } else {
-                                        "开启 IDEA 空包折叠"
+                                        "折叠单层空包目录"
                                     }))
                                     .flex()
                                     .items_center()
@@ -428,30 +428,11 @@ impl CodeWorkbenchView {
                     .when(active_ws.is_none(), |d| {
                         d.child(
                             div()
-                                .m_1p5()
-                                .p_3()
-                                .rounded_md()
-                                .bg(c(BG_CARD))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("添加本地代码目录即可开始浏览（不修改业务仓库）。"),
-                                )
-                                .child(
-                                    action_button("code-tree-empty-add")
-                                        .primary()
-                                        .icon(IconName::FolderPlus)
-                                        .label("打开工作空间")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_add_workspace_modal(window, cx);
-                                        })),
-                                ),
+                                .px_2p5()
+                                .py_4()
+                                .text_xs()
+                                .text_color(c(TEXT_MUTED))
+                                .child("尚未打开工作空间"),
                         )
                     })
                     .children(self.tree_rows.iter().enumerate().map(|(ix, row)| {
@@ -791,101 +772,136 @@ impl CodeWorkbenchView {
     }
 
     fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_ws = self.active_workspace().is_some();
-        let shortcuts = [
-            ("Alt+1", "展开 / 收起 Project 文件树"),
-            ("Ctrl+E", "最近打开的文件"),
-            ("Ctrl+G", "跳转到指定行号:列号"),
-            ("Ctrl+F", "当前文件内查找"),
-            ("Ctrl+W / Ctrl+Shift+W", "AST 智能扩展 / 收缩选区"),
-            ("Ctrl+Alt+← / →", "跨文件导航后退 / 前进"),
-            ("Ctrl+S / Ctrl+F4", "保存修改 / 关闭标签页"),
-        ];
+        let active_ws = self.active_workspace();
+        let (title, subtitle) = match active_ws {
+            Some(ws) => (
+                ws.name.clone(),
+                "从左侧文件树选择文件开始阅读，或使用快捷键快速跳转".to_string(),
+            ),
+            None => (
+                "代码工作台".to_string(),
+                "打开一个本地代码目录，开始多项目阅读与轻量编辑".to_string(),
+            ),
+        };
+        let has_ws = active_ws.is_some();
+
+        let kbd = |keys: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .text_size(px(10.0))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(keys),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(c(TEXT_MUTED))
+                        .child(label),
+                )
+        };
 
         div()
             .flex_1()
             .size_full()
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
-            .p_6()
+            .px_6()
+            .pb_8()
+            .gap_5()
             .child(
+                // Minimal borderless header lockup directly on the canvas (matches Agent stage)
                 div()
-                    .w(px(420.0))
-                    .p_5()
-                    .rounded_lg()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .items_center()
+                    .gap_2p5()
                     .child(
                         div()
+                            .w(px(44.0))
+                            .h(px(44.0))
+                            .rounded_xl()
+                            .bg(c(BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Code, 16.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("代码工作台（OpenIDEA 内核）"),
-                            ),
+                            .justify_center()
+                            .child(icon(IconName::Code, 20.0).text_color(c(TEXT_SECONDARY))),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(if has_ws {
-                                "从左侧 Project 树点击任意源码文件打开，支持多语言 Tree-sitter 高亮、折叠、左右分屏与轻量编辑。"
-                            } else {
-                                "尚未打开代码工作空间。点击下方选择一个包含单仓或多仓的本地目录（如 ~/project/erp）。"
-                            }),
-                    )
+                            .text_color(c(TEXT_MUTED))
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
                     .when(!has_ws, |d| {
                         d.child(
-                            div().pt_1().child(
-                                action_button("code-empty-open-ws")
-                                    .primary()
-                                    .icon(IconName::FolderPlus)
-                                    .label("打开代码工作空间")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_add_workspace_modal(window, cx);
-                                    })),
-                            ),
+                            action_button("code-empty-open-ws")
+                                .primary()
+                                .icon(IconName::FolderPlus)
+                                .label("打开工作空间")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_workspace_modal(window, cx);
+                                })),
                         )
                     })
-                    .child(
-                        div()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .children(shortcuts.into_iter().map(|(keys, desc)| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .text_xs()
-                                    .child(div().text_color(c(TEXT_MUTED)).child(desc))
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .py(px(1.0))
-                                            .rounded_sm()
-                                            .bg(c(BG_CARD))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .text_size(px(10.5))
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child(keys),
-                                    )
-                            })),
-                    ),
+                    .when(has_ws, |d| {
+                        d.child(
+                            action_button("code-empty-recent")
+                                .secondary()
+                                .icon(IconName::FileText)
+                                .label("最近文件")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_recent_files_popup(window, cx);
+                                })),
+                        )
+                        .child(
+                            action_button("code-empty-open-another")
+                                .secondary()
+                                .icon(IconName::FolderPlus)
+                                .label("打开工作空间")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_workspace_modal(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(kbd("Alt 1", "文件树"))
+                    .child(kbd("Ctrl E", "最近文件"))
+                    .child(kbd("Ctrl G", "跳转行"))
+                    .child(kbd("Ctrl Alt ←/→", "前进后退")),
             )
     }
 
@@ -1091,7 +1107,7 @@ impl CodeWorkbenchView {
                                 div()
                                     .text_xs()
                                     .text_color(c(TEXT_SECONDARY))
-                                    .child("工作空间目录路径（支持单仓库或多仓库工作空间，如 ~/project/erp）"),
+                                    .child("工作空间目录路径（支持单仓库或多仓库目录）"),
                             )
                             .child(form_input(
                                 &self.workspace_path_input,

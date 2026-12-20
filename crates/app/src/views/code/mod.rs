@@ -108,7 +108,7 @@ impl CodeWorkbenchView {
         }
 
         let workspace_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入本地工作空间目录路径，例如 /home/user/project/erp")
+            InputState::new(window, cx).placeholder("输入本地代码目录路径，例如 /home/user/workspace")
         });
         let recent_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选最近打开的文件...")

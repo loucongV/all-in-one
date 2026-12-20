@@ -181,8 +181,8 @@ impl AioApp {
         let expanded = sidebar.is_some();
         let divider = RAIL_WIDTH + sidebar.map_or(0., |s| s.width);
         let (label, arrow) = match (self.domain == DomainTab::Code, expanded) {
-            (true, true) => ("收起 Project 树 (Alt+1)", IconName::ChevronLeft),
-            (true, false) => ("展开 Project 树 (Alt+1)", IconName::ChevronRight),
+            (true, true) => ("收起文件树 (Alt+1)", IconName::ChevronLeft),
+            (true, false) => ("展开文件树 (Alt+1)", IconName::ChevronRight),
             (false, true) => ("收起侧栏 (Ctrl+B)", IconName::ChevronLeft),
             (false, false) => ("展开侧栏 (Ctrl+B)", IconName::ChevronRight),
         };
