@@ -93,8 +93,6 @@ impl CodeWorkbenchView {
     fn render_workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let labels = self.store.disambiguated_workspace_labels();
         let active_id = self.store.active_workspace_id.clone();
-        let can_back = self.can_nav_back();
-        let can_forward = self.can_nav_forward();
         let active_file = self.active_file().cloned();
 
         div()
@@ -201,61 +199,15 @@ impl CodeWorkbenchView {
                             .child("工作空间"),
                     ),
             )
-            .child(
-                // Right: IDEA navigation & split toolbar
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("code-nav-back-btn")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(can_back, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.navigate_back(window, cx);
-                                    }))
-                            })
-                            .tooltip(tip("后退 (Ctrl+Alt+←)"))
-                            .child(icon(IconName::ArrowLeft, 13.0).text_color(if can_back {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("code-nav-forward-btn")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(can_forward, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.navigate_forward(window, cx);
-                                    }))
-                            })
-                            .tooltip(tip("前进 (Ctrl+Alt+→)"))
-                            .child(icon(IconName::ArrowRight, 13.0).text_color(if can_forward {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })),
-                    )
-                    .when_some(active_file, |d, file| {
-                        d.child(
+            .when_some(active_file, |d, file| {
+                // Right: split action (navigation history uses Ctrl+Alt+←/→)
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
                             div()
                                 .id("code-split-right-btn")
                                 .w(px(24.0))
@@ -273,9 +225,9 @@ impl CodeWorkbenchView {
                                 .child(
                                     icon(IconName::Columns2, 13.0).text_color(c(TEXT_SECONDARY)),
                                 ),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
     }
 
     fn render_project_tree(

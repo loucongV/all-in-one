@@ -1489,22 +1489,6 @@ impl CodeWorkbenchView {
         });
     }
 
-    pub fn can_nav_back(&self) -> bool {
-        self.store
-            .active_workspace_id
-            .as_deref()
-            .and_then(|id| self.histories.get(id))
-            .is_some_and(NavHistory::can_back)
-    }
-
-    pub fn can_nav_forward(&self) -> bool {
-        self.store
-            .active_workspace_id
-            .as_deref()
-            .and_then(|id| self.histories.get(id))
-            .is_some_and(NavHistory::can_forward)
-    }
-
     pub fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws_id) = self.store.active_workspace_id.clone() else {
             return;
