@@ -5,6 +5,38 @@ use gpui_component::switch::Switch;
 
 pub(super) const SYMBOL_FONT: &str = "Symbols Nerd Font Mono";
 
+pub fn collect_mono_fonts(cx: &App) -> Vec<(String, String)> {
+    let mut fonts = vec![("系统等宽字体".to_owned(), String::new())];
+    fonts.extend(
+        cx.text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|name| {
+                if name == SYMBOL_FONT {
+                    return false;
+                }
+                let name = name.to_ascii_lowercase();
+                [
+                    "mono",
+                    "consolas",
+                    "courier",
+                    "menlo",
+                    "iosevka",
+                    "fixed",
+                    "cascadia",
+                    "fira code",
+                    "source code",
+                    "hack",
+                    "nerd font",
+                ]
+                .iter()
+                .any(|part| name.contains(part))
+            })
+            .map(|name| (name.clone(), name)),
+    );
+    fonts
+}
+
 impl TerminalView {
     pub(super) fn font_family(&self) -> String {
         if self.settings.font.is_empty() {
@@ -45,34 +77,7 @@ impl AioApp {
         let view = self.terminal.read(cx);
         let mut profiles = vec![("自动探测".to_owned(), None)];
         profiles.extend(view.profiles.iter().map(|s| (s.label(), Some(s.clone()))));
-        let mut fonts = vec![("系统等宽字体".to_owned(), String::new())];
-        fonts.extend(
-            cx.text_system()
-                .all_font_names()
-                .into_iter()
-                .filter(|name| {
-                    if name == SYMBOL_FONT {
-                        return false;
-                    }
-                    let name = name.to_ascii_lowercase();
-                    [
-                        "mono",
-                        "consolas",
-                        "courier",
-                        "menlo",
-                        "iosevka",
-                        "fixed",
-                        "cascadia",
-                        "fira code",
-                        "source code",
-                        "hack",
-                        "nerd font",
-                    ]
-                    .iter()
-                    .any(|part| name.contains(part))
-                })
-                .map(|name| (name.clone(), name)),
-        );
+        let fonts = self.cached_mono_fonts.clone();
         let sizes = (10..=32).map(|size| (format!("{size} px"), size)).collect();
         let history = [1000, 5000, 10000, 20000, 50000, 100000]
             .map(|n| (format!("{n} 行"), n))

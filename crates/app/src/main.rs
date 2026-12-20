@@ -95,7 +95,13 @@ fn main() -> anyhow::Result<()> {
             is_resizable: true,
             is_minimizable: true,
             app_id: Some("all-in-one".to_string()),
-            window_background: WindowBackgroundAppearance::Transparent,
+            // On Windows, `Transparent` forces DWM alpha-blended DirectComposition across the
+            // entire surface and degrades drag/scroll/paint responsiveness even for an opaque UI.
+            window_background: if cfg!(target_os = "windows") {
+                WindowBackgroundAppearance::Opaque
+            } else {
+                WindowBackgroundAppearance::Transparent
+            },
             window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("All-in-One".into()),

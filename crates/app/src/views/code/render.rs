@@ -8,7 +8,7 @@ use aio_platform::ExecutionEnv;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
@@ -207,7 +207,6 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_ws = self.active_workspace();
-        let active_file = self.active_file().cloned();
 
         layout
             .panel()
@@ -306,132 +305,140 @@ impl CodeWorkbenchView {
                             ),
                     ),
             )
-            .child(
+            .child(if active_ws.is_none() {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .id("code-project-tree-scroll")
-                    .track_scroll(&self.tree_scroll)
-                    .overflow_y_scroll()
-                    .px_1()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(0.5))
-                    .when(active_ws.is_none(), |d| {
-                        d.child(
-                            div()
-                                .px_2p5()
-                                .py_4()
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child("尚未打开工作空间"),
-                        )
-                    })
-                    .children(self.tree_rows.iter().enumerate().map(|(ix, row)| {
-                        let row_path = row.path.clone();
-                        let is_dir = row.is_dir;
-                        let is_selected = active_file.as_deref() == Some(row.path.as_path());
-                        let is_excluded = row.dir_role == TreeDirRole::Excluded;
-                        let is_module = row.dir_role == TreeDirRole::Module;
-                        let depth = row.depth;
-                        let indent = 6.0 + (depth as f32) * 16.0;
+                    .px_2p5()
+                    .py_4()
+                    .text_xs()
+                    .text_color(c(TEXT_MUTED))
+                    .child("尚未打开工作空间")
+                    .into_any_element()
+            } else {
+                uniform_list(
+                    "code-project-tree-scroll",
+                    self.tree_rows.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                        let active_file = this.active_file().cloned();
+                        range
+                            .filter_map(|ix| this.tree_rows.get(ix).map(|row| (ix, row.clone())))
+                            .map(|(ix, row)| {
+                                let row_path = row.path.clone();
+                                let is_dir = row.is_dir;
+                                let is_selected =
+                                    active_file.as_deref() == Some(row.path.as_path());
+                                let is_excluded = row.dir_role == TreeDirRole::Excluded;
+                                let is_module = row.dir_role == TreeDirRole::Module;
+                                let depth = row.depth;
+                                let indent = 6.0 + (depth as f32) * 16.0;
 
-                        let row_bg = if is_selected {
-                            c(TREE_ROW_SELECTED_BG)
-                        } else if is_excluded {
-                            c(TREE_ROW_EXCLUDED_BG)
-                        } else {
-                            c(TREE_BG)
-                        };
-                        let row_hover_bg = if is_selected {
-                            c(TREE_ROW_SELECTED_BG)
-                        } else if is_excluded {
-                            c(TREE_ROW_EXCLUDED_HOVER_BG)
-                        } else {
-                            c(TREE_ROW_HOVER_BG)
-                        };
-                        let text_color = if is_selected {
-                            c(TEXT_PRIMARY)
-                        } else if is_excluded {
-                            c(TREE_TEXT_EXCLUDED)
-                        } else if row.is_dotfile {
-                            c(TREE_TEXT_DOTFILE)
-                        } else if is_module {
-                            c(TREE_TEXT_MODULE)
-                        } else {
-                            c(TREE_TEXT_NORMAL)
-                        };
-
-                        let node_icon = if row.is_dir {
-                            render_dir_icon(row.dir_role, row.expanded, row_bg)
-                        } else {
-                            render_file_icon(&row.display_name, row.is_dotfile)
-                        };
-
-                        div()
-                            .id(SharedString::from(format!("code-tree-row-{ix}")))
-                            .relative()
-                            .h(px(22.0))
-                            .pl(px(indent))
-                            .pr_2()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(row_bg)
-                            .hover(move |s| s.bg(row_hover_bg))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_size(px(12.5))
-                            .when(is_module, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
-                            .text_color(text_color)
-                            .children((0..depth).map(|lvl| {
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left(px(11.0 + (lvl as f32) * 16.0))
-                                    .w(px(1.0))
-                                    .bg(c(TREE_INDENT_GUIDE))
-                            }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if is_dir {
-                                    this.toggle_tree_dir(row_path.clone(), cx);
+                                let row_bg = if is_selected {
+                                    c(TREE_ROW_SELECTED_BG)
+                                } else if is_excluded {
+                                    c(TREE_ROW_EXCLUDED_BG)
                                 } else {
-                                    this.open_file(
-                                        row_path.clone(),
-                                        this.active_pane,
-                                        None,
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .child(if row.is_dir {
-                                icon(
-                                    if row.expanded {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    },
-                                    11.0,
-                                )
-                                .text_color(c(TEXT_MUTED))
-                                .into_any_element()
-                            } else {
-                                div().w(px(11.0)).flex_shrink_0().into_any_element()
-                            })
-                            .child(node_icon)
-                            .child(
+                                    c(TREE_BG)
+                                };
+                                let row_hover_bg = if is_selected {
+                                    c(TREE_ROW_SELECTED_BG)
+                                } else if is_excluded {
+                                    c(TREE_ROW_EXCLUDED_HOVER_BG)
+                                } else {
+                                    c(TREE_ROW_HOVER_BG)
+                                };
+                                let text_color = if is_selected {
+                                    c(TEXT_PRIMARY)
+                                } else if is_excluded {
+                                    c(TREE_TEXT_EXCLUDED)
+                                } else if row.is_dotfile {
+                                    c(TREE_TEXT_DOTFILE)
+                                } else if is_module {
+                                    c(TREE_TEXT_MODULE)
+                                } else {
+                                    c(TREE_TEXT_NORMAL)
+                                };
+
+                                let node_icon = if row.is_dir {
+                                    render_dir_icon(row.dir_role, row.expanded, row_bg)
+                                } else {
+                                    render_file_icon(&row.display_name, row.is_dotfile)
+                                };
+
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(row.display_name.clone()),
-                            )
-                    })),
-            )
+                                    .id(SharedString::from(format!("code-tree-row-{ix}")))
+                                    .relative()
+                                    .w_full()
+                                    .h(px(23.0))
+                                    .pl(px(indent))
+                                    .pr_2()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(row_bg)
+                                    .hover(move |s| s.bg(row_hover_bg))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(12.5))
+                                    .when(is_module, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                                    .text_color(text_color)
+                                    .children((0..depth).map(|lvl| {
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left(px(11.0 + (lvl as f32) * 16.0))
+                                            .w(px(1.0))
+                                            .bg(c(TREE_INDENT_GUIDE))
+                                    }))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if is_dir {
+                                            this.toggle_tree_dir(row_path.clone(), cx);
+                                        } else {
+                                            this.open_file(
+                                                row_path.clone(),
+                                                this.active_pane,
+                                                None,
+                                                true,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }))
+                                    .child(if row.is_dir {
+                                        icon(
+                                            if row.expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(c(TEXT_MUTED))
+                                        .into_any_element()
+                                    } else {
+                                        div().w(px(11.0)).flex_shrink_0().into_any_element()
+                                    })
+                                    .child(node_icon)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(row.display_name.clone()),
+                                    )
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px_1()
+                .py_1()
+                .track_scroll(&self.tree_scroll)
+                .into_any_element()
+            })
     }
 
     fn render_editor_pane(
@@ -1614,6 +1621,46 @@ impl CodeWorkbenchView {
                                                         icon(IconName::House, 13.0)
                                                             .text_color(c(TEXT_SECONDARY)),
                                                     ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("code-browse-toggle-hidden")
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded_sm()
+                                                    .bg(if self.browse_show_hidden {
+                                                        c(BG_ACTIVE)
+                                                    } else {
+                                                        c(BG_PANEL)
+                                                    })
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip(if self.browse_show_hidden {
+                                                        "隐藏 . 开头目录"
+                                                    } else {
+                                                        "显示隐藏目录"
+                                                    }))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_browse_hidden(cx);
+                                                    }))
+                                                    .child(
+                                                        icon(
+                                                            if self.browse_show_hidden {
+                                                                IconName::Eye
+                                                            } else {
+                                                                IconName::EyeOff
+                                                            },
+                                                            13.0,
+                                                        )
+                                                        .text_color(if self.browse_show_hidden {
+                                                            c(TEXT_PRIMARY)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        }),
+                                                    ),
                                             ),
                                     ),
                             )
@@ -1657,46 +1704,36 @@ impl CodeWorkbenchView {
                                                 .justify_center()
                                                 .text_xs()
                                                 .text_color(c(TEXT_MUTED))
-                                                .child("当前路径下无可进入的子目录"),
+                                                .child(if self.browse_loading {
+                                                    "正在读取目录…"
+                                                } else {
+                                                    "当前路径下无可进入的子目录"
+                                                }),
                                         )
                                     })
                                     .children(self.browse_entries.iter().enumerate().map(
                                         |(ix, item)| {
                                             let path_enter = item.path.clone();
-                                            let path_select = item.path.clone();
                                             div()
                                                 .id(SharedString::from(format!(
                                                     "code-browse-item-{ix}"
                                                 )))
-                                                .h(px(28.0))
+                                                .h(px(30.0))
                                                 .flex_shrink_0()
-                                                .px_2()
-                                                .rounded_sm()
+                                                .px_2p5()
+                                                .rounded_md()
                                                 .cursor_pointer()
-                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .hover(|s| s.bg(c(BG_CARD)))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
                                                 .text_xs()
-                                                .on_click(cx.listener(
-                                                    move |this, ev: &gpui::ClickEvent, window, cx| {
-                                                    if ev.click_count() >= 2 {
-                                                        this.browse_into(
-                                                            path_enter.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    } else {
-                                                        let display = this
-                                                            .browse_env
-                                                            .to_env_path(&path_select);
-                                                        this.workspace_path_input.update(
-                                                            cx,
-                                                            |st, cx| {
-                                                                st.set_value(display, window, cx);
-                                                            },
-                                                        );
-                                                    }
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.browse_into(
+                                                        path_enter.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }))
                                                 .child(
                                                     div()
@@ -1715,7 +1752,7 @@ impl CodeWorkbenchView {
                                                             .text_color(if item.is_git_repo {
                                                                 c(ACCENT_BLUE)
                                                             } else {
-                                                                c(ACCENT_AMBER)
+                                                                c(TEXT_MUTED)
                                                             }),
                                                         )
                                                         .child(
@@ -1724,12 +1761,18 @@ impl CodeWorkbenchView {
                                                                 .child(item.name.clone()),
                                                         ),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child("单击选中 · 双击进入"),
-                                                )
+                                                .when(item.is_git_repo, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py(px(1.0))
+                                                            .rounded_sm()
+                                                            .bg(c(ACCENT_BLUE_BG))
+                                                            .text_size(px(10.0))
+                                                            .text_color(c(ACCENT_BLUE))
+                                                            .child("Git"),
+                                                    )
+                                                })
                                         },
                                     )),
                             ),

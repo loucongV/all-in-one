@@ -131,8 +131,7 @@ impl AioApp {
     }
 
     fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current_dir = self.project_path_input.read(cx).value().to_string();
-        let subdirs = list_subdirectories(&self.new_project_env, &current_dir, self.show_hidden_dirs);
+        let subdirs = self.project_browse_entries.clone();
         let name_err = self.field_error(ModalErrorField::ProjectName);
         let path_err = self.field_error(ModalErrorField::ProjectPath);
         let general_err = self.field_error(ModalErrorField::General);
@@ -285,6 +284,7 @@ impl AioApp {
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_hidden_dirs =
                                                             !this.show_hidden_dirs;
+                                                        this.refresh_project_browse_entries(cx);
                                                         cx.notify();
                                                     }))
                                                     .child(
@@ -331,7 +331,11 @@ impl AioApp {
                                         .justify_center()
                                         .text_xs()
                                         .text_color(c(TEXT_MUTED))
-                                        .child("当前路径下无可进入的子目录"),
+                                        .child(if self.project_browse_loading {
+                                            "正在读取目录…"
+                                        } else {
+                                            "当前路径下无可进入的子目录"
+                                        }),
                                 )
                             })
                             .children(subdirs.into_iter().enumerate().map(
@@ -2014,7 +2018,7 @@ impl AioApp {
 
     fn render_attach_image_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dir = self.image_browse_dir.clone();
-        let entries = list_dirs_and_images(&dir);
+        let entries = self.image_browse_entries.clone();
 
         div()
             .w(px(ModalSize::Lg.width_px()))
@@ -2072,6 +2076,7 @@ impl AioApp {
                                                     let s = p.to_string_lossy().into_owned();
                                                     if !s.is_empty() {
                                                         this.image_browse_dir = s;
+                                                        this.refresh_image_browse_entries(cx);
                                                         cx.notify();
                                                     }
                                                 }
@@ -2091,8 +2096,10 @@ impl AioApp {
                                             .items_center()
                                             .justify_center()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Ok(home) = std::env::var("HOME") {
-                                                    this.image_browse_dir = home;
+                                                if let Some(home) = dirs::home_dir() {
+                                                    this.image_browse_dir =
+                                                        home.to_string_lossy().into_owned();
+                                                    this.refresh_image_browse_entries(cx);
                                                     cx.notify();
                                                 }
                                             }))
@@ -2139,6 +2146,7 @@ impl AioApp {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if is_dir {
                                             this.image_browse_dir = full.clone();
+                                            this.refresh_image_browse_entries(cx);
                                             cx.notify();
                                         } else {
                                             this.attach_image_path(full.clone(), cx);
@@ -2692,7 +2700,7 @@ pub(super) fn modal_shadow() -> Vec<BoxShadow> {
 ///
 /// Maps WSL POSIX paths to Windows UNC (`\\wsl.localhost\<distro>\...`) when browsing a WSL
 /// environment from a Windows host, and maps discovered entries back to env-native paths.
-fn list_subdirectories(
+pub(crate) fn list_subdirectories(
     env: &ExecutionEnv,
     dir_path: &str,
     include_hidden: bool,
@@ -2725,7 +2733,7 @@ fn list_subdirectories(
     dirs
 }
 
-fn list_dirs_and_images(dir_path: &str) -> Vec<(String, String, bool)> {
+pub(crate) fn list_dirs_and_images(dir_path: &str) -> Vec<(String, String, bool)> {
     let trimmed = dir_path.trim();
     if trimmed.is_empty() {
         return Vec::new();

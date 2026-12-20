@@ -94,6 +94,21 @@ pub fn forget(id: Uuid) -> Result<()> {
     }
 }
 
+/// Attaches a `windows_subsystem = "windows"` askpass child process back to its parent
+/// `ssh.exe` ConPTY console so `CONIN$` / `CONOUT$` can prompt for host-key confirmation.
+#[cfg(windows)]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    // SAFETY: `AttachConsole(ATTACH_PARENT_PROCESS)` is a standard Win32 call that safely
+    // returns 0 if no parent console exists or if already attached.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 /// OpenSSH invokes the executable without the UI. The environment carries only an opaque reference.
 pub fn answer_askpass() -> Result<bool> {
     let Some(id) = std::env::var_os(ASKPASS_ID) else {
@@ -103,6 +118,8 @@ pub fn answer_askpass() -> Result<bool> {
     let prompt = std::env::args().nth(1).context("缺少 SSH 提示")?;
     if prompt.contains("yes/no") {
         // Never auto-accept a host key. The response must come from the controlling PTY.
+        #[cfg(windows)]
+        attach_parent_console();
         let mut tty = std::fs::OpenOptions::new()
             .write(true)
             .open(if cfg!(windows) { "CONOUT$" } else { "/dev/tty" })?;

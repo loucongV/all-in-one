@@ -5,6 +5,7 @@ mod input;
 mod integration;
 mod settings;
 pub(super) use integration::shell_blocks;
+pub use settings::collect_mono_fonts;
 
 use std::collections::HashMap;
 use std::time::Duration;

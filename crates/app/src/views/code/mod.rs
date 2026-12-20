@@ -24,8 +24,8 @@ use aio_code::{
 };
 use aio_platform::{Database, ExecutionEnv};
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, ScrollHandle, Subscription,
-    Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, ScrollStrategy, Subscription,
+    UniformListScrollHandle, Window,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
@@ -212,7 +212,8 @@ pub struct CodeWorkbenchView {
     pub(super) store: CodeWorkbenchStoreState,
     pub(super) expanded_dirs: HashMap<String, HashSet<PathBuf>>,
     pub(super) tree_rows: Vec<TreeRow>,
-    pub(super) tree_scroll: ScrollHandle,
+    pub(super) tree_scroll: UniformListScrollHandle,
+    tree_rebuild_seq: u64,
 
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
@@ -232,6 +233,9 @@ pub struct CodeWorkbenchView {
     pub(super) workspace_path_input: Entity<InputState>,
     pub(super) browse_env: ExecutionEnv,
     pub(super) browse_dir: PathBuf,
+    pub(super) browse_show_hidden: bool,
+    pub(super) browse_loading: bool,
+    browse_seq: u64,
     pub(super) browse_entries: Vec<DirBrowseItem>,
     pub(super) wsl_distros: Vec<String>,
     pub(super) search_input: Entity<InputState>,
@@ -295,7 +299,7 @@ impl CodeWorkbenchView {
                     let p = this.resolve_workspace_input_path(raw.trim());
                     if p.is_dir() && p != this.browse_dir {
                         this.browse_dir = p;
-                        this.refresh_browse_entries();
+                        this.refresh_browse_entries(cx);
                     }
                     cx.notify();
                 }
@@ -360,7 +364,8 @@ impl CodeWorkbenchView {
             store,
             expanded_dirs,
             tree_rows: Vec::new(),
-            tree_scroll: ScrollHandle::new(),
+            tree_scroll: UniformListScrollHandle::new(),
+            tree_rebuild_seq: 0,
             buffers: HashMap::new(),
             markdown_modes: HashMap::new(),
             primary_tabs: Vec::new(),
@@ -378,6 +383,9 @@ impl CodeWorkbenchView {
             workspace_path_input,
             browse_env: ExecutionEnv::Local,
             browse_dir,
+            browse_show_hidden: false,
+            browse_loading: false,
+            browse_seq: 0,
             browse_entries: Vec::new(),
             wsl_distros: Vec::new(),
             search_input,
@@ -577,7 +585,7 @@ impl CodeWorkbenchView {
         }
         self.spawn_endpoint_index_scan(ws.root(), window, cx);
 
-        self.rebuild_tree();
+        self.rebuild_tree(None, cx);
 
         for raw in &ws.open_files {
             let path = PathBuf::from(raw);
@@ -740,7 +748,7 @@ impl CodeWorkbenchView {
             .unwrap_or_else(|| PathBuf::from("/"));
         self.browse_env = detect_env_from_host_path(&start);
         self.browse_dir = start.clone();
-        self.refresh_browse_entries();
+        self.refresh_browse_entries(cx);
         self.overlay_error = None;
         self.overlay = Some(CodeOverlay::AddWorkspace);
         let display = self.browse_env.to_env_path(&start);
@@ -847,28 +855,56 @@ impl CodeWorkbenchView {
         }
     }
 
-    fn refresh_browse_entries(&mut self) {
-        let mut items = Vec::new();
-        if let Ok(read) = fs::read_dir(&self.browse_dir) {
-            for entry in read.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
+    pub fn toggle_browse_hidden(&mut self, cx: &mut Context<Self>) {
+        self.browse_show_hidden = !self.browse_show_hidden;
+        self.refresh_browse_entries(cx);
+        cx.notify();
+    }
+
+    fn refresh_browse_entries(&mut self, cx: &mut Context<Self>) {
+        self.browse_seq = self.browse_seq.wrapping_add(1);
+        let seq = self.browse_seq;
+        let dir = self.browse_dir.clone();
+        let show_hidden = self.browse_show_hidden;
+        self.browse_loading = true;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let items = runtime
+                .spawn_blocking(move || {
+                    let mut items = Vec::new();
+                    if let Ok(read) = fs::read_dir(&dir) {
+                        for entry in read.flatten() {
+                            let path = entry.path();
+                            if !path.is_dir() {
+                                continue;
+                            }
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if name == ".git" || (!show_hidden && name.starts_with('.')) {
+                                continue;
+                            }
+                            let is_git_repo = path.join(".git").exists();
+                            items.push(DirBrowseItem {
+                                name,
+                                path,
+                                is_git_repo,
+                            });
+                        }
+                    }
+                    items.sort_by_key(|a| a.name.to_lowercase());
+                    items.truncate(200);
+                    items
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.browse_seq == seq {
+                    view.browse_entries = items;
+                    view.browse_loading = false;
+                    cx.notify();
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
-                    continue;
-                }
-                let is_git_repo = path.join(".git").exists();
-                items.push(DirBrowseItem {
-                    name,
-                    path,
-                    is_git_repo,
-                });
-            }
-        }
-        items.sort_by_key(|a| a.name.to_lowercase());
-        self.browse_entries = items;
+            });
+        })
+        .detach();
     }
 
     pub fn browse_into(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -876,7 +912,7 @@ impl CodeWorkbenchView {
             return;
         }
         self.browse_dir = dir.clone();
-        self.refresh_browse_entries();
+        self.refresh_browse_entries(cx);
         self.overlay_error = None;
         let display = self.browse_env.to_env_path(&dir);
         self.workspace_path_input.update(cx, |st, cx| {
@@ -943,21 +979,46 @@ impl CodeWorkbenchView {
         }
     }
 
-    pub fn rebuild_tree(&mut self) {
+    /// Rebuilds flattened project tree rows off the UI thread so large workspaces and
+    /// Windows `\\wsl.localhost\` 9P shares never stall painting or scrolling.
+    pub fn rebuild_tree(&mut self, scroll_to: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(ws) = self.active_workspace().cloned() else {
             self.tree_rows.clear();
             return;
         };
-        let expanded = self
-            .expanded_dirs
-            .entry(ws.id.clone())
-            .or_default();
-        self.tree_rows = flatten_tree(
-            &ws.root(),
-            expanded,
-            ws.show_hidden,
-            ws.compact_packages,
-        );
+        let ws_id = ws.id.clone();
+        let root = ws.root();
+        let expanded = self.expanded_dirs.entry(ws_id.clone()).or_default().clone();
+        let show_hidden = ws.show_hidden;
+        let compact_packages = ws.compact_packages;
+
+        self.tree_rebuild_seq = self.tree_rebuild_seq.wrapping_add(1);
+        let seq = self.tree_rebuild_seq;
+        let runtime = self.runtime.clone();
+
+        cx.spawn(async move |this, cx| {
+            let rows = runtime
+                .spawn_blocking(move || {
+                    flatten_tree(&root, &expanded, show_hidden, compact_packages)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.tree_rebuild_seq != seq
+                    || view.store.active_workspace_id.as_deref() != Some(ws_id.as_str())
+                {
+                    return;
+                }
+                view.tree_rows = rows;
+                if let Some(target) = scroll_to
+                    && let Some(idx) = view.tree_rows.iter().position(|r| r.path == target)
+                {
+                    view.tree_scroll.scroll_to_item(idx, ScrollStrategy::Center);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_tree_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
@@ -968,7 +1029,7 @@ impl CodeWorkbenchView {
         if !set.remove(&dir) {
             set.insert(dir);
         }
-        self.rebuild_tree();
+        self.rebuild_tree(None, cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -993,7 +1054,7 @@ impl CodeWorkbenchView {
         for dir in to_expand {
             set.insert(dir);
         }
-        self.rebuild_tree();
+        self.rebuild_tree(None, cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1006,7 +1067,7 @@ impl CodeWorkbenchView {
         if let Some(set) = self.expanded_dirs.get_mut(&ws_id) {
             set.clear();
         }
-        self.rebuild_tree();
+        self.rebuild_tree(None, cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1019,20 +1080,48 @@ impl CodeWorkbenchView {
         let Some(active) = self.active_file().cloned() else {
             return;
         };
-        let expanded = self.expanded_dirs.entry(ws.id.clone()).or_default();
-        expand_ancestors_to_file(
-            &ws.root(),
-            &active,
-            expanded,
-            ws.show_hidden,
-            ws.compact_packages,
-        );
-        self.rebuild_tree();
-        if let Some(idx) = self.tree_rows.iter().position(|r| r.path == active) {
-            self.tree_scroll.scroll_to_item(idx);
-        }
-        self.persist_state(cx);
-        cx.notify();
+        let ws_id = ws.id.clone();
+        let root = ws.root();
+        let mut expanded = self.expanded_dirs.entry(ws_id.clone()).or_default().clone();
+        let show_hidden = ws.show_hidden;
+        let compact_packages = ws.compact_packages;
+
+        self.tree_rebuild_seq = self.tree_rebuild_seq.wrapping_add(1);
+        let seq = self.tree_rebuild_seq;
+        let runtime = self.runtime.clone();
+        let active_target = active.clone();
+
+        cx.spawn(async move |this, cx| {
+            let (expanded, rows) = runtime
+                .spawn_blocking(move || {
+                    expand_ancestors_to_file(
+                        &root,
+                        &active_target,
+                        &mut expanded,
+                        show_hidden,
+                        compact_packages,
+                    );
+                    let rows = flatten_tree(&root, &expanded, show_hidden, compact_packages);
+                    (expanded, rows)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.tree_rebuild_seq != seq
+                    || view.store.active_workspace_id.as_deref() != Some(ws_id.as_str())
+                {
+                    return;
+                }
+                view.expanded_dirs.insert(ws_id, expanded);
+                view.tree_rows = rows;
+                if let Some(idx) = view.tree_rows.iter().position(|r| r.path == active) {
+                    view.tree_scroll.scroll_to_item(idx, ScrollStrategy::Center);
+                }
+                view.persist_state(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ensure_buffer(

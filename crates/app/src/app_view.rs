@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aio_agent::{AgentKind, AgentReport, ConfigKey, NativeSessionSummary, RpcId, SlashCommandInfo};
+use aio_platform::worktree::RepoKind;
 use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
@@ -135,6 +136,9 @@ pub struct AioApp {
     pub modal_error: Option<ModalError>,
     pub new_project_env: ExecutionEnv,
     pub show_hidden_dirs: bool,
+    pub project_browse_entries: Vec<(String, String, RepoKind)>,
+    pub project_browse_loading: bool,
+    project_browse_seq: u64,
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
     pub selected_worktree_repos: HashSet<String>,
@@ -148,6 +152,9 @@ pub struct AioApp {
 
     pub pending_images: Vec<String>,
     pub image_browse_dir: String,
+    pub image_browse_entries: Vec<(String, String, bool)>,
+    image_browse_seq: u64,
+    pub cached_mono_fonts: Vec<(String, String)>,
     pub at_file_cache: Option<(String, Vec<String>)>,
 
     pub expanded_thoughts: HashSet<String>,
@@ -299,6 +306,7 @@ impl AioApp {
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.modal_error = None;
+                    this.refresh_project_browse_entries(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -505,6 +513,9 @@ impl AioApp {
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
             show_hidden_dirs: false,
+            project_browse_entries: Vec::new(),
+            project_browse_loading: false,
+            project_browse_seq: 0,
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
             selected_worktree_repos: HashSet::new(),
@@ -512,7 +523,12 @@ impl AioApp {
             native_sessions: Vec::new(),
             native_loading: false,
             pending_images: Vec::new(),
-            image_browse_dir: std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
+            image_browse_dir: dirs::home_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string()),
+            image_browse_entries: Vec::new(),
+            image_browse_seq: 0,
+            cached_mono_fonts: crate::views::terminal::collect_mono_fonts(cx),
             at_file_cache: None,
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
@@ -641,7 +657,54 @@ impl AioApp {
         self.image_browse_dir = start;
         self.modal_error = None;
         self.active_modal = Some(ActiveModal::AttachImage);
+        self.refresh_image_browse_entries(cx);
         cx.notify();
+    }
+
+    pub fn refresh_image_browse_entries(&mut self, cx: &mut Context<Self>) {
+        self.image_browse_seq = self.image_browse_seq.wrapping_add(1);
+        let seq = self.image_browse_seq;
+        let dir = self.image_browse_dir.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let entries = runtime
+                .spawn_blocking(move || crate::views::modals::list_dirs_and_images(&dir))
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.image_browse_seq == seq {
+                    app.image_browse_entries = entries;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_project_browse_entries(&mut self, cx: &mut Context<Self>) {
+        self.project_browse_seq = self.project_browse_seq.wrapping_add(1);
+        let seq = self.project_browse_seq;
+        let env = self.new_project_env.clone();
+        let dir = self.project_path_input.read(cx).value().to_string();
+        let include_hidden = self.show_hidden_dirs;
+        self.project_browse_loading = true;
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let entries = runtime
+                .spawn_blocking(move || {
+                    crate::views::modals::list_subdirectories(&env, &dir, include_hidden)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.project_browse_seq == seq {
+                    app.project_browse_entries = entries;
+                    app.project_browse_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_rename_project_modal(
@@ -900,6 +963,7 @@ impl AioApp {
         self.project_name_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
+        self.refresh_project_browse_entries(cx);
         cx.notify();
     }
 
@@ -935,6 +999,7 @@ impl AioApp {
         self.project_path_input.update(cx, |st, cx| {
             st.set_value(path, window, cx);
         });
+        self.refresh_project_browse_entries(cx);
         cx.notify();
     }
 
