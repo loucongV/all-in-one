@@ -11,32 +11,29 @@ use ide_db::split::SqlStatement;
 use ide_db::{DataSource, DbDriver, DbManager};
 use ide_ssh::SshManager;
 
-/// Closed, user-facing relational engine presets supported in AIO's SQL Workbench.
+use crate::redis_engine::RedisEngine;
+use crate::secrets::DbSecretStore;
+
+/// Closed, user-facing engine presets supported in AIO's unified Database Workbench.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DbPreset {
     Mysql,
     Tidb,
     Postgres,
     Clickhouse,
+    Redis,
     Sqlite,
     SqlServer,
     Oracle,
 }
 
 impl DbPreset {
-    pub const PRIMARY: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Mysql,
         Self::Tidb,
         Self::Postgres,
         Self::Clickhouse,
-        Self::Sqlite,
-    ];
-
-    pub const ALL: [Self; 7] = [
-        Self::Mysql,
-        Self::Tidb,
-        Self::Postgres,
-        Self::Clickhouse,
+        Self::Redis,
         Self::Sqlite,
         Self::SqlServer,
         Self::Oracle,
@@ -48,9 +45,23 @@ impl DbPreset {
             Self::Tidb => "TiDB",
             Self::Postgres => "PostgreSQL",
             Self::Clickhouse => "ClickHouse",
+            Self::Redis => "Redis",
             Self::Sqlite => "SQLite",
             Self::SqlServer => "SQL Server",
             Self::Oracle => "Oracle",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Mysql => "关系型数据库 · 默认端口 3306",
+            Self::Tidb => "分布式 MySQL 兼容库 · 默认端口 4000",
+            Self::Postgres => "关系型数据库 · 默认端口 5432",
+            Self::Clickhouse => "列式分析数据库 · 默认端口 8123",
+            Self::Redis => "键值数据库（支持单机与 Cluster 集群）· 6379",
+            Self::Sqlite => "本地单文件关系型数据库",
+            Self::SqlServer => "Microsoft SQL Server · 默认端口 1433",
+            Self::Oracle => "Oracle Thin Driver · 默认端口 1521",
         }
     }
 
@@ -60,10 +71,15 @@ impl DbPreset {
             Self::Tidb => "TiDB",
             Self::Postgres => "PG",
             Self::Clickhouse => "CH",
+            Self::Redis => "Redis",
             Self::Sqlite => "SQLite",
             Self::SqlServer => "MSSQL",
             Self::Oracle => "Oracle",
         }
+    }
+
+    pub fn is_redis(self) -> bool {
+        matches!(self, Self::Redis)
     }
 
     pub fn driver(self) -> DbDriver {
@@ -71,7 +87,7 @@ impl DbPreset {
             Self::Mysql | Self::Tidb => DbDriver::Mysql,
             Self::Postgres => DbDriver::Postgres,
             Self::Clickhouse => DbDriver::Clickhouse,
-            Self::Sqlite => DbDriver::Sqlite,
+            Self::Redis | Self::Sqlite => DbDriver::Sqlite,
             Self::SqlServer => DbDriver::SqlServer,
             Self::Oracle => DbDriver::Oracle,
         }
@@ -90,6 +106,7 @@ impl DbPreset {
             Self::Tidb => Some(4000),
             Self::Postgres => Some(5432),
             Self::Clickhouse => Some(8123),
+            Self::Redis => Some(6379),
             Self::Sqlite => None,
             Self::SqlServer => Some(1433),
             Self::Oracle => Some(1521),
@@ -120,11 +137,14 @@ impl DbPreset {
     }
 }
 
-/// Shared database engine facade owning `ide_db::DbManager` and `ide_ssh::SshManager`.
+/// Shared database engine facade owning `ide_db::DbManager`, `ide_ssh::SshManager`,
+/// `RedisEngine`, and AIO's WSL-safe `DbSecretStore`.
 pub struct DbKernel {
     data_dir: PathBuf,
     ssh: Arc<SshManager>,
     manager: Arc<DbManager>,
+    secrets: Arc<DbSecretStore>,
+    redis: Arc<RedisEngine>,
 }
 
 impl DbKernel {
@@ -144,10 +164,14 @@ impl DbKernel {
         let passwords = data_dir.join("db-secrets.json");
         let history = data_dir.join("db-history.json");
         let manager = Arc::new(DbManager::new(root, passwords, history, Arc::clone(&ssh)));
+        let secrets = Arc::new(DbSecretStore::new(&data_dir));
+        let redis = Arc::new(RedisEngine);
         Self {
             data_dir,
             ssh,
             manager,
+            secrets,
+            redis,
         }
     }
 
@@ -161,6 +185,14 @@ impl DbKernel {
 
     pub fn ssh(&self) -> &Arc<SshManager> {
         &self.ssh
+    }
+
+    pub fn secrets(&self) -> &Arc<DbSecretStore> {
+        &self.secrets
+    }
+
+    pub fn redis(&self) -> &Arc<RedisEngine> {
+        &self.redis
     }
 
     /// Returns `true` for 3-level engines (`databases() -> schemas() -> tables()`).

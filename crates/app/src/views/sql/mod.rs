@@ -6,6 +6,7 @@
 
 mod grid;
 mod highlight;
+mod redis;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -19,8 +20,8 @@ use aio_db::ide_db::{
     TableDetails, TableInfo,
 };
 use aio_db::{
-    DbKernel, DbPreset, SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, classify_sql_risk,
-    export, map_aio_host_to_ssh,
+    ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, SavedConsoleTab, SqlRisk,
+    SqlWorkbenchStoreState, classify_sql_risk, export, map_aio_host_to_ssh,
 };
 use aio_platform::Database;
 use aio_platform::ssh::Host as SshHost;
@@ -57,13 +58,26 @@ pub enum SshTunnelMode {
     Custom,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionFormTab {
+    General,
+    SshTunnel,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectionFormState {
     pub editing_id: Option<String>,
+    pub editing_is_redis: bool,
     pub preset: DbPreset,
+    pub active_tab: ConnectionFormTab,
+    pub connection_type: ConnectionType,
+    pub redis_mode: RedisDeployMode,
+    pub redis_tls: bool,
     pub save_password: bool,
+    pub has_saved_password: bool,
+    pub forget_password: bool,
     pub read_only: bool,
-    pub color: Option<DbColor>,
+    pub tags: Vec<String>,
     pub ssh_mode: SshTunnelMode,
     pub selected_aio_host_id: Option<Uuid>,
     pub ssh_auth: DbSshAuth,
@@ -89,6 +103,7 @@ pub enum SqlOverlay {
     ConfirmDeleteSource {
         source_id: String,
         source_name: String,
+        is_redis: bool,
     },
 }
 
@@ -124,6 +139,7 @@ pub enum SqlTabKind {
     Ddl {
         editor: Entity<EditorState>,
     },
+    RedisBrowser(Box<redis::RedisBrowserState>),
 }
 
 pub struct SqlTab {
@@ -174,6 +190,10 @@ pub struct SqlWorkbenchView {
     pub(super) f_user: Entity<InputState>,
     pub(super) f_password: Entity<InputState>,
     pub(super) f_file: Entity<InputState>,
+    pub(super) f_url: Entity<InputState>,
+    pub(super) f_socket: Entity<InputState>,
+    pub(super) f_cluster_nodes: Entity<InputState>,
+    pub(super) f_tag_input: Entity<InputState>,
     pub(super) f_ssh_host: Entity<InputState>,
     pub(super) f_ssh_port: Entity<InputState>,
     pub(super) f_ssh_user: Entity<InputState>,
@@ -222,6 +242,25 @@ impl SqlWorkbenchView {
         });
         let f_file =
             cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/database.sqlite"));
+        let f_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如 mysql://root@127.0.0.1:3306/db 或 redis://127.0.0.1:6379/0")
+        });
+        let f_socket = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("/var/run/postgresql 或 /var/run/redis/redis-server.sock")
+        });
+        let f_cluster_nodes = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
+        });
+        let f_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签后按回车"));
+        let sub_tag = cx.subscribe_in(
+            &f_tag_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.commit_form_tags(window, cx);
+                }
+            },
+        );
         let f_ssh_host = cx.new(|cx| InputState::new(window, cx).placeholder("跳板机地址"));
         let f_ssh_port = cx.new(|cx| InputState::new(window, cx).placeholder("22"));
         let f_ssh_user = cx.new(|cx| InputState::new(window, cx).placeholder("SSH 用户名"));
@@ -265,6 +304,10 @@ impl SqlWorkbenchView {
             f_user,
             f_password,
             f_file,
+            f_url,
+            f_socket,
+            f_cluster_nodes,
+            f_tag_input,
             f_ssh_host,
             f_ssh_port,
             f_ssh_user,
@@ -272,7 +315,7 @@ impl SqlWorkbenchView {
             f_ssh_secret,
             notice: None,
             notice_seq: 0,
-            _subscriptions: vec![sub_filter],
+            _subscriptions: vec![sub_filter, sub_tag],
         };
 
         // Restore saved SQL console tabs when present.
@@ -369,6 +412,40 @@ impl SqlWorkbenchView {
         self.sources.iter().find(|s| s.id == id)
     }
 
+    pub(super) fn redis_source_by_id(&self, id: &str) -> Option<&RedisSource> {
+        self.store.redis_sources.iter().find(|s| s.id == id)
+    }
+
+    pub(super) fn tags_for_sql_source(&self, id: &str) -> Vec<String> {
+        self.store
+            .tags_by_source
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn is_prod_tagged(tags: &[String]) -> bool {
+        tags.iter().any(|t| {
+            let lower = t.to_ascii_lowercase();
+            lower.contains("生产") || lower == "prod" || lower == "production" || lower == "prd"
+        })
+    }
+
+    pub(super) fn has_saved_password(&self, source_id: &str) -> bool {
+        self.store.saved_password_ids.contains(source_id)
+            || self.kernel.secrets().has_saved(source_id)
+    }
+
+    pub(super) fn commit_form_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.f_tag_input.read(cx).value().to_string();
+        if let Some(SqlOverlay::ConnectionForm(form)) = &mut self.overlay {
+            append_tags(&mut form.tags, &raw);
+        }
+        self.f_tag_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
     pub(super) fn refresh_aio_hosts(&mut self) {
         if let Ok(hosts) = self.service.load_hosts() {
             self.aio_hosts = hosts;
@@ -381,14 +458,20 @@ impl SqlWorkbenchView {
         map_aio_host_to_ssh(host).secret
     }
 
-    /// Synchronizes an AIO-linked SSH host's latest secret into `DbManager` strictly in-memory
-    /// right before connecting/querying.
+    /// Hydrates both AIO's WSL-safe saved DB password and any linked AIO SSH Host secret
+    /// strictly in-memory into `DbManager` before connecting or querying.
     async fn sync_linked_ssh_secret(
         kernel: &DbKernel,
         source_id: &str,
-        secret: Option<String>,
+        ssh_secret: Option<String>,
     ) {
-        if let Some(secret) = secret {
+        if let Ok(Some(pw)) = kernel.secrets().load(source_id) {
+            let _ = kernel
+                .manager()
+                .set_password(source_id, Some(pw.to_string()), false)
+                .await;
+        }
+        if let Some(secret) = ssh_secret {
             let _ = kernel
                 .manager()
                 .set_ssh_secret(source_id, Some(secret), false)
@@ -634,12 +717,17 @@ impl SqlWorkbenchView {
             .update(cx, |s, cx| s.set_value("127.0.0.1", window, cx));
         self.f_port.update(cx, |s, cx| {
             s.set_value(
-                preset.default_port().map(|p| p.to_string()).unwrap_or_default(),
+                preset
+                    .default_port()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
                 window,
                 cx,
             )
         });
-        self.f_database.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_database.update(cx, |s, cx| {
+            s.set_value(if preset.is_redis() { "0" } else { "" }, window, cx)
+        });
         self.f_user.update(cx, |s, cx| {
             let def = match preset {
                 DbPreset::Mysql | DbPreset::Tidb => "root",
@@ -649,8 +737,17 @@ impl SqlWorkbenchView {
             };
             s.set_value(def, window, cx);
         });
-        self.f_password.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_password.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder("留空表示免密", window, cx);
+        });
         self.f_file.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_url.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_socket.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_cluster_nodes
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.f_ssh_host.update(cx, |s, cx| s.set_value("", window, cx));
         self.f_ssh_port.update(cx, |s, cx| s.set_value("22", window, cx));
         self.f_ssh_user.update(cx, |s, cx| s.set_value("", window, cx));
@@ -661,10 +758,17 @@ impl SqlWorkbenchView {
         let default_aio_host = self.aio_hosts.first().map(|h| h.id);
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
             editing_id: None,
+            editing_is_redis: false,
             preset,
+            active_tab: ConnectionFormTab::General,
+            connection_type: ConnectionType::Default,
+            redis_mode: RedisDeployMode::Standalone,
+            redis_tls: false,
             save_password: true,
+            has_saved_password: false,
+            forget_password: false,
             read_only: false,
-            color: None,
+            tags: Vec::new(),
             ssh_mode: SshTunnelMode::Disabled,
             selected_aio_host_id: default_aio_host,
             ssh_auth: DbSshAuth::KeyPair,
@@ -688,11 +792,46 @@ impl SqlWorkbenchView {
         self.refresh_aio_hosts();
         let preset = DbPreset::from_source(&src).unwrap_or(DbPreset::Mysql);
         let linked_host = self.store.ssh_host_links.get(&src.id).copied();
+        let has_saved_pw = self.has_saved_password(&src.id);
+        let tags = self.tags_for_sql_source(&src.id);
+        let conn_type = if src.url_only {
+            ConnectionType::UrlOnly
+        } else if src.host.starts_with('/') {
+            ConnectionType::UnixSocket
+        } else {
+            ConnectionType::Default
+        };
 
         self.f_name
             .update(cx, |s, cx| s.set_value(src.name.clone(), window, cx));
-        self.f_host
-            .update(cx, |s, cx| s.set_value(src.host.clone(), window, cx));
+        self.f_host.update(cx, |s, cx| {
+            s.set_value(
+                if conn_type == ConnectionType::UnixSocket {
+                    "127.0.0.1".to_owned()
+                } else {
+                    src.host.clone()
+                },
+                window,
+                cx,
+            )
+        });
+        self.f_socket.update(cx, |s, cx| {
+            s.set_value(
+                if conn_type == ConnectionType::UnixSocket {
+                    src.host.clone()
+                } else {
+                    String::new()
+                },
+                window,
+                cx,
+            )
+        });
+        self.f_url
+            .update(cx, |s, cx| s.set_value(src.url.clone(), window, cx));
+        self.f_cluster_nodes
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.f_port.update(cx, |s, cx| {
             let p = src
                 .port
@@ -705,7 +844,18 @@ impl SqlWorkbenchView {
             .update(cx, |s, cx| s.set_value(src.database.clone(), window, cx));
         self.f_user
             .update(cx, |s, cx| s.set_value(src.user.clone(), window, cx));
-        self.f_password.update(cx, |s, cx| s.set_value("", window, cx));
+        self.f_password.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder(
+                if has_saved_pw {
+                    "已保存密码（留空保持不变）"
+                } else {
+                    "输入新密码（留空保持不变）"
+                },
+                window,
+                cx,
+            );
+        });
         self.f_file.update(cx, |s, cx| {
             let f = src
                 .file
@@ -768,14 +918,93 @@ impl SqlWorkbenchView {
 
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
             editing_id: Some(src.id),
+            editing_is_redis: false,
             preset,
+            active_tab: ConnectionFormTab::General,
+            connection_type: conn_type,
+            redis_mode: RedisDeployMode::Standalone,
+            redis_tls: false,
             save_password: src.save_password,
+            has_saved_password: has_saved_pw,
+            forget_password: false,
             read_only: src.read_only,
-            color: src.color,
+            tags,
             ssh_mode,
             selected_aio_host_id,
             ssh_auth,
             ssh_save_secret,
+            testing: false,
+            test_feedback: None,
+        }));
+        cx.notify();
+    }
+
+    pub fn open_edit_redis_connection_modal(
+        &mut self,
+        source_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(src) = self.redis_source_by_id(source_id).cloned() else {
+            return;
+        };
+        self.refresh_aio_hosts();
+        let has_saved_pw = self.has_saved_password(&src.id);
+
+        self.f_name
+            .update(cx, |s, cx| s.set_value(src.name.clone(), window, cx));
+        self.f_host
+            .update(cx, |s, cx| s.set_value(src.host.clone(), window, cx));
+        self.f_port
+            .update(cx, |s, cx| s.set_value(src.port.to_string(), window, cx));
+        self.f_database
+            .update(cx, |s, cx| s.set_value(src.db.to_string(), window, cx));
+        self.f_user
+            .update(cx, |s, cx| s.set_value(src.username.clone(), window, cx));
+        self.f_password.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder(
+                if has_saved_pw {
+                    "已保存密码（留空保持不变）"
+                } else {
+                    "留空表示免密"
+                },
+                window,
+                cx,
+            );
+        });
+        self.f_url
+            .update(cx, |s, cx| s.set_value(src.url.clone(), window, cx));
+        self.f_socket
+            .update(cx, |s, cx| s.set_value(src.socket_path.clone(), window, cx));
+        self.f_cluster_nodes.update(cx, |s, cx| {
+            s.set_value(src.cluster_nodes.clone(), window, cx)
+        });
+        self.f_tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+
+        let (ssh_mode, selected_aio_host_id) = match src.aio_ssh_host_id {
+            Some(hid) => (SshTunnelMode::AioHost, Some(hid)),
+            None => (SshTunnelMode::Disabled, self.aio_hosts.first().map(|h| h.id)),
+        };
+
+        self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
+            editing_id: Some(src.id),
+            editing_is_redis: true,
+            preset: DbPreset::Redis,
+            active_tab: ConnectionFormTab::General,
+            connection_type: src.connection_type,
+            redis_mode: src.mode,
+            redis_tls: src.tls,
+            save_password: src.save_password,
+            has_saved_password: has_saved_pw,
+            forget_password: false,
+            read_only: src.read_only,
+            tags: src.tags,
+            ssh_mode,
+            selected_aio_host_id,
+            ssh_auth: DbSshAuth::KeyPair,
+            ssh_save_secret: false,
             testing: false,
             test_feedback: None,
         }));
@@ -790,20 +1019,138 @@ impl SqlWorkbenchView {
     ) {
         if let Some(SqlOverlay::ConnectionForm(form)) = &mut self.overlay {
             let prev_default_port = form.preset.default_port().map(|p| p.to_string());
+            let prev_was_redis = form.preset.is_redis();
             form.preset = preset;
             form.test_feedback = None;
             let cur_port = self.f_port.read(cx).value().trim().to_owned();
             if cur_port.is_empty() || prev_default_port.as_deref() == Some(cur_port.as_str()) {
                 self.f_port.update(cx, |s, cx| {
                     s.set_value(
-                        preset.default_port().map(|p| p.to_string()).unwrap_or_default(),
+                        preset
+                            .default_port()
+                            .map(|p| p.to_string())
+                            .unwrap_or_default(),
                         window,
                         cx,
                     )
                 });
             }
+            if preset.is_redis() && !prev_was_redis {
+                let cur_db = self.f_database.read(cx).value().trim().to_owned();
+                if cur_db.is_empty() {
+                    self.f_database
+                        .update(cx, |s, cx| s.set_value("0", window, cx));
+                }
+            } else if !preset.is_redis() && prev_was_redis {
+                let cur_db = self.f_database.read(cx).value().trim().to_owned();
+                if cur_db == "0" {
+                    self.f_database
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                }
+            }
             cx.notify();
         }
+    }
+
+    fn collect_form_tags(&self, form: &ConnectionFormState, cx: &App) -> Vec<String> {
+        let mut tags = form.tags.clone();
+        let pending = self.f_tag_input.read(cx).value().to_string();
+        append_tags(&mut tags, &pending);
+        tags
+    }
+
+    fn build_redis_from_form(
+        &self,
+        form: &ConnectionFormState,
+        cx: &App,
+    ) -> Result<BuiltRedisForm, String> {
+        let id = form
+            .editing_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let raw_name = self.f_name.read(cx).value().trim().to_owned();
+        let host = self.f_host.read(cx).value().trim().to_owned();
+        let port_raw = self.f_port.read(cx).value().trim().to_owned();
+        let port = if port_raw.is_empty() {
+            6379
+        } else {
+            port_raw
+                .parse::<u16>()
+                .map_err(|_| "端口必须是 1-65535 的数字".to_owned())?
+        };
+        let db_raw = self.f_database.read(cx).value().trim().to_owned();
+        let db = if db_raw.is_empty() {
+            0
+        } else {
+            db_raw
+                .parse::<u8>()
+                .map_err(|_| "Redis DB 索引必须是 0-15 的数字".to_owned())?
+        };
+        let cluster_nodes = self.f_cluster_nodes.read(cx).value().trim().to_owned();
+        let socket_path = self.f_socket.read(cx).value().trim().to_owned();
+        let url = self.f_url.read(cx).value().trim().to_owned();
+        let username = self.f_user.read(cx).value().trim().to_owned();
+        let password_raw = self.f_password.read(cx).value().to_string();
+        let tags = self.collect_form_tags(form, cx);
+
+        match form.connection_type {
+            ConnectionType::UrlOnly if url.is_empty() => {
+                return Err("请填写 Redis 连接 URL".into());
+            }
+            ConnectionType::UnixSocket if socket_path.is_empty() => {
+                return Err("请填写 Redis Unix Socket 路径".into());
+            }
+            ConnectionType::Default
+                if form.redis_mode == RedisDeployMode::Standalone && host.is_empty() =>
+            {
+                return Err("请填写 Redis 主机地址".into());
+            }
+            ConnectionType::Default
+                if form.redis_mode == RedisDeployMode::Cluster
+                    && cluster_nodes.is_empty()
+                    && host.is_empty() =>
+            {
+                return Err("请填写 Redis Cluster 节点地址".into());
+            }
+            _ => {}
+        }
+
+        let name = if !raw_name.is_empty() {
+            raw_name
+        } else if form.redis_mode == RedisDeployMode::Cluster {
+            format!("Redis Cluster · {}", cluster_nodes.split(',').next().unwrap_or(&host).trim())
+        } else if form.connection_type == ConnectionType::UrlOnly {
+            "Redis (URL)".into()
+        } else {
+            format!("Redis · {host}:{port}")
+        };
+
+        let aio_ssh_host_id = if form.ssh_mode == SshTunnelMode::AioHost {
+            form.selected_aio_host_id
+        } else {
+            None
+        };
+
+        let source = RedisSource {
+            id,
+            name,
+            mode: form.redis_mode,
+            connection_type: form.connection_type,
+            host,
+            port,
+            cluster_nodes,
+            socket_path,
+            url,
+            username,
+            db,
+            tls: form.redis_tls,
+            read_only: form.read_only,
+            save_password: form.save_password,
+            tags,
+            aio_ssh_host_id,
+        };
+        let password = (!password_raw.is_empty()).then_some(password_raw);
+        Ok(BuiltRedisForm { source, password })
     }
 
     fn build_source_from_form(
@@ -823,8 +1170,11 @@ impl SqlWorkbenchView {
         let user = self.f_user.read(cx).value().trim().to_owned();
         let password_raw = self.f_password.read(cx).value().to_string();
         let file_raw = self.f_file.read(cx).value().trim().to_owned();
+        let url_raw = self.f_url.read(cx).value().trim().to_owned();
+        let socket_raw = self.f_socket.read(cx).value().trim().to_owned();
+        let tags = self.collect_form_tags(form, cx);
 
-        let (port, file) = if preset.is_file_based() {
+        let (effective_host, port, file, url_only, url) = if preset.is_file_based() {
             if file_raw.is_empty() {
                 return Err("请填写 SQLite 数据库文件路径".into());
             }
@@ -836,21 +1186,52 @@ impl SqlWorkbenchView {
                 std::fs::File::create(&path)
                     .map_err(|e| format!("无法创建 SQLite 文件 {}: {e}", path.display()))?;
             }
-            (None, Some(IpcPath::from(path.as_path())))
+            (String::new(), None, Some(IpcPath::from(path.as_path())), false, String::new())
         } else {
-            if host.is_empty() {
-                return Err("请填写数据库主机地址".into());
+            match form.connection_type {
+                ConnectionType::UrlOnly => {
+                    if url_raw.is_empty() {
+                        return Err("请填写数据库连接 URL".into());
+                    }
+                    (String::new(), None, None, true, url_raw)
+                }
+                ConnectionType::UnixSocket => {
+                    if socket_raw.is_empty() {
+                        return Err("请填写 Unix Socket 路径".into());
+                    }
+                    if preset != DbPreset::Postgres {
+                        return Err(format!(
+                            "当前 {} 驱动暂不支持 Unix Socket，请切换为「默认」或「仅 URL」",
+                            preset.label()
+                        ));
+                    }
+                    let port = if port_raw.is_empty() {
+                        preset.default_port()
+                    } else {
+                        Some(
+                            port_raw
+                                .parse::<u16>()
+                                .map_err(|_| "端口必须是 1-65535 的数字".to_owned())?,
+                        )
+                    };
+                    (socket_raw, port, None, false, String::new())
+                }
+                ConnectionType::Default => {
+                    if host.is_empty() {
+                        return Err("请填写数据库主机地址".into());
+                    }
+                    let port = if port_raw.is_empty() {
+                        preset.default_port()
+                    } else {
+                        Some(
+                            port_raw
+                                .parse::<u16>()
+                                .map_err(|_| "端口必须是 1-65535 的数字".to_owned())?,
+                        )
+                    };
+                    (host, port, None, false, String::new())
+                }
             }
-            let port = if port_raw.is_empty() {
-                preset.default_port()
-            } else {
-                Some(
-                    port_raw
-                        .parse::<u16>()
-                        .map_err(|_| "端口必须是 1-65535 的数字".to_owned())?,
-                )
-            };
-            (port, None)
         };
 
         let name = if raw_name.is_empty() {
@@ -862,10 +1243,12 @@ impl SqlWorkbenchView {
                             .map(|n| n.to_string_lossy().into_owned())
                     })
                     .unwrap_or_else(|| "SQLite".into())
+            } else if url_only {
+                format!("{} (URL)", preset.label())
             } else if !database.is_empty() {
-                format!("{database} ({host})")
+                format!("{database} ({effective_host})")
             } else {
-                format!("{} · {host}", preset.label())
+                format!("{} · {effective_host}", preset.label())
             }
         } else {
             raw_name
@@ -929,18 +1312,20 @@ impl SqlWorkbenchView {
         source.name = name;
         source.driver = preset.driver();
         source.vendor = preset.vendor().to_owned();
-        source.host = if preset.is_file_based() {
-            String::new()
-        } else {
-            host
-        };
+        source.host = effective_host;
         source.port = port;
         source.database = database;
         source.user = user;
         source.file = file;
+        source.url_only = url_only;
+        source.url = url;
         source.save_password = form.save_password;
         source.read_only = form.read_only;
-        source.color = form.color;
+        source.color = if Self::is_prod_tagged(&tags) {
+            Some(DbColor::Red)
+        } else {
+            None
+        };
         source.ssh = ssh;
 
         let password = (!password_raw.is_empty()).then_some(password_raw);
@@ -949,6 +1334,7 @@ impl SqlWorkbenchView {
             password,
             ssh_secret,
             linked_aio_host,
+            tags,
         })
     }
 
@@ -956,6 +1342,58 @@ impl SqlWorkbenchView {
         let Some(SqlOverlay::ConnectionForm(form)) = self.overlay.clone() else {
             return;
         };
+
+        if form.preset.is_redis() {
+            let built = match self.build_redis_from_form(&form, cx) {
+                Ok(v) => v,
+                Err(err) => {
+                    if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
+                        f.test_feedback = Some(Err(err));
+                    }
+                    cx.notify();
+                    return;
+                }
+            };
+            if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
+                f.testing = true;
+                f.test_feedback = None;
+            }
+            cx.notify();
+            let kernel = Arc::clone(&self.kernel);
+            let runtime = self.runtime.clone();
+            let forget_pw = form.forget_password;
+            let editing_id = form.editing_id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let res = runtime
+                    .spawn(async move {
+                        let pw = match built.password {
+                            Some(p) => Some(p),
+                            None if !forget_pw => editing_id
+                                .as_deref()
+                                .and_then(|id| kernel.secrets().load(id).ok().flatten())
+                                .map(|z| z.to_string()),
+                            None => None,
+                        };
+                        kernel.redis().test(&built.source, pw.as_deref()).await
+                    })
+                    .await;
+                let feedback = match res {
+                    Ok(Ok(ver)) => Ok(format!("连接成功 · {ver}")),
+                    Ok(Err(err)) => Err(err.to_string()),
+                    Err(err) => Err(format!("连接测试异常: {err}")),
+                };
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(SqlOverlay::ConnectionForm(f)) = &mut view.overlay {
+                        f.testing = false;
+                        f.test_feedback = Some(feedback);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+
         let built = match self.build_source_from_form(&form, cx) {
             Ok(v) => v,
             Err(err) => {
@@ -978,11 +1416,24 @@ impl SqlWorkbenchView {
             ssh_secret,
             ..
         } = built;
+        let forget_pw = form.forget_password;
+        let editing_id = form.editing_id.clone();
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
-                .spawn(async move { kernel.manager().test(&source, password, ssh_secret).await })
+                .spawn(async move {
+                    // Reuse saved password seamlessly when testing an edited connection without re-typing password.
+                    let resolved_pw = match password {
+                        Some(p) => Some(p),
+                        None if !forget_pw => editing_id
+                            .as_deref()
+                            .and_then(|id| kernel.secrets().load(id).ok().flatten())
+                            .map(|z| z.to_string()),
+                        None => None,
+                    };
+                    kernel.manager().test(&source, resolved_pw, ssh_secret).await
+                })
                 .await;
             let feedback = match res {
                 Ok(Ok(ver)) => Ok(format!("连接成功 · {ver}")),
@@ -1004,21 +1455,107 @@ impl SqlWorkbenchView {
         let Some(SqlOverlay::ConnectionForm(form)) = self.overlay.clone() else {
             return;
         };
+
+        // Redis save branch
+        if form.preset.is_redis() {
+            let BuiltRedisForm { source, password } =
+                match self.build_redis_from_form(&form, cx) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
+                            f.test_feedback = Some(Err(err));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
+            let source_id = source.id.clone();
+            let source_name = source.name.clone();
+            let save_pw = form.save_password;
+            let forget_pw = form.forget_password;
+            let kernel = Arc::clone(&self.kernel);
+            let runtime = self.runtime.clone();
+
+            cx.spawn_in(window, async move |this, cx| {
+                let sid = source_id.clone();
+                let pw_res = runtime
+                    .spawn_blocking(move || -> anyhow::Result<Option<bool>> {
+                        if forget_pw {
+                            kernel.secrets().forget(&sid)?;
+                            Ok(Some(false))
+                        } else if let Some(pw) = password {
+                            if save_pw {
+                                kernel.secrets().save(&sid, &pw)?;
+                                Ok(Some(true))
+                            } else {
+                                Ok(None)
+                            }
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .await;
+
+                let _ = this.update_in(cx, |view, window, cx| match pw_res {
+                    Ok(Ok(saved_flag)) => {
+                        if let Some(flag) = saved_flag {
+                            if flag {
+                                view.store.saved_password_ids.insert(source_id.clone());
+                            } else {
+                                view.store.saved_password_ids.remove(&source_id);
+                            }
+                        }
+                        if let Some(slot) = view
+                            .store
+                            .redis_sources
+                            .iter_mut()
+                            .find(|s| s.id == source_id)
+                        {
+                            *slot = source;
+                        } else {
+                            view.store.redis_sources.push(source);
+                        }
+                        view.overlay = None;
+                        view.persist_state(cx);
+                        view.set_transient_notice(format!("已保存 Redis 数据源 {source_name}"), 3, cx);
+                        view.open_redis_tab(source_id, window, cx);
+                        cx.notify();
+                    }
+                    Ok(Err(err)) => {
+                        if let Some(SqlOverlay::ConnectionForm(f)) = &mut view.overlay {
+                            f.test_feedback = Some(Err(format!("保存密码失败: {err}")));
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        if let Some(SqlOverlay::ConnectionForm(f)) = &mut view.overlay {
+                            f.test_feedback = Some(Err(format!("保存异常: {err}")));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        // SQL save branch
         let BuiltConnectionForm {
             source,
             password,
             ssh_secret,
             linked_aio_host,
+            tags,
         } = match self.build_source_from_form(&form, cx) {
-                Ok(v) => v,
-                Err(err) => {
-                    if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
-                        f.test_feedback = Some(Err(err));
-                    }
-                    cx.notify();
-                    return;
+            Ok(v) => v,
+            Err(err) => {
+                if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
+                    f.test_feedback = Some(Err(err));
                 }
-            };
+                cx.notify();
+                return;
+            }
+        };
 
         let mut next_sources = self.sources.clone();
         if let Some(slot) = next_sources.iter_mut().find(|s| s.id == source.id) {
@@ -1030,7 +1567,9 @@ impl SqlWorkbenchView {
         let source_id = source.id.clone();
         let source_name = source.name.clone();
         let save_pw = form.save_password;
+        let forget_pw = form.forget_password;
         let save_ssh = form.ssh_save_secret && linked_aio_host.is_none();
+        let is_editing = form.editing_id.is_some();
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
 
@@ -1040,8 +1579,37 @@ impl SqlWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     kernel.manager().save_sources(sources_to_save).await?;
-                    if let Some(pw) = password {
-                        kernel.manager().set_password(&sid, Some(pw), save_pw).await?;
+                    let mut saved_flag: Option<bool> = None;
+                    if forget_pw {
+                        let _ = kernel.secrets().forget(&sid);
+                        kernel.manager().set_password(&sid, None, false).await?;
+                        saved_flag = Some(false);
+                    } else if let Some(pw) = password {
+                        if save_pw {
+                            let k_sec = Arc::clone(&kernel);
+                            let sid_sec = sid.clone();
+                            let pw_sec = pw.clone();
+                            tokio::task::spawn_blocking(move || {
+                                k_sec.secrets().save(&sid_sec, &pw_sec)
+                            })
+                            .await
+                            .ok()
+                            .and_then(Result::ok);
+                            saved_flag = Some(true);
+                        }
+                        kernel.manager().set_password(&sid, Some(pw), false).await?;
+                    } else {
+                        // Editing name/tags without re-entering password: keep & re-hydrate saved password!
+                        let k_sec = Arc::clone(&kernel);
+                        let sid_sec = sid.clone();
+                        if let Ok(Ok(Some(existing))) =
+                            tokio::task::spawn_blocking(move || k_sec.secrets().load(&sid_sec)).await
+                        {
+                            kernel
+                                .manager()
+                                .set_password(&sid, Some(existing.to_string()), false)
+                                .await?;
+                        }
                     }
                     if let Some(sec) = ssh_secret {
                         kernel
@@ -1049,13 +1617,25 @@ impl SqlWorkbenchView {
                             .set_ssh_secret(&sid, Some(sec), save_ssh)
                             .await?;
                     }
-                    Ok::<(), aio_db::ide_core::IdeError>(())
+                    Ok::<Option<bool>, aio_db::ide_core::IdeError>(saved_flag)
                 })
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| match res {
-                Ok(Ok(())) => {
+                Ok(Ok(saved_flag)) => {
                     view.sources = next_sources;
+                    if let Some(flag) = saved_flag {
+                        if flag {
+                            view.store.saved_password_ids.insert(source_id.clone());
+                        } else {
+                            view.store.saved_password_ids.remove(&source_id);
+                        }
+                    }
+                    if tags.is_empty() {
+                        view.store.tags_by_source.remove(&source_id);
+                    } else {
+                        view.store.tags_by_source.insert(source_id.clone(), tags);
+                    }
                     if let Some(host_id) = linked_aio_host {
                         view.store.ssh_host_links.insert(source_id.clone(), host_id);
                     } else {
@@ -1065,15 +1645,11 @@ impl SqlWorkbenchView {
                     view.overlay = None;
                     view.persist_state(cx);
                     view.set_transient_notice(format!("已保存数据源 {source_name}"), 3, cx);
-                    view.expand_and_introspect_source(source_id.clone(), true, window, cx);
+                    if !is_editing || view.expanded_sources.contains(&source_id) {
+                        view.expand_and_introspect_source(source_id.clone(), true, window, cx);
+                    }
                     if view.tabs.is_empty() {
-                        view.open_new_console(
-                            Some(source_id),
-                            None,
-                            String::new(),
-                            window,
-                            cx,
-                        );
+                        view.open_new_console(Some(source_id), None, String::new(), window, cx);
                     }
                     cx.notify();
                 }
@@ -1094,7 +1670,28 @@ impl SqlWorkbenchView {
         .detach();
     }
 
-    pub fn confirm_delete_source(&mut self, source_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn confirm_delete_source(
+        &mut self,
+        source_id: String,
+        is_redis: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_redis {
+            self.store.redis_sources.retain(|s| s.id != source_id);
+            self.store.saved_password_ids.remove(&source_id);
+            self.connected_sources.remove(&source_id);
+            self.source_errors.remove(&source_id);
+            let _ = self.kernel.secrets().forget(&source_id);
+            let tab_id = format!("redis:{source_id}");
+            self.close_tab(&tab_id, cx);
+            self.overlay = None;
+            self.persist_state(cx);
+            self.set_transient_notice("已删除 Redis 数据源", 3, cx);
+            cx.notify();
+            return;
+        }
+
         let next_sources: Vec<DataSource> = self
             .sources
             .iter()
@@ -1108,15 +1705,20 @@ impl SqlWorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let to_save = next_sources.clone();
             let _ = runtime
-                .spawn(async move { kernel.manager().save_sources(to_save).await })
+                .spawn(async move {
+                    let _ = kernel.secrets().forget(&sid);
+                    kernel.manager().save_sources(to_save).await
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.sources = next_sources;
-                view.store.ssh_host_links.remove(&sid);
-                view.expanded_sources.remove(&sid);
-                view.connected_sources.remove(&sid);
-                view.databases_by_source.remove(&sid);
-                view.source_errors.remove(&sid);
+                view.store.ssh_host_links.remove(&source_id);
+                view.store.tags_by_source.remove(&source_id);
+                view.store.saved_password_ids.remove(&source_id);
+                view.expanded_sources.remove(&source_id);
+                view.connected_sources.remove(&source_id);
+                view.databases_by_source.remove(&source_id);
+                view.source_errors.remove(&source_id);
                 view.overlay = None;
                 view.persist_state(cx);
                 view.set_transient_notice("已删除数据源", 3, cx);
@@ -1570,11 +2172,13 @@ impl SqlWorkbenchView {
             return;
         }
 
-        let is_prod_colored = matches!(source.color, Some(DbColor::Red | DbColor::Orange));
+        let source_tags = self.tags_for_sql_source(&source.id);
+        let is_prod_tagged =
+            Self::is_prod_tagged(&source_tags) || matches!(source.color, Some(DbColor::Red | DbColor::Orange));
         let needs_confirm = match max_risk {
             SqlRisk::Safe => false,
             SqlRisk::WriteWithoutWhere | SqlRisk::DestructiveDdl => true,
-            SqlRisk::WriteWithCondition => self.store.confirm_prod_writes && is_prod_colored,
+            SqlRisk::WriteWithCondition => self.store.confirm_prod_writes && is_prod_tagged,
         };
         if needs_confirm {
             self.overlay = Some(SqlOverlay::ConfirmDangerousSql {
@@ -2275,7 +2879,7 @@ impl SqlWorkbenchView {
                 *selected_cell,
                 table_name.as_str(),
             ),
-            SqlTabKind::Ddl { .. } => return,
+            SqlTabKind::Ddl { .. } | SqlTabKind::RedisBrowser(_) => return,
         };
 
         let text = match fmt {
@@ -2418,6 +3022,22 @@ struct BuiltConnectionForm {
     password: Option<String>,
     ssh_secret: Option<String>,
     linked_aio_host: Option<Uuid>,
+    tags: Vec<String>,
+}
+
+struct BuiltRedisForm {
+    source: RedisSource,
+    password: Option<String>,
+}
+
+/// Splits comma/space-separated tags and deduplicates while preserving order (matches SSH Hosts).
+fn append_tags(target: &mut Vec<String>, raw: &str) {
+    for part in raw.split([',', '，', ';', '；']) {
+        let tag = part.trim();
+        if !tag.is_empty() && !target.iter().any(|t| t == tag) {
+            target.push(tag.to_owned());
+        }
+    }
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
