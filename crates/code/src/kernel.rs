@@ -231,7 +231,7 @@ impl LspPool {
     }
 
     /// Reconfigures all active `LspManager`s after a managed language server finishes installing,
-    /// so already-opened files immediately attach to the new server.
+    /// restarting any server previously marked `Missing` so open files attach immediately.
     pub async fn reconfigure_all(&self) {
         let managers: Vec<Arc<LspManager>> = {
             let map = self.entries.lock().await;
@@ -239,6 +239,11 @@ impl LspPool {
         };
         for manager in managers {
             manager.reconfigure().await;
+            for server in manager.servers() {
+                if matches!(server.status, ide_core::event::ServerStatus::Missing) {
+                    let _ = manager.restart(server.id).await;
+                }
+            }
         }
     }
 
