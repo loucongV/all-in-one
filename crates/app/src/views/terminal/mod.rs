@@ -44,6 +44,8 @@ pub struct TerminalView {
     focus: FocusHandle,
     search: Entity<InputState>,
     rename: Entity<InputState>,
+    host_filter: Entity<InputState>,
+    host_selected_idx: usize,
     searching: bool,
     dialog: Option<Dialog>,
     notice: Option<String>,
@@ -83,6 +85,7 @@ enum Dialog {
     Paste(PaneId, String),
     RemoteCommand(PaneId, String),
     Rename(TabId),
+    PickHost,
 }
 
 struct SplitDrag {
@@ -106,6 +109,8 @@ impl TerminalView {
         let hosts = service.load_hosts().unwrap_or_default();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索终端输出"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("标签名称"));
+        let host_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索主机名称、地址、分组或标签..."));
         let search_input =
             cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
                 if let InputEvent::PressEnter { shift, .. } = event {
@@ -121,6 +126,20 @@ impl TerminalView {
                 }
             },
         );
+        let host_filter_input = cx.subscribe_in(
+            &host_filter,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.host_selected_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_host_picker(window, cx);
+                }
+                _ => {}
+            },
+        );
         Self {
             service,
             hosts,
@@ -132,6 +151,8 @@ impl TerminalView {
             focus: cx.focus_handle(),
             search,
             rename,
+            host_filter,
+            host_selected_idx: 0,
             searching: false,
             dialog: None,
             notice: None,
@@ -146,7 +167,7 @@ impl TerminalView {
             tab_scroll: ScrollHandle::new(),
             latency: HashMap::new(),
             connections: Vec::new(),
-            _inputs: vec![search_input, rename_input],
+            _inputs: vec![search_input, rename_input, host_filter_input],
         }
     }
 
@@ -439,6 +460,9 @@ impl TerminalView {
                     tab.name = (!name.is_empty()).then_some(name);
                 }
             }
+            Some(Dialog::PickHost) => {
+                self.confirm_host_picker(window, cx);
+            }
             None => {}
         }
     }
@@ -484,6 +508,57 @@ impl TerminalView {
             None,
         );
         self.focus_opened_pane(window, cx);
+    }
+
+    pub(super) fn open_host_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_hosts();
+        self.dialog = Some(Dialog::PickHost);
+        self.host_selected_idx = 0;
+        self.host_filter
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            if matches!(this.dialog, Some(Dialog::PickHost)) {
+                this.host_filter
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn filtered_hosts(&self, cx: &App) -> Vec<&Host> {
+        let query = self.host_filter.read(cx).value().trim().to_lowercase();
+        let mut items: Vec<&Host> = self
+            .hosts
+            .iter()
+            .filter(|h| {
+                if query.is_empty() {
+                    return true;
+                }
+                h.name.to_lowercase().contains(&query)
+                    || h.address.to_lowercase().contains(&query)
+                    || h.user.to_lowercase().contains(&query)
+                    || h.group.to_lowercase().contains(&query)
+                    || h.tags.iter().any(|t| t.to_lowercase().contains(&query))
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.last_connected.cmp(&a.last_connected))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        items
+    }
+
+    pub(super) fn confirm_host_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts = self.filtered_hosts(cx);
+        if hosts.is_empty() {
+            return;
+        }
+        let idx = self.host_selected_idx.min(hosts.len() - 1);
+        let chosen = hosts[idx].clone();
+        self.dialog = None;
+        self.open_ssh_host(chosen, window, cx);
     }
 
     fn render_empty_stage(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -553,130 +628,33 @@ impl TerminalView {
                         div()
                             .text_size(px(12.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("快速开启本地 Shell 或一键直连已配置的 SSH 主机"),
+                            .child("本地终端与 SSH 远程会话统一管理"),
                     ),
             )
             .child(
-                action_button("new-terminal")
-                    .primary()
-                    .icon(IconName::Terminal)
-                    .label("新建本地终端")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(None, window, cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        action_button("new-terminal")
+                            .primary()
+                            .icon(IconName::Terminal)
+                            .label("新建本地终端")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.new_tab(None, window, cx)),
+                            ),
+                    )
+                    .child(
+                        action_button("connect-ssh-host")
+                            .secondary()
+                            .icon(IconName::Server)
+                            .label("连接 SSH 主机")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_host_picker(window, cx);
+                            })),
+                    ),
             )
-            .when(!self.hosts.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .max_w(px(500.0))
-                        .rounded(px(10.0))
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child(
-                                            icon(IconName::Server, 12.5)
-                                                .text_color(c(ACCENT_BLUE)),
-                                        )
-                                        .child("快速连接 SSH 主机"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("{} 台主机", self.hosts.len())),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("tty-empty-hosts-scroll")
-                                .max_h(px(220.0))
-                                .overflow_y_scroll()
-                                .p_1p5()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(self.hosts.iter().enumerate().map(|(ix, host)| {
-                                    let target = host.clone();
-                                    let group_badge =
-                                        (!host.group.is_empty()).then(|| host.group.clone());
-                                    div()
-                                        .id(("tty-empty-host", ix))
-                                        .h(px(34.0))
-                                        .px_2p5()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(c(BG_PANEL))
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_3()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_ssh_host(target.clone(), window, cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    icon(IconName::Server, 13.0)
-                                                        .text_color(c(TEXT_SECONDARY)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .truncate()
-                                                        .child(host.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .truncate()
-                                                        .child(host.endpoint()),
-                                                ),
-                                        )
-                                        .when_some(group_badge, |d, grp| {
-                                            d.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1p5()
-                                                    .py(px(1.0))
-                                                    .rounded_sm()
-                                                    .bg(c(BG_CARD))
-                                                    .text_size(px(10.5))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .child(grp),
-                                            )
-                                        })
-                                })),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex()

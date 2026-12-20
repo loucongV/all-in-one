@@ -38,7 +38,6 @@ pub(super) fn menu_item(
 impl TerminalView {
     pub(super) fn toolbar(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let hosts = self.hosts.clone();
         let zoomed = self.workspace.tab().is_some_and(|tab| tab.zoom);
         let multiple = self
             .workspace
@@ -188,65 +187,18 @@ impl TerminalView {
             .child(tabs)
             .child(
                 tool("tty-new", IconName::Plus, "新建终端（本地或 SSH 主机）").dropdown_menu(
-                    move |mut menu, _, _| {
-                        menu = menu.item(
+                    move |menu, _, _| {
+                        menu.item(
                             menu_item(&view, "本地终端", |this, w, cx| this.new_tab(None, w, cx))
                                 .icon(IconName::Terminal),
-                        );
-                        menu = menu.separator();
-                        if hosts.is_empty() {
-                            menu = menu.item(
-                                PopupMenuItem::new("暂无已保存的 SSH 主机").disabled(true),
-                            );
-                        } else {
-                            for host in &hosts {
-                                let target = host.clone();
-                                let name = host.name.clone();
-                                let endpoint = host.endpoint();
-                                let view = view.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::element(move |_, _| {
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_3()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .min_w_0()
-                                                    .child(
-                                                        icon(IconName::Server, 12.5)
-                                                            .text_color(c(TEXT_SECONDARY)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .truncate()
-                                                            .child(name.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(11.0))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(endpoint.clone()),
-                                            )
-                                    })
-                                    .on_click(move |_, w, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.open_ssh_host(target.clone(), w, cx);
-                                        });
-                                    }),
-                                );
-                            }
-                        }
-                        menu.min_w(px(240.)).max_h(px(300.)).scrollable(true)
+                        )
+                        .item(
+                            menu_item(&view, "连接 SSH 主机...", |this, w, cx| {
+                                this.open_host_picker(w, cx)
+                            })
+                            .icon(IconName::Server),
+                        )
+                        .min_w(px(176.))
                     },
                 ),
             )
@@ -353,7 +305,11 @@ impl TerminalView {
     }
 
     pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        if matches!(self.dialog, Some(Dialog::PickHost)) {
+            return self.render_host_picker_dialog(cx);
+        }
         let (title, body, label) = match self.dialog.as_ref().unwrap() {
+            Dialog::PickHost => unreachable!(),
             Dialog::Rename(_) => (
                 "重命名终端",
                 form_input(&self.rename, false).into_any_element(),
@@ -470,6 +426,180 @@ impl TerminalView {
                                     .label(label)
                                     .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx))),
                             ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_host_picker_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filtered: Vec<Host> = self.filtered_hosts(cx).into_iter().cloned().collect();
+        let selected = self
+            .host_selected_idx
+            .min(filtered.len().saturating_sub(1));
+        let has_any = !self.hosts.is_empty();
+
+        div()
+            .id("tty-host-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::black().opacity(0.5))
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(64.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| this.focus_grid(w, cx)),
+            )
+            .child(
+                div()
+                    .w(px(ModalSize::Md.width_px()))
+                    .max_w_full()
+                    .max_h(px(460.0))
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_STRONG))
+                    .rounded(px(10.0))
+                    .shadow(modal_shadow())
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px_3p5()
+                            .py_2p5()
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        icon(IconName::Server, 14.0).text_color(c(ACCENT_BLUE)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("连接 SSH 主机"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("↑↓ 选择 · Enter 连接 · Esc 关闭"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .child(form_input(&self.host_filter, false)),
+                    )
+                    .child(
+                        div()
+                            .id("tty-host-picker-list")
+                            .flex_1()
+                            .min_h(px(160.0))
+                            .max_h(px(320.0))
+                            .overflow_y_scroll()
+                            .p_1p5()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(filtered.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .py_8()
+                                        .text_center()
+                                        .text_xs()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(if has_any {
+                                            "未找到匹配的 SSH 主机"
+                                        } else {
+                                            "暂无已保存的 SSH 主机，请先在左侧「主机」页添加"
+                                        }),
+                                )
+                            })
+                            .children(filtered.into_iter().enumerate().map(|(ix, host)| {
+                                let is_sel = ix == selected;
+                                let target = host.clone();
+                                let group_badge =
+                                    (!host.group.is_empty()).then(|| host.group.clone());
+                                div()
+                                    .id(("tty-pick-host", ix))
+                                    .h(px(34.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if is_sel { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                                    .hover(|s| {
+                                        s.bg(if is_sel { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.dialog = None;
+                                        this.open_ssh_host(target.clone(), window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                icon(IconName::Server, 13.0).text_color(
+                                                    if is_sel {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .truncate()
+                                                    .child(host.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .truncate()
+                                                    .child(host.endpoint()),
+                                            ),
+                                    )
+                                    .when_some(group_badge, |d, grp| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded_sm()
+                                                .bg(c(BG_CARD))
+                                                .text_size(px(10.5))
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .child(grp),
+                                        )
+                                    })
+                            })),
                     ),
             )
             .into_any_element()
