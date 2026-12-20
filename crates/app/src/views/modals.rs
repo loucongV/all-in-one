@@ -132,7 +132,7 @@ impl AioApp {
 
     fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current_dir = self.project_path_input.read(cx).value().to_string();
-        let subdirs = list_subdirectories(&current_dir, self.show_hidden_dirs);
+        let subdirs = list_subdirectories(&self.new_project_env, &current_dir, self.show_hidden_dirs);
         let name_err = self.field_error(ModalErrorField::ProjectName);
         let path_err = self.field_error(ModalErrorField::ProjectPath);
         let general_err = self.field_error(ModalErrorField::General);
@@ -473,9 +473,8 @@ impl AioApp {
             } else {
                 c(TEXT_SECONDARY)
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.new_project_env = env.clone();
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_new_project_env(env.clone(), window, cx);
             }))
             .child(label.to_string())
             .when(active, |d| {
@@ -2689,13 +2688,21 @@ pub(super) fn modal_shadow() -> Vec<BoxShadow> {
     }]
 }
 
-/// Lists child directories of `dir_path` classified as SingleGit, MultiRepo, or Plain.
-fn list_subdirectories(dir_path: &str, include_hidden: bool) -> Vec<(String, String, RepoKind)> {
+/// Lists child directories of `dir_path` inside `env`, classified as SingleGit, MultiRepo, or Plain.
+///
+/// Maps WSL POSIX paths to Windows UNC (`\\wsl.localhost\<distro>\...`) when browsing a WSL
+/// environment from a Windows host, and maps discovered entries back to env-native paths.
+fn list_subdirectories(
+    env: &ExecutionEnv,
+    dir_path: &str,
+    include_hidden: bool,
+) -> Vec<(String, String, RepoKind)> {
     let trimmed = dir_path.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let Ok(entries) = std::fs::read_dir(trimmed) else {
+    let host_dir = env.to_host_path(trimmed);
+    let Ok(entries) = std::fs::read_dir(&host_dir) else {
         return Vec::new();
     };
     let mut dirs = Vec::new();
@@ -2711,7 +2718,7 @@ fn list_subdirectories(dir_path: &str, include_hidden: bool) -> Vec<(String, Str
             continue;
         }
         let kind = detect_repo_kind_local(&path);
-        dirs.push((name.to_string(), path.to_string_lossy().into_owned(), kind));
+        dirs.push((name.to_string(), env.to_env_path(&path), kind));
     }
     dirs.sort_by_key(|a| a.0.to_lowercase());
     dirs.truncate(200);

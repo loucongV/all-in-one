@@ -61,6 +61,8 @@ impl Endpoint {
                 cmd
             }
         };
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         cmd.env_remove(ASKPASS_ID)
             .env_remove("SSH_ASKPASS")
             .env("SSH_ASKPASS_REQUIRE", "never");

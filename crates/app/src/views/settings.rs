@@ -1,6 +1,7 @@
 mod cli_picker;
 
 use aio_agent::{AgentKind, AgentReport, SelectOption};
+use aio_platform::ExecutionEnv;
 use aio_workbench::{AgentConfig, AgentSettings};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -23,6 +24,7 @@ use cli_picker::CliPicker;
 
 pub struct AgentEditor {
     kind: AgentKind,
+    env: ExecutionEnv,
     path: Option<String>,
     detected: Option<Result<String, String>>,
     detection_id: u64,
@@ -46,6 +48,7 @@ impl AgentEditor {
         .detach();
         Self {
             kind,
+            env: ExecutionEnv::Local,
             path: None,
             detected: None,
             detection_id: 0,
@@ -55,6 +58,10 @@ impl AgentEditor {
             effort: None,
             feedback: None,
         }
+    }
+
+    pub(super) fn env(&self) -> ExecutionEnv {
+        self.env.clone()
     }
 
     fn displayed_path(&self) -> Option<&str> {
@@ -84,21 +91,41 @@ impl AioApp {
         self.close_modal(cx);
         self.settings_section = SettingsSection::Agent;
         self.domain = DomainTab::Settings;
-        let (kind, project) = self.current_scope();
+        let (kind, _) = self.current_scope();
+        let env = self.current_project_env();
+        self.editor.env = env.clone();
         for enabled in self.service.agent_settings().enabled() {
-            self.service.refresh_agent(enabled, project.clone(), true);
+            self.service.refresh_agent_for_env(enabled, env.clone(), true);
         }
+        self.edit_agent(kind, window, cx);
+    }
+
+    fn select_settings_env(
+        &mut self,
+        env: ExecutionEnv,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.env == env {
+            return;
+        }
+        self.editor.env = env.clone();
+        for enabled in self.service.agent_settings().enabled() {
+            self.service.refresh_agent_for_env(enabled, env.clone(), true);
+        }
+        let kind = self.editor.kind;
         self.edit_agent(kind, window, cx);
     }
 
     fn edit_agent(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.service.agent_settings();
         let config = &settings.agents[&kind];
+        let env = self.editor.env();
         self.editor.kind = kind;
         self.editor.mode = config.mode.clone();
         self.editor.effort = config.effort.clone();
         self.editor.feedback = None;
-        self.editor.path = config.path(&self.current_project_env()).map(str::to_owned);
+        self.editor.path = config.path(&env).map(str::to_owned);
         self.editor.model.update(cx, |input, cx| {
             input.set_value(config.model.clone().unwrap_or_default(), window, cx)
         });
@@ -115,7 +142,7 @@ impl AioApp {
         }
         let id = self.editor.detection_id;
         let kind = self.editor.kind;
-        let env = self.current_project_env();
+        let env = self.editor.env();
         let runtime = self.service.runtime().clone();
         cx.spawn(async move |this, cx| {
             let result = runtime
@@ -137,7 +164,7 @@ impl AioApp {
     fn refresh_settings_agent(&mut self, cx: &mut Context<Self>) {
         self.detect_cli(cx);
         self.service
-            .refresh_agent(self.editor.kind, self.current_scope().1, true);
+            .refresh_agent_for_env(self.editor.kind, self.editor.env(), true);
         cx.notify();
     }
 
@@ -150,6 +177,8 @@ impl AioApp {
         self.editor.feedback = Some(match self.service.save_agent_settings(settings) {
             Ok(()) => {
                 if let Some(kind) = probe {
+                    self.service
+                        .refresh_agent_for_env(kind, self.editor.env(), true);
                     self.service
                         .refresh_agent(kind, self.current_scope().1, true);
                 }
@@ -164,7 +193,7 @@ impl AioApp {
         let mut settings = self.service.agent_settings();
         let kind = self.editor.kind;
         let config = settings.agents.get_mut(&kind).unwrap();
-        let env = self.current_project_env();
+        let env = self.editor.env();
         let path_changed = config.path(&env) != self.editor.path.as_deref();
         config.set_path(&env, self.editor.path.clone());
         config.model = self.editor.model_id(cx);
@@ -363,9 +392,10 @@ impl AioApp {
     ) -> impl IntoElement {
         let settings = self.service.agent_settings();
         let kind = self.editor.kind;
+        let env = self.editor.env();
         let config = &settings.agents[&kind];
         let project = self.current_scope().1;
-        let report = self.service.agent_report(kind, project.as_deref());
+        let report = self.service.agent_report_for_env(kind, &env);
         let protocol = self.service.provider(kind).protocol();
         let version = report
             .health
@@ -373,8 +403,24 @@ impl AioApp {
             .as_ref()
             .map(|v| format!(" · {v}"))
             .unwrap_or_default();
-        let path_changed = self.editor.path.as_deref() != config.path(&self.current_project_env());
+        let path_changed = self.editor.path.as_deref() != config.path(&env);
         let is_default = settings.default == kind;
+
+        let env_options: Vec<(ExecutionEnv, String)> = {
+            let mut opts = vec![(ExecutionEnv::Local, ExecutionEnv::current_local_label())];
+            for distro in &self.wsl_distros {
+                opts.push((
+                    ExecutionEnv::Wsl {
+                        distro: distro.clone(),
+                    },
+                    format!("WSL: {distro}"),
+                ));
+            }
+            if !opts.iter().any(|(e, _)| e == &env) {
+                opts.push((env.clone(), env.label()));
+            }
+            opts
+        };
 
         // Compact horizontal Provider switcher (Cursor / Cherry Studio pattern)
         let provider_cards = div()
@@ -384,7 +430,7 @@ impl AioApp {
             .gap_2p5()
             .children(AgentKind::ALL.into_iter().map(|agent| {
                 let enabled = settings.agents[&agent].enabled;
-                let rpt = self.service.agent_report(agent, project.as_deref());
+                let rpt = self.service.agent_report_for_env(agent, &env);
                 let selected = kind == agent;
                 let status = if enabled { rpt.state() } else { "已停用" };
                 let dot_col = if !enabled {
@@ -531,7 +577,7 @@ impl AioApp {
                                     .truncate()
                                     .child(format!(
                                         "{protocol}{version} · {}",
-                                        self.current_project_env().label()
+                                        env.label()
                                     )),
                             ),
                     ),
@@ -603,16 +649,66 @@ impl AioApp {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_end()
+                    .justify_between()
+                    .gap_4()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("智能体"),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("智能体"),
+                            )
+                            .child(hint("管理 AI 智能体接入、CLI 路径与新会话默认参数。")),
                     )
-                    .child(hint("管理 AI 智能体接入、CLI 路径与新会话默认参数。")),
+                    .when(env_options.len() > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .p(px(2.5))
+                                .rounded_lg()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(env_options.into_iter().map(|(opt_env, opt_label)| {
+                                    let active = opt_env == env;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "settings-env-{}",
+                                            opt_env.label()
+                                        )))
+                                        .px_2p5()
+                                        .py(px(4.0))
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                                        .when(!active, |s| s.hover(|h| h.bg(c(BG_HOVER))))
+                                        .text_xs()
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(c(if active {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_SECONDARY
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_settings_env(opt_env.clone(), window, cx);
+                                        }))
+                                        .child(opt_label)
+                                })),
+                        )
+                    }),
             )
             .child(provider_cards)
             .when_some(

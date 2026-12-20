@@ -874,16 +874,29 @@ impl AioApp {
     }
 
     pub fn open_add_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start_dir = self
+        let selected_proj = self
             .selected_project_id
             .as_deref()
-            .and_then(|pid| self.service.get_project(pid))
-            .and_then(|p| Path::new(&p.root_path).parent().map(|d| d.to_string_lossy().into_owned()))
-            .or_else(|| std::env::var("HOME").ok())
-            .unwrap_or_else(|| "/".to_string());
+            .and_then(|pid| self.service.get_project(pid));
+        let env = selected_proj
+            .as_ref()
+            .map(|p| p.env.clone())
+            .unwrap_or(ExecutionEnv::Local);
+        let start_dir = selected_proj
+            .as_ref()
+            .and_then(|p| env.parent_directory(&p.root_path))
+            .unwrap_or_else(|| {
+                if env.is_wsl() {
+                    "/home".to_string()
+                } else {
+                    dirs::home_dir()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "/".to_string())
+                }
+            });
 
         self.modal_error = None;
-        self.new_project_env = ExecutionEnv::Local;
+        self.new_project_env = env;
         self.active_modal = Some(ActiveModal::AddProject);
         self.project_path_input.update(cx, |st, cx| {
             st.set_value(start_dir, window, cx);
@@ -892,6 +905,33 @@ impl AioApp {
             st.set_value("", window, cx);
         });
         cx.notify();
+    }
+
+    pub fn select_new_project_env(
+        &mut self,
+        env: ExecutionEnv,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.new_project_env == env {
+            return;
+        }
+        self.new_project_env = env.clone();
+        self.modal_error = None;
+        if env.is_wsl() {
+            let fallback = if env.to_host_path("/home").is_dir() {
+                "/home".to_string()
+            } else {
+                "/".to_string()
+            };
+            self.set_browse_dir(fallback, window, cx);
+            self.browse_home_dir(window, cx);
+        } else {
+            let home = dirs::home_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string());
+            self.set_browse_dir(home, window, cx);
+        }
     }
 
     pub fn set_browse_dir(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -903,17 +943,44 @@ impl AioApp {
     }
 
     pub fn browse_home_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-        self.set_browse_dir(home, window, cx);
+        let env = self.new_project_env.clone();
+        if !env.is_wsl() {
+            let home = dirs::home_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string());
+            self.set_browse_dir(home, window, cx);
+            return;
+        }
+        let runtime = self.service.runtime().clone();
+        let target_env = env.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let home = runtime
+                .spawn(async move { target_env.home_directory().await })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_else(|| "/home".to_string());
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.new_project_env == env {
+                    view.set_browse_dir(home, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn browse_parent_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cur = self.project_path_input.read(cx).value().to_string();
-        let parent = Path::new(cur.trim())
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
+        let fallback = if self.new_project_env.is_wsl() {
+            "/".to_string()
+        } else {
+            cur.trim().to_string()
+        };
+        let parent = self
+            .new_project_env
+            .parent_directory(cur.trim())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "/".to_string());
+            .unwrap_or(fallback);
         self.set_browse_dir(parent, window, cx);
     }
 

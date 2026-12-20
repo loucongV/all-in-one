@@ -246,13 +246,13 @@ pub const SYN_TAG: u32 = 0xD5B778;
 pub const SYN_VARIABLE: u32 = 0xBCBEC4;
 pub const SYN_PUNCT: u32 = 0xBCBEC4;
 
-// Project Tree Semantic Colors (JetBrains New UI — Islands Dark)
-pub const TREE_BG: u32 = 0x1E1F22;
-pub const TREE_INDENT_GUIDE: u32 = 0x2E3036;
-pub const TREE_ROW_HOVER_BG: u32 = 0x27292E;
-pub const TREE_ROW_SELECTED_BG: u32 = 0x2E436E;
-pub const TREE_ROW_EXCLUDED_BG: u32 = 0x29221A;
-pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x332A20;
+// Project Tree Semantic Colors (aligned with AIO Carbon BG_PANEL surface + Islands Dark icons)
+pub const TREE_BG: u32 = BG_PANEL;
+pub const TREE_INDENT_GUIDE: u32 = BORDER_SUBTLE;
+pub const TREE_ROW_HOVER_BG: u32 = BG_HOVER;
+pub const TREE_ROW_SELECTED_BG: u32 = 0x1E314F;
+pub const TREE_ROW_EXCLUDED_BG: u32 = 0x1E1A14;
+pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x262018;
 pub const TREE_TEXT_EXCLUDED: u32 = 0xC49A6C;
 pub const TREE_TEXT_DOTFILE: u32 = 0xB88A52;
 pub const TREE_TEXT_MODULE: u32 = 0xDFE1E5;

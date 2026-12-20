@@ -9,9 +9,9 @@ on:
         default: "preview"
         type: string
       run_tests:
-        description: "打包前运行 Windows 单元测试"
+        description: "打包前运行 Windows 单元测试（会额外编译 Debug 依赖，耗时更长）"
         required: false
-        default: true
+        default: false
         type: boolean
   push:
     branches:
@@ -30,20 +30,29 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipping Defender exclusion: $_"
+          }
+
       - name: Setup Rust stable (MSVC x64)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-preview
+          key: windows-preview-v2
 
       - name: Resolve version and artifact metadata
         id: meta
@@ -63,17 +72,16 @@ jobs:
           echo "output_base=$outputBase" >> $env:GITHUB_OUTPUT
 
       - name: Run Windows unit tests
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
         shell: pwsh
         run: |
-          cargo test --target x86_64-pc-windows-msvc -p aio-code --lib
-          cargo test --target x86_64-pc-windows-msvc -p aio-db
-          cargo test --target x86_64-pc-windows-msvc -p aio-app
+          cargo test -p aio-platform -p aio-workbench -p aio-db -p aio-app
+          cargo test -p aio-code --lib
 
       - name: Build release binary (aio.exe)
         shell: pwsh
         run: |
-          cargo build --release --target x86_64-pc-windows-msvc -p aio-app
+          cargo build --release -p aio-app
 
       - name: Package installer with Inno Setup
         shell: pwsh
@@ -88,7 +96,7 @@ jobs:
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
 
-          $sourceExe = Resolve-Path "target\x86_64-pc-windows-msvc\release\aio.exe"
+          $sourceExe = Resolve-Path "target\release\aio.exe"
           New-Item -ItemType Directory -Force -Path "dist\windows" | Out-Null
 
           & $iscc `

@@ -69,7 +69,7 @@ impl AioApp {
         let directory = self
             .editor
             .displayed_path()
-            .and_then(|path| self.current_project_env().parent_directory(path));
+            .and_then(|path| self.editor.env().parent_directory(path));
         let filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("按名称筛选文件夹和可执行文件"));
         cx.subscribe_in(
@@ -120,7 +120,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let env = self.current_project_env();
+        let env = self.editor.env();
         let Some(picker) = self.editor.picker.as_mut() else {
             return;
         };
@@ -260,7 +260,7 @@ impl AioApp {
             .picker
             .as_ref()
             .expect("打开文件选择器时已初始化目录");
-        let env = self.current_project_env();
+        let env = self.editor.env();
         let parent = picker
             .directory
             .as_deref()

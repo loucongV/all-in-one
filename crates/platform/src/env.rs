@@ -106,11 +106,25 @@ impl ExecutionEnv {
 
         match resolved {
             Some(path) => Ok(path),
-            None => bail!(
-                "binary '{bin_name}' not found in {} (stderr: {})",
-                self.label(),
-                output.stderr.trim()
-            ),
+            None => {
+                // `where.exe` on localized Windows emits OEM/GBK stderr (e.g. CP936), which
+                // becomes replacement-character garble under UTF-8 decoding. Return a clean
+                // message instead of leaking raw `where` stderr.
+                let extra = if matches!(self, Self::Local) && cfg!(windows) {
+                    String::new()
+                } else {
+                    let trimmed = output.stderr.trim();
+                    if trimmed.is_empty() || trimmed.contains('\u{FFFD}') {
+                        String::new()
+                    } else {
+                        format!(" ({trimmed})")
+                    }
+                };
+                bail!(
+                    "未在 {} 中找到 '{bin_name}'，请确认已安装或点击「修改」手动指定路径{extra}",
+                    self.label()
+                )
+            }
         }
     }
 
@@ -239,6 +253,8 @@ impl ExecutionEnv {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
         let Ok(out) = cmd.output().await else {
             return Vec::new();
@@ -251,7 +267,8 @@ impl ExecutionEnv {
     }
 
     pub(crate) fn build_command(&self, program: &str, args: &[&str], cwd: Option<&str>) -> Command {
-        match self {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut cmd = match self {
             Self::Local => {
                 let mut cmd = Command::new(program);
                 cmd.args(args);
@@ -271,7 +288,10 @@ impl ExecutionEnv {
                 cmd.arg("--exec").arg(program).args(args);
                 cmd
             }
-        }
+        };
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd
     }
 }
 
@@ -282,13 +302,23 @@ pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool)
     let trimmed = env_path.trim_start_matches('/');
     let win_rel = trimmed.replace('/', "\\");
     if win_rel.is_empty() {
-        PathBuf::from(format!(r"\\wsl.localhost\{distro}"))
+        // Win32 UNC share roots require a trailing backslash for `read_dir` / `FindFirstFileW`.
+        PathBuf::from(format!(r"\\wsl.localhost\{distro}\"))
     } else {
         PathBuf::from(format!(r"\\wsl.localhost\{distro}\{win_rel}"))
     }
 }
 
 pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
+    let bare_roots = [
+        format!(r"\\wsl.localhost\{distro}"),
+        format!(r"\\wsl$\{distro}"),
+    ];
+    for root in &bare_roots {
+        if host_path.eq_ignore_ascii_case(root) {
+            return "/".to_owned();
+        }
+    }
     let prefixes = [
         format!(r"\\wsl.localhost\{distro}\"),
         format!(r"\\wsl$\{distro}\"),
@@ -366,6 +396,10 @@ mod tests {
 
     #[test]
     fn maps_wsl_paths_round_trip_for_windows_host() {
+        let root_unc = map_wsl_to_host_path("Ubuntu-24.04", "/", true);
+        assert_eq!(root_unc.to_string_lossy(), r"\\wsl.localhost\Ubuntu-24.04\");
+        assert_eq!(map_host_to_wsl_path("Ubuntu-24.04", &root_unc.to_string_lossy()), "/");
+
         let unc = map_wsl_to_host_path("Ubuntu-24.04", "/home/liqin/project/all-in-one", true);
         assert_eq!(
             unc.to_string_lossy(),

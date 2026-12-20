@@ -22,7 +22,7 @@ use aio_code::{
     TreeDirRole, TreeRow, detect_subproject_root, expand_ancestors_to_file, flatten_tree,
     load_file_text, save_file_text,
 };
-use aio_platform::Database;
+use aio_platform::{Database, ExecutionEnv};
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, ScrollHandle, Subscription,
     Window,
@@ -232,6 +232,7 @@ pub struct CodeWorkbenchView {
     pub(super) workspace_path_input: Entity<InputState>,
     pub(super) browse_dir: PathBuf,
     pub(super) browse_entries: Vec<DirBrowseItem>,
+    pub(super) wsl_distros: Vec<String>,
     pub(super) search_input: Entity<InputState>,
     pub(super) search_tab: SearchEverywhereTab,
     pub(super) search_results: Vec<SearchEverywhereItem>,
@@ -376,6 +377,7 @@ impl CodeWorkbenchView {
             workspace_path_input,
             browse_dir,
             browse_entries: Vec::new(),
+            wsl_distros: Vec::new(),
             search_input,
             search_tab: SearchEverywhereTab::All,
             search_results: Vec::new(),
@@ -742,7 +744,72 @@ impl CodeWorkbenchView {
             st.set_value(start.to_string_lossy().into_owned(), window, cx);
             st.focus(window, cx);
         });
+        if self.wsl_distros.is_empty() {
+            let runtime = self.runtime.clone();
+            cx.spawn(async move |this, cx| {
+                let distros = runtime
+                    .spawn(async { ExecutionEnv::discover_wsl_distros().await })
+                    .await
+                    .unwrap_or_default();
+                if !distros.is_empty() {
+                    let _ = this.update(cx, |view, cx| {
+                        view.wsl_distros = distros;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
         cx.notify();
+    }
+
+    pub fn browse_local_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        self.browse_into(dir, window, cx);
+    }
+
+    pub fn browse_wsl_distro(
+        &mut self,
+        distro: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let env = ExecutionEnv::Wsl { distro };
+        let home_fallback = env.to_host_path("/home");
+        let root_fallback = env.to_host_path("/");
+        let initial = if home_fallback.is_dir() {
+            home_fallback
+        } else {
+            root_fallback
+        };
+        self.browse_dir = initial.clone();
+        self.refresh_browse_entries();
+        self.overlay_error = None;
+        self.workspace_path_input.update(cx, |st, cx| {
+            st.set_value(initial.to_string_lossy().into_owned(), window, cx);
+        });
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        let target_env = env.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let home_posix = runtime
+                .spawn(async move { target_env.home_directory().await })
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            if let Some(posix) = home_posix {
+                let host_home = env.to_host_path(&posix);
+                if host_home.is_dir() {
+                    let _ = this.update_in(cx, |view, window, cx| {
+                        if matches!(view.overlay, Some(CodeOverlay::AddWorkspace)) {
+                            view.browse_into(host_home, window, cx);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn refresh_browse_entries(&mut self) {

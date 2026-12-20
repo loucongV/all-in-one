@@ -154,11 +154,13 @@ impl AgentRegistry {
 }
 
 type Scope = (AgentKind, Option<String>);
+type EnvScope = (AgentKind, ExecutionEnv);
 
 pub(crate) struct Agents {
     pub registry: AgentRegistry,
     settings: RwLock<AgentSettings>,
     reports: RwLock<HashMap<Scope, AgentReport>>,
+    env_reports: RwLock<HashMap<EnvScope, AgentReport>>,
 }
 
 impl Agents {
@@ -168,6 +170,7 @@ impl Agents {
             registry,
             settings: RwLock::new(settings),
             reports: RwLock::default(),
+            env_reports: RwLock::default(),
         })
     }
 }
@@ -187,6 +190,16 @@ impl WorkbenchService {
             .read()
             .unwrap()
             .get(&(kind, project_id.map(str::to_owned)))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn agent_report_for_env(&self, kind: AgentKind, env: &ExecutionEnv) -> AgentReport {
+        self.agents
+            .env_reports
+            .read()
+            .unwrap()
+            .get(&(kind, env.clone()))
             .cloned()
             .unwrap_or_default()
     }
@@ -235,6 +248,15 @@ impl WorkbenchService {
             .write()
             .unwrap()
             .retain(|(kind, project), _| !affected(kind, project.as_deref()));
+        self.agents
+            .env_reports
+            .write()
+            .unwrap()
+            .retain(|(kind, env), _| {
+                let old = &current.agents[kind];
+                let new = &settings.agents[kind];
+                !(old.enabled != new.enabled || old.path(env) != new.path(env))
+            });
         *current = settings;
         for id in disconnect {
             self.disconnect_session(&id)?;
@@ -328,6 +350,76 @@ impl WorkbenchService {
                 return;
             }
             let mut reports = this.agents.reports.write().unwrap();
+            let Some(previous) = reports.get_mut(&scope) else {
+                return;
+            };
+            if report.health.signed_in == Some(true) && report.health.tier_name.is_none() {
+                report.health.tier_name = previous.health.tier_name.take();
+            }
+            *previous = report;
+            let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+        });
+    }
+
+    /// Probes an agent inside an arbitrary `ExecutionEnv` (e.g. Local or a WSL distro in Settings)
+    /// without requiring a project to be created in that environment first.
+    pub fn refresh_agent_for_env(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        env: ExecutionEnv,
+        force: bool,
+    ) {
+        let Ok(config) = self.require_enabled(kind) else {
+            return;
+        };
+        let scope = (kind, env.clone());
+        {
+            let mut reports = self.agents.env_reports.write().unwrap();
+            let report = reports.entry(scope.clone()).or_default();
+            if report.probing
+                || (!force && (report.health.version.is_some() || report.health.error.is_some()))
+            {
+                return;
+            }
+            report.probing = true;
+        }
+        let cwd = if env.is_wsl() {
+            "/tmp".to_string()
+        } else {
+            ".".to_string()
+        };
+        let this = self.clone();
+        self.runtime.spawn(async move {
+            let mut report = AgentReport::default();
+            let probe = async {
+                let binary = this.binary(kind, &env).await?;
+                report.health.binary_path = Some(binary.clone());
+                let version = env.exec(&binary, &["--version"], None).await?;
+                ensure!(version.success(), "{} --version 失败", kind.name());
+                report.health.installed = true;
+                report.health.version = version.stdout.split_whitespace().last().map(str::to_owned);
+                this.provider(kind)
+                    .probe(
+                        Target {
+                            env: &env,
+                            binary: &binary,
+                            cwd: &cwd,
+                        },
+                        &mut report,
+                    )
+                    .await
+            };
+            match tokio::time::timeout(Duration::from_secs(30), probe).await {
+                Ok(Ok(())) => (),
+                Ok(Err(err)) => report.health.error = Some(err.to_string()),
+                Err(_) => report.health.error = Some("探测超时，请重试".into()),
+            }
+            let settings = this.agents.settings.read().unwrap();
+            let active = &settings.agents[&kind];
+            if !active.enabled || active.path(&env) != config.path(&env) {
+                return;
+            }
+            let mut reports = this.agents.env_reports.write().unwrap();
             let Some(previous) = reports.get_mut(&scope) else {
                 return;
             };

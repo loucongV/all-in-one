@@ -1444,6 +1444,111 @@ impl CodeWorkbenchView {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .when(!self.wsl_distros.is_empty(), |d| {
+                        let cur_path = self.browse_dir.to_string_lossy().to_ascii_lowercase();
+                        let in_wsl = cur_path.starts_with(r"\\wsl.localhost\")
+                            || cur_path.starts_with(r"\\wsl$\");
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child("目录来源"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .id("code-ws-env-local")
+                                                .h(px(28.0))
+                                                .px_2p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if !in_wsl {
+                                                    c(BG_ACTIVE)
+                                                } else {
+                                                    c(BG_CHROME)
+                                                })
+                                                .border_1()
+                                                .border_color(if !in_wsl {
+                                                    c(TEXT_MUTED)
+                                                } else {
+                                                    c(BORDER_SUBTLE)
+                                                })
+                                                .hover(|s| s.bg(c(BG_CARD)))
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .text_color(if !in_wsl {
+                                                    c(TEXT_PRIMARY)
+                                                } else {
+                                                    c(TEXT_SECONDARY)
+                                                })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.browse_local_home(window, cx);
+                                                }))
+                                                .child("本机 (Local)"),
+                                        )
+                                        .children(self.wsl_distros.iter().map(|distro| {
+                                            let prefix_a = format!(
+                                                r"\\wsl.localhost\{}",
+                                                distro.to_ascii_lowercase()
+                                            );
+                                            let prefix_b = format!(
+                                                r"\\wsl$\{}",
+                                                distro.to_ascii_lowercase()
+                                            );
+                                            let active = cur_path.starts_with(&prefix_a)
+                                                || cur_path.starts_with(&prefix_b);
+                                            let distro_click = distro.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "code-ws-env-wsl-{distro}"
+                                                )))
+                                                .h(px(28.0))
+                                                .px_2p5()
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(if active {
+                                                    c(BG_ACTIVE)
+                                                } else {
+                                                    c(BG_CHROME)
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    c(TEXT_MUTED)
+                                                } else {
+                                                    c(BORDER_SUBTLE)
+                                                })
+                                                .hover(|s| s.bg(c(BG_CARD)))
+                                                .flex()
+                                                .items_center()
+                                                .text_xs()
+                                                .text_color(if active {
+                                                    c(TEXT_PRIMARY)
+                                                } else {
+                                                    c(TEXT_SECONDARY)
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.browse_wsl_distro(
+                                                        distro_click.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(format!("WSL: {distro}"))
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
