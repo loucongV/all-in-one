@@ -101,16 +101,6 @@ impl SearchEverywhereTab {
         }
     }
 
-    pub fn shortcut(self) -> &'static str {
-        match self {
-            Self::All => "Shift×2",
-            Self::Files => "Ctrl+Shift+N",
-            Self::Symbols => "Ctrl+N",
-            Self::Endpoints => "Ctrl+\\",
-            Self::Text => "Ctrl+Shift+F",
-        }
-    }
-
     pub fn next(self) -> Self {
         match self {
             Self::All => Self::Files,
@@ -1249,15 +1239,6 @@ impl CodeWorkbenchView {
         self.notice = None;
         self.persist_state(cx);
         cx.notify();
-    }
-
-    pub fn split_open_right(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.split_open(path, EditorPane::Primary, SplitDirection::Right, false, window, cx);
     }
 
     pub fn split_open(

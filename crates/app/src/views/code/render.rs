@@ -93,7 +93,6 @@ impl CodeWorkbenchView {
     fn render_workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let labels = self.store.disambiguated_workspace_labels();
         let active_id = self.store.active_workspace_id.clone();
-        let active_file = self.active_file().cloned();
 
         div()
             .h(px(34.0))
@@ -199,35 +198,6 @@ impl CodeWorkbenchView {
                             .child("工作空间"),
                     ),
             )
-            .when_some(active_file, |d, file| {
-                // Right: split action (navigation history uses Ctrl+Alt+←/→)
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("code-split-right-btn")
-                                .w(px(24.0))
-                                .h(px(24.0))
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .tooltip(tip("向右分屏打开当前文件"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.split_open_right(file.clone(), window, cx);
-                                }))
-                                .child(
-                                    icon(IconName::Columns2, 13.0).text_color(c(TEXT_SECONDARY)),
-                                ),
-                        ),
-                )
-            })
     }
 
     fn render_project_tree(
@@ -1075,7 +1045,7 @@ impl CodeWorkbenchView {
                                     this.save_active_file(false, cx);
                                 }))
                                 .child(icon(IconName::Save, 10.0).text_color(c(ACCENT_BLUE)))
-                                .child("保存 (Ctrl+S)"),
+                                .child("保存"),
                         )
                     }),
             )
@@ -1086,7 +1056,7 @@ impl CodeWorkbenchView {
         let (title, subtitle) = match active_ws {
             Some(ws) => (
                 ws.name.clone(),
-                "从左侧文件树选择文件开始阅读，或使用快捷键快速跳转".to_string(),
+                "从左侧文件树选择文件开始阅读".to_string(),
             ),
             None => (
                 "代码工作台".to_string(),
@@ -1720,19 +1690,7 @@ impl CodeWorkbenchView {
                                         this.switch_search_everywhere_tab(tab, window, cx);
                                     }))
                                     .child(tab.label())
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(tab.shortcut()),
-                                    )
                             })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("Tab 切换 · Esc 关闭"),
                     ),
             )
             // Search input bar
@@ -1918,9 +1876,8 @@ impl CodeWorkbenchView {
                                 div()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("最近打开的文件 (Ctrl+E)"),
-                            )
-                            .child(div().text_color(c(TEXT_MUTED)).child("↑↓ 选择 · Enter 打开 · Esc 关闭")),
+                                    .child("最近打开的文件"),
+                            ),
                     )
                     .child(form_input(&self.recent_filter_input, false)),
             )
@@ -2018,7 +1975,7 @@ impl CodeWorkbenchView {
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
-                    .child("跳转到行:列 (Ctrl+G)"),
+                    .child("跳转到行:列"),
             )
             .child(form_input(
                 &self.goto_line_input,
@@ -2085,8 +2042,7 @@ impl CodeWorkbenchView {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
-                    )
-                    .child(div().text_color(c(TEXT_MUTED)).child("↑↓ 选择 · Enter 跳转 · Esc 关闭")),
+                    ),
             )
             .child(
                 div()

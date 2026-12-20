@@ -39,6 +39,7 @@ impl AioApp {
             ActiveModal::CommandPalette => {
                 self.render_command_palette_modal(cx).into_any_element()
             }
+            ActiveModal::Shortcuts => self.render_shortcuts_modal(cx).into_any_element(),
             ActiveModal::Usage => self.render_usage_modal(cx).into_any_element(),
             ActiveModal::Mcp => self.render_mcp_modal(cx).into_any_element(),
             ActiveModal::AttachImage => self.render_attach_image_modal(cx).into_any_element(),
@@ -1408,6 +1409,28 @@ impl AioApp {
                                         icon(IconName::Plug, 13.0).text_color(c(TEXT_SECONDARY)),
                                     )
                                     .child("查看 MCP 服务器状态 (/mcp)"),
+                            )
+                            .child(
+                                div()
+                                    .id("pal-shortcuts")
+                                    .h(px(32.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_shortcuts_modal(window, cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::Keyboard, 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child("键盘快捷键"),
                             )
                             .child(
                                 div()

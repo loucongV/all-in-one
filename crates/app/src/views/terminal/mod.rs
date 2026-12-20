@@ -563,31 +563,6 @@ impl TerminalView {
     }
 
     fn render_empty_stage(&self, cx: &mut Context<Self>) -> AnyElement {
-        let kbd = |key: &'static str, label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .px_1p5()
-                        .py(px(1.5))
-                        .rounded(px(4.0))
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .text_size(px(10.5))
-                        .text_color(c(TEXT_SECONDARY))
-                        .child(key),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(c(TEXT_MUTED))
-                        .child(label),
-                )
-        };
-
         div()
             .flex_1()
             .min_h_0()
@@ -655,18 +630,6 @@ impl TerminalView {
                                 this.open_host_picker(window, cx);
                             })),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(kbd("Ctrl+Shift+T", "本地终端"))
-                    .child(kbd("Ctrl+Shift+D", "左右分屏"))
-                    .child(kbd("Ctrl+Shift+E", "上下分屏"))
-                    .child(kbd("Ctrl+Shift+F", "搜索输出")),
             )
             .into_any_element()
     }

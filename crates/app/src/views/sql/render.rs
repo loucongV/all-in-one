@@ -2426,7 +2426,7 @@ impl SqlWorkbenchView {
                         .px_4()
                         .text_xs()
                         .text_color(c(TEXT_MUTED))
-                        .child("按 Ctrl+Enter 执行（选中时执行选中 SQL，未选中时执行全部 SQL 并分标签展示）")
+                        .child("点击运行执行 SQL（选中时执行选中语句，未选中时执行全部并分标签展示）")
                         .into_any_element()
                 }
             }
@@ -3106,8 +3106,7 @@ impl SqlWorkbenchView {
                     .items_center()
                     .gap_3()
                     .text_color(c(TEXT_MUTED))
-                    .child(format!("{total_sources} 个数据源"))
-                    .child("Ctrl+Enter 执行"),
+                    .child(format!("{total_sources} 个数据源")),
             )
     }
 

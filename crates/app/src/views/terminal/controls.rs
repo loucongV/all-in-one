@@ -472,12 +472,6 @@ impl TerminalView {
                                             .text_color(c(TEXT_PRIMARY))
                                             .child("连接 SSH 主机"),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("↑↓ 选择 · Enter 连接 · Esc 关闭"),
                             ),
                     )
                     .child(

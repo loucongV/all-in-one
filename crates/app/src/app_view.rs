@@ -28,6 +28,7 @@ use crate::views::code::{CodeKeyOutcome, CodeWorkbenchView};
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
 use crate::views::modals::ListSelection;
+use crate::views::shortcuts::ShortcutCategory;
 use crate::views::sql::{SqlKeyOutcome, SqlWorkbenchView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
@@ -62,6 +63,7 @@ pub enum ActiveModal {
     NewSession { project_id: String },
     ImportNative { project_id: String },
     CommandPalette,
+    Shortcuts,
     Usage,
     Mcp,
     AttachImage,
@@ -112,6 +114,8 @@ pub struct AioApp {
     pub session_title_input: Entity<InputState>,
     pub worktree_branch_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
+    pub shortcuts_search_input: Entity<InputState>,
+    pub shortcuts_category: ShortcutCategory,
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
     pub command_busy: HashSet<String>,
@@ -260,6 +264,9 @@ impl AioApp {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索会话或快速操作...")
         });
+        let shortcuts_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索快捷键名称、说明或按键...")
+        });
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
 
         let sub_composer = cx.subscribe_in(
@@ -305,6 +312,15 @@ impl AioApp {
         );
         let sub_search = cx.subscribe_in(
             &search_input,
+            window,
+            |_this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let sub_shortcuts_search = cx.subscribe_in(
+            &shortcuts_search_input,
             window,
             |_this, _state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -458,6 +474,8 @@ impl AioApp {
             session_title_input,
             worktree_branch_input,
             search_input,
+            shortcuts_search_input,
+            shortcuts_category: ShortcutCategory::All,
             rename_input,
             feedback_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
@@ -474,6 +492,7 @@ impl AioApp {
                 sub_project_path,
                 sub_project_name,
                 sub_search,
+                sub_shortcuts_search,
                 sub_rename,
                 sub_keys,
             ],
@@ -571,6 +590,21 @@ impl AioApp {
         self.active_modal = Some(ActiveModal::CommandPalette);
         self.search_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, Some(ActiveModal::Shortcuts)) {
+            self.close_modal(cx);
+            return;
+        }
+        self.modal_error = None;
+        self.shortcuts_category = ShortcutCategory::All;
+        self.active_modal = Some(ActiveModal::Shortcuts);
+        self.shortcuts_search_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
         });
         cx.notify();
     }
@@ -1575,6 +1609,19 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Global Ctrl+/ toggles the Keyboard Shortcuts preview modal from any domain.
+        if (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && keystroke.key == "/"
+        {
+            self.open_shortcuts_modal(window, cx);
+            return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::Shortcuts)) && keystroke.key == "escape" {
+            self.close_modal(cx);
+            return true;
+        }
         if (self.domain == DomainTab::Terminal || (self.domain == DomainTab::Agent && self.dock_open))
             && self.terminal.read(cx).has_focus(window, cx)
         {

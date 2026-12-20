@@ -1080,8 +1080,7 @@ impl AioApp {
                             .into_any_element()
                     } else {
                         div().child("项目 → 会话").into_any_element()
-                    })
-                    .child("Ctrl+B 折叠"),
+                    }),
             )
     }
 }

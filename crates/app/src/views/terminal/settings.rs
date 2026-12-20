@@ -134,7 +134,7 @@ impl AioApp {
                 ),
                 choice_row(
                     "字号",
-                    "支持在终端内按 Ctrl + 滚轮临时缩放",
+                    "终端画布文字显示大小",
                     prefs.font_size,
                     sizes,
                     |p, v| p.font_size = v,
@@ -192,45 +192,6 @@ impl AioApp {
             ],
         );
 
-        let shortcuts = [
-            ("Ctrl + Shift + C / V", "复制与粘贴"),
-            ("Ctrl + Shift + F", "在当前终端搜索"),
-            ("Ctrl + 滚轮", "放大 / 缩小字号"),
-            ("Ctrl + Shift + D / E", "左右 / 上下分屏"),
-            ("Alt + 方向键", "在分屏面板间切换"),
-            ("Ctrl + Tab", "切换终端标签"),
-        ];
-        let shortcut_card = card(
-            "常用快捷键",
-            shortcuts
-                .into_iter()
-                .map(|(keys, desc)| {
-                    div()
-                        .px_4()
-                        .py_2p5()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().text_size(px(12.5)).text_color(c(TEXT_SECONDARY)).child(desc))
-                        .child(
-                            div()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded_sm()
-                                .bg(c(BG_INPUT))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .font_family(mono_font.clone())
-                                .text_size(px(11.))
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(keys),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
-        );
-
         div()
             .w_full()
             .max_w(px(780.))
@@ -261,7 +222,6 @@ impl AioApp {
             )
             .child(appearance_card)
             .child(behavior_card)
-            .child(shortcut_card)
             .into_any_element()
     }
 }

@@ -421,6 +421,32 @@ impl AioApp {
                     )
                     .child(
                         div()
+                            .id("rail-shortcuts-btn")
+                            .w_full()
+                            .py(px(5.0))
+                            .rounded_md()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("键盘快捷键 (Ctrl+/)"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_shortcuts_modal(window, cx);
+                            }))
+                            .child(icon(IconName::Keyboard, 15.0).text_color(c(TEXT_MUTED)))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .line_height(px(12.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("快捷键"),
+                            ),
+                    )
+                    .child(
+                        div()
                             .id("rail-settings-btn")
                             .w_full()
                             .py(px(5.0))

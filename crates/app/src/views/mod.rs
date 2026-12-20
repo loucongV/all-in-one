@@ -7,6 +7,7 @@ pub mod hosts;
 pub mod inspector;
 pub mod modals;
 pub mod settings;
+pub mod shortcuts;
 pub mod sidebar;
 pub mod sql;
 pub mod terminal;
