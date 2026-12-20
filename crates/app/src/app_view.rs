@@ -170,7 +170,7 @@ impl AioApp {
         let prefs = service.load_ui_prefs();
         let sidebars = Sidebars::from_prefs(&prefs);
         let terminal = cx.new(|cx| {
-            TerminalView::new(prefs.terminal.clone(), service.runtime().clone(), window, cx)
+            TerminalView::new(prefs.terminal.clone(), service.clone(), window, cx)
         });
         let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
         let code_db = service.database().clone();
@@ -200,7 +200,10 @@ impl AioApp {
                 this.connect_host(request, window, cx);
             });
         let sub_credentials = cx.subscribe(&hosts, |this, _, change: &CredentialsChanged, cx| {
-            this.terminal.update(cx, |view, _| view.refresh_ssh_credentials(&change.0));
+            this.terminal.update(cx, |view, _| {
+                view.refresh_ssh_credentials(&change.0);
+                view.refresh_hosts();
+            });
         });
         let sub_terminal = cx.subscribe_in(
             &terminal,

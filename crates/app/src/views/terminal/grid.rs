@@ -442,11 +442,6 @@ impl TerminalView {
                     "粘贴      Ctrl+Shift+V",
                     |this, w, cx| this.paste_clipboard(w, cx),
                 ))
-                .item(menu_item(
-                    &weak,
-                    "发送选中内容给 Agent",
-                    |this, _, cx| this.send_selection_to_agent(cx),
-                ))
                 .separator()
                 .item(menu_item(&weak, "搜索输出", |this, w, cx| {
                     this.open_search(w, cx)

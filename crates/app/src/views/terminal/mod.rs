@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use aio_platform::ssh::Host;
 use aio_terminal::{SftpDock, Shell, TerminalSettings};
+use aio_workbench::WorkbenchService;
 use aio_workbench::terminal::{Axis, Launch, Layout, PaneId, TabId, Target, TerminalWorkspace};
+use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{
@@ -32,6 +34,8 @@ pub fn tab_bindings() -> [KeyBinding; 2] {
 }
 
 pub struct TerminalView {
+    service: Arc<WorkbenchService>,
+    hosts: Vec<Host>,
     workspace: TerminalWorkspace,
     files: files::FilePanels,
     pub settings: TerminalSettings,
@@ -67,17 +71,9 @@ struct BranchLookup {
 
 pub enum TerminalEvent {
     Connections(Vec<(PaneId, Host)>),
-    Hosts,
     Expand,
     Hide,
-    Settings,
     Preferences,
-    Agent {
-        session: Option<String>,
-        directory: String,
-        environment: String,
-        text: String,
-    },
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -102,10 +98,12 @@ impl TerminalView {
 
     pub fn new(
         settings: TerminalSettings,
-        runtime: tokio::runtime::Handle,
+        service: Arc<WorkbenchService>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let runtime = service.runtime().clone();
+        let hosts = service.load_hosts().unwrap_or_default();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索终端输出"));
         let rename = cx.new(|cx| InputState::new(window, cx).placeholder("标签名称"));
         let search_input =
@@ -124,6 +122,8 @@ impl TerminalView {
             },
         );
         Self {
+            service,
+            hosts,
             workspace: TerminalWorkspace::default(),
             files: files::FilePanels::default(),
             settings,
@@ -468,29 +468,232 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn send_selection_to_agent(&mut self, cx: &mut Context<Self>) {
-        if let Some(pane) = self.workspace.pane()
-            && let Ok(term) = &pane.terminal
-            && let Some(text) = term.selected_text()
-        {
-            if pane.launch.target.host().is_some() && sensitive_output(&text) {
-                self.notice = Some("选区可能包含凭据或私钥，请移除敏感行后重试".into());
-                cx.notify();
-                return;
-            }
-            cx.emit(TerminalEvent::Agent {
-                session: pane.launch.agent_session.clone(),
-                directory: pane.launch.cwd.clone().unwrap_or_else(|| "未报告".into()),
-                environment: pane.launch.target.environment_label(),
-                text,
-            });
-        } else {
-            self.notice = Some("请先选中需要交给 Agent 的输出".into());
-        }
-        cx.notify();
+    pub fn refresh_hosts(&mut self) {
+        self.hosts = self.service.load_hosts().unwrap_or_default();
+    }
+
+    pub fn open_ssh_host(&mut self, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.open_with_credential(
+            Launch {
+                target: Target::Ssh(Box::new(host)),
+                cwd: None,
+                agent_session: None,
+            },
+            None,
+            &self.settings,
+            None,
+        );
+        self.focus_opened_pane(window, cx);
+    }
+
+    fn render_empty_stage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let kbd = |key: &'static str, label: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .px_1p5()
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(c(BG_CARD))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .text_size(px(10.5))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(key),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child(label),
+                )
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_6()
+            .py_8()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(IconName::Terminal, 18.0).text_color(c(ACCENT_BLUE))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("终端工作区"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("快速开启本地 Shell 或一键直连已配置的 SSH 主机"),
+                    ),
+            )
+            .child(
+                action_button("new-terminal")
+                    .primary()
+                    .icon(IconName::Terminal)
+                    .label("新建本地终端")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(None, window, cx))),
+            )
+            .when(!self.hosts.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .max_w(px(500.0))
+                        .rounded(px(10.0))
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(
+                                            icon(IconName::Server, 12.5)
+                                                .text_color(c(ACCENT_BLUE)),
+                                        )
+                                        .child("快速连接 SSH 主机"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!("{} 台主机", self.hosts.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("tty-empty-hosts-scroll")
+                                .max_h(px(220.0))
+                                .overflow_y_scroll()
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(self.hosts.iter().enumerate().map(|(ix, host)| {
+                                    let target = host.clone();
+                                    let group_badge =
+                                        (!host.group.is_empty()).then(|| host.group.clone());
+                                    div()
+                                        .id(("tty-empty-host", ix))
+                                        .h(px(34.0))
+                                        .px_2p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(c(BG_PANEL))
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_ssh_host(target.clone(), window, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    icon(IconName::Server, 13.0)
+                                                        .text_color(c(TEXT_SECONDARY)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .truncate()
+                                                        .child(host.name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .truncate()
+                                                        .child(host.endpoint()),
+                                                ),
+                                        )
+                                        .when_some(group_badge, |d, grp| {
+                                            d.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py(px(1.0))
+                                                    .rounded_sm()
+                                                    .bg(c(BG_CARD))
+                                                    .text_size(px(10.5))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child(grp),
+                                            )
+                                        })
+                                })),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap_4()
+                    .child(kbd("Ctrl+Shift+T", "本地终端"))
+                    .child(kbd("Ctrl+Shift+D", "左右分屏"))
+                    .child(kbd("Ctrl+Shift+E", "上下分屏"))
+                    .child(kbd("Ctrl+Shift+F", "搜索输出")),
+            )
+            .into_any_element()
     }
 }
 
+#[cfg(test)]
 fn sensitive_output(text: &str) -> bool {
     let lower = text.to_lowercase();
     let fields: String = lower
@@ -611,17 +814,7 @@ impl Render for TerminalView {
                 )
             });
         } else {
-            content = content.child(
-                div().flex_1().flex().items_center().justify_center().child(
-                    action_button("new-terminal")
-                        .primary()
-                        .icon(IconName::Plus)
-                        .label("新建终端")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_tab(None, window, cx)),
-                        ),
-                ),
-            );
+            content = content.child(self.render_empty_stage(cx));
         }
         root.child(content.when_some(panel, |d, panel| d.child(panel)))
             .when_some(self.notice.clone(), |d, message| {

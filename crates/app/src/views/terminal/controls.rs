@@ -36,10 +36,9 @@ pub(super) fn menu_item(
 }
 
 impl TerminalView {
-    pub(super) fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn toolbar(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let profiles = self.profiles.clone();
-        let compact = f32::from(window.viewport_size().width) < 920. || self.dock_launch.is_some();
+        let hosts = self.hosts.clone();
         let zoomed = self.workspace.tab().is_some_and(|tab| tab.zoom);
         let multiple = self
             .workspace
@@ -188,77 +187,106 @@ impl TerminalView {
             .gap_1()
             .child(tabs)
             .child(
-                tool("tty-new", IconName::Plus, "新建终端 · Ctrl+Shift+T")
-                    .on_click(cx.listener(|this, _, w, cx| this.new_tab(None, w, cx))),
-            )
-            .child(
-                tool("tty-profiles", IconName::ChevronDown, "选择 Shell").dropdown_menu(
+                tool("tty-new", IconName::Plus, "新建终端（本地或 SSH 主机）").dropdown_menu(
                     move |mut menu, _, _| {
-                        for profile in &profiles {
-                            let shell = profile.clone();
-                            menu =
-                                menu.item(menu_item(&view, shell.label(), move |this, w, cx| {
-                                    this.new_tab(Some(shell.clone()), w, cx)
-                                }));
+                        menu = menu.item(
+                            menu_item(&view, "本地终端", |this, w, cx| this.new_tab(None, w, cx))
+                                .icon(IconName::Terminal),
+                        );
+                        menu = menu.separator();
+                        if hosts.is_empty() {
+                            menu = menu.item(
+                                PopupMenuItem::new("暂无已保存的 SSH 主机").disabled(true),
+                            );
+                        } else {
+                            for host in &hosts {
+                                let target = host.clone();
+                                let name = host.name.clone();
+                                let endpoint = host.endpoint();
+                                let view = view.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::element(move |_, _| {
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        icon(IconName::Server, 12.5)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .truncate()
+                                                            .child(name.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_size(px(11.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(endpoint.clone()),
+                                            )
+                                    })
+                                    .on_click(move |_, w, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.open_ssh_host(target.clone(), w, cx);
+                                        });
+                                    }),
+                                );
+                            }
                         }
-                        menu.separator()
-                            .item(menu_item(&view, "连接 SSH 主机", |_, _, cx| {
-                                cx.emit(TerminalEvent::Hosts)
-                            }))
-                            .item(menu_item(&view, "终端设置", |_, _, cx| {
-                                cx.emit(TerminalEvent::Settings)
-                            }))
+                        menu.min_w(px(240.)).max_h(px(300.)).scrollable(true)
                     },
                 ),
             )
-            .child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_STRONG)))
             .when(self.workspace.tab().is_some(), |d| {
-                d.child(
-                    tool("tty-search", IconName::Search, "搜索 · Ctrl+Shift+F")
-                        .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
-                )
-                .child(
-                    tool(
-                        "tty-horizontal",
-                        IconName::Columns2,
-                        "左右分屏 · Ctrl+Shift+D",
+                d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_STRONG)))
+                    .child(
+                        tool("tty-search", IconName::Search, "搜索 · Ctrl+Shift+F")
+                            .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
                     )
-                    .on_click(
-                        cx.listener(|this, _, w, cx| this.duplicate(Some(Axis::Horizontal), w, cx)),
-                    ),
-                )
-                .child(
-                    tool("tty-vertical", IconName::Rows2, "上下分屏 · Ctrl+Shift+E").on_click(
-                        cx.listener(|this, _, w, cx| this.duplicate(Some(Axis::Vertical), w, cx)),
-                    ),
-                )
-                .when(multiple, |d| {
-                    d.child(
+                    .child(
                         tool(
-                            "tty-zoom",
-                            if zoomed {
-                                IconName::Shrink
-                            } else {
-                                IconName::Expand
-                            },
-                            "最大化或还原面板",
+                            "tty-horizontal",
+                            IconName::Columns2,
+                            "左右分屏 · Ctrl+Shift+D",
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom(cx))),
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.duplicate(Some(Axis::Horizontal), w, cx)
+                        })),
                     )
-                })
-                .when(!compact, |d| {
-                    d.child(
-                        tool("tty-agent", IconName::Bot, "将选中输出填入 Agent 输入框").on_click(
-                            cx.listener(|this, _, _, cx| this.send_selection_to_agent(cx)),
+                    .child(
+                        tool("tty-vertical", IconName::Rows2, "上下分屏 · Ctrl+Shift+E").on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.duplicate(Some(Axis::Vertical), w, cx)
+                            }),
                         ),
                     )
-                })
-            })
-            .when(!compact, |d| {
-                d.child(
-                    tool("tty-preferences", IconName::Settings2, "终端设置")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Settings))),
-                )
+                    .when(multiple, |d| {
+                        d.child(
+                            tool(
+                                "tty-zoom",
+                                if zoomed {
+                                    IconName::Shrink
+                                } else {
+                                    IconName::Expand
+                                },
+                                "最大化或还原面板",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom(cx))),
+                        )
+                    })
             })
             .when(self.dock_launch.is_some(), |d| {
                 d.child(

@@ -69,7 +69,7 @@ impl TerminalView {
             && m.shift
             && matches!(
                 key,
-                "t" | "w" | "c" | "v" | "f" | "d" | "e" | "r" | "a" | "enter"
+                "t" | "w" | "c" | "v" | "f" | "d" | "e" | "r" | "enter"
             )
         {
             match key {
@@ -89,7 +89,6 @@ impl TerminalView {
                         self.rename_tab(tab, window, cx);
                     }
                 }
-                "a" => self.send_selection_to_agent(cx),
                 "enter" => self.zoom(cx),
                 _ => unreachable!(),
             }

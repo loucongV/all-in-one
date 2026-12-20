@@ -34,9 +34,8 @@ impl AioApp {
         } else if domain == DomainTab::Terminal {
             self.terminal.update(cx, |view, cx| {
                 view.dock_launch = None;
-                if view.workspace.tabs.is_empty() {
-                    view.new_tab(None, window, cx);
-                } else {
+                view.refresh_hosts();
+                if !view.workspace.tabs.is_empty() {
                     view.focus_grid(window, cx);
                 }
             });
@@ -134,56 +133,14 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         match event {
-            TerminalEvent::Hosts => self.select_domain(DomainTab::Ssh, window, cx),
             TerminalEvent::Connections(active) => self
                 .hosts
                 .update(cx, |view, cx| view.connections(active, cx)),
             TerminalEvent::Expand => self.select_domain(DomainTab::Terminal, window, cx),
             TerminalEvent::Hide => self.toggle_terminal_dock(window, cx),
-            TerminalEvent::Settings => {
-                self.terminal_settings_open = true;
-                self.domain = DomainTab::Settings;
-            }
             TerminalEvent::Preferences => {
                 self.terminal_prefs = self.terminal.read(cx).settings.clone();
                 self.save_ui_prefs();
-            }
-            TerminalEvent::Agent {
-                session,
-                directory,
-                environment,
-                text,
-            } => {
-                let Some(sid) = session.clone().or_else(|| self.selected_session_id.clone()) else {
-                    self.select_domain(DomainTab::Agent, window, cx);
-                    self.show_toast("请先新建或选择一个 Agent 会话", cx);
-                    return;
-                };
-                if self
-                    .service
-                    .session_snapshot(&sid)
-                    .is_none_or(|s| s.record.archived)
-                {
-                    self.show_toast("关联的 Agent 会话已删除或归档", cx);
-                    return;
-                }
-                if Some(&sid) != self.selected_session_id.as_ref() {
-                    self.select_session(sid, cx);
-                }
-                self.select_domain(DomainTab::Agent, window, cx);
-                let output = format!(
-                    "请帮我分析以下终端输出。\n环境 {environment}  目录 {directory}\n\n{text}"
-                );
-                self.composer.update(cx, |st, cx| {
-                    let draft = st.value();
-                    let prompt = if draft.is_empty() {
-                        output
-                    } else {
-                        format!("{draft}\n\n{output}")
-                    };
-                    st.set_value(prompt, window, cx);
-                    st.focus(window, cx);
-                });
             }
         }
         cx.notify();
