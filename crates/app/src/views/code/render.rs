@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
 
-use super::{CodeOverlay, CodeWorkbenchView, EditorPane};
+use super::{CodeOverlay, CodeWorkbenchView, EditorPane, NavCandidate};
 use crate::views::modals::{form_input, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -578,9 +578,9 @@ impl CodeWorkbenchView {
                             let buf = self.buffers.get(path);
                             let dirty = buf.is_some_and(|b| b.dirty);
                             let readonly = buf.is_some_and(|b| b.readonly);
-                            let label = tab_labels
-                                .get(path)
-                                .cloned()
+                            let label = buf
+                                .and_then(|b| b.display_title.clone())
+                                .or_else(|| tab_labels.get(path).cloned())
                                 .unwrap_or_else(|| file_name_of(path));
                             let open_path = path.clone();
                             let close_path = path.clone();
@@ -684,13 +684,21 @@ impl CodeWorkbenchView {
     }
 
     fn render_breadcrumb(&self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement {
-        let rel = self
-            .active_workspace()
-            .and_then(|ws| path.strip_prefix(ws.root()).ok())
-            .map(|p| p.to_string_lossy().replace('\\', " › "))
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        let subproject = self.subproject_label_for(path);
         let buf = self.buffers.get(path);
+        let rel = buf
+            .and_then(|b| {
+                b.virtual_uri.as_ref().map(|uri| match &b.description {
+                    Some(desc) => format!("{desc} › {}", b.display_title.as_deref().unwrap_or(uri)),
+                    None => b.display_title.clone().unwrap_or_else(|| uri.clone()),
+                })
+            })
+            .unwrap_or_else(|| {
+                self.active_workspace()
+                    .and_then(|ws| path.strip_prefix(ws.root()).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', " › "))
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+            });
+        let subproject = self.subproject_label_for(path);
         let dirty = buf.is_some_and(|b| b.dirty);
         let readonly = buf.is_some_and(|b| b.readonly);
 
@@ -898,10 +906,11 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .child(kbd("Alt 1", "文件树"))
+                    .child(kbd("Ctrl B", "跳转定义"))
+                    .child(kbd("Ctrl Alt B", "跳转实现"))
                     .child(kbd("Ctrl E", "最近文件"))
                     .child(kbd("Ctrl G", "跳转行"))
-                    .child(kbd("Ctrl Alt ←/→", "前进后退")),
+                    .child(kbd("Alt 1", "文件树")),
             )
     }
 
@@ -922,6 +931,31 @@ impl CodeWorkbenchView {
             None => (0, 0, "—".into(), false),
         };
 
+        let active_sub = self.active_subproject_key();
+        let active_servers = active_sub
+            .as_ref()
+            .and_then(|k| self.subproject_servers.get(k));
+        let lsp_badge: Option<(u32, String)> = if let Some((_, ref msg)) = self.lsp_installing {
+            Some((ACCENT_BLUE, msg.clone()))
+        } else if let Some(servers) = active_servers {
+            use aio_code::ide_core::event::ServerStatus;
+            if let Some(s) = servers.iter().find(|s| matches!(s.status, ServerStatus::Ready)) {
+                Some((ACCENT_GREEN, format!("LSP · {}", s.name)))
+            } else if let Some(s) = servers
+                .iter()
+                .find(|s| matches!(s.status, ServerStatus::Starting))
+            {
+                Some((ACCENT_AMBER, format!("正在初始化 {}...", s.name)))
+            } else if servers.iter().any(|s| matches!(s.status, ServerStatus::Missing)) {
+                Some((TEXT_MUTED, "语言服务未安装".into()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let retry_tool = self.failed_install_tool.clone();
+
         div()
             .h(px(STATUSBAR_HEIGHT))
             .w_full()
@@ -939,11 +973,13 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .min_w_0()
                     .child(
                         div()
                             .w(px(6.0))
                             .h(px(6.0))
                             .rounded_full()
+                            .flex_shrink_0()
                             .bg(if active_ws.is_some() {
                                 c(ACCENT_GREEN)
                             } else {
@@ -953,10 +989,49 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .text_color(c(TEXT_SECONDARY))
+                            .truncate()
                             .child(active_ws.map_or("未打开工作空间".to_owned(), |w| {
-                                format!("{} · {}", w.name, w.root_path)
+                                w.name.clone()
                             })),
                     )
+                    .when_some(lsp_badge, |d, (dot_color, label)| {
+                        d.child(div().text_color(c(BORDER_STRONG)).child("|"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(c(dot_color)),
+                                    )
+                                    .child(div().text_color(c(TEXT_SECONDARY)).child(label)),
+                            )
+                    })
+                    .when_some(retry_tool, |d, (name, disp)| {
+                        d.child(
+                            div()
+                                .id("code-lsp-retry-install")
+                                .px_1p5()
+                                .rounded_sm()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .cursor_pointer()
+                                .text_color(c(ACCENT_BLUE))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ensure_managed_server_install(
+                                        name.clone(),
+                                        disp.clone(),
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child("重试安装"),
+                        )
+                    })
                     .when_some(self.notice.as_ref(), |d, (msg, is_err)| {
                         d.child(div().text_color(c(BORDER_STRONG)).child("|"))
                             .child(
@@ -964,11 +1039,12 @@ impl CodeWorkbenchView {
                                     .text_color(if *is_err {
                                         c(ACCENT_RED)
                                     } else {
-                                        c(ACCENT_GREEN)
+                                        c(TEXT_SECONDARY)
                                     })
+                                    .truncate()
                                     .child(msg.clone()),
                             )
-                            .when(*is_err, |d| {
+                            .when(*is_err && msg.contains("外部被修改"), |d| {
                                 d.child(
                                     div()
                                         .id("code-status-reload")
@@ -1022,6 +1098,9 @@ impl CodeWorkbenchView {
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
+            CodeOverlay::Locations { title, items } => self
+                .render_locations_modal(title, items, cx)
+                .into_any_element(),
         };
 
         div()
@@ -1442,6 +1521,128 @@ impl CodeWorkbenchView {
                                 this.confirm_goto_line(window, cx);
                             })),
                     ),
+            )
+    }
+
+    fn render_locations_modal(
+        &self,
+        title: String,
+        items: Vec<NavCandidate>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let ws_root = self.active_workspace().map(|w| w.root());
+        let selected_idx = if items.is_empty() {
+            0
+        } else {
+            self.nav_selected_idx.min(items.len() - 1)
+        };
+
+        div()
+            .w(px(ModalSize::Md.width_px()))
+            .rounded_lg()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_3()
+                    .py_2p5()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(title),
+                    )
+                    .child(div().text_color(c(TEXT_MUTED)).child("↑↓ 选择 · Enter 跳转 · Esc 关闭")),
+            )
+            .child(
+                div()
+                    .max_h(px(320.0))
+                    .id("code-nav-locations-list")
+                    .overflow_y_scroll()
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(items.into_iter().enumerate().map(|(ix, cand)| {
+                        let is_selected = ix == selected_idx;
+                        let path_buf = PathBuf::from(cand.location.path.as_os_str());
+                        let line_1 = cand.location.range.start.line + 1;
+                        let name = cand
+                            .location
+                            .uri
+                            .as_deref()
+                            .and_then(|u| u.rsplit('/').next())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| file_name_of(&path_buf));
+                        let rel = cand
+                            .location
+                            .uri
+                            .clone()
+                            .unwrap_or_else(|| {
+                                ws_root
+                                    .as_ref()
+                                    .and_then(|r| path_buf.strip_prefix(r).ok())
+                                    .map(|p| p.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path_buf.to_string_lossy().into_owned())
+                            });
+
+                        div()
+                            .id(SharedString::from(format!("code-nav-loc-{ix}")))
+                            .h(px(30.0))
+                            .px_2p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if is_selected { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.overlay = None;
+                                this.open_location(
+                                    &cand.location,
+                                    cand.subproject.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_shrink_0()
+                                    .child(
+                                        icon(file_icon_for(&name), 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!("{name}:{line_1}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .truncate()
+                                    .child(rel),
+                            )
+                    })),
             )
     }
 }

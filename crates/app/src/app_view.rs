@@ -171,7 +171,8 @@ impl AioApp {
         });
         let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
         let code_db = service.database().clone();
-        let code = cx.new(|cx| CodeWorkbenchView::new(code_db, window, cx));
+        let code_rt = service.runtime().clone();
+        let code = cx.new(|cx| CodeWorkbenchView::new(code_db, code_rt, window, cx));
         let observe_code = cx.observe(&code, |this, _, cx| {
             if this.domain == DomainTab::Code {
                 cx.notify();

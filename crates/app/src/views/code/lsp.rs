@@ -1,0 +1,622 @@
+//! Bridges `aio-code` (`ide-lsp`, `ide-index`, `ide-tools`) into `gpui-component::input::Editor`
+//! for `Ctrl+Click` / `Ctrl+B` Go to Definition, `Ctrl+Alt+B` Go to Implementation,
+//! Hover popovers, virtual library documents (`jdt://` / `jar:`), and managed LSP auto-install.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use aio_code::ide_core::{CancellationToken, LanguageId, Location, Pos, is_virtual_uri};
+use aio_code::ide_index::ProjectIndex;
+use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
+use aio_code::ide_tools::InstallEvent;
+use aio_code::{CodeKernel, OpenedDoc, SubprojectKey, identifier_at_pos};
+use anyhow::Result;
+use gpui::{App, Context, Task, Window};
+use gpui_base::input::{DefinitionProvider, HoverProvider, RopeExt as _, ShowDocumentHandler};
+use ropey::Rope;
+
+use super::{CodeOverlay, CodeWorkbenchView, NavCandidate};
+
+/// Per-buffer shared handle populated once the async `LspPool::open_file` completes.
+pub(super) type SharedOpenedDoc = Arc<Mutex<Option<OpenedDoc>>>;
+/// Workspace-scoped shared `ProjectIndex` handle for instant in-workspace symbol fallback.
+pub(super) type SharedProjectIndex = Arc<RwLock<Option<Arc<ProjectIndex>>>>;
+
+/// `gpui-base` `DefinitionProvider` powering `Ctrl+Hover` underline and `Ctrl+Click` navigation.
+pub(super) struct CodeDefinitionProvider {
+    pub kernel: Arc<CodeKernel>,
+    pub runtime: tokio::runtime::Handle,
+    pub doc: SharedOpenedDoc,
+    pub index: SharedProjectIndex,
+    pub file_path: PathBuf,
+}
+
+impl DefinitionProvider for CodeDefinitionProvider {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
+        let pos = text.offset_to_position(offset);
+        let full_text = text.to_string();
+        let origin_range = identifier_at_pos(&full_text, pos.line, pos.character)
+            .map(|(_, r)| to_lsp_range(r));
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let opened = self.doc.lock().expect("doc lock").clone();
+        let index = self.index.read().expect("index lock").clone();
+        let file_path = self.file_path.clone();
+
+        cx.background_executor().spawn(async move {
+            let mut locations = Vec::new();
+            if let Some(doc) = opened {
+                let k = Arc::clone(&kernel);
+                if let Ok(Ok(lsp_locs)) = runtime
+                    .spawn(async move {
+                        k.lsp_pool()
+                            .goto_definition(&doc, Pos::new(pos.line, pos.character))
+                            .await
+                    })
+                    .await
+                {
+                    locations = lsp_locs;
+                }
+            }
+
+            if locations.is_empty()
+                && let Some(idx) = index
+            {
+                locations = CodeKernel::index_fallback_definitions(
+                    &idx,
+                    &full_text,
+                    pos.line,
+                    pos.character,
+                    &file_path,
+                );
+            }
+
+            let links = locations
+                .into_iter()
+                .filter_map(|loc| location_to_link(&loc, origin_range))
+                .collect();
+            Ok(links)
+        })
+    }
+}
+
+/// `gpui-base` `HoverProvider` powering mouse-hover signature & documentation popovers.
+pub(super) struct CodeHoverProvider {
+    pub kernel: Arc<CodeKernel>,
+    pub runtime: tokio::runtime::Handle,
+    pub doc: SharedOpenedDoc,
+}
+
+impl HoverProvider for CodeHoverProvider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::Hover>>> {
+        let pos = text.offset_to_position(offset);
+        let Some(doc) = self.doc.lock().expect("doc lock").clone() else {
+            return Task::ready(Ok(None));
+        };
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+
+        cx.background_executor().spawn(async move {
+            let res = runtime
+                .spawn(async move {
+                    kernel
+                        .lsp_pool()
+                        .hover(&doc, Pos::new(pos.line, pos.character))
+                        .await
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten();
+
+            Ok(res.map(|h| {
+                let kind = if h.contents.kind == "plaintext" {
+                    lsp_types::MarkupKind::PlainText
+                } else {
+                    lsp_types::MarkupKind::Markdown
+                };
+                lsp_types::Hover {
+                    contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                        kind,
+                        value: h.contents.value,
+                    }),
+                    range: h.range.map(to_lsp_range),
+                }
+            }))
+        })
+    }
+}
+
+/// Builds a `ShowDocumentHandler` so `Ctrl+Click` cross-file and virtual (`jdt://` / `jar:`)
+/// jumps open inside `CodeWorkbenchView` and record navigation history.
+pub(super) fn build_show_document_handler(
+    weak_view: gpui::WeakEntity<CodeWorkbenchView>,
+    doc: SharedOpenedDoc,
+) -> ShowDocumentHandler {
+    std::rc::Rc::new(move |params: &lsp_types::ShowDocumentParams, window, cx| {
+        if params.external == Some(true) {
+            return false;
+        }
+        let Some(view) = weak_view.upgrade() else {
+            return false;
+        };
+        let uri_str = params.uri.to_string();
+        let target_pos = params
+            .selection
+            .map(|sel| (sel.start.line, sel.start.character));
+        let subproject = doc
+            .lock()
+            .expect("doc lock")
+            .as_ref()
+            .map(|d| d.subproject.clone());
+
+        view.update(cx, |this, cx| {
+            this.open_uri_target(uri_str, target_pos, subproject, window, cx);
+        });
+        true
+    })
+}
+
+fn to_lsp_range(r: aio_code::ide_core::Range) -> lsp_types::Range {
+    lsp_types::Range {
+        start: lsp_types::Position {
+            line: r.start.line,
+            character: r.start.col,
+        },
+        end: lsp_types::Position {
+            line: r.end.line,
+            character: r.end.col,
+        },
+    }
+}
+
+fn location_to_link(
+    loc: &Location,
+    origin_selection_range: Option<lsp_types::Range>,
+) -> Option<lsp_types::LocationLink> {
+    let uri_str = match &loc.uri {
+        Some(u) => u.clone(),
+        None => path_to_uri_string(std::path::Path::new(loc.path.as_os_str())),
+    };
+    let target_uri: lsp_types::Uri = uri_str.parse().ok()?;
+    let target_range = to_lsp_range(loc.range);
+    Some(lsp_types::LocationLink {
+        origin_selection_range,
+        target_uri,
+        target_range,
+        target_selection_range: target_range,
+    })
+}
+
+impl CodeWorkbenchView {
+    /// Opens a target URI returned by LSP (`file://...`, `jdt://...`, `jar:...`, etc.).
+    pub fn open_uri_target(
+        &mut self,
+        uri: String,
+        target_pos: Option<(u32, u32)>,
+        subproject: Option<SubprojectKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_virtual_uri(&uri) {
+            let Some(subproject) = subproject.or_else(|| self.active_subproject_key()) else {
+                self.set_notice("无法解析外部依赖文档归属的子项目", true);
+                cx.notify();
+                return;
+            };
+            self.open_virtual_document_async(subproject, uri, target_pos, window, cx);
+            return;
+        }
+
+        if let Some(path) = uri_to_path(&uri) {
+            self.open_file(path, self.active_pane, target_pos, true, window, cx);
+        } else {
+            let p = PathBuf::from(&uri);
+            if p.is_file() {
+                self.open_file(p, self.active_pane, target_pos, true, window, cx);
+            } else {
+                self.set_notice(format!("无法打开目标路径: {uri}"), true);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn open_location(
+        &mut self,
+        loc: &Location,
+        subproject: Option<SubprojectKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pos = Some((loc.range.start.line, loc.range.start.col));
+        if let Some(uri) = &loc.uri {
+            self.open_uri_target(uri.clone(), pos, subproject, window, cx);
+        } else {
+            let path = PathBuf::from(loc.path.as_os_str());
+            self.open_file(path, self.active_pane, pos, true, window, cx);
+        }
+    }
+
+    fn open_virtual_document_async(
+        &mut self,
+        subproject: SubprojectKey,
+        uri: String,
+        target_pos: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let virtual_key = PathBuf::from(&uri);
+        if self.buffers.contains_key(&virtual_key) {
+            self.open_file(virtual_key, self.active_pane, target_pos, true, window, cx);
+            return;
+        }
+
+        self.set_notice("正在加载依赖源码...", false);
+        cx.notify();
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let sub = subproject.clone();
+            let u = uri.clone();
+            let res = runtime
+                .spawn(async move { kernel.lsp_pool().virtual_document(&sub, &u).await })
+                .await;
+
+            let _ = this.update_in(cx, |view, window, cx| match res {
+                Ok(Ok(vdoc)) => {
+                    view.open_loaded_virtual_buffer(
+                        subproject,
+                        vdoc,
+                        target_pos,
+                        window,
+                        cx,
+                    );
+                }
+                Ok(Err(err)) => {
+                    view.set_notice(format!("读取依赖源码失败: {err}"), true);
+                    cx.notify();
+                }
+                Err(err) => {
+                    view.set_notice(format!("读取依赖源码异常: {err}"), true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Triggers Go to Definition (`Ctrl+B`) or Go to Implementation (`Ctrl+Alt+B`).
+    pub fn trigger_code_navigation(
+        &mut self,
+        implementations: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(&active_path) else {
+            return;
+        };
+        let (pos, text) = {
+            let st = buf.editor.read(cx);
+            (st.cursor_position(), st.value().to_string())
+        };
+        let lang = buf.language.clone();
+        let opened = buf.lsp_doc.lock().expect("doc lock").clone();
+        let index = self.workspace_index.read().expect("index lock").clone();
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let lsp_pos = Pos::new(pos.line, pos.character);
+            let mut locations = Vec::new();
+            let mut subproject = opened.as_ref().map(|d| d.subproject.clone());
+
+            if let Some(doc) = opened {
+                let k = Arc::clone(&kernel);
+                let res = runtime
+                    .spawn(async move {
+                        if implementations {
+                            k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                        } else {
+                            k.lsp_pool().goto_definition(&doc, lsp_pos).await
+                        }
+                    })
+                    .await;
+                if let Ok(Ok(locs)) = res {
+                    locations = locs;
+                }
+            }
+
+            if !implementations
+                && locations.is_empty()
+                && let Some(idx) = index
+            {
+                locations = CodeKernel::index_fallback_definitions(
+                    &idx,
+                    &text,
+                    pos.line,
+                    pos.character,
+                    &active_path,
+                );
+            }
+
+            let missing_tool = if locations.is_empty() {
+                let k = Arc::clone(&kernel);
+                let l = lang.clone();
+                runtime
+                    .spawn_blocking(move || k.missing_installable_server(&l))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                if subproject.is_none() {
+                    subproject = view.active_subproject_key();
+                }
+                match locations.len() {
+                    0 => {
+                        if let Some(tool) = missing_tool {
+                            view.ensure_managed_server_install(
+                                tool.name,
+                                tool.display_name,
+                                true,
+                                window,
+                                cx,
+                            );
+                        } else if view.lsp_installing.is_some() {
+                            view.set_notice("语言服务正在下载安装中，完成后即可跳转", false);
+                            cx.notify();
+                        } else {
+                            let label = if implementations {
+                                "未找到实现（若语言服务刚启动，请稍候片刻再试）"
+                            } else {
+                                "未找到定义（若语言服务刚启动，请稍候片刻再试）"
+                            };
+                            view.set_notice(label, false);
+                            cx.notify();
+                        }
+                    }
+                    1 => {
+                        view.open_location(&locations[0], subproject, window, cx);
+                    }
+                    _ => {
+                        let title = if implementations {
+                            format!("选择实现 ({})", locations.len())
+                        } else {
+                            format!("选择定义 ({})", locations.len())
+                        };
+                        let items = locations
+                            .into_iter()
+                            .map(|loc| NavCandidate {
+                                location: loc,
+                                subproject: subproject.clone(),
+                            })
+                            .collect();
+                        view.nav_selected_idx = 0;
+                        view.overlay = Some(CodeOverlay::Locations { title, items });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Registers an opened buffer with `LspPool` asynchronously and auto-installs its managed
+    /// language server on first encounter when missing (so users never install LSPs manually).
+    pub(super) fn attach_buffer_to_lsp(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        lang: LanguageId,
+        lsp_doc: SharedOpenedDoc,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.active_workspace().map(|w| w.root()) else {
+            return;
+        };
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let k1 = Arc::clone(&kernel);
+            let p1 = path.clone();
+            let opened = runtime
+                .spawn(async move { k1.lsp_pool().open_file(&ws_root, &p1, &text).await })
+                .await
+                .ok();
+
+            let Some(opened) = opened else {
+                return;
+            };
+            *lsp_doc.lock().expect("doc lock") = Some(opened.clone());
+
+            // Give the server launcher a brief moment to check binary presence before inspecting status.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let k2 = Arc::clone(&kernel);
+            let sub = opened.subproject.clone();
+            let servers = runtime
+                .spawn(async move { k2.lsp_pool().servers_for(&sub).await })
+                .await
+                .unwrap_or_default();
+
+            let missing_tool = if servers
+                .iter()
+                .all(|s| matches!(s.status, aio_code::ide_core::event::ServerStatus::Missing))
+            {
+                let k3 = Arc::clone(&kernel);
+                let l3 = lang.clone();
+                runtime
+                    .spawn_blocking(move || k3.missing_installable_server(&l3))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.subproject_servers.insert(opened.subproject.clone(), servers);
+                if let Some(tool) = missing_tool {
+                    view.ensure_managed_server_install(
+                        tool.name,
+                        tool.display_name,
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Downloads & installs a managed language server into AIO's `tools/` directory via
+    /// `ide-tools`, streaming progress into the status bar and automatically attaching LSPs
+    /// to open files once ready.
+    pub fn ensure_managed_server_install(
+        &mut self,
+        tool_name: String,
+        display_name: String,
+        force_retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lsp_installing.is_some() {
+            return;
+        }
+        if !force_retry && self.auto_install_attempted.contains(&tool_name) {
+            return;
+        }
+        self.auto_install_attempted.insert(tool_name.clone());
+        self.lsp_installing = Some((tool_name.clone(), format!("正在下载 {display_name}...")));
+        self.set_notice(format!("首次使用，正在自动安装 {display_name}..."), false);
+        cx.notify();
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
+        let k_install = Arc::clone(&kernel);
+        let name_install = tool_name.clone();
+        let disp_install = display_name.clone();
+        let install_handle = runtime.spawn_blocking(move || {
+            let cancel = CancellationToken::new();
+            k_install.install_language_server(&name_install, &cancel, move |ev| match ev {
+                InstallEvent::Progress { fraction, message } => {
+                    let msg = match fraction {
+                        Some(f) => format!("安装 {disp_install} {}% · {message}", (f * 100.0).round() as u32),
+                        None => format!("安装 {disp_install} · {message}"),
+                    };
+                    let _ = tx.send(msg);
+                }
+                InstallEvent::Line { text } if !text.trim().is_empty() => {
+                    let trimmed = text.trim();
+                    let short = if trimmed.len() > 64 {
+                        &trimmed[..trimmed.floor_char_boundary(64)]
+                    } else {
+                        trimmed
+                    };
+                    let _ = tx.send(format!("安装 {disp_install}: {short}"));
+                }
+                _ => {}
+            })
+        });
+
+        // Forward streamed download progress into GPUI status bar until install finishes.
+        let tool_name_ui = tool_name.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(progress_msg) = rx.recv().await {
+                let updated = this.update(cx, |view, cx| {
+                    if let Some((name, msg)) = &mut view.lsp_installing
+                        && name == &tool_name_ui
+                    {
+                        *msg = progress_msg;
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = install_handle.await;
+            let succeeded = matches!(result, Ok(Ok(_)));
+            if succeeded {
+                let k_rec = Arc::clone(&kernel);
+                let _ = runtime
+                    .spawn(async move {
+                        k_rec.lsp_pool().reconfigure_all().await;
+                    })
+                    .await;
+            }
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.lsp_installing = None;
+                match result {
+                    Ok(Ok(_info)) => {
+                        view.failed_install_tool = None;
+                        view.set_notice(
+                            format!("{display_name} 安装完成，正在初始化索引..."),
+                            false,
+                        );
+                        view.refresh_active_lsp_status(window, cx);
+                    }
+                    Ok(Err(err)) => {
+                        view.failed_install_tool = Some((tool_name.clone(), display_name.clone()));
+                        view.set_notice(format!("{display_name} 自动安装失败: {err}"), true);
+                    }
+                    Err(err) => {
+                        view.failed_install_tool = Some((tool_name.clone(), display_name.clone()));
+                        view.set_notice(format!("{display_name} 安装任务异常: {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_active_lsp_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(subproject) = self.active_subproject_key() else {
+            return;
+        };
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let sub = subproject.clone();
+            let servers = runtime
+                .spawn(async move { kernel.lsp_pool().servers_for(&sub).await })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                view.subproject_servers.insert(subproject, servers);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

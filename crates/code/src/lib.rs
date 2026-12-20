@@ -13,7 +13,10 @@ pub mod tree;
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};
 pub use history::{NavHistory, NavLocation};
-pub use kernel::{ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc};
+pub use kernel::{
+    ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc,
+    identifier_at_pos,
+};
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,
     load_file_text, save_file_text,
@@ -31,4 +34,5 @@ pub use ide_lsp;
 pub use ide_search;
 pub use ide_syntax;
 pub use ide_text;
+pub use ide_tools;
 pub use ide_vfs;

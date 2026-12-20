@@ -4,17 +4,20 @@
 //! Keeps workspace state completely separate from Agent projects, persisted in AIO's
 //! SQLite `app_kv` (`code.workbench.v1`), never writing into opened project directories.
 
+mod lsp;
 mod render;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, RwLock};
 
-use aio_code::ide_core::LanguageId;
+use aio_code::ide_core::{LanguageId, Location};
+use aio_code::ide_lsp::types::{ServerInfo, VirtualDocument};
 use aio_code::{
     CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, LspPoolConfig,
-    NavHistory, NavLocation, SavedCursor, TreeRow, detect_subproject_root,
+    NavHistory, NavLocation, SavedCursor, SubprojectKey, TreeRow, detect_subproject_root,
     expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
 };
 use aio_platform::Database;
@@ -23,6 +26,10 @@ use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
 
 use super::code_highlight::openidea_highlighter_factory;
+use lsp::{
+    CodeDefinitionProvider, CodeHoverProvider, SharedOpenedDoc, SharedProjectIndex,
+    build_show_document_handler,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorPane {
@@ -30,11 +37,21 @@ pub enum EditorPane {
     Split,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+pub struct NavCandidate {
+    pub location: Location,
+    pub subproject: Option<SubprojectKey>,
+}
+
+#[derive(Debug, Clone)]
 pub enum CodeOverlay {
     AddWorkspace,
     RecentFiles,
     GoToLine,
+    Locations {
+        title: String,
+        items: Vec<NavCandidate>,
+    },
 }
 
 /// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.
@@ -52,6 +69,10 @@ pub(super) struct OpenBuffer {
     pub dirty: bool,
     pub readonly: bool,
     pub mtime_ms: f64,
+    pub display_title: Option<String>,
+    pub description: Option<String>,
+    pub virtual_uri: Option<String>,
+    pub lsp_doc: SharedOpenedDoc,
     pub selection_stack: Vec<std::ops::Range<usize>>,
     _sub: Subscription,
 }
@@ -65,7 +86,9 @@ pub(super) struct DirBrowseItem {
 
 pub struct CodeWorkbenchView {
     db: Database,
+    pub(super) runtime: tokio::runtime::Handle,
     pub(super) kernel: Arc<CodeKernel>,
+    pub(super) workspace_index: SharedProjectIndex,
     highlighter_factory: InputHighlighterFactory,
     pub(super) store: CodeWorkbenchStoreState,
     pub(super) expanded_dirs: HashMap<String, HashSet<PathBuf>>,
@@ -79,6 +102,10 @@ pub struct CodeWorkbenchView {
     pub(super) active_split: Option<PathBuf>,
     pub(super) active_pane: EditorPane,
     pub(super) histories: HashMap<String, NavHistory>,
+    pub(super) subproject_servers: HashMap<SubprojectKey, Vec<ServerInfo>>,
+    pub(super) lsp_installing: Option<(String, String)>,
+    pub(super) auto_install_attempted: HashSet<String>,
+    pub(super) failed_install_tool: Option<(String, String)>,
 
     pub(super) overlay: Option<CodeOverlay>,
     pub(super) workspace_path_input: Entity<InputState>,
@@ -86,6 +113,7 @@ pub struct CodeWorkbenchView {
     pub(super) browse_entries: Vec<DirBrowseItem>,
     pub(super) recent_filter_input: Entity<InputState>,
     pub(super) recent_selected_idx: usize,
+    pub(super) nav_selected_idx: usize,
     pub(super) goto_line_input: Entity<InputState>,
     pub(super) overlay_error: Option<String>,
     pub(super) notice: Option<(String, bool)>,
@@ -93,7 +121,12 @@ pub struct CodeWorkbenchView {
 }
 
 impl CodeWorkbenchView {
-    pub fn new(db: Database, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        db: Database,
+        runtime: tokio::runtime::Handle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let kernel = Arc::new(
             CodeKernel::new(CodeKernel::default_cache_dir(), LspPoolConfig::default())
                 .expect("initialize CodeKernel"),
@@ -169,7 +202,9 @@ impl CodeWorkbenchView {
         let browse_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut view = Self {
             db,
+            runtime,
             kernel,
+            workspace_index: Arc::new(RwLock::new(None)),
             highlighter_factory,
             store,
             expanded_dirs,
@@ -182,12 +217,17 @@ impl CodeWorkbenchView {
             active_split: None,
             active_pane: EditorPane::Primary,
             histories: HashMap::new(),
+            subproject_servers: HashMap::new(),
+            lsp_installing: None,
+            auto_install_attempted: HashSet::new(),
+            failed_install_tool: None,
             overlay: None,
             workspace_path_input,
             browse_dir,
             browse_entries: Vec::new(),
             recent_filter_input,
             recent_selected_idx: 0,
+            nav_selected_idx: 0,
             goto_line_input,
             overlay_error: None,
             notice: None,
@@ -272,20 +312,24 @@ impl CodeWorkbenchView {
         let open_files: Vec<String> = self
             .primary_tabs
             .iter()
+            .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let active_file = self
             .active_primary
             .as_ref()
+            .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned());
         let split_files: Vec<String> = self
             .split_tabs
             .iter()
+            .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let active_split_file = self
             .active_split
             .as_ref()
+            .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned());
 
         if let Some(ws) = self.store.workspaces.iter_mut().find(|w| w.id == ws_id) {
@@ -323,6 +367,17 @@ impl CodeWorkbenchView {
         self.expanded_dirs
             .entry(ws.id.clone())
             .or_insert_with(|| ws.expanded_dirs.iter().map(PathBuf::from).collect());
+
+        // Start/open background workspace symbol index (cached under AIO data dir, zero repo writes).
+        match self.kernel.open_index(&ws.root()) {
+            Ok(idx) => {
+                *self.workspace_index.write().expect("index lock") = Some(idx);
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to open workspace index");
+                *self.workspace_index.write().expect("index lock") = None;
+            }
+        }
 
         self.rebuild_tree();
 
@@ -621,6 +676,22 @@ impl CodeWorkbenchView {
         let factory = self.highlighter_factory.clone();
         let lang_str = language.as_str().to_owned();
         let readonly = loaded.readonly;
+        let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
+        let path_owned = path.to_path_buf();
+
+        let def_provider = Rc::new(CodeDefinitionProvider {
+            kernel: Arc::clone(&self.kernel),
+            runtime: self.runtime.clone(),
+            doc: Arc::clone(&lsp_doc),
+            index: Arc::clone(&self.workspace_index),
+            file_path: path_owned.clone(),
+        });
+        let hover_provider = Rc::new(CodeHoverProvider {
+            kernel: Arc::clone(&self.kernel),
+            runtime: self.runtime.clone(),
+            doc: Arc::clone(&lsp_doc),
+        });
+        let show_document = build_show_document_handler(cx.entity().downgrade(), Arc::clone(&lsp_doc));
 
         let editor = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
@@ -632,6 +703,9 @@ impl CodeWorkbenchView {
             st.set_highlighter_factory(factory, cx);
             st.set_highlighter(lang_str, cx);
             st.set_readonly(readonly, cx);
+            st.lsp_mut().definition_provider = Some(def_provider);
+            st.lsp_mut().hover_provider = Some(hover_provider);
+            st.lsp_mut().show_document = Some(show_document);
             st
         });
         editor.update(cx, |st, cx| {
@@ -651,7 +725,6 @@ impl CodeWorkbenchView {
             }
         });
 
-        let path_owned = path.to_path_buf();
         let sub_path = path_owned.clone();
         let sub = cx.subscribe(&editor, move |this, state, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change)
@@ -667,8 +740,12 @@ impl CodeWorkbenchView {
             }
         });
 
+        let lsp_text = loaded.text.clone();
+        let lsp_lang = language.clone();
+        let lsp_doc_attach = Arc::clone(&lsp_doc);
+
         self.buffers.insert(
-            path_owned,
+            path_owned.clone(),
             OpenBuffer {
                 language,
                 editor,
@@ -676,11 +753,142 @@ impl CodeWorkbenchView {
                 dirty: false,
                 readonly: loaded.readonly,
                 mtime_ms: loaded.mtime_ms,
+                display_title: None,
+                description: None,
+                virtual_uri: None,
+                lsp_doc,
                 selection_stack: Vec::new(),
                 _sub: sub,
             },
         );
+        self.attach_buffer_to_lsp(path_owned, lsp_text, lsp_lang, lsp_doc_attach, window, cx);
         Ok(())
+    }
+
+    pub(super) fn open_loaded_virtual_buffer(
+        &mut self,
+        subproject: SubprojectKey,
+        vdoc: VirtualDocument,
+        target_pos: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_current_to_history(cx);
+        let key = PathBuf::from(&vdoc.uri);
+        if !self.buffers.contains_key(&key) {
+            let factory = self.highlighter_factory.clone();
+            let lang_str = vdoc.language_id.as_str().to_owned();
+            let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
+
+            let def_provider = Rc::new(CodeDefinitionProvider {
+                kernel: Arc::clone(&self.kernel),
+                runtime: self.runtime.clone(),
+                doc: Arc::clone(&lsp_doc),
+                index: Arc::clone(&self.workspace_index),
+                file_path: key.clone(),
+            });
+            let hover_provider = Rc::new(CodeHoverProvider {
+                kernel: Arc::clone(&self.kernel),
+                runtime: self.runtime.clone(),
+                doc: Arc::clone(&lsp_doc),
+            });
+            let show_document =
+                build_show_document_handler(cx.entity().downgrade(), Arc::clone(&lsp_doc));
+
+            let editor = cx.new(|cx| {
+                let mut st = EditorState::new(window, cx)
+                    .line_number(true)
+                    .folding(true)
+                    .searchable(true)
+                    .soft_wrap(false)
+                    .indent_guides(true);
+                st.set_highlighter_factory(factory, cx);
+                st.set_highlighter(lang_str, cx);
+                st.set_readonly(true, cx);
+                st.lsp_mut().definition_provider = Some(def_provider);
+                st.lsp_mut().hover_provider = Some(hover_provider);
+                st.lsp_mut().show_document = Some(show_document);
+                st
+            });
+            editor.update(cx, |st, cx| {
+                st.set_value(vdoc.text.clone(), window, cx);
+            });
+            let sub = cx.subscribe(&editor, |_, _, _: &InputEvent, _| {});
+
+            let kernel = Arc::clone(&self.kernel);
+            let runtime = self.runtime.clone();
+            let uri_open = vdoc.uri.clone();
+            let lang_open = vdoc.language_id.clone();
+            let text_open = vdoc.text.clone();
+            let lsp_doc_bg = Arc::clone(&lsp_doc);
+            cx.spawn(async move |_, _| {
+                if let Ok(opened) = runtime
+                    .spawn(async move {
+                        kernel
+                            .lsp_pool()
+                            .open_virtual_file(subproject, &uri_open, &lang_open, &text_open)
+                            .await
+                    })
+                    .await
+                {
+                    *lsp_doc_bg.lock().expect("doc lock") = Some(opened);
+                }
+            })
+            .detach();
+
+            self.buffers.insert(
+                key.clone(),
+                OpenBuffer {
+                    language: vdoc.language_id,
+                    editor,
+                    saved_text: vdoc.text,
+                    dirty: false,
+                    readonly: true,
+                    mtime_ms: 0.0,
+                    display_title: Some(vdoc.title),
+                    description: vdoc.description,
+                    virtual_uri: Some(vdoc.uri),
+                    lsp_doc,
+                    selection_stack: Vec::new(),
+                    _sub: sub,
+                },
+            );
+        }
+
+        let pane = self.active_pane;
+        match pane {
+            EditorPane::Primary => {
+                if !self.primary_tabs.contains(&key) {
+                    self.primary_tabs.push(key.clone());
+                }
+                self.active_primary = Some(key.clone());
+            }
+            EditorPane::Split => {
+                if !self.split_tabs.contains(&key) {
+                    self.split_tabs.push(key.clone());
+                }
+                self.active_split = Some(key.clone());
+            }
+        }
+        if let Some(buf) = self.buffers.get(&key) {
+            buf.editor.update(cx, |st, cx| {
+                if let Some((line, col)) = target_pos {
+                    st.set_cursor_position(
+                        Position {
+                            line,
+                            character: col,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    st.focus(window, cx);
+                }
+            });
+        }
+        self.push_current_to_history(cx);
+        self.notice = None;
+        cx.notify();
     }
 
     pub fn open_file(
@@ -805,8 +1013,15 @@ impl CodeWorkbenchView {
         // Drop buffer if neither pane references it anymore.
         let still_open = self.primary_tabs.iter().any(|p| p == path)
             || self.split_tabs.iter().any(|p| p == path);
-        if !still_open {
-            self.buffers.remove(path);
+        if !still_open
+            && let Some(removed) = self.buffers.remove(path)
+            && let Some(doc) = removed.lsp_doc.lock().expect("doc lock").clone()
+        {
+            let kernel = Arc::clone(&self.kernel);
+            let runtime = self.runtime.clone();
+            runtime.spawn(async move {
+                kernel.lsp_pool().did_close(&doc).await;
+            });
         }
 
         if let Some(next_path) = self.active_file().cloned()
@@ -832,11 +1047,19 @@ impl CodeWorkbenchView {
             return;
         }
         let current_text = buf.editor.read(cx).value().to_string();
+        let lsp_doc = buf.lsp_doc.lock().expect("doc lock").clone();
         match save_file_text(&path, &current_text, Some(buf.mtime_ms), force) {
             Ok(new_mtime) => {
-                buf.saved_text = current_text;
+                buf.saved_text = current_text.clone();
                 buf.mtime_ms = new_mtime;
                 buf.dirty = false;
+                if let Some(doc) = lsp_doc {
+                    let kernel = Arc::clone(&self.kernel);
+                    let runtime = self.runtime.clone();
+                    runtime.spawn(async move {
+                        kernel.lsp_pool().did_save(&doc, &current_text).await;
+                    });
+                }
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -1124,6 +1347,25 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    pub(super) fn active_subproject_key(&self) -> Option<SubprojectKey> {
+        let path = self.active_file()?;
+        if let Some(buf) = self.buffers.get(path)
+            && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").as_ref()
+        {
+            return Some(doc.subproject.clone());
+        }
+        let ws = self.active_workspace()?;
+        let lang = self
+            .buffers
+            .get(path)
+            .map(|b| CodeLanguage::from_language_id(&b.language))
+            .unwrap_or(CodeLanguage::Other);
+        Some(SubprojectKey {
+            root: detect_subproject_root(&ws.root(), path, lang),
+            language: lang,
+        })
+    }
+
     pub(super) fn subproject_label_for(&self, path: &Path) -> Option<(CodeLanguage, String)> {
         let ws = self.active_workspace()?;
         let lang = self
@@ -1157,31 +1399,70 @@ impl CodeWorkbenchView {
                 self.close_overlay(window, cx);
                 return CodeKeyOutcome::Handled;
             }
-            if *overlay == CodeOverlay::RecentFiles {
-                let len = self.filtered_recent_files(cx).len();
-                if len > 0 {
-                    if key == "down" {
-                        self.recent_selected_idx = (self.recent_selected_idx + 1) % len;
-                        cx.notify();
-                        return CodeKeyOutcome::Handled;
-                    }
-                    if key == "up" {
-                        self.recent_selected_idx = if self.recent_selected_idx == 0 {
-                            len - 1
-                        } else {
-                            self.recent_selected_idx - 1
-                        };
-                        cx.notify();
-                        return CodeKeyOutcome::Handled;
+            match overlay {
+                CodeOverlay::RecentFiles => {
+                    let len = self.filtered_recent_files(cx).len();
+                    if len > 0 {
+                        if key == "down" {
+                            self.recent_selected_idx = (self.recent_selected_idx + 1) % len;
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
+                        if key == "up" {
+                            self.recent_selected_idx = if self.recent_selected_idx == 0 {
+                                len - 1
+                            } else {
+                                self.recent_selected_idx - 1
+                            };
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
                     }
                 }
+                CodeOverlay::Locations { items, .. } => {
+                    let len = items.len();
+                    if len > 0 {
+                        if key == "down" {
+                            self.nav_selected_idx = (self.nav_selected_idx + 1) % len;
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
+                        if key == "up" {
+                            self.nav_selected_idx = if self.nav_selected_idx == 0 {
+                                len - 1
+                            } else {
+                                self.nav_selected_idx - 1
+                            };
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
+                        if key == "enter" {
+                            let idx = self.nav_selected_idx.min(len - 1);
+                            let chosen = items[idx].clone();
+                            self.overlay = None;
+                            self.open_location(&chosen.location, chosen.subproject, window, cx);
+                            return CodeKeyOutcome::Handled;
+                        }
+                    }
+                }
+                _ => {}
             }
             return CodeKeyOutcome::Ignored;
         }
 
-        // Alt+1: toggle Project sidebar (IDEA standard; frees Ctrl+B for Go to Definition).
+        // Alt+1: toggle Project sidebar (frees Ctrl+B for Go to Definition).
         if alt && !ctrl && !shift && key == "1" {
             return CodeKeyOutcome::ToggleSidebar;
+        }
+
+        // Ctrl+B: Go to Definition; Ctrl+Alt+B: Go to Implementation.
+        if ctrl && !alt && !shift && key == "b" {
+            self.trigger_code_navigation(false, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if ctrl && alt && !shift && key == "b" {
+            self.trigger_code_navigation(true, window, cx);
+            return CodeKeyOutcome::Handled;
         }
 
         // Ctrl+Alt+Left / Ctrl+Alt+Right: cross-file navigation history.

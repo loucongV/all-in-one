@@ -51,3 +51,4 @@ ide-syntax = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0
 ide-index = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-search = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-lsp = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-tools = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }

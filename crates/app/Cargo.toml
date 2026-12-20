@@ -23,6 +23,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-base.workspace = true
 gpui-kit-assets.workspace = true
+lsp-types = "0.97"
 markdown = "1"
 ropey = "=2.0.0-beta.1"
 serde_json.workspace = true

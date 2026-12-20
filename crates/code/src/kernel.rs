@@ -11,9 +11,10 @@ use ide_core::event::NullSink;
 use ide_core::{CancellationToken, DocId, LanguageId, Location, OutlineItem, Pos, Range, SharedSink};
 use ide_index::{FileMatch, IndexRoots, IndexStatus, ProjectIndex, SymbolFilter, SymbolMatch};
 use ide_language::{FoldRange, LanguageRegistry, Syntax, SyntaxCache};
-use ide_lsp::types::{GotoKind, Hover, ServerInfo};
+use ide_lsp::types::{GotoKind, Hover, ServerInfo, VirtualDocument};
 use ide_lsp::{LspManager, ServersFn};
 use ide_search::{FileMatches, SearchContext, SearchQuery, SearchScope, SearchSummary};
+use ide_tools::{InstallEvent, ToolInfo, ToolKind, ToolStatus, Tools};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::highlight::{HighlightEngine, HighlightSpan};
@@ -170,6 +171,77 @@ impl LspPool {
         }
     }
 
+    /// Opens a virtual read-only document (e.g. `jdt://` or `jar:` library class) on its
+    /// owning subproject's `LspManager` so chained jumps inside dependencies also work.
+    pub async fn open_virtual_file(
+        &self,
+        subproject: SubprojectKey,
+        uri: &str,
+        language: &LanguageId,
+        text: &str,
+    ) -> OpenedDoc {
+        let manager = self.get_or_create(&subproject).await;
+        let doc_id = self.next_doc_id();
+        manager.did_open_virtual(doc_id, uri, language, 1, text);
+        OpenedDoc {
+            doc_id,
+            language: language.clone(),
+            subproject,
+        }
+    }
+
+    pub async fn did_save(&self, doc: &OpenedDoc, text: &str) {
+        let manager = {
+            let map = self.entries.lock().await;
+            map.get(&doc.subproject).map(|e| Arc::clone(&e.manager))
+        };
+        if let Some(manager) = manager {
+            manager.did_save(doc.doc_id, text);
+        }
+    }
+
+    pub async fn did_close(&self, doc: &OpenedDoc) {
+        let manager = {
+            let map = self.entries.lock().await;
+            map.get(&doc.subproject).map(|e| Arc::clone(&e.manager))
+        };
+        if let Some(manager) = manager {
+            manager.did_close(doc.doc_id);
+        }
+    }
+
+    pub async fn virtual_document(
+        &self,
+        subproject: &SubprojectKey,
+        uri: &str,
+    ) -> Result<VirtualDocument> {
+        let manager = self.get_or_create(subproject).await;
+        manager
+            .virtual_document(uri)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub async fn servers_for(&self, subproject: &SubprojectKey) -> Vec<ServerInfo> {
+        let manager = {
+            let map = self.entries.lock().await;
+            map.get(subproject).map(|e| Arc::clone(&e.manager))
+        };
+        manager.map(|m| m.servers()).unwrap_or_default()
+    }
+
+    /// Reconfigures all active `LspManager`s after a managed language server finishes installing,
+    /// so already-opened files immediately attach to the new server.
+    pub async fn reconfigure_all(&self) {
+        let managers: Vec<Arc<LspManager>> = {
+            let map = self.entries.lock().await;
+            map.values().map(|e| Arc::clone(&e.manager)).collect()
+        };
+        for manager in managers {
+            manager.reconfigure().await;
+        }
+    }
+
     pub async fn goto_definition(&self, doc: &OpenedDoc, pos: Pos) -> Result<Vec<Location>> {
         let manager = self.get_or_create(&doc.subproject).await;
         manager
@@ -246,23 +318,33 @@ impl LspPool {
     }
 }
 
-/// Entrypoint owning shared OpenIDEA language/syntax services, cache directory, and LSP pool.
+/// Entrypoint owning shared OpenIDEA language/syntax services, cache directory, managed tools,
+/// and the lazy subproject LSP pool.
 pub struct CodeKernel {
     languages: Arc<LanguageRegistry>,
     syntax: Arc<Syntax>,
     syntax_cache: Arc<SyntaxCache>,
     highlighter: Arc<HighlightEngine>,
     sink: SharedSink,
+    app_data_dir: PathBuf,
     cache_dir: PathBuf,
     lsp_pool: LspPool,
 }
 
 impl CodeKernel {
     /// Creates a `CodeKernel` storing all index/LSP caches under `cache_dir`
-    /// (never inside the opened project workspace).
+    /// (never inside the opened project workspace) and exposing managed LSP binaries
+    /// from `<app_data_dir>/tools/` on `PATH`.
     pub fn new(cache_dir: PathBuf, lsp_config: LspPoolConfig) -> Result<Self> {
+        let app_data_dir = cache_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(Self::default_app_data_dir);
         std::fs::create_dir_all(&cache_dir)
             .with_context(|| format!("failed to create code cache dir '{}'", cache_dir.display()))?;
+        ide_tools::extend_process_path(&app_data_dir);
+
         let languages = Arc::new(
             LanguageRegistry::load(None)
                 .map_err(|e| anyhow::anyhow!("failed to load OpenIDEA language registry: {e}"))?,
@@ -278,18 +360,100 @@ impl CodeKernel {
             syntax_cache,
             highlighter,
             sink,
+            app_data_dir,
             cache_dir,
             lsp_pool,
         })
     }
 
-    /// Default cache directory inside AIO's local application data folder.
-    pub fn default_cache_dir() -> PathBuf {
+    /// Default application data directory for AIO (`<data_local_dir>/all-in-one`).
+    pub fn default_app_data_dir() -> PathBuf {
         dirs::data_local_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."))
             .join("all-in-one")
-            .join("code-index")
+    }
+
+    /// Default cache directory inside AIO's local application data folder.
+    pub fn default_cache_dir() -> PathBuf {
+        Self::default_app_data_dir().join("code-index")
+    }
+
+    pub fn app_data_dir(&self) -> &Path {
+        &self.app_data_dir
+    }
+
+    /// Returns managed/system tool status for the primary language servers serving `lang`.
+    pub fn language_server_tools(&self, lang: &LanguageId) -> Vec<ToolInfo> {
+        let Some(cfg) = self.languages.get(lang) else {
+            return Vec::new();
+        };
+        let all_langs = self.languages.all();
+        let tools = Tools::new(&self.app_data_dir);
+        cfg.language_servers
+            .iter()
+            .filter_map(|srv| tools.info(&srv.name, &all_langs).ok())
+            .filter(|info| info.kind == ToolKind::LanguageServer && !info.companion)
+            .collect()
+    }
+
+    /// Picks the primary installable language server for `lang` when none of its servers
+    /// are currently installed or on `PATH`.
+    pub fn missing_installable_server(&self, lang: &LanguageId) -> Option<ToolInfo> {
+        let list = self.language_server_tools(lang);
+        let any_present = list.iter().any(|t| {
+            matches!(
+                t.status,
+                ToolStatus::Installed | ToolStatus::OnPath | ToolStatus::Custom
+            )
+        });
+        if any_present {
+            return None;
+        }
+        list.into_iter().find(|t| t.can_install)
+    }
+
+    /// Installs a managed language server into `<app_data_dir>/tools/` (blocking I/O;
+    /// call from `spawn_blocking`) and extends the process `PATH` upon completion.
+    pub fn install_language_server(
+        &self,
+        server_name: &str,
+        cancel: &CancellationToken,
+        on_event: impl Fn(InstallEvent),
+    ) -> Result<ToolInfo> {
+        let all_langs = self.languages.all();
+        let tools = Tools::new(&self.app_data_dir);
+        let info = tools
+            .install(server_name, &all_langs, cancel, &on_event)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        ide_tools::extend_process_path(&self.app_data_dir);
+        Ok(info)
+    }
+
+    /// Extracts the identifier under 0-based `(line, col_utf16)` and queries `ProjectIndex`
+    /// for in-workspace symbol definitions (useful while LSP is warming up or installing).
+    pub fn index_fallback_definitions(
+        index: &ProjectIndex,
+        text: &str,
+        line: u32,
+        col_utf16: u32,
+        current_path: &Path,
+    ) -> Vec<Location> {
+        let Some((ident, _word_range)) = identifier_at_pos(text, line, col_utf16) else {
+            return Vec::new();
+        };
+        let mut hits = index.symbols_named(&ident, None, 24);
+        // Prefer actual definitions over forward declarations / prototypes.
+        hits.sort_by_key(|m| !m.definition);
+        hits.into_iter()
+            .filter(|m| {
+                !(Path::new(m.path.as_os_str()) == current_path
+                    && m.range.start.line == line
+                    && col_utf16 >= m.range.start.col
+                    && col_utf16 <= m.range.end.col)
+            })
+            .map(|m| Location::file(m.path.into_path_buf(), m.range))
+            .collect()
     }
 
     pub fn languages(&self) -> &Arc<LanguageRegistry> {
@@ -415,6 +579,68 @@ impl CodeKernel {
     }
 }
 
+/// Extracts the identifier token around 0-based `(line, col_utf16)` along with its UTF-16 range.
+pub fn identifier_at_pos(text: &str, line: u32, col_utf16: u32) -> Option<(String, Range)> {
+    let line_str = text.split('\n').nth(line as usize)?;
+    let mut byte_at_col = line_str.len();
+    let mut acc_u16 = 0u32;
+    for (b, ch) in line_str.char_indices() {
+        if acc_u16 >= col_utf16 {
+            byte_at_col = b;
+            break;
+        }
+        acc_u16 += ch.len_utf16() as u32;
+    }
+
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let bytes = line_str.as_bytes();
+    let probe = if byte_at_col < bytes.len()
+        && line_str[byte_at_col..].chars().next().is_some_and(is_ident)
+    {
+        byte_at_col
+    } else if byte_at_col > 0 {
+        let prev = line_str[..byte_at_col]
+            .char_indices()
+            .next_back()
+            .map(|(idx, _)| idx)?;
+        if line_str[prev..].chars().next().is_some_and(is_ident) {
+            prev
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+
+    let start_b = line_str[..probe]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_ident(c))
+        .last()
+        .map(|(i, _)| i)
+        .unwrap_or(probe);
+    let end_b = line_str[probe..]
+        .char_indices()
+        .take_while(|&(_, c)| is_ident(c))
+        .last()
+        .map(|(i, c)| probe + i + c.len_utf8())
+        .unwrap_or(probe);
+
+    if end_b <= start_b {
+        return None;
+    }
+    let word = line_str[start_b..end_b].to_owned();
+    if word.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let start_col = line_str[..start_b].encode_utf16().count() as u32;
+    let end_col = line_str[..end_b].encode_utf16().count() as u32;
+    Some((
+        word,
+        Range::new(Pos::new(line, start_col), Pos::new(line, end_col)),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +689,23 @@ mod tests {
         let evicted = kernel.lsp_pool().evict_idle().await;
         assert_eq!(evicted, 2);
         assert!(kernel.lsp_pool().active_entries().await.is_empty());
+    }
+
+    #[test]
+    fn extracts_identifier_and_lists_installable_java_servers() {
+        let src = "package com.workhub;\nSpringApplication.run(WorkhubApplication.class);\n";
+        let (ident, range) = identifier_at_pos(src, 1, 5).expect("ident");
+        assert_eq!(ident, "SpringApplication");
+        assert_eq!(range.start, Pos::new(1, 0));
+        assert_eq!(range.end, Pos::new(1, 17));
+
+        let cache = tempdir().unwrap();
+        let kernel = CodeKernel::new(cache.path().to_path_buf(), LspPoolConfig::default()).unwrap();
+        let java_tools = kernel.language_server_tools(&LanguageId::new("java"));
+        assert!(!java_tools.is_empty(), "expected Java language server entries");
+        assert!(
+            java_tools.iter().any(|t| t.can_install),
+            "expected at least one auto-installable Java server, got: {java_tools:?}"
+        );
     }
 }

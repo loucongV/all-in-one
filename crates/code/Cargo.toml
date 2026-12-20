@@ -15,6 +15,7 @@ ide-lsp.workspace = true
 ide-search.workspace = true
 ide-syntax.workspace = true
 ide-text.workspace = true
+ide-tools.workspace = true
 ide-vfs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
