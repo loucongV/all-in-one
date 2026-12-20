@@ -18,8 +18,13 @@ use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, ModalSize, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, c, icon, tip,
+    BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, TREE_DIR_EXCLUDED, TREE_DIR_MODULE, TREE_DIR_MODULE_BADGE, TREE_DIR_NORMAL,
+    TREE_DIR_RESOURCES_BADGE, TREE_DIR_RESOURCES_ROOT, TREE_DIR_SOURCE_ROOT, TREE_DIR_TEST_ROOT,
+    TREE_FILE_DATA, TREE_FILE_GO, TREE_FILE_IMAGE, TREE_FILE_JS_TS, TREE_FILE_JVM,
+    TREE_FILE_MARKUP, TREE_FILE_MAVEN, TREE_FILE_PYTHON, TREE_FILE_RUST, TREE_FILE_SPRING_CONFIG,
+    TREE_FILE_TEXT, TREE_ROW_EXCLUDED_BG, TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_SELECTED_BG,
+    TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, icon, tip,
 };
 
 impl CodeWorkbenchView {
@@ -445,29 +450,29 @@ impl CodeWorkbenchView {
                         let indent = 6.0 + (row.depth as f32) * 15.0;
 
                         let row_bg = if is_selected {
-                            c(0x1E3557)
+                            c(TREE_ROW_SELECTED_BG)
                         } else if is_excluded {
-                            c(0x211C16)
+                            c(TREE_ROW_EXCLUDED_BG)
                         } else {
                             c(BG_PANEL)
                         };
                         let row_hover_bg = if is_selected {
-                            c(0x1E3557)
+                            c(TREE_ROW_SELECTED_BG)
                         } else if is_excluded {
-                            c(0x29221A)
+                            c(TREE_ROW_EXCLUDED_HOVER_BG)
                         } else {
                             c(BG_HOVER)
                         };
                         let text_color = if is_selected {
                             c(TEXT_PRIMARY)
                         } else if is_excluded {
-                            c(0xA6927A)
+                            c(TREE_TEXT_EXCLUDED)
                         } else if row.is_dotfile {
                             c(TEXT_MUTED)
                         } else if is_module {
-                            c(0xE3E6EC)
+                            c(TREE_TEXT_MODULE)
                         } else {
-                            c(0xC5CAD3)
+                            c(TREE_TEXT_NORMAL)
                         };
 
                         let node_icon = if row.is_dir {
@@ -605,14 +610,14 @@ impl CodeWorkbenchView {
                                 .rounded_sm()
                                 .flex_shrink_0()
                                 .cursor_pointer()
-                                .bg(if is_active { c(BG_CANVAS) } else { c(BG_CHROME) })
+                                .bg(if is_active { c(EDITOR_BG) } else { c(BG_CHROME) })
                                 .border_1()
                                 .border_color(if is_active {
                                     c(BORDER_STRONG)
                                 } else {
                                     c(BG_CHROME)
                                 })
-                                .hover(|s| s.bg(if is_active { c(BG_CANVAS) } else { c(BG_HOVER) }))
+                                .hover(|s| s.bg(if is_active { c(EDITOR_BG) } else { c(BG_HOVER) }))
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
@@ -680,7 +685,7 @@ impl CodeWorkbenchView {
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .bg(c(BG_CANVAS))
+                            .bg(c(EDITOR_BG))
                             .child(
                                 Editor::new(&buf.editor)
                                     .h(gpui::relative(1.0))
@@ -719,7 +724,7 @@ impl CodeWorkbenchView {
             .h(px(24.0))
             .w_full()
             .flex_shrink_0()
-            .bg(c(BG_PANEL))
+            .bg(c(EDITOR_BG))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .px_2p5()
@@ -1673,16 +1678,16 @@ fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::Hsla) -> gpu
         IconName::Folder
     };
     let color = match role {
-        TreeDirRole::Normal => c(0x8A919E),
-        TreeDirRole::Module => c(0x969EAD),
-        TreeDirRole::SourceRoot => c(0x528BFF),
-        TreeDirRole::TestSourceRoot => c(0x49B675),
-        TreeDirRole::ResourcesRoot => c(0x6FA7C4),
-        TreeDirRole::Excluded => c(0xB27D4B),
+        TreeDirRole::Normal => c(TREE_DIR_NORMAL),
+        TreeDirRole::Module => c(TREE_DIR_MODULE),
+        TreeDirRole::SourceRoot => c(TREE_DIR_SOURCE_ROOT),
+        TreeDirRole::TestSourceRoot => c(TREE_DIR_TEST_ROOT),
+        TreeDirRole::ResourcesRoot => c(TREE_DIR_RESOURCES_ROOT),
+        TreeDirRole::Excluded => c(TREE_DIR_EXCLUDED),
     };
     let badge_color = match role {
-        TreeDirRole::Module => Some(c(0x4C8DFF)),
-        TreeDirRole::ResourcesRoot => Some(c(0x7CC4B8)),
+        TreeDirRole::Module => Some(c(TREE_DIR_MODULE_BADGE)),
+        TreeDirRole::ResourcesRoot => Some(c(TREE_DIR_RESOURCES_BADGE)),
         _ => None,
     };
 
@@ -1715,29 +1720,29 @@ fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::Hsla) -> gpu
 fn file_icon_and_color(name: &str, is_dotfile: bool) -> (IconName, u32) {
     let lower = name.to_ascii_lowercase();
     if lower == "pom.xml" {
-        return (IconName::FileCode, 0x5CA4F8);
+        return (IconName::FileCode, TREE_FILE_MAVEN);
     }
     if (lower.starts_with("application") || lower.starts_with("bootstrap"))
         && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".properties"))
     {
-        return (IconName::FileCode, 0x57B86E);
+        return (IconName::FileCode, TREE_FILE_SPRING_CONFIG);
     }
     let ext = Path::new(&lower)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
     match ext {
-        "java" | "kt" | "kts" => (IconName::FileCode, 0x67AEF5),
-        "xml" | "html" | "htm" => (IconName::Code, 0xD98A4E),
-        "go" => (IconName::FileCode, 0x54C2CC),
-        "rs" => (IconName::FileCode, 0xDE8556),
-        "ts" | "tsx" | "js" | "jsx" | "vue" => (IconName::FileCode, 0x5D9BF5),
-        "py" => (IconName::FileCode, 0x72A6D8),
-        "yml" | "yaml" | "json" | "toml" | "properties" => (IconName::FileCode, 0xA896D6),
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => (IconName::Image, 0x6BB2D6),
-        "md" | "txt" | "sql" | "sh" => (IconName::FileText, 0x8F98A6),
-        _ if is_dotfile => (IconName::FileText, 0x6B7280),
-        _ => (IconName::FileText, 0x8F98A6),
+        "java" | "kt" | "kts" => (IconName::FileCode, TREE_FILE_JVM),
+        "xml" | "html" | "htm" => (IconName::Code, TREE_FILE_MARKUP),
+        "go" => (IconName::FileCode, TREE_FILE_GO),
+        "rs" => (IconName::FileCode, TREE_FILE_RUST),
+        "ts" | "tsx" | "js" | "jsx" | "vue" => (IconName::FileCode, TREE_FILE_JS_TS),
+        "py" => (IconName::FileCode, TREE_FILE_PYTHON),
+        "yml" | "yaml" | "json" | "toml" | "properties" => (IconName::FileCode, TREE_FILE_DATA),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => (IconName::Image, TREE_FILE_IMAGE),
+        "md" | "txt" | "sql" | "sh" => (IconName::FileText, TREE_FILE_TEXT),
+        _ if is_dotfile => (IconName::FileText, TEXT_MUTED),
+        _ => (IconName::FileText, TREE_FILE_TEXT),
     }
 }
 

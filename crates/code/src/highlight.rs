@@ -37,10 +37,11 @@ pub fn theme_token_name(kind: SyntaxHighlightKind) -> &'static str {
         SyntaxHighlightKind::Constant => "constant",
         SyntaxHighlightKind::Comment => "comment",
         SyntaxHighlightKind::DocComment => "comment.doc",
-        SyntaxHighlightKind::Function
-        | SyntaxHighlightKind::FunctionCall
-        | SyntaxHighlightKind::Command => "function",
-        SyntaxHighlightKind::Builtin => "type.builtin",
+        // JetBrains Islands Dark distinguishes function definitions (blue) from calls (neutral).
+        SyntaxHighlightKind::Function => "function",
+        SyntaxHighlightKind::FunctionCall => "primary",
+        SyntaxHighlightKind::Command => "keyword",
+        SyntaxHighlightKind::Builtin => "constructor",
         SyntaxHighlightKind::Type | SyntaxHighlightKind::Namespace => "type",
         SyntaxHighlightKind::Variable | SyntaxHighlightKind::Parameter => "variable",
         SyntaxHighlightKind::SelfVariable => "variable.special",
@@ -133,9 +134,54 @@ impl HighlightEngine {
     }
 }
 
+/// Appended after `tree_sitter_java::HIGHLIGHTS_QUERY` so later patterns refine stock
+/// captures to match JetBrains Islands Dark semantics (method calls vs declarations,
+/// `@` annotation prefix, primitive/this/super keywords, fields, and `/** ... */` Javadoc).
+const JAVA_HIGHLIGHT_REFINEMENTS: &str = r#"
+(method_invocation
+  name: (identifier) @function.call)
+
+(annotation
+  "@" @attribute)
+(marker_annotation
+  "@" @attribute)
+(annotation
+  name: (scoped_identifier) @attribute)
+(marker_annotation
+  name: (scoped_identifier) @attribute)
+
+(field_declaration
+  declarator: (variable_declarator
+    name: (identifier) @property))
+(field_access
+  field: (identifier) @property)
+
+((block_comment) @comment.doc
+ (#match? @comment.doc "^/\\*\\*"))
+
+[
+  (boolean_type)
+  (integral_type)
+  (floating_point_type)
+  (void_type)
+  (this)
+  (super)
+] @keyword
+
+[
+  (true)
+  (false)
+  (null_literal)
+] @boolean
+"#;
+
 fn query_source_for_grammar(grammar_name: &str) -> Option<String> {
     let src = match grammar_name {
-        "java" => tree_sitter_java::HIGHLIGHTS_QUERY.to_owned(),
+        "java" => format!(
+            "{}\n{}",
+            tree_sitter_java::HIGHLIGHTS_QUERY,
+            JAVA_HIGHLIGHT_REFINEMENTS
+        ),
         "go" => tree_sitter_go::HIGHLIGHTS_QUERY.to_owned(),
         "python" => tree_sitter_python::HIGHLIGHTS_QUERY.to_owned(),
         "rust" => tree_sitter_rust::HIGHLIGHTS_QUERY.to_owned(),
@@ -177,6 +223,7 @@ fn capture_name_to_kind(name: &str) -> Option<SyntaxHighlightKind> {
         "string.special" | "string.special.key" | "string.special.symbol" => {
             return Some(K::StringSpecial);
         }
+        "constant.builtin" => return Some(K::Atom),
         "variable.parameter" => return Some(K::Parameter),
         "variable.builtin" => return Some(K::SelfVariable),
         "variable.member" | "property" => return Some(K::Property),
@@ -375,5 +422,47 @@ mod tests {
                 "expected string highlight for {lang}"
             );
         }
+    }
+
+    #[test]
+    fn java_refinements_match_islands_dark_roles() {
+        let engine = HighlightEngine::new(Arc::new(Syntax::new()));
+        let src = concat!(
+            "/** Javadoc */\n",
+            "@SpringBootApplication\n",
+            "public class Demo {\n",
+            "    private int count;\n",
+            "    public static void main(String[] args) {\n",
+            "        SpringApplication.run(Demo.class, args);\n",
+            "        boolean ok = true;\n",
+            "    }\n",
+            "}\n",
+        );
+        let spans = engine.highlight(&LanguageId::new("java"), src);
+        assert_valid_spans(src, &spans);
+
+        let kind_of = |needle: &str| {
+            spans
+                .iter()
+                .find(|s| &src[s.bytes.clone()] == needle)
+                .map(|s| s.kind)
+        };
+        assert_eq!(kind_of("/** Javadoc */"), Some(SyntaxHighlightKind::DocComment));
+        assert_eq!(kind_of("@"), Some(SyntaxHighlightKind::Attribute));
+        assert_eq!(
+            kind_of("SpringBootApplication"),
+            Some(SyntaxHighlightKind::Attribute)
+        );
+        assert_eq!(kind_of("void"), Some(SyntaxHighlightKind::Keyword));
+        assert_eq!(kind_of("int"), Some(SyntaxHighlightKind::Keyword));
+        assert_eq!(kind_of("true"), Some(SyntaxHighlightKind::Atom));
+        assert_eq!(kind_of("count"), Some(SyntaxHighlightKind::Property));
+        assert_eq!(kind_of("main"), Some(SyntaxHighlightKind::Function));
+        assert_eq!(kind_of("run"), Some(SyntaxHighlightKind::FunctionCall));
+        assert_eq!(theme_token_name(SyntaxHighlightKind::Function), "function");
+        assert_eq!(
+            theme_token_name(SyntaxHighlightKind::FunctionCall),
+            "primary"
+        );
     }
 }

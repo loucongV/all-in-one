@@ -502,7 +502,7 @@ impl CodeWorkbenchView {
                 });
             }
         }
-        items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        items.sort_by_key(|a| a.name.to_lowercase());
         self.browse_entries = items;
     }
 
@@ -1512,13 +1512,15 @@ impl CodeWorkbenchView {
         }
 
         // Escape: focus active editor cleanly.
-        if !ctrl && !alt && !shift && key == "escape" {
-            if let Some(path) = self.active_file().cloned()
-                && let Some(buf) = self.buffers.get(&path)
-            {
-                buf.editor.update(cx, |st, cx| st.focus(window, cx));
-                return CodeKeyOutcome::Handled;
-            }
+        if !ctrl
+            && !alt
+            && !shift
+            && key == "escape"
+            && let Some(path) = self.active_file().cloned()
+            && let Some(buf) = self.buffers.get(&path)
+        {
+            buf.editor.update(cx, |st, cx| st.focus(window, cx));
+            return CodeKeyOutcome::Handled;
         }
 
         CodeKeyOutcome::Ignored

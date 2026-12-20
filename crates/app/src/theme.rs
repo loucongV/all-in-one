@@ -1,5 +1,8 @@
+use std::sync::Arc;
+
 use aio_workbench::SessionStatus;
 use gpui::{AnyView, App, ElementId, Hsla, Styled, Window, px, rgb};
+use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     Icon, Sizable,
@@ -170,3 +173,174 @@ pub const TERMINAL_ANSI: [u32; 16] = [
     0xFF959B, 0x9DE5B6, 0xF8DFA0, 0x8CC2FF, 0xD9B4FF, 0x91E8EC, 0xF4F6FB,
 ];
 pub const TERMINAL_SELECTION: u32 = 0x264A76;
+
+// Code Editor Palette — JetBrains New UI "Islands Dark"
+pub const EDITOR_BG: u32 = 0x191A1C;
+pub const EDITOR_GUTTER_BG: u32 = 0x191A1C;
+pub const EDITOR_ACTIVE_LINE: u32 = 0x1F2024;
+pub const EDITOR_FG: u32 = 0xBCBEC4;
+pub const EDITOR_FG_STRONG: u32 = 0xDFE1E5;
+pub const EDITOR_CARET: u32 = 0xCED0D6;
+pub const EDITOR_LINE_NUMBER: u32 = 0x4B5059;
+pub const EDITOR_ACTIVE_LINE_NUMBER: u32 = 0xA1A3AB;
+pub const EDITOR_INVISIBLE: u32 = 0x323438;
+pub const EDITOR_SELECTION: u32 = 0x214283;
+pub const EDITOR_LINK: u32 = 0x548AF7;
+pub const EDITOR_LINK_HOVER: u32 = 0x71A1FE;
+
+// Islands Dark Syntax Tokens
+pub const SYN_KEYWORD: u32 = 0xCF8E6D;
+pub const SYN_STRING: u32 = 0x6AAB73;
+pub const SYN_ESCAPE: u32 = 0xCF8E6D;
+pub const SYN_REGEXP: u32 = 0x42C3D4;
+pub const SYN_NUMBER: u32 = 0x2AACB8;
+pub const SYN_TYPE: u32 = 0xBCBEC4;
+pub const SYN_FUNCTION: u32 = 0x56A8F5;
+pub const SYN_FUNCTION_CALL: u32 = 0xBCBEC4;
+pub const SYN_ANNOTATION: u32 = 0xB3AE60;
+pub const SYN_PROPERTY: u32 = 0xC77DBB;
+pub const SYN_CONSTANT: u32 = 0xC77DBB;
+pub const SYN_BUILTIN: u32 = 0x8888C6;
+pub const SYN_SELF: u32 = 0x94558D;
+pub const SYN_COMMENT: u32 = 0x7A7E85;
+pub const SYN_DOC_COMMENT: u32 = 0x5F826B;
+pub const SYN_TAG: u32 = 0xD5B778;
+pub const SYN_VARIABLE: u32 = 0xBCBEC4;
+pub const SYN_PUNCT: u32 = 0xBCBEC4;
+
+// Project Tree Semantic Colors (Islands Dark)
+pub const TREE_ROW_SELECTED_BG: u32 = 0x1E3557;
+pub const TREE_ROW_EXCLUDED_BG: u32 = 0x211C16;
+pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x29221A;
+pub const TREE_TEXT_EXCLUDED: u32 = 0xA6927A;
+pub const TREE_TEXT_MODULE: u32 = 0xE3E6EC;
+pub const TREE_TEXT_NORMAL: u32 = 0xC5CAD3;
+pub const TREE_DIR_NORMAL: u32 = 0x8A919E;
+pub const TREE_DIR_MODULE: u32 = 0x969EAD;
+pub const TREE_DIR_MODULE_BADGE: u32 = 0x4C8DFF;
+pub const TREE_DIR_SOURCE_ROOT: u32 = 0x528BFF;
+pub const TREE_DIR_TEST_ROOT: u32 = 0x49B675;
+pub const TREE_DIR_RESOURCES_ROOT: u32 = 0x6FA7C4;
+pub const TREE_DIR_RESOURCES_BADGE: u32 = 0x7CC4B8;
+pub const TREE_DIR_EXCLUDED: u32 = 0xB27D4B;
+pub const TREE_FILE_MAVEN: u32 = 0x5CA4F8;
+pub const TREE_FILE_SPRING_CONFIG: u32 = 0x57B86E;
+pub const TREE_FILE_JVM: u32 = 0x67AEF5;
+pub const TREE_FILE_MARKUP: u32 = 0xD98A4E;
+pub const TREE_FILE_GO: u32 = 0x54C2CC;
+pub const TREE_FILE_RUST: u32 = 0xDE8556;
+pub const TREE_FILE_JS_TS: u32 = 0x5D9BF5;
+pub const TREE_FILE_PYTHON: u32 = 0x72A6D8;
+pub const TREE_FILE_DATA: u32 = 0xA896D6;
+pub const TREE_FILE_IMAGE: u32 = 0x6BB2D6;
+pub const TREE_FILE_TEXT: u32 = 0x8F98A6;
+
+fn syn_style(hex: u32, italic: bool, bold: bool) -> ThemeStyle {
+    let mut style: ThemeStyle =
+        serde_json::from_str("{}").expect("empty ThemeStyle must deserialize");
+    style.color = Some(c(hex));
+    if italic {
+        style.font_style = Some(FontStyle::Italic);
+    }
+    if bold {
+        style.font_weight = Some(FontWeightContent::Bold);
+    }
+    style
+}
+
+/// Builds the JetBrains New UI "Islands Dark" `HighlightTheme` for GPUI editors and code blocks.
+pub fn islands_dark_highlight_theme() -> Arc<HighlightTheme> {
+    let mut hl = (*HighlightTheme::default_dark()).clone();
+    hl.name = "Islands Dark".to_owned();
+    hl.style.editor_background = Some(c(EDITOR_BG));
+    hl.style.editor_foreground = Some(c(EDITOR_FG));
+    hl.style.editor_active_line = Some(c(EDITOR_ACTIVE_LINE));
+    hl.style.editor_line_number = Some(c(EDITOR_LINE_NUMBER));
+    hl.style.editor_active_line_number = Some(c(EDITOR_ACTIVE_LINE_NUMBER));
+    hl.style.editor_invisible = Some(c(EDITOR_INVISIBLE));
+    hl.style.editor_gutter_background = Some(c(EDITOR_GUTTER_BG));
+
+    let s = &mut hl.style.syntax;
+    s.keyword = Some(syn_style(SYN_KEYWORD, false, false));
+    s.boolean = Some(syn_style(SYN_KEYWORD, false, false));
+    s.string = Some(syn_style(SYN_STRING, false, false));
+    s.string_escape = Some(syn_style(SYN_ESCAPE, false, false));
+    s.string_regex = Some(syn_style(SYN_REGEXP, false, false));
+    s.string_special = Some(syn_style(SYN_STRING, false, false));
+    s.string_special_symbol = Some(syn_style(SYN_NUMBER, false, false));
+    s.number = Some(syn_style(SYN_NUMBER, false, false));
+    s.type_ = Some(syn_style(SYN_TYPE, false, false));
+    s.enum_ = Some(syn_style(SYN_TYPE, false, false));
+    s.function = Some(syn_style(SYN_FUNCTION, false, false));
+    s.primary = Some(syn_style(SYN_FUNCTION_CALL, false, false));
+    s.constructor = Some(syn_style(SYN_BUILTIN, false, false));
+    s.attribute = Some(syn_style(SYN_ANNOTATION, false, false));
+    s.preproc = Some(syn_style(SYN_ANNOTATION, false, false));
+    s.property = Some(syn_style(SYN_PROPERTY, false, false));
+    s.constant = Some(syn_style(SYN_CONSTANT, true, false));
+    s.variant = Some(syn_style(SYN_CONSTANT, true, false));
+    s.label = Some(syn_style(SYN_CONSTANT, false, false));
+    s.comment = Some(syn_style(SYN_COMMENT, false, false));
+    s.comment_doc = Some(syn_style(SYN_DOC_COMMENT, true, false));
+    s.tag = Some(syn_style(SYN_TAG, false, false));
+    s.tag_doctype = Some(syn_style(EDITOR_FG, false, false));
+    s.variable = Some(syn_style(SYN_VARIABLE, false, false));
+    s.variable_special = Some(syn_style(SYN_SELF, false, false));
+    s.operator = Some(syn_style(SYN_PUNCT, false, false));
+    s.punctuation = Some(syn_style(SYN_PUNCT, false, false));
+    s.punctuation_bracket = Some(syn_style(SYN_PUNCT, false, false));
+    s.punctuation_delimiter = Some(syn_style(SYN_PUNCT, false, false));
+    s.punctuation_special = Some(syn_style(SYN_KEYWORD, false, false));
+    s.embedded = Some(syn_style(EDITOR_FG, false, false));
+    s.text_literal = Some(syn_style(SYN_STRING, false, false));
+    s.text_code_span = Some(syn_style(SYN_STRING, false, false));
+    s.title = Some(syn_style(SYN_KEYWORD, false, true));
+    s.link_text = Some(syn_style(EDITOR_LINK, false, false));
+    s.link_uri = Some(syn_style(SYN_FUNCTION, true, false));
+
+    Arc::new(hl)
+}
+
+/// Applies the Islands Dark editor surface, selection, caret, and syntax highlight theme.
+pub fn apply_code_editor_theme(theme: &mut Theme) {
+    theme.highlight_theme = islands_dark_highlight_theme();
+    theme.colors.foreground = c(EDITOR_FG_STRONG);
+    theme.colors.muted_foreground = c(SYN_COMMENT);
+    theme.colors.caret = c(EDITOR_CARET);
+    theme.colors.selection = c(EDITOR_SELECTION);
+    theme.colors.link = c(EDITOR_LINK);
+    theme.colors.link_hover = c(EDITOR_LINK_HOVER);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_base::input::HighlightStyleResolver as _;
+
+    #[test]
+    fn islands_dark_theme_populates_editor_and_syntax_tokens() {
+        let theme = islands_dark_highlight_theme();
+        assert_eq!(theme.style.editor_background, Some(c(EDITOR_BG)));
+        assert_eq!(theme.style.editor_active_line, Some(c(EDITOR_ACTIVE_LINE)));
+        assert_eq!(theme.style.editor_gutter_background, Some(c(EDITOR_GUTTER_BG)));
+
+        assert_eq!(theme.style("keyword").and_then(|s| s.color), Some(c(SYN_KEYWORD)));
+        assert_eq!(theme.style("boolean").and_then(|s| s.color), Some(c(SYN_KEYWORD)));
+        assert_eq!(theme.style("attribute").and_then(|s| s.color), Some(c(SYN_ANNOTATION)));
+        assert_eq!(theme.style("function").and_then(|s| s.color), Some(c(SYN_FUNCTION)));
+        assert_eq!(theme.style("primary").and_then(|s| s.color), Some(c(SYN_FUNCTION_CALL)));
+        assert_eq!(theme.style("type").and_then(|s| s.color), Some(c(SYN_TYPE)));
+        assert_eq!(theme.style("string").and_then(|s| s.color), Some(c(SYN_STRING)));
+        assert_eq!(theme.style("number").and_then(|s| s.color), Some(c(SYN_NUMBER)));
+        assert_eq!(theme.style("property").and_then(|s| s.color), Some(c(SYN_PROPERTY)));
+        assert_eq!(theme.style("tag").and_then(|s| s.color), Some(c(SYN_TAG)));
+
+        let doc_comment = theme.style("comment.doc").expect("comment.doc style");
+        assert_eq!(doc_comment.color, Some(c(SYN_DOC_COMMENT)));
+        assert_eq!(doc_comment.font_style, Some(gpui::FontStyle::Italic));
+
+        let constant = theme.style("constant").expect("constant style");
+        assert_eq!(constant.color, Some(c(SYN_CONSTANT)));
+        assert_eq!(constant.font_style, Some(gpui::FontStyle::Italic));
+    }
+}

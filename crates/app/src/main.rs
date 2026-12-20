@@ -59,13 +59,21 @@ fn main() -> anyhow::Result<()> {
             .into_iter()
             .find(|name| installed.iter().any(|f| f == name));
 
+            let preferred_mono_font = ["JetBrains Mono", "Fira Code", "Cascadia Mono"]
+                .into_iter()
+                .find(|name| installed.iter().any(|f| f == name));
+
             Theme::update(cx, |theme| {
                 if let Some(font) = preferred_ui_font {
                     theme.font_family = font.into();
                 }
+                if let Some(font) = preferred_mono_font {
+                    theme.mono_font_family = font.into();
+                }
                 theme.window_radius = px(10.0);
                 theme.colors.window_border = c(BORDER_SUBTLE);
                 theme::apply_button_colors(theme);
+                theme::apply_code_editor_theme(theme);
             });
         }
 
