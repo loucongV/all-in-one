@@ -1,0 +1,41 @@
+[package]
+name = "aio-code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+ide-core.workspace = true
+ide-index.workspace = true
+ide-language.workspace = true
+ide-lsp.workspace = true
+ide-search.workspace = true
+ide-syntax.workspace = true
+ide-text.workspace = true
+ide-vfs.workspace = true
+serde.workspace = true
+streaming-iterator = "0.1"
+tokio.workspace = true
+tracing.workspace = true
+# Unified with OpenIDEA's ide-language (zero duplicate compilation) so we can run
+# official tree-sitter highlight queries on the exact same parsed AST.
+tree-sitter = "0.25"
+tree-sitter-bash = "0.25.1"
+tree-sitter-css = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-html = "0.23.2"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-xml = "0.7.0"
+tree-sitter-yaml = "0.7.2"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3.19"

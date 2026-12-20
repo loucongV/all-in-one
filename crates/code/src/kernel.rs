@@ -1,0 +1,467 @@
+//! Core facade over OpenIDEA's standalone Rust crates with lazy subproject LSP governance.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use ide_core::event::NullSink;
+use ide_core::{CancellationToken, DocId, LanguageId, Location, OutlineItem, Pos, Range, SharedSink};
+use ide_index::{FileMatch, IndexRoots, IndexStatus, ProjectIndex, SymbolFilter, SymbolMatch};
+use ide_language::{FoldRange, LanguageRegistry, Syntax, SyntaxCache};
+use ide_lsp::types::{GotoKind, Hover, ServerInfo};
+use ide_lsp::{LspManager, ServersFn};
+use ide_search::{FileMatches, SearchContext, SearchQuery, SearchScope, SearchSummary};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::highlight::{HighlightEngine, HighlightSpan};
+use crate::subproject::{CodeLanguage, SubprojectKey, detect_subproject_root};
+
+/// Default directory names excluded from background indexing to keep polyglot workspaces fast.
+pub const DEFAULT_INDEX_EXCLUDES: &[&str] = &[
+    "**/.git/**",
+    "**/.idea/**",
+    "**/.worktrees/**",
+    "**/target/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/logs/**",
+];
+
+/// Configuration for the lazy subproject LSP pool.
+#[derive(Debug, Clone)]
+pub struct LspPoolConfig {
+    /// Maximum number of subproject LSP managers kept alive concurrently (LRU eviction).
+    pub max_active: usize,
+    /// Idle duration after which a subproject LSP manager is shut down automatically.
+    pub idle_timeout: Duration,
+}
+
+impl Default for LspPoolConfig {
+    fn default() -> Self {
+        Self {
+            max_active: 4,
+            idle_timeout: Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+/// Result of opening a document in the lazy LSP pool.
+#[derive(Debug, Clone)]
+pub struct OpenedDoc {
+    pub doc_id: DocId,
+    pub language: LanguageId,
+    pub subproject: SubprojectKey,
+}
+
+/// Summary of an active subproject LSP entry for status reporting and testing.
+#[derive(Debug, Clone)]
+pub struct ActiveLspEntry {
+    pub subproject: SubprojectKey,
+    pub idle_for: Duration,
+    pub servers: Vec<ServerInfo>,
+}
+
+struct ManagedLsp {
+    manager: Arc<LspManager>,
+    last_used: Instant,
+}
+
+/// Lazily creates one `LspManager` per `(subproject_root, language)` and evicts
+/// least-recently-used or long-idle managers so polyglot workspaces stay low-memory.
+pub struct LspPool {
+    languages: Arc<LanguageRegistry>,
+    sink: SharedSink,
+    config: LspPoolConfig,
+    servers_hook: std::sync::RwLock<Option<Arc<ServersFn>>>,
+    next_doc_id: AtomicU32,
+    entries: AsyncMutex<HashMap<SubprojectKey, ManagedLsp>>,
+}
+
+impl LspPool {
+    pub fn new(languages: Arc<LanguageRegistry>, sink: SharedSink, config: LspPoolConfig) -> Self {
+        Self {
+            languages,
+            sink,
+            config,
+            servers_hook: std::sync::RwLock::new(None),
+            next_doc_id: AtomicU32::new(1),
+            entries: AsyncMutex::new(HashMap::new()),
+        }
+    }
+
+    /// Registers a hook that customizes the LSP server list per language (e.g. selecting
+    /// `java-support-lite` vs `jdtls` or injecting custom binary paths).
+    pub fn set_servers_hook(&self, hook: Arc<ServersFn>) {
+        *self.servers_hook.write().expect("servers_hook lock") = Some(hook);
+    }
+
+    pub fn next_doc_id(&self) -> DocId {
+        DocId(self.next_doc_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Returns (or lazily creates) the `LspManager` for `key`, evicting the oldest manager
+    /// if the active pool exceeds `max_active`.
+    pub async fn get_or_create(&self, key: &SubprojectKey) -> Arc<LspManager> {
+        let evicted = {
+            let mut map = self.entries.lock().await;
+            if let Some(entry) = map.get_mut(key) {
+                entry.last_used = Instant::now();
+                return Arc::clone(&entry.manager);
+            }
+
+            let mut evicted = None;
+            if self.config.max_active > 0
+                && map.len() >= self.config.max_active
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(k, _)| k.clone())
+            {
+                evicted = map.remove(&oldest_key);
+            }
+
+            let manager =
+                LspManager::new(key.root.clone(), Arc::clone(&self.languages), Arc::clone(&self.sink));
+            if let Some(hook) = self.servers_hook.read().expect("servers_hook lock").clone() {
+                manager.set_servers_hook(Box::new(move |lang, defaults| hook(lang, defaults)));
+            }
+            map.insert(
+                key.clone(),
+                ManagedLsp {
+                    manager: Arc::clone(&manager),
+                    last_used: Instant::now(),
+                },
+            );
+            (manager, evicted)
+        };
+
+        if let Some(old) = evicted.1 {
+            old.manager.shutdown_all().await;
+        }
+        evicted.0
+    }
+
+    /// Opens a file in its owning subproject's `LspManager` (lazily starting the language server).
+    pub async fn open_file(
+        &self,
+        workspace_root: &Path,
+        file_path: &Path,
+        text: &str,
+    ) -> OpenedDoc {
+        let first_line = text.lines().next();
+        let language = self.languages.detect(file_path, first_line);
+        let code_lang = CodeLanguage::from_language_id(&language);
+        let subproject_root = detect_subproject_root(workspace_root, file_path, code_lang);
+        let subproject = SubprojectKey {
+            root: subproject_root,
+            language: code_lang,
+        };
+        let manager = self.get_or_create(&subproject).await;
+        let doc_id = self.next_doc_id();
+        manager.did_open(doc_id, file_path, &language, 1, text);
+        OpenedDoc {
+            doc_id,
+            language,
+            subproject,
+        }
+    }
+
+    pub async fn goto_definition(&self, doc: &OpenedDoc, pos: Pos) -> Result<Vec<Location>> {
+        let manager = self.get_or_create(&doc.subproject).await;
+        manager
+            .goto(doc.doc_id, pos, GotoKind::Definition)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub async fn goto_implementation(&self, doc: &OpenedDoc, pos: Pos) -> Result<Vec<Location>> {
+        let manager = self.get_or_create(&doc.subproject).await;
+        manager
+            .goto(doc.doc_id, pos, GotoKind::Implementation)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub async fn hover(&self, doc: &OpenedDoc, pos: Pos) -> Result<Option<Hover>> {
+        let manager = self.get_or_create(&doc.subproject).await;
+        manager
+            .hover(doc.doc_id, pos, CancellationToken::new())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub async fn document_symbols(&self, doc: &OpenedDoc) -> Result<Option<Vec<OutlineItem>>> {
+        let manager = self.get_or_create(&doc.subproject).await;
+        manager
+            .document_symbols(doc.doc_id)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Shuts down and removes all subproject managers idle longer than `idle_timeout`.
+    pub async fn evict_idle(&self) -> usize {
+        let cutoff = Instant::now()
+            .checked_sub(self.config.idle_timeout)
+            .unwrap_or_else(Instant::now);
+        let stale: Vec<ManagedLsp> = {
+            let mut map = self.entries.lock().await;
+            let keys: Vec<SubprojectKey> = map
+                .iter()
+                .filter(|(_, entry)| entry.last_used <= cutoff)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        let count = stale.len();
+        for entry in stale {
+            entry.manager.shutdown_all().await;
+        }
+        count
+    }
+
+    pub async fn active_entries(&self) -> Vec<ActiveLspEntry> {
+        let map = self.entries.lock().await;
+        let now = Instant::now();
+        map.iter()
+            .map(|(k, entry)| ActiveLspEntry {
+                subproject: k.clone(),
+                idle_for: now.saturating_duration_since(entry.last_used),
+                servers: entry.manager.servers(),
+            })
+            .collect()
+    }
+
+    pub async fn shutdown_all(&self) {
+        let drained: Vec<ManagedLsp> = {
+            let mut map = self.entries.lock().await;
+            map.drain().map(|(_, v)| v).collect()
+        };
+        for entry in drained {
+            entry.manager.shutdown_all().await;
+        }
+    }
+}
+
+/// Entrypoint owning shared OpenIDEA language/syntax services, cache directory, and LSP pool.
+pub struct CodeKernel {
+    languages: Arc<LanguageRegistry>,
+    syntax: Arc<Syntax>,
+    syntax_cache: Arc<SyntaxCache>,
+    highlighter: Arc<HighlightEngine>,
+    sink: SharedSink,
+    cache_dir: PathBuf,
+    lsp_pool: LspPool,
+}
+
+impl CodeKernel {
+    /// Creates a `CodeKernel` storing all index/LSP caches under `cache_dir`
+    /// (never inside the opened project workspace).
+    pub fn new(cache_dir: PathBuf, lsp_config: LspPoolConfig) -> Result<Self> {
+        std::fs::create_dir_all(&cache_dir)
+            .with_context(|| format!("failed to create code cache dir '{}'", cache_dir.display()))?;
+        let languages = Arc::new(
+            LanguageRegistry::load(None)
+                .map_err(|e| anyhow::anyhow!("failed to load OpenIDEA language registry: {e}"))?,
+        );
+        let syntax = Arc::new(Syntax::with_languages(&languages.all()));
+        let syntax_cache = Arc::new(SyntaxCache::new(Arc::clone(&syntax)));
+        let highlighter = Arc::new(HighlightEngine::new(Arc::clone(&syntax)));
+        let sink: SharedSink = Arc::new(NullSink);
+        let lsp_pool = LspPool::new(Arc::clone(&languages), Arc::clone(&sink), lsp_config);
+        Ok(Self {
+            languages,
+            syntax,
+            syntax_cache,
+            highlighter,
+            sink,
+            cache_dir,
+            lsp_pool,
+        })
+    }
+
+    /// Default cache directory inside AIO's local application data folder.
+    pub fn default_cache_dir() -> PathBuf {
+        dirs::data_local_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("all-in-one")
+            .join("code-index")
+    }
+
+    pub fn languages(&self) -> &Arc<LanguageRegistry> {
+        &self.languages
+    }
+
+    pub fn syntax(&self) -> &Arc<Syntax> {
+        &self.syntax
+    }
+
+    pub fn syntax_cache(&self) -> &Arc<SyntaxCache> {
+        &self.syntax_cache
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    pub fn lsp_pool(&self) -> &LspPool {
+        &self.lsp_pool
+    }
+
+    pub fn detect_language(&self, path: &Path, first_line: Option<&str>) -> LanguageId {
+        self.languages.detect(path, first_line)
+    }
+
+    /// Opens a background `ProjectIndex` whose `redb` store lives inside `self.cache_dir`.
+    pub fn open_index(&self, workspace_root: &Path) -> Result<Arc<ProjectIndex>> {
+        let excludes: Vec<String> = DEFAULT_INDEX_EXCLUDES.iter().map(|s| (*s).to_owned()).collect();
+        ProjectIndex::open(
+            workspace_root,
+            &self.cache_dir,
+            IndexRoots {
+                include_root: true,
+                ..Default::default()
+            },
+            excludes,
+            Arc::clone(&self.languages),
+            Arc::clone(&self.syntax),
+            Arc::clone(&self.sink),
+        )
+        .map_err(|e| anyhow::anyhow!("failed to open ProjectIndex: {e}"))
+    }
+
+    pub fn index_status(index: &ProjectIndex) -> IndexStatus {
+        index.status()
+    }
+
+    pub fn find_files(index: &ProjectIndex, query: &str, limit: usize) -> Vec<FileMatch> {
+        index.find_files(query, limit)
+    }
+
+    pub fn find_symbols(
+        index: &ProjectIndex,
+        query: &str,
+        types_only: bool,
+        limit: usize,
+    ) -> Vec<SymbolMatch> {
+        let filter = if types_only {
+            SymbolFilter::Types
+        } else {
+            SymbolFilter::All
+        };
+        index.find_symbols(query, filter, limit)
+    }
+
+    /// Runs parallel ripgrep Find-in-Files across `workspace_root` with optional file masks.
+    pub fn search_in_files(
+        &self,
+        workspace_root: &Path,
+        pattern: &str,
+        include_masks: Vec<String>,
+        max_matches: u32,
+    ) -> Result<(Vec<FileMatches>, SearchSummary)> {
+        let query = SearchQuery {
+            pattern: pattern.to_owned(),
+            is_regex: false,
+            case_sensitive: false,
+            whole_word: false,
+            include: include_masks,
+            exclude: DEFAULT_INDEX_EXCLUDES.iter().map(|s| (*s).to_owned()).collect(),
+            scope: SearchScope::Project,
+            max_matches,
+            context: SearchContext::Any,
+            include_excluded: false,
+            skip_large_files: true,
+        };
+        let cancel = CancellationToken::new();
+        let results = std::sync::Mutex::new(Vec::new());
+        let summary = ide_search::search(
+            workspace_root,
+            &query,
+            &|_| None,
+            &cancel,
+            &|file_matches| {
+                results.lock().expect("results lock").push(file_matches);
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("search_in_files failed: {e}"))?;
+        Ok((results.into_inner().expect("results lock"), summary))
+    }
+
+    pub fn highlighter(&self) -> &Arc<HighlightEngine> {
+        &self.highlighter
+    }
+
+    pub fn highlight_document(&self, language: &LanguageId, text: &str) -> Vec<HighlightSpan> {
+        self.highlighter.highlight(language, text)
+    }
+
+    pub fn folding_ranges(&self, language: &LanguageId, text: &str) -> Vec<FoldRange> {
+        self.syntax.folding(language, text)
+    }
+
+    pub fn outline(&self, language: &LanguageId, text: &str) -> Vec<OutlineItem> {
+        self.syntax.outline(language, text)
+    }
+
+    pub fn selection_ranges(&self, language: &LanguageId, text: &str, byte_offset: usize) -> Vec<Range> {
+        let clamped = text.floor_char_boundary(byte_offset.min(text.len()));
+        let utf16_offset: u32 = text[..clamped].encode_utf16().count() as u32;
+        self.syntax.selection_ranges(language, text, utf16_offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn lsp_pool_enforces_lru_limit_and_idle_eviction() {
+        let cache = tempdir().unwrap();
+        let kernel = CodeKernel::new(
+            cache.path().to_path_buf(),
+            LspPoolConfig {
+                max_active: 2,
+                idle_timeout: Duration::from_millis(20),
+            },
+        )
+        .unwrap();
+
+        let k1 = SubprojectKey {
+            root: cache.path().join("svc-a"),
+            language: CodeLanguage::Java,
+        };
+        let k2 = SubprojectKey {
+            root: cache.path().join("svc-b"),
+            language: CodeLanguage::Go,
+        };
+        let k3 = SubprojectKey {
+            root: cache.path().join("svc-c"),
+            language: CodeLanguage::TypeScript,
+        };
+
+        let _ = kernel.lsp_pool().get_or_create(&k1).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let _ = kernel.lsp_pool().get_or_create(&k2).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // Touch k1 so k2 becomes the least-recently-used entry.
+        let _ = kernel.lsp_pool().get_or_create(&k1).await;
+        let _ = kernel.lsp_pool().get_or_create(&k3).await;
+
+        let active = kernel.lsp_pool().active_entries().await;
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|e| e.subproject == k1));
+        assert!(active.iter().any(|e| e.subproject == k3));
+        assert!(!active.iter().any(|e| e.subproject == k2));
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let evicted = kernel.lsp_pool().evict_idle().await;
+        assert_eq!(evicted, 2);
+        assert!(kernel.lsp_pool().active_entries().await.is_empty());
+    }
+}

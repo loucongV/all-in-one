@@ -7,6 +7,7 @@ members = [
     "crates/terminal",
     "crates/agent-agy",
     "crates/workbench",
+    "crates/code",
     "crates/app",
 ]
 
@@ -39,3 +40,14 @@ aio-platform = { path = "crates/platform" }
 aio-terminal = { path = "crates/terminal" }
 aio-agent-agy = { path = "crates/agent-agy" }
 aio-workbench = { path = "crates/workbench" }
+aio-code = { path = "crates/code" }
+
+# Pinned OpenIDEA core kernel crates (Apache-2.0, excluding ide-host / ide-workspace)
+ide-core = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-vfs = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-text = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-language = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-syntax = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-index = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-search = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-lsp = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
