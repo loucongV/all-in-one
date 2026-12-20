@@ -27,6 +27,7 @@ use crate::theme::{
 use crate::views::code::{CodeKeyOutcome, CodeWorkbenchView};
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
+use crate::views::modals::ListSelection;
 use crate::views::sql::{SqlKeyOutcome, SqlWorkbenchView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
@@ -141,8 +142,7 @@ pub struct AioApp {
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub expanded_tool_groups: HashSet<String>,
-    pub slash_selected_idx: usize,
-    pub slash_scroll_handle: ScrollHandle,
+    pub slash_selection: ListSelection,
     pub timeline_scroll_handle: ScrollHandle,
     pub timeline_auto_follow: bool,
 
@@ -267,8 +267,7 @@ impl AioApp {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.slash_selected_idx = 0;
-                    this.slash_scroll_handle.scroll_to_item(0);
+                    this.slash_selection.reset();
                     if this.active_at_query(cx).is_some() {
                         this.ensure_at_file_cache();
                     }
@@ -496,8 +495,7 @@ impl AioApp {
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
-            slash_selected_idx: 0,
-            slash_scroll_handle: ScrollHandle::new(),
+            slash_selection: ListSelection::new(),
             timeline_scroll_handle: ScrollHandle::new(),
             timeline_auto_follow: true,
             inspector_open: false,
@@ -1352,7 +1350,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.slash_selected_idx = 0;
+        self.slash_selection.reset();
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -1416,7 +1414,7 @@ impl AioApp {
     }
 
     fn complete_slash_command(&mut self, full: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.slash_selected_idx = 0;
+        self.slash_selection.reset();
         let text = format!("{full} ");
         self.composer.update(cx, |st, cx| {
             st.set_value(text, window, cx);
@@ -1562,7 +1560,7 @@ impl AioApp {
         } else {
             format!("{draft}@{rel_path} ")
         };
-        self.slash_selected_idx = 0;
+        self.slash_selection.reset();
         self.composer.update(cx, |st, cx| {
             st.set_value(replaced, window, cx);
             st.focus(window, cx);
@@ -1658,28 +1656,22 @@ impl AioApp {
             let len = slash_items.len();
             return match keystroke.key.as_str() {
                 "up" => {
-                    let cur = self.slash_selected_idx.min(len - 1);
-                    self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
-                    self.slash_scroll_handle
-                        .scroll_to_item(self.slash_selected_idx);
+                    self.slash_selection.move_up(len);
                     cx.notify();
                     true
                 }
                 "down" => {
-                    let cur = self.slash_selected_idx.min(len - 1);
-                    self.slash_selected_idx = (cur + 1) % len;
-                    self.slash_scroll_handle
-                        .scroll_to_item(self.slash_selected_idx);
+                    self.slash_selection.move_down(len);
                     cx.notify();
                     true
                 }
                 "tab" => {
-                    let idx = self.slash_selected_idx.min(len - 1);
+                    let idx = self.slash_selection.clamped(len);
                     self.complete_slash_command(command_text(&slash_items[idx].name), window, cx);
                     true
                 }
                 "enter" if !keystroke.modifiers.shift => {
-                    let idx = self.slash_selected_idx.min(len - 1);
+                    let idx = self.slash_selection.clamped(len);
                     let selected = &slash_items[idx];
                     let draft = self.composer.read(cx).value().to_string();
                     let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
@@ -1698,7 +1690,7 @@ impl AioApp {
                     }
                 }
                 "escape" => {
-                    self.slash_selected_idx = 0;
+                    self.slash_selection.reset();
                     self.composer.update(cx, |st, cx| {
                         st.set_value("", window, cx);
                     });
@@ -1717,23 +1709,17 @@ impl AioApp {
             let len = at_items.len();
             return match keystroke.key.as_str() {
                 "up" => {
-                    let cur = self.slash_selected_idx.min(len - 1);
-                    self.slash_selected_idx = if cur == 0 { len - 1 } else { cur - 1 };
-                    self.slash_scroll_handle
-                        .scroll_to_item(self.slash_selected_idx);
+                    self.slash_selection.move_up(len);
                     cx.notify();
                     true
                 }
                 "down" => {
-                    let cur = self.slash_selected_idx.min(len - 1);
-                    self.slash_selected_idx = (cur + 1) % len;
-                    self.slash_scroll_handle
-                        .scroll_to_item(self.slash_selected_idx);
+                    self.slash_selection.move_down(len);
                     cx.notify();
                     true
                 }
                 "tab" | "enter" if !keystroke.modifiers.shift => {
-                    let idx = self.slash_selected_idx.min(len - 1);
+                    let idx = self.slash_selection.clamped(len);
                     let rel = at_items[idx].clone();
                     self.apply_at_file(&rel, window, cx);
                     true
@@ -1742,7 +1728,7 @@ impl AioApp {
                     if let Some((at_pos, _)) = self.active_at_query(cx) {
                         let draft = self.composer.read(cx).value().to_string();
                         let trimmed = draft[..at_pos].to_string();
-                        self.slash_selected_idx = 0;
+                        self.slash_selection.reset();
                         self.composer.update(cx, |st, cx| {
                             st.set_value(trimmed, window, cx);
                         });

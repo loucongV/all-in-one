@@ -426,9 +426,7 @@ impl TerminalView {
 
     fn render_host_picker_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let filtered: Vec<Host> = self.filtered_hosts(cx).into_iter().cloned().collect();
-        let selected = self
-            .host_selected_idx
-            .min(filtered.len().saturating_sub(1));
+        let selected = self.host_selection.clamped(filtered.len());
         let has_any = !self.hosts.is_empty();
 
         modal_backdrop("tty-host-picker-backdrop")
@@ -493,6 +491,7 @@ impl TerminalView {
                     .child(
                         div()
                             .id("tty-host-picker-list")
+                            .track_scroll(self.host_selection.scroll_handle())
                             .flex_1()
                             .min_h(px(160.0))
                             .max_h(px(320.0))
@@ -523,6 +522,7 @@ impl TerminalView {
                                 div()
                                     .id(("tty-pick-host", ix))
                                     .h(px(34.0))
+                                    .flex_shrink_0()
                                     .px_2p5()
                                     .rounded_md()
                                     .cursor_pointer()

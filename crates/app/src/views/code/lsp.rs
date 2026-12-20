@@ -420,7 +420,7 @@ impl CodeWorkbenchView {
                                 subproject: subproject.clone(),
                             })
                             .collect();
-                        view.nav_selected_idx = 0;
+                        view.nav_selection.reset();
                         view.overlay = Some(CodeOverlay::Locations { title, items });
                         cx.notify();
                     }

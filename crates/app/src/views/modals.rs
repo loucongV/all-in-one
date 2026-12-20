@@ -3,7 +3,7 @@ use aio_platform::worktree::{RepoKind, detect_repo_kind_local};
 use aio_workbench::is_image_path;
 use gpui::{
     BoxShadow, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, div, hsla, point,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, div, hsla, point,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -2564,6 +2564,84 @@ fn inline_error(err: Option<String>) -> impl IntoElement {
         })
 }
 
+/// Shared keyboard-selection + viewport scroll tracking for scrollable picker lists.
+///
+/// Bind `.track_scroll(selection.scroll_handle())` on the direct parent `overflow_y_scroll()`
+/// container of the selectable rows so `move_down` / `move_up` / `reset` always keep the
+/// highlighted item inside the visible viewport.
+pub struct ListSelection {
+    index: usize,
+    scroll: ScrollHandle,
+}
+
+impl Default for ListSelection {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ListSelection {
+    pub fn new() -> Self {
+        Self {
+            index: 0,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn clamped(&self, len: usize) -> usize {
+        if len == 0 {
+            0
+        } else {
+            self.index.min(len - 1)
+        }
+    }
+
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    pub fn reset(&mut self) {
+        self.index = 0;
+        self.scroll.scroll_to_item(0);
+    }
+
+    pub fn set_without_scroll(&mut self, index: usize) {
+        self.index = index;
+    }
+
+    pub fn move_down(&mut self, len: usize) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let cur = self.clamped(len);
+        self.index = (cur + 1) % len;
+        self.scroll.scroll_to_item(self.index);
+        true
+    }
+
+    pub fn move_up(&mut self, len: usize) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let cur = self.clamped(len);
+        self.index = if cur == 0 { len - 1 } else { cur - 1 };
+        self.scroll.scroll_to_item(self.index);
+        true
+    }
+
+    pub fn handle_arrow_key(&mut self, key: &str, len: usize) -> bool {
+        match key {
+            "down" => self.move_down(len),
+            "up" => self.move_up(len),
+            _ => false,
+        }
+    }
+}
+
 /// Shared full-bleed centered modal backdrop (Single Source of Truth for modal centering).
 pub(super) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
     div()
@@ -2647,4 +2725,31 @@ fn list_dirs_and_images(dir_path: &str) -> Vec<(String, String, bool)> {
     });
     out.truncate(200);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ListSelection;
+
+    #[test]
+    fn list_selection_wraps_clamps_and_resets() {
+        let mut sel = ListSelection::new();
+        assert!(!sel.move_down(0));
+        assert!(!sel.move_up(0));
+        assert_eq!(sel.clamped(0), 0);
+
+        assert!(sel.move_down(3));
+        assert_eq!(sel.index(), 1);
+        assert!(sel.move_down(3));
+        assert_eq!(sel.index(), 2);
+        assert!(sel.move_down(3));
+        assert_eq!(sel.index(), 0);
+
+        assert!(sel.move_up(3));
+        assert_eq!(sel.index(), 2);
+        assert_eq!(sel.clamped(2), 1);
+
+        sel.reset();
+        assert_eq!(sel.index(), 0);
+    }
 }

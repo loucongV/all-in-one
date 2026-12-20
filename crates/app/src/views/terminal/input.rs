@@ -58,15 +58,7 @@ impl TerminalView {
                 self.focus_grid(window, cx);
             } else if matches!(self.dialog, Some(Dialog::PickHost)) {
                 let len = self.filtered_hosts(cx).len();
-                if len > 0 && key == "down" {
-                    self.host_selected_idx = (self.host_selected_idx + 1) % len;
-                    cx.notify();
-                } else if len > 0 && key == "up" {
-                    self.host_selected_idx = if self.host_selected_idx == 0 {
-                        len - 1
-                    } else {
-                        self.host_selected_idx - 1
-                    };
+                if self.host_selection.handle_arrow_key(key, len) {
                     cx.notify();
                 } else if key == "enter" {
                     self.confirm_host_picker(window, cx);

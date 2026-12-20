@@ -278,21 +278,13 @@ impl AioApp {
 
         // Filter and rank slash commands & `@` workspace files (matches keyboard navigation)
         let slash_suggestions = self.current_slash_suggestions(cx);
-        let slash_active_idx = if slash_suggestions.is_empty() {
-            0
-        } else {
-            self.slash_selected_idx.min(slash_suggestions.len() - 1)
-        };
+        let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
         let at_suggestions = if slash_suggestions.is_empty() {
             self.current_at_file_suggestions(cx)
         } else {
             Vec::new()
         };
-        let at_active_idx = if at_suggestions.is_empty() {
-            0
-        } else {
-            self.slash_selected_idx.min(at_suggestions.len() - 1)
-        };
+        let at_active_idx = self.slash_selection.clamped(at_suggestions.len());
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
@@ -661,7 +653,7 @@ impl AioApp {
                                 .max_w(px(860.0))
                                 .max_h(px(268.0))
                                 .id("composer-slash-popup")
-                                .track_scroll(&self.slash_scroll_handle)
+                                .track_scroll(self.slash_selection.scroll_handle())
                                 .overflow_y_scroll()
                                 .rounded_xl()
                                 .bg(c(BG_PANEL))
@@ -702,8 +694,8 @@ impl AioApp {
                                             .justify_between()
                                             .gap_3()
                                             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                                if *hovered && this.slash_selected_idx != i {
-                                                    this.slash_selected_idx = i;
+                                                if *hovered && this.slash_selection.index() != i {
+                                                    this.slash_selection.set_without_scroll(i);
                                                     cx.notify();
                                                 }
                                             }))
@@ -800,7 +792,7 @@ impl AioApp {
                                 .max_w(px(860.0))
                                 .max_h(px(268.0))
                                 .id("composer-at-popup")
-                                .track_scroll(&self.slash_scroll_handle)
+                                .track_scroll(self.slash_selection.scroll_handle())
                                 .overflow_y_scroll()
                                 .rounded_xl()
                                 .bg(c(BG_PANEL))
@@ -821,6 +813,7 @@ impl AioApp {
                                     div()
                                         .id(SharedString::from(format!("at-file-{i}")))
                                         .h(px(32.0))
+                                        .flex_shrink_0()
                                         .px_3()
                                         .rounded_lg()
                                         .cursor_pointer()
@@ -835,8 +828,8 @@ impl AioApp {
                                         .justify_between()
                                         .gap_3()
                                         .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                            if *hovered && this.slash_selected_idx != i {
-                                                this.slash_selected_idx = i;
+                                            if *hovered && this.slash_selection.index() != i {
+                                                this.slash_selection.set_without_scroll(i);
                                                 cx.notify();
                                             }
                                         }))

@@ -31,6 +31,7 @@ use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
 
 use super::code_highlight::openidea_highlighter_factory;
+use super::modals::ListSelection;
 use lsp::{
     CodeDefinitionProvider, CodeHoverProvider, SharedOpenedDoc, SharedProjectIndex,
     build_show_document_handler,
@@ -244,13 +245,13 @@ pub struct CodeWorkbenchView {
     pub(super) search_input: Entity<InputState>,
     pub(super) search_tab: SearchEverywhereTab,
     pub(super) search_results: Vec<SearchEverywhereItem>,
-    pub(super) search_selected_idx: usize,
+    pub(super) search_selection: ListSelection,
     pub(super) search_loading: bool,
     pub(super) search_seq: u64,
     pub(super) double_shift: DoubleShiftDetector,
     pub(super) recent_filter_input: Entity<InputState>,
-    pub(super) recent_selected_idx: usize,
-    pub(super) nav_selected_idx: usize,
+    pub(super) recent_selection: ListSelection,
+    pub(super) nav_selection: ListSelection,
     pub(super) goto_line_input: Entity<InputState>,
     pub(super) overlay_error: Option<String>,
     pub(super) notice: Option<(String, bool)>,
@@ -317,7 +318,7 @@ impl CodeWorkbenchView {
             window,
             |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
-                    this.search_selected_idx = 0;
+                    this.search_selection.reset();
                     this.refresh_search_everywhere(window, cx);
                 }
                 InputEvent::PressEnter { .. } => {
@@ -331,7 +332,7 @@ impl CodeWorkbenchView {
             window,
             |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
-                    this.recent_selected_idx = 0;
+                    this.recent_selection.reset();
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -388,13 +389,13 @@ impl CodeWorkbenchView {
             search_input,
             search_tab: SearchEverywhereTab::All,
             search_results: Vec::new(),
-            search_selected_idx: 0,
+            search_selection: ListSelection::new(),
             search_loading: false,
             search_seq: 0,
             double_shift: DoubleShiftDetector::default(),
             recent_filter_input,
-            recent_selected_idx: 0,
-            nav_selected_idx: 0,
+            recent_selection: ListSelection::new(),
+            nav_selection: ListSelection::new(),
             goto_line_input,
             overlay_error: None,
             notice: None,
@@ -1683,7 +1684,7 @@ impl CodeWorkbenchView {
         }
         self.overlay = Some(CodeOverlay::SearchEverywhere);
         self.search_tab = tab;
-        self.search_selected_idx = 0;
+        self.search_selection.reset();
         self.overlay_error = None;
         self.search_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -1700,7 +1701,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         self.search_tab = tab;
-        self.search_selected_idx = 0;
+        self.search_selection.reset();
         self.refresh_search_everywhere(window, cx);
         cx.notify();
     }
@@ -1942,7 +1943,7 @@ impl CodeWorkbenchView {
             let _ = this.update(cx, |view, cx| {
                 if view.search_seq == seq {
                     view.search_results = items;
-                    view.search_selected_idx = 0;
+                    view.search_selection.reset();
                     view.search_loading = false;
                     cx.notify();
                 }
@@ -1959,7 +1960,7 @@ impl CodeWorkbenchView {
         if self.search_results.is_empty() {
             return;
         }
-        let idx = self.search_selected_idx.min(self.search_results.len() - 1);
+        let idx = self.search_selection.clamped(self.search_results.len());
         let item = self.search_results[idx].clone();
         self.overlay = None;
         let target_pos = item.line.map(|l| (l, item.col.unwrap_or(0)));
@@ -1971,7 +1972,7 @@ impl CodeWorkbenchView {
             return;
         }
         self.overlay = Some(CodeOverlay::RecentFiles);
-        self.recent_selected_idx = 0;
+        self.recent_selection.reset();
         self.overlay_error = None;
         self.recent_filter_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -2016,7 +2017,7 @@ impl CodeWorkbenchView {
             cx.notify();
             return;
         }
-        let idx = self.recent_selected_idx.min(items.len() - 1);
+        let idx = self.recent_selection.clamped(items.len());
         let chosen = items[idx].clone();
         self.overlay = None;
         self.open_file(chosen, self.active_pane, None, true, window, cx);
@@ -2162,66 +2163,30 @@ impl CodeWorkbenchView {
                         return CodeKeyOutcome::Handled;
                     }
                     let len = self.search_results.len();
-                    if len > 0 {
-                        if key == "down" {
-                            self.search_selected_idx = (self.search_selected_idx + 1) % len;
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
-                        if key == "up" {
-                            self.search_selected_idx = if self.search_selected_idx == 0 {
-                                len - 1
-                            } else {
-                                self.search_selected_idx - 1
-                            };
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
+                    if self.search_selection.handle_arrow_key(key, len) {
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
                     }
                 }
                 CodeOverlay::RecentFiles => {
                     let len = self.filtered_recent_files(cx).len();
-                    if len > 0 {
-                        if key == "down" {
-                            self.recent_selected_idx = (self.recent_selected_idx + 1) % len;
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
-                        if key == "up" {
-                            self.recent_selected_idx = if self.recent_selected_idx == 0 {
-                                len - 1
-                            } else {
-                                self.recent_selected_idx - 1
-                            };
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
+                    if self.recent_selection.handle_arrow_key(key, len) {
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
                     }
                 }
                 CodeOverlay::Locations { items, .. } => {
                     let len = items.len();
-                    if len > 0 {
-                        if key == "down" {
-                            self.nav_selected_idx = (self.nav_selected_idx + 1) % len;
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
-                        if key == "up" {
-                            self.nav_selected_idx = if self.nav_selected_idx == 0 {
-                                len - 1
-                            } else {
-                                self.nav_selected_idx - 1
-                            };
-                            cx.notify();
-                            return CodeKeyOutcome::Handled;
-                        }
-                        if key == "enter" {
-                            let idx = self.nav_selected_idx.min(len - 1);
-                            let chosen = items[idx].clone();
-                            self.overlay = None;
-                            self.open_location(&chosen.location, chosen.subproject, window, cx);
-                            return CodeKeyOutcome::Handled;
-                        }
+                    if self.nav_selection.handle_arrow_key(key, len) {
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
+                    }
+                    if len > 0 && key == "enter" {
+                        let idx = self.nav_selection.clamped(len);
+                        let chosen = items[idx].clone();
+                        self.overlay = None;
+                        self.open_location(&chosen.location, chosen.subproject, window, cx);
+                        return CodeKeyOutcome::Handled;
                     }
                 }
                 _ => {}

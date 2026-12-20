@@ -1656,9 +1656,7 @@ impl CodeWorkbenchView {
     fn render_search_everywhere_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.search_tab;
         let query_empty = self.search_input.read(cx).value().trim().is_empty();
-        let selected = self
-            .search_selected_idx
-            .min(self.search_results.len().saturating_sub(1));
+        let selected = self.search_selection.clamped(self.search_results.len());
 
         div()
             .w(px(ModalSize::Lg.width_px()))
@@ -1753,6 +1751,7 @@ impl CodeWorkbenchView {
                     .min_h(px(220.0))
                     .max_h(px(360.0))
                     .id("code-se-results-scroll")
+                    .track_scroll(self.search_selection.scroll_handle())
                     .overflow_y_scroll()
                     .p_1p5()
                     .flex()
@@ -1816,6 +1815,7 @@ impl CodeWorkbenchView {
                             div()
                                 .id(SharedString::from(format!("code-se-row-{ix}")))
                                 .h(px(30.0))
+                                .flex_shrink_0()
                                 .px_2p5()
                                 .rounded_sm()
                                 .cursor_pointer()
@@ -1888,11 +1888,7 @@ impl CodeWorkbenchView {
     fn render_recent_files_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.filtered_recent_files(cx);
         let ws_root = self.active_workspace().map(|w| w.root());
-        let selected_idx = if items.is_empty() {
-            0
-        } else {
-            self.recent_selected_idx.min(items.len() - 1)
-        };
+        let selected_idx = self.recent_selection.clamped(items.len());
 
         div()
             .w(px(ModalSize::Md.width_px()))
@@ -1932,6 +1928,7 @@ impl CodeWorkbenchView {
                 div()
                     .h(px(300.0))
                     .id("code-recent-list")
+                    .track_scroll(self.recent_selection.scroll_handle())
                     .overflow_y_scroll()
                     .p_1p5()
                     .flex()
@@ -1960,6 +1957,7 @@ impl CodeWorkbenchView {
                         div()
                             .id(SharedString::from(format!("code-recent-row-{ix}")))
                             .h(px(30.0))
+                            .flex_shrink_0()
                             .px_2p5()
                             .rounded_sm()
                             .cursor_pointer()
@@ -2060,11 +2058,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ws_root = self.active_workspace().map(|w| w.root());
-        let selected_idx = if items.is_empty() {
-            0
-        } else {
-            self.nav_selected_idx.min(items.len() - 1)
-        };
+        let selected_idx = self.nav_selection.clamped(items.len());
 
         div()
             .w(px(ModalSize::Md.width_px()))
@@ -2098,6 +2092,7 @@ impl CodeWorkbenchView {
                 div()
                     .max_h(px(320.0))
                     .id("code-nav-locations-list")
+                    .track_scroll(self.nav_selection.scroll_handle())
                     .overflow_y_scroll()
                     .p_1p5()
                     .flex()
@@ -2129,6 +2124,7 @@ impl CodeWorkbenchView {
                         div()
                             .id(SharedString::from(format!("code-nav-loc-{ix}")))
                             .h(px(30.0))
+                            .flex_shrink_0()
                             .px_2p5()
                             .rounded_sm()
                             .cursor_pointer()

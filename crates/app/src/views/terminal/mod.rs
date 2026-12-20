@@ -24,6 +24,7 @@ use gpui_component::{
 };
 
 use crate::theme::*;
+use crate::views::modals::ListSelection;
 
 const GRID_CONTEXT: &str = "TerminalGrid";
 
@@ -45,7 +46,7 @@ pub struct TerminalView {
     search: Entity<InputState>,
     rename: Entity<InputState>,
     host_filter: Entity<InputState>,
-    host_selected_idx: usize,
+    host_selection: ListSelection,
     searching: bool,
     dialog: Option<Dialog>,
     notice: Option<String>,
@@ -131,7 +132,7 @@ impl TerminalView {
             window,
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.host_selected_idx = 0;
+                    this.host_selection.reset();
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -152,7 +153,7 @@ impl TerminalView {
             search,
             rename,
             host_filter,
-            host_selected_idx: 0,
+            host_selection: ListSelection::new(),
             searching: false,
             dialog: None,
             notice: None,
@@ -513,7 +514,7 @@ impl TerminalView {
     pub(super) fn open_host_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_hosts();
         self.dialog = Some(Dialog::PickHost);
-        self.host_selected_idx = 0;
+        self.host_selection.reset();
         self.host_filter
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.defer_in(window, |this, window, cx| {
@@ -555,7 +556,7 @@ impl TerminalView {
         if hosts.is_empty() {
             return;
         }
-        let idx = self.host_selected_idx.min(hosts.len() - 1);
+        let idx = self.host_selection.clamped(hosts.len());
         let chosen = hosts[idx].clone();
         self.dialog = None;
         self.open_ssh_host(chosen, window, cx);
