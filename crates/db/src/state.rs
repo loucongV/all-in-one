@@ -15,6 +15,16 @@ use crate::redis_engine::RedisSource;
 
 pub const SQL_WORKBENCH_KV_KEY: &str = "sql.workbench.v1";
 pub const DEFAULT_PAGE_SIZE: usize = 200;
+pub const DEFAULT_RESULT_HEIGHT: f32 = 280.0;
+pub const DEFAULT_RESULT_WIDTH: f32 = 480.0;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultPaneDock {
+    #[default]
+    Bottom,
+    Right,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedConsoleTab {
@@ -41,6 +51,14 @@ pub struct SqlWorkbenchStoreState {
     pub console_tabs: Vec<SavedConsoleTab>,
     pub active_tab_id: Option<String>,
     pub page_size: usize,
+    /// Docking position of the SQL Console result pane (`Bottom` or `Right`).
+    pub result_dock: ResultPaneDock,
+    /// Height in px when docked at the bottom.
+    pub result_height: f32,
+    /// Width in px when docked on the right.
+    pub result_width: f32,
+    /// Whether the SQL Console result pane is collapsed.
+    pub result_collapsed: bool,
 }
 
 impl Default for SqlWorkbenchStoreState {
@@ -54,6 +72,10 @@ impl Default for SqlWorkbenchStoreState {
             console_tabs: Vec::new(),
             active_tab_id: None,
             page_size: DEFAULT_PAGE_SIZE,
+            result_dock: ResultPaneDock::Bottom,
+            result_height: DEFAULT_RESULT_HEIGHT,
+            result_width: DEFAULT_RESULT_WIDTH,
+            result_collapsed: false,
         }
     }
 }
@@ -109,6 +131,9 @@ mod tests {
             sql: "SELECT 1;".into(),
         });
         state.active_tab_id = Some("tab-1".into());
+        state.result_dock = ResultPaneDock::Right;
+        state.result_width = 560.0;
+        state.result_collapsed = true;
         state.save(&db).unwrap();
 
         let loaded = SqlWorkbenchStoreState::load(&db);
@@ -116,5 +141,8 @@ mod tests {
         assert_eq!(loaded.console_tabs.len(), 1);
         assert_eq!(loaded.console_tabs[0].sql, "SELECT 1;");
         assert!(loaded.confirm_prod_writes);
+        assert_eq!(loaded.result_dock, ResultPaneDock::Right);
+        assert_eq!(loaded.result_width, 560.0);
+        assert!(loaded.result_collapsed);
     }
 }

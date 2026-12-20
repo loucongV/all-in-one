@@ -24,4 +24,7 @@ pub use redis_engine::{
 pub use safety::{SqlRisk, classify_sql_risk};
 pub use secrets::DbSecretStore;
 pub use ssh_bridge::{MappedSshTunnel, map_aio_host_to_ssh};
-pub use state::{DEFAULT_PAGE_SIZE, SQL_WORKBENCH_KV_KEY, SavedConsoleTab, SqlWorkbenchStoreState};
+pub use state::{
+    DEFAULT_PAGE_SIZE, DEFAULT_RESULT_HEIGHT, DEFAULT_RESULT_WIDTH, ResultPaneDock,
+    SQL_WORKBENCH_KV_KEY, SavedConsoleTab, SqlWorkbenchStoreState,
+};

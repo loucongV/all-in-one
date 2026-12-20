@@ -299,11 +299,46 @@ impl AioApp {
             .len();
 
         let top_items = [
-            (DomainTab::Agent, "agent", IconName::Bot, "Agent 工作台", true),
-            (DomainTab::Code, "code", IconName::Code, "代码工作台", false),
-            (DomainTab::Terminal, "terminal", IconName::Terminal, "终端工作区", false),
-            (DomainTab::Ssh, "ssh", IconName::Server, "SSH 主机", false),
-            (DomainTab::Sql, "sql", IconName::Database, "数据库", false),
+            (
+                DomainTab::Agent,
+                "agent",
+                IconName::Bot,
+                "智能体",
+                "Agent 工作台",
+                true,
+            ),
+            (
+                DomainTab::Code,
+                "code",
+                IconName::Code,
+                "代码",
+                "代码工作台",
+                false,
+            ),
+            (
+                DomainTab::Terminal,
+                "terminal",
+                IconName::Terminal,
+                "终端",
+                "终端工作区",
+                false,
+            ),
+            (
+                DomainTab::Ssh,
+                "ssh",
+                IconName::Server,
+                "主机",
+                "SSH 主机",
+                false,
+            ),
+            (
+                DomainTab::Sql,
+                "sql",
+                IconName::Database,
+                "数据库",
+                "数据库工作台",
+                false,
+            ),
         ];
 
         div()
@@ -313,9 +348,7 @@ impl AioApp {
             .bg(c(BG_CHROME))
             .border_r_1()
             .border_color(c(BORDER_SUBTLE))
-            // Align top 30x30 icon center (4 + 15 = 19px) with the 38px subbar row so
-            // the horizontal divider under "项目" sits cleanly between the first two icons.
-            .pt(px(4.0))
+            .pt(px(6.0))
             .pb_2()
             .flex()
             .flex_col()
@@ -323,96 +356,137 @@ impl AioApp {
             .justify_between()
             .child(
                 div()
+                    .w_full()
+                    .px(px(4.0))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_2()
-                    .children(top_items.into_iter().map(|(tab, key, ic, label, show_badge)| {
-                        let active = self.domain == tab;
-                        div()
-                            .id(SharedString::from(format!("rail-{key}")))
-                            .relative()
-                            .w(px(30.0))
-                            .h(px(30.0))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-                            .border_1()
-                            .border_color(if active {
-                                c(BORDER_STRONG)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip(label))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_domain(tab, window, cx);
-                            }))
-                            .child(icon(ic, 15.0).text_color(if active {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            }))
-                            .when(show_badge && session_count > 0, |d| {
-                                d.child(
+                    .gap_1()
+                    .children(top_items.into_iter().map(
+                        |(tab, key, ic, short_label, full_tip, show_badge)| {
+                            let active = self.domain == tab;
+                            div()
+                                .id(SharedString::from(format!("rail-{key}")))
+                                .relative()
+                                .w_full()
+                                .py(px(5.0))
+                                .rounded_md()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(2.0))
+                                .cursor_pointer()
+                                .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
+                                .border_1()
+                                .border_color(if active {
+                                    c(BORDER_STRONG)
+                                } else {
+                                    c(BG_CHROME)
+                                })
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip(full_tip))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_domain(tab, window, cx);
+                                }))
+                                .child(icon(ic, 16.0).text_color(if active {
+                                    c(TEXT_PRIMARY)
+                                } else {
+                                    c(TEXT_MUTED)
+                                }))
+                                .child(
                                     div()
-                                        .absolute()
-                                        .bottom(px(-2.0))
-                                        .right(px(-2.0))
-                                        .min_w(px(14.0))
-                                        .h(px(14.0))
-                                        .px(px(3.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .bg(c(ACCENT_BLUE))
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .text_size(px(9.0))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .child(session_count.to_string()),
+                                        .text_size(px(10.0))
+                                        .line_height(px(12.0))
+                                        .font_weight(if active {
+                                            gpui::FontWeight::MEDIUM
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        })
+                                        .child(short_label),
                                 )
-                            })
-                    })),
+                                .when(show_badge && session_count > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(2.0))
+                                            .right(px(5.0))
+                                            .min_w(px(14.0))
+                                            .h(px(14.0))
+                                            .px(px(3.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_full()
+                                            .bg(c(ACCENT_BLUE))
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .text_size(px(9.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child(session_count.to_string()),
+                                    )
+                                })
+                        },
+                    )),
             )
             .child(
                 div()
+                    .w_full()
+                    .px(px(4.0))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .id("rail-search-btn")
-                            .w(px(30.0))
-                            .h(px(30.0))
+                            .w_full()
+                            .py(px(5.0))
                             .rounded_md()
                             .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(2.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .tooltip(tip("全局快捷检索 (Ctrl+K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_MUTED))),
+                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_MUTED)))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .line_height(px(12.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("搜索"),
+                            ),
                     )
                     .child(
                         div()
                             .id("rail-settings-btn")
-                            .w(px(30.0))
-                            .h(px(30.0))
+                            .w_full()
+                            .py(px(5.0))
                             .rounded_md()
                             .flex()
+                            .flex_col()
                             .items_center()
                             .justify_center()
+                            .gap(px(2.0))
                             .cursor_pointer()
                             .bg(if self.domain == DomainTab::Settings {
                                 c(BG_ACTIVE)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .border_1()
+                            .border_color(if self.domain == DomainTab::Settings {
+                                c(BORDER_STRONG)
                             } else {
                                 c(BG_CHROME)
                             })
@@ -427,7 +501,18 @@ impl AioApp {
                                 } else {
                                     c(TEXT_MUTED)
                                 },
-                            )),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .line_height(px(12.0))
+                                    .text_color(if self.domain == DomainTab::Settings {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .child("设置"),
+                            ),
                     ),
             )
     }

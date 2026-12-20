@@ -16,19 +16,20 @@ use std::sync::{Arc, Mutex};
 
 use aio_db::ide_core::{CancellationToken, IpcPath};
 use aio_db::ide_db::{
-    DataSource, Databases, DbColor, DbSsh, DbSshAuth, HistoryEntry, PlanNode, QueryResult, SortKey,
+    DataSource, Databases, DbColor, DbSsh, DbSshAuth, HistoryEntry, QueryResult, SortKey,
     TableDetails, TableInfo,
 };
 use aio_db::{
-    ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, SavedConsoleTab, SqlRisk,
-    SqlWorkbenchStoreState, classify_sql_risk, export, map_aio_host_to_ssh,
+    ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, ResultPaneDock,
+    SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, classify_sql_risk, export,
+    map_aio_host_to_ssh,
 };
 use aio_platform::Database;
 use aio_platform::ssh::Host as SshHost;
 use aio_workbench::WorkbenchService;
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, ScrollHandle,
-    Subscription, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, Pixels, Point,
+    ScrollHandle, Subscription, Window,
 };
 use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
 use gpui_component::input::{InputEvent, InputState};
@@ -46,9 +47,28 @@ pub enum SqlKeyOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomPaneTab {
-    Result,
-    Plan,
+    Result(usize),
     Message,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryDrawerState {
+    pub source_id: String,
+    pub source_name: String,
+    pub entries: Vec<HistoryEntry>,
+    pub loading: bool,
+}
+
+/// One independent result set produced by a statement in a SQL Console execution.
+pub struct ConsoleResultSet {
+    pub id: String,
+    pub title: String,
+    pub table_hint: Option<String>,
+    pub sql: String,
+    pub result: QueryResult,
+    pub table: Entity<TableState<SqlResultTableDelegate>>,
+    pub selected_cell: Option<(usize, usize)>,
+    pub _table_sub: Subscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,10 +93,8 @@ pub struct ConnectionFormState {
     pub connection_type: ConnectionType,
     pub redis_mode: RedisDeployMode,
     pub redis_tls: bool,
-    pub save_password: bool,
     pub has_saved_password: bool,
     pub forget_password: bool,
-    pub read_only: bool,
     pub tags: Vec<String>,
     pub ssh_mode: SshTunnelMode,
     pub selected_aio_host_id: Option<Uuid>,
@@ -96,10 +114,6 @@ pub enum SqlOverlay {
         risk: SqlRisk,
         statements: Vec<String>,
     },
-    History {
-        source_name: String,
-        entries: Vec<HistoryEntry>,
-    },
     ConfirmDeleteSource {
         source_id: String,
         source_name: String,
@@ -111,14 +125,11 @@ pub enum SqlTabKind {
     Console {
         editor: Entity<EditorState>,
         completion: SharedSqlCompletion,
-        table: Entity<TableState<SqlResultTableDelegate>>,
-        last_result: Option<QueryResult>,
-        last_plan: Vec<PlanNode>,
+        result_sets: Vec<ConsoleResultSet>,
+        messages: Vec<String>,
         last_message: Option<String>,
         last_error: Option<String>,
         bottom_tab: BottomPaneTab,
-        selected_cell: Option<(usize, usize)>,
-        _table_sub: Subscription,
     },
     TableData {
         source_id: String,
@@ -130,7 +141,7 @@ pub enum SqlTabKind {
         offset: u64,
         limit: u64,
         table: Entity<TableState<SqlResultTableDelegate>>,
-        last_result: Option<QueryResult>,
+        last_result: Option<Box<QueryResult>>,
         details: Option<Box<TableDetails>>,
         last_error: Option<String>,
         selected_cell: Option<(usize, usize)>,
@@ -176,10 +187,17 @@ pub struct SqlWorkbenchView {
 
     pub(super) tree_scroll: ScrollHandle,
     pub(super) tree_filter_input: Entity<InputState>,
+    pub(super) selected_tag: Option<String>,
 
     pub(super) tabs: Vec<SqlTab>,
     pub(super) active_tab_id: Option<String>,
     next_console_num: usize,
+
+    pub(super) result_maximized: bool,
+    pub(super) result_resize: Option<(ResultPaneDock, Point<Pixels>, f32)>,
+
+    pub(super) history_drawer: Option<HistoryDrawerState>,
+    pub(super) f_history_filter: Entity<InputState>,
 
     pub(super) overlay: Option<SqlOverlay>,
     // Connection modal inputs (created once and reused cleanly across modal opens).
@@ -222,6 +240,17 @@ impl SqlWorkbenchView {
             cx.new(|cx| InputState::new(window, cx).placeholder("过滤数据源 / 表名..."));
         let sub_filter = cx.subscribe_in(
             &tree_filter_input,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let f_history_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("过滤历史 SQL..."));
+        let sub_hist_filter = cx.subscribe_in(
+            &f_history_filter,
             window,
             |_this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -293,9 +322,14 @@ impl SqlWorkbenchView {
             source_errors: HashMap::new(),
             tree_scroll: ScrollHandle::new(),
             tree_filter_input,
+            selected_tag: None,
             tabs: Vec::new(),
             active_tab_id: None,
             next_console_num: 1,
+            result_maximized: false,
+            result_resize: None,
+            history_drawer: None,
+            f_history_filter,
             overlay: None,
             f_name,
             f_host,
@@ -315,7 +349,7 @@ impl SqlWorkbenchView {
             f_ssh_secret,
             notice: None,
             notice_seq: 0,
-            _subscriptions: vec![sub_filter, sub_tag],
+            _subscriptions: vec![sub_filter, sub_hist_filter, sub_tag],
         };
 
         // Restore saved SQL console tabs when present.
@@ -548,32 +582,6 @@ impl SqlWorkbenchView {
             st
         });
 
-        let tab_id_for_sub = id.clone();
-        let table = cx.new(|cx| {
-            TableState::new(SqlResultTableDelegate::empty(), window, cx)
-                .cell_selectable(true)
-                .row_selectable(true)
-        });
-        let table_sub = cx.subscribe(&table, move |this, _, ev: &TableEvent, cx| match ev {
-            TableEvent::SelectCell(r, c) => {
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id_for_sub)
-                    && let SqlTabKind::Console { selected_cell, .. } = &mut tab.kind
-                {
-                    *selected_cell = Some((*r, *c));
-                    cx.notify();
-                }
-            }
-            TableEvent::SelectRow(r) => {
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id_for_sub)
-                    && let SqlTabKind::Console { selected_cell, .. } = &mut tab.kind
-                {
-                    *selected_cell = Some((*r, 1));
-                    cx.notify();
-                }
-            }
-            _ => {}
-        });
-
         self.tabs.push(SqlTab {
             id,
             title,
@@ -584,16 +592,96 @@ impl SqlWorkbenchView {
             kind: SqlTabKind::Console {
                 editor,
                 completion,
-                table,
-                last_result: None,
-                last_plan: Vec::new(),
+                result_sets: Vec::new(),
+                messages: Vec::new(),
                 last_message: None,
                 last_error: None,
-                bottom_tab: BottomPaneTab::Result,
-                selected_cell: None,
-                _table_sub: table_sub,
+                bottom_tab: BottomPaneTab::Result(0),
             },
         });
+    }
+
+    pub(super) fn toggle_result_dock(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        self.result_maximized = false;
+        self.store.result_collapsed = false;
+        self.store.result_dock = match self.store.result_dock {
+            ResultPaneDock::Bottom => ResultPaneDock::Right,
+            ResultPaneDock::Right => ResultPaneDock::Bottom,
+        };
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_result_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        self.result_maximized = false;
+        self.store.result_collapsed = !self.store.result_collapsed;
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_result_maximized(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        if self.store.result_collapsed {
+            self.store.result_collapsed = false;
+            self.result_maximized = true;
+        } else {
+            self.result_maximized = !self.result_maximized;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn resize_result_pane(&mut self, position: Point<Pixels>, window: &Window) {
+        let viewport = window.viewport_size();
+        match self.result_resize {
+            Some((ResultPaneDock::Bottom, start, start_h)) => {
+                let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
+                self.store.result_height =
+                    (start_h + f32::from(start.y - position.y)).clamp(120.0, max_h);
+            }
+            Some((ResultPaneDock::Right, start, start_w)) => {
+                let max_w = (f32::from(viewport.width) - 420.0).max(300.0);
+                self.store.result_width =
+                    (start_w + f32::from(start.x - position.x)).clamp(260.0, max_w);
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn finish_result_resize(&mut self, cx: &mut Context<Self>) {
+        if self.result_resize.take().is_some() {
+            self.persist_state(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_console_result_set(
+        &mut self,
+        tab_id: &str,
+        result_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let SqlTabKind::Console {
+                result_sets,
+                bottom_tab,
+                ..
+            } = &mut tab.kind
+            && let Some(pos) = result_sets.iter().position(|r| r.id == result_id)
+        {
+            result_sets.remove(pos);
+            if let BottomPaneTab::Result(cur) = *bottom_tab {
+                if result_sets.is_empty() {
+                    *bottom_tab = BottomPaneTab::Result(0);
+                } else if cur >= result_sets.len() {
+                    *bottom_tab = BottomPaneTab::Result(result_sets.len() - 1);
+                } else if pos < cur {
+                    *bottom_tab = BottomPaneTab::Result(cur - 1);
+                }
+            }
+            cx.notify();
+        }
     }
 
     pub fn close_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
@@ -635,10 +723,30 @@ impl SqlWorkbenchView {
             None
         };
         if let Some(tid) = tab_id {
-            self.load_completion_for_tab(tid, source_id, default_db, window, cx);
+            self.load_completion_for_tab(tid, source_id.clone(), default_db, window, cx);
+        }
+        if !self.databases_by_source.contains_key(&source_id) {
+            self.expand_and_introspect_source(source_id, false, window, cx);
         }
         self.persist_state(cx);
         cx.notify();
+    }
+
+    /// Returns `(tag_name, source_count)` across both SQL and Redis sources, sorted alphabetically.
+    pub(super) fn tag_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for src in &self.sources {
+            for tag in self.tags_for_sql_source(&src.id) {
+                *counts.entry(tag).or_insert(0) += 1;
+            }
+        }
+        for rsrc in &self.store.redis_sources {
+            for tag in &rsrc.tags {
+                *counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().collect()
     }
 
     pub fn set_active_tab_database(
@@ -764,10 +872,8 @@ impl SqlWorkbenchView {
             connection_type: ConnectionType::Default,
             redis_mode: RedisDeployMode::Standalone,
             redis_tls: false,
-            save_password: true,
             has_saved_password: false,
             forget_password: false,
-            read_only: false,
             tags: Vec::new(),
             ssh_mode: SshTunnelMode::Disabled,
             selected_aio_host_id: default_aio_host,
@@ -924,10 +1030,8 @@ impl SqlWorkbenchView {
             connection_type: conn_type,
             redis_mode: RedisDeployMode::Standalone,
             redis_tls: false,
-            save_password: src.save_password,
             has_saved_password: has_saved_pw,
             forget_password: false,
-            read_only: src.read_only,
             tags,
             ssh_mode,
             selected_aio_host_id,
@@ -996,10 +1100,8 @@ impl SqlWorkbenchView {
             connection_type: src.connection_type,
             redis_mode: src.mode,
             redis_tls: src.tls,
-            save_password: src.save_password,
             has_saved_password: has_saved_pw,
             forget_password: false,
-            read_only: src.read_only,
             tags: src.tags,
             ssh_mode,
             selected_aio_host_id,
@@ -1144,8 +1246,8 @@ impl SqlWorkbenchView {
             username,
             db,
             tls: form.redis_tls,
-            read_only: form.read_only,
-            save_password: form.save_password,
+            read_only: false,
+            save_password: true,
             tags,
             aio_ssh_host_id,
         };
@@ -1319,8 +1421,8 @@ impl SqlWorkbenchView {
         source.file = file;
         source.url_only = url_only;
         source.url = url;
-        source.save_password = form.save_password;
-        source.read_only = form.read_only;
+        source.save_password = true;
+        source.read_only = false;
         source.color = if Self::is_prod_tagged(&tags) {
             Some(DbColor::Red)
         } else {
@@ -1471,7 +1573,6 @@ impl SqlWorkbenchView {
                 };
             let source_id = source.id.clone();
             let source_name = source.name.clone();
-            let save_pw = form.save_password;
             let forget_pw = form.forget_password;
             let kernel = Arc::clone(&self.kernel);
             let runtime = self.runtime.clone();
@@ -1480,16 +1581,12 @@ impl SqlWorkbenchView {
                 let sid = source_id.clone();
                 let pw_res = runtime
                     .spawn_blocking(move || -> anyhow::Result<Option<bool>> {
-                        if forget_pw {
+                        if let Some(pw) = password {
+                            kernel.secrets().save(&sid, &pw)?;
+                            Ok(Some(true))
+                        } else if forget_pw {
                             kernel.secrets().forget(&sid)?;
                             Ok(Some(false))
-                        } else if let Some(pw) = password {
-                            if save_pw {
-                                kernel.secrets().save(&sid, &pw)?;
-                                Ok(Some(true))
-                            } else {
-                                Ok(None)
-                            }
                         } else {
                             Ok(None)
                         }
@@ -1566,7 +1663,6 @@ impl SqlWorkbenchView {
 
         let source_id = source.id.clone();
         let source_name = source.name.clone();
-        let save_pw = form.save_password;
         let forget_pw = form.forget_password;
         let save_ssh = form.ssh_save_secret && linked_aio_host.is_none();
         let is_editing = form.editing_id.is_some();
@@ -1580,24 +1676,22 @@ impl SqlWorkbenchView {
                 .spawn(async move {
                     kernel.manager().save_sources(sources_to_save).await?;
                     let mut saved_flag: Option<bool> = None;
-                    if forget_pw {
+                    if let Some(pw) = password {
+                        let k_sec = Arc::clone(&kernel);
+                        let sid_sec = sid.clone();
+                        let pw_sec = pw.clone();
+                        tokio::task::spawn_blocking(move || {
+                            k_sec.secrets().save(&sid_sec, &pw_sec)
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                        saved_flag = Some(true);
+                        kernel.manager().set_password(&sid, Some(pw), false).await?;
+                    } else if forget_pw {
                         let _ = kernel.secrets().forget(&sid);
                         kernel.manager().set_password(&sid, None, false).await?;
                         saved_flag = Some(false);
-                    } else if let Some(pw) = password {
-                        if save_pw {
-                            let k_sec = Arc::clone(&kernel);
-                            let sid_sec = sid.clone();
-                            let pw_sec = pw.clone();
-                            tokio::task::spawn_blocking(move || {
-                                k_sec.secrets().save(&sid_sec, &pw_sec)
-                            })
-                            .await
-                            .ok()
-                            .and_then(Result::ok);
-                            saved_flag = Some(true);
-                        }
-                        kernel.manager().set_password(&sid, Some(pw), false).await?;
                     } else {
                         // Editing name/tags without re-entering password: keep & re-hydrate saved password!
                         let k_sec = Arc::clone(&kernel);
@@ -2087,12 +2181,7 @@ impl SqlWorkbenchView {
     // SQL Execution, Production Safety Guard, EXPLAIN, History, Transactions
     // -------------------------------------------------------------------------
 
-    pub fn run_active_console(
-        &mut self,
-        run_all: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn run_active_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -2110,40 +2199,31 @@ impl SqlWorkbenchView {
         let database = tab.database.clone();
         let target_id = DbKernel::target_id(&source_id, database.as_deref());
 
-        let (full_text, cursor_byte, selected_text) = match &tab.kind {
+        let (full_text, selected_text) = match &tab.kind {
             SqlTabKind::Console { editor, .. } => {
                 let editor = editor.clone();
                 editor.update(cx, |st, cx| {
                     let full = st.value().to_string();
-                    let cursor = st.cursor();
                     let sel = st.selected_text_range(false, window, cx).and_then(|r| {
                         let s = r.range.start.min(full.len());
                         let e = r.range.end.min(full.len());
                         (e > s).then(|| full[s..e].to_owned())
                     });
-                    (full, cursor, sel)
+                    (full, sel)
                 })
             }
             _ => return,
         };
 
-        let statements: Vec<String> = if let Some(sel) = selected_text
-            && !sel.trim().is_empty()
-        {
-            DbKernel::split_statements(&sel, source.driver)
-                .into_iter()
-                .map(|s| s.text)
-                .collect()
-        } else if run_all {
-            DbKernel::split_statements(&full_text, source.driver)
-                .into_iter()
-                .map(|s| s.text)
-                .collect()
-        } else {
-            DbKernel::statement_at_cursor(&full_text, cursor_byte, source.driver)
-                .map(|s| vec![s.text])
-                .unwrap_or_default()
+        // Run selection when highlighted; otherwise run all statements in the console.
+        let sql_to_run = match selected_text {
+            Some(sel) if !sel.trim().is_empty() => sel,
+            _ => full_text,
         };
+        let statements: Vec<String> = DbKernel::split_statements(&sql_to_run, source.driver)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
 
         if statements.is_empty() {
             self.set_transient_notice("没有可执行的 SQL 语句", 3, cx);
@@ -2232,81 +2312,166 @@ impl SqlWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     Self::sync_linked_ssh_secret(&kernel, &source_id, ssh_secret).await;
-                    let mut last_res: Option<QueryResult> = None;
-                    let mut summaries = Vec::new();
-                    for stmt in &statements {
-                        let r = kernel
+                    let mut collected: Vec<(usize, String, QueryResult)> = Vec::new();
+                    let mut logs: Vec<String> = Vec::new();
+                    let mut first_error: Option<String> = None;
+
+                    for (idx, stmt) in statements.iter().enumerate() {
+                        let stmt_no = idx + 1;
+                        let snippet = sql_log_snippet(stmt);
+                        match kernel
                             .manager()
                             .execute(&target_id, stmt, max_rows, &cancel)
-                            .await?;
-                        if let Some(aff) = r.affected {
-                            summaries.push(format!(
-                                "影响 {} 行 ({:.1} ms)",
-                                aff as i64, r.elapsed_ms
-                            ));
-                        } else {
-                            summaries.push(format!(
-                                "返回 {} 行{} ({:.1} ms)",
-                                r.rows.len(),
-                                if r.has_more { "+" } else { "" },
-                                r.elapsed_ms
-                            ));
+                            .await
+                        {
+                            Ok(r) => {
+                                if let Some(aff) = r.affected {
+                                    logs.push(format!(
+                                        "#{stmt_no} 影响 {} 行 ({:.1} ms) — {snippet}",
+                                        aff as i64, r.elapsed_ms
+                                    ));
+                                } else {
+                                    logs.push(format!(
+                                        "#{stmt_no} 返回 {} 行{} ({:.1} ms) — {snippet}",
+                                        r.rows.len(),
+                                        if r.has_more { "+" } else { "" },
+                                        r.elapsed_ms
+                                    ));
+                                }
+                                if !r.columns.is_empty() {
+                                    collected.push((stmt_no, stmt.clone(), r));
+                                }
+                            }
+                            Err(err) => {
+                                logs.push(format!("#{stmt_no} 执行失败: {} — {snippet}", err.message));
+                                first_error = Some(format!("语句 #{stmt_no} 失败: {}", err.message));
+                                break;
+                            }
                         }
-                        last_res = Some(r);
                     }
-                    Ok::<_, aio_db::ide_core::IdeError>((last_res, summaries.join(" · ")))
+
+                    (collected, logs, first_error)
                 })
                 .await;
 
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
+                // Auto-reveal result panel when a query finishes.
+                if view.store.result_collapsed {
+                    view.store.result_collapsed = false;
+                }
+
+                // Pre-build independent TableState + cell-selection subscription for each result set.
+                let (built_sets, logs, first_error) = match res {
+                    Ok((collected, logs, first_error)) => {
+                        let mut sets = Vec::with_capacity(collected.len());
+                        for (stmt_no, sql, qr) in collected {
+                            let result_id = Uuid::new_v4().to_string();
+                            let table_hint = extract_sql_table_hint(&sql);
+                            let title = result_tab_title(stmt_no, table_hint.as_deref());
+                            let delegate = SqlResultTableDelegate::from_result(&qr, 0, None);
+                            let table = cx.new(|cx| {
+                                TableState::new(delegate, window, cx)
+                                    .cell_selectable(true)
+                                    .row_selectable(true)
+                            });
+                            let tid_sub = tab_id.clone();
+                            let rid_sub = result_id.clone();
+                            let table_sub = cx.subscribe(
+                                &table,
+                                move |this, _, ev: &TableEvent, cx| match ev {
+                                    TableEvent::SelectCell(r, c) => {
+                                        if let Some(tab) =
+                                            this.tabs.iter_mut().find(|t| t.id == tid_sub)
+                                            && let SqlTabKind::Console { result_sets, .. } =
+                                                &mut tab.kind
+                                            && let Some(rs) =
+                                                result_sets.iter_mut().find(|s| s.id == rid_sub)
+                                        {
+                                            rs.selected_cell = Some((*r, *c));
+                                            cx.notify();
+                                        }
+                                    }
+                                    TableEvent::SelectRow(r) => {
+                                        if let Some(tab) =
+                                            this.tabs.iter_mut().find(|t| t.id == tid_sub)
+                                            && let SqlTabKind::Console { result_sets, .. } =
+                                                &mut tab.kind
+                                            && let Some(rs) =
+                                                result_sets.iter_mut().find(|s| s.id == rid_sub)
+                                        {
+                                            rs.selected_cell = Some((*r, 1));
+                                            cx.notify();
+                                        }
+                                    }
+                                    _ => {}
+                                },
+                            );
+                            sets.push(ConsoleResultSet {
+                                id: result_id,
+                                title,
+                                table_hint,
+                                sql,
+                                result: qr,
+                                table,
+                                selected_cell: None,
+                                _table_sub: table_sub,
+                            });
+                        }
+                        (sets, logs, first_error)
+                    }
+                    Err(err) => (
+                        Vec::new(),
+                        Vec::new(),
+                        Some(format!("执行任务异常: {err}")),
+                    ),
+                };
+
                 let Some(tab) = view.tabs.iter_mut().find(|t| t.id == tab_id) else {
                     return;
                 };
                 tab.running = false;
                 tab.cancel = None;
                 let sid_done = tab.source_id.clone();
+                if first_error.is_none()
+                    && let Some(sid) = sid_done.clone()
+                {
+                    view.connected_sources.insert(sid);
+                }
+
                 if let SqlTabKind::Console {
-                    table,
-                    last_result,
+                    result_sets,
+                    messages,
                     last_message,
                     last_error,
                     bottom_tab,
-                    selected_cell,
                     ..
                 } = &mut tab.kind
                 {
-                    match res {
-                        Ok(Ok((maybe_res, summary))) => {
-                            if let Some(sid) = sid_done {
-                                view.connected_sources.insert(sid);
-                            }
-                            *last_error = None;
-                            *last_message = Some(summary);
-                            *selected_cell = None;
-                            if let Some(qr) = maybe_res {
-                                let has_cols = !qr.columns.is_empty();
-                                let delegate = SqlResultTableDelegate::from_result(&qr, 0, None);
-                                table.update(cx, |st, cx| {
-                                    *st.delegate_mut() = delegate;
-                                    st.refresh(cx);
-                                });
-                                *last_result = Some(qr);
-                                *bottom_tab = if has_cols {
-                                    BottomPaneTab::Result
-                                } else {
-                                    BottomPaneTab::Message
-                                };
-                            }
-                        }
-                        Ok(Err(err)) => {
-                            *last_error = Some(err.message);
-                            *bottom_tab = BottomPaneTab::Message;
-                        }
-                        Err(err) => {
-                            *last_error = Some(format!("执行任务异常: {err}"));
-                            *bottom_tab = BottomPaneTab::Message;
-                        }
-                    }
+                    let has_results = !built_sets.is_empty();
+                    let total_summary = if logs.is_empty() {
+                        None
+                    } else if logs.len() == 1 {
+                        Some(logs[0].clone())
+                    } else {
+                        Some(format!(
+                            "已执行 {} 条语句 · {} 个结果集",
+                            logs.len(),
+                            built_sets.len()
+                        ))
+                    };
+
+                    *result_sets = built_sets;
+                    *messages = logs;
+                    *last_message = total_summary;
+                    *last_error = first_error.clone();
+                    *bottom_tab = if first_error.is_some() || !has_results {
+                        BottomPaneTab::Message
+                    } else {
+                        BottomPaneTab::Result(0)
+                    };
+                }
+                if view.history_drawer.is_some() {
+                    view.refresh_history_drawer(sid_done, window, cx);
                 }
                 cx.notify();
             });
@@ -2324,95 +2489,56 @@ impl SqlWorkbenchView {
         }
     }
 
-    pub fn explain_active_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        let tab_id = tab.id.clone();
-        let Some(source_id) = tab.source_id.clone() else {
-            self.set_notice("请先选择数据源", true);
+    pub fn toggle_history_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_drawer.is_some() {
+            self.history_drawer = None;
             cx.notify();
             return;
-        };
-        let Some(source) = self.source_by_id(&source_id).cloned() else {
-            return;
-        };
-        let target_id = DbKernel::target_id(&source_id, tab.database.as_deref());
-        let (full_text, cursor_byte) = match &tab.kind {
-            SqlTabKind::Console { editor, .. } => {
-                let st = editor.read(cx);
-                (st.value().to_string(), st.cursor())
-            }
-            _ => return,
-        };
-        let Some(stmt) = DbKernel::statement_at_cursor(&full_text, cursor_byte, source.driver)
-        else {
-            self.set_transient_notice("未找到可分析执行计划的 SQL 语句", 3, cx);
-            cx.notify();
-            return;
-        };
-
-        let cancel = CancellationToken::new();
-        let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
-        let kernel = Arc::clone(&self.kernel);
-        let runtime = self.runtime.clone();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let res = runtime
-                .spawn(async move {
-                    Self::sync_linked_ssh_secret(&kernel, &source_id, ssh_secret).await;
-                    kernel
-                        .manager()
-                        .explain(&target_id, &stmt.text, &cancel, None)
-                        .await
-                })
-                .await;
-
-            let _ = this.update(cx, |view, cx| {
-                if let Some(tab) = view.tabs.iter_mut().find(|t| t.id == tab_id)
-                    && let SqlTabKind::Console {
-                        last_plan,
-                        last_error,
-                        bottom_tab,
-                        ..
-                    } = &mut tab.kind
-                {
-                    match res {
-                        Ok(Ok(nodes)) => {
-                            *last_plan = nodes;
-                            *last_error = None;
-                            *bottom_tab = BottomPaneTab::Plan;
-                        }
-                        Ok(Err(err)) => {
-                            *last_error = Some(format!("EXPLAIN 失败: {}", err.message));
-                            *bottom_tab = BottomPaneTab::Message;
-                        }
-                        Err(err) => {
-                            *last_error = Some(format!("EXPLAIN 异常: {err}"));
-                            *bottom_tab = BottomPaneTab::Message;
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn open_history_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source_id) = self
+        }
+        let sid = self
             .active_tab()
             .and_then(|t| t.source_id.clone())
-            .or_else(|| self.sources.first().map(|s| s.id.clone()))
-        else {
+            .or_else(|| self.sources.first().map(|s| s.id.clone()));
+        if sid.is_none() {
             self.set_transient_notice("请先创建一个数据源", 3, cx);
             cx.notify();
+            return;
+        }
+        self.f_history_filter
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.refresh_history_drawer(sid, window, cx);
+    }
+
+    pub fn refresh_history_drawer(
+        &mut self,
+        source_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source_id) = source_id
+            .or_else(|| self.active_tab().and_then(|t| t.source_id.clone()))
+            .or_else(|| self.sources.first().map(|s| s.id.clone()))
+        else {
             return;
         };
         let source_name = self
             .source_by_id(&source_id)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| source_id.clone());
+
+        let prev_entries = self
+            .history_drawer
+            .as_ref()
+            .filter(|h| h.source_id == source_id)
+            .map(|h| h.entries.clone())
+            .unwrap_or_default();
+        self.history_drawer = Some(HistoryDrawerState {
+            source_id: source_id.clone(),
+            source_name: source_name.clone(),
+            entries: prev_entries,
+            loading: true,
+        });
+        cx.notify();
 
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
@@ -2426,11 +2552,13 @@ impl SqlWorkbenchView {
                 .and_then(|r| r.ok())
                 .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
-                view.overlay = Some(SqlOverlay::History {
-                    source_name,
-                    entries,
-                });
-                cx.notify();
+                if let Some(drawer) = &mut view.history_drawer
+                    && drawer.source_id == source_id
+                {
+                    drawer.entries = entries;
+                    drawer.loading = false;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2744,7 +2872,7 @@ impl SqlWorkbenchView {
                                 *st.delegate_mut() = delegate;
                                 st.refresh(cx);
                             });
-                            *last_result = Some(page.result);
+                            *last_result = Some(Box::new(page.result));
                             *details = Some(Box::new(page.details));
                         }
                         Ok(Err(err)) => {
@@ -2862,11 +2990,26 @@ impl SqlWorkbenchView {
         };
         let (result, table, selected_cell, table_hint) = match &tab.kind {
             SqlTabKind::Console {
-                last_result,
-                table,
-                selected_cell,
+                result_sets,
+                bottom_tab,
                 ..
-            } => (last_result.as_ref(), table, *selected_cell, "query_result"),
+            } => {
+                let active_rs = match bottom_tab {
+                    BottomPaneTab::Result(ix) => result_sets.get(*ix).or_else(|| result_sets.first()),
+                    _ => result_sets.first(),
+                };
+                let Some(rs) = active_rs else {
+                    self.set_transient_notice("当前结果为空，无可复制内容", 3, cx);
+                    cx.notify();
+                    return;
+                };
+                (
+                    Some(&rs.result),
+                    &rs.table,
+                    rs.selected_cell,
+                    rs.table_hint.as_deref().unwrap_or("query_result"),
+                )
+            }
             SqlTabKind::TableData {
                 last_result,
                 table,
@@ -2874,7 +3017,7 @@ impl SqlWorkbenchView {
                 table_name,
                 ..
             } => (
-                last_result.as_ref(),
+                last_result.as_deref(),
                 table,
                 *selected_cell,
                 table_name.as_str(),
@@ -2975,14 +3118,9 @@ impl SqlWorkbenchView {
             return SqlKeyOutcome::Ignored;
         }
 
-        // Ctrl+Enter: Run statement at cursor (or selection)
-        if ctrl && !alt && !shift && key == "enter" {
-            self.run_active_console(false, window, cx);
-            return SqlKeyOutcome::Handled;
-        }
-        // Ctrl+Shift+Enter: Run entire console script
-        if ctrl && !alt && shift && key == "enter" {
-            self.run_active_console(true, window, cx);
+        // Ctrl+Enter / Ctrl+Shift+Enter: Run selected SQL or all statements
+        if ctrl && !alt && key == "enter" {
+            self.run_active_console(window, cx);
             return SqlKeyOutcome::Handled;
         }
         // Ctrl+N: New SQL Console
@@ -3047,4 +3185,74 @@ fn expand_tilde(path: &str) -> PathBuf {
         return home.join(rest);
     }
     PathBuf::from(path)
+}
+
+/// Extracts a concise table name hint from a SQL statement (e.g. `SELECT * FROM db.users` -> `users`).
+fn extract_sql_table_hint(sql: &str) -> Option<String> {
+    let tokens: Vec<&str> = sql
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for pair in tokens.windows(2) {
+        if pair[0].eq_ignore_ascii_case("from") {
+            let raw = pair[1]
+                .rsplit('.')
+                .next()
+                .unwrap_or(pair[1])
+                .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'));
+            if !raw.is_empty()
+                && raw
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
+                return Some(raw.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn result_tab_title(stmt_no: usize, table_hint: Option<&str>) -> String {
+    match table_hint {
+        Some(t) => {
+            let short: String = t.chars().take(18).collect();
+            format!("结果 {stmt_no} · {short}")
+        }
+        None => format!("结果 {stmt_no}"),
+    }
+}
+
+fn sql_log_snippet(sql: &str) -> String {
+    let flat: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let preview: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_table_hint_and_formats_result_tab_titles() {
+        assert_eq!(
+            extract_sql_table_hint("SELECT * FROM `ai_platform`.`sys_user` WHERE id = 1"),
+            Some("sys_user".to_owned())
+        );
+        assert_eq!(
+            extract_sql_table_hint("SELECT id FROM orders LIMIT 20;"),
+            Some("orders".to_owned())
+        );
+        assert_eq!(extract_sql_table_hint("SHOW TABLES"), None);
+        assert_eq!(
+            result_tab_title(1, Some("sys_user")),
+            "结果 1 · sys_user"
+        );
+        assert_eq!(result_tab_title(2, None), "结果 2");
+    }
 }

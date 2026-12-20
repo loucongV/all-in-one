@@ -74,7 +74,7 @@ pub fn action_button(id: impl Into<ElementId>) -> Button {
 pub const TITLEBAR_HEIGHT: f32 = 38.0;
 pub const SUBBAR_HEIGHT: f32 = 38.0;
 pub const STATUSBAR_HEIGHT: f32 = 26.0;
-pub const RAIL_WIDTH: f32 = 46.0;
+pub const RAIL_WIDTH: f32 = 56.0;
 pub const STAGE_MIN_WIDTH: f32 = 360.0;
 pub const SIDEBAR_WIDTH: f32 = 252.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
