@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::Editor;
+use gpui_component::input::{Editor, Input, InputState};
 use gpui_component::table::DataTable;
 
 use super::{
@@ -18,13 +18,17 @@ use super::{
 };
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT, SYN_ANNOTATION,
-    SYN_FUNCTION, SYN_KEYWORD, SYN_NUMBER, SYN_PROPERTY, SYN_STRING, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, c, icon, tip,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT,
+    SUBBAR_HEIGHT, SYN_ANNOTATION, SYN_FUNCTION, SYN_KEYWORD, SYN_NUMBER, SYN_PROPERTY, SYN_STRING,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, tip,
 };
 use crate::views::modals::{form_input, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
+
+/// Shared height for the secondary toolbar row (left filter bar, right SQL Console toolbar,
+/// and right Table Data WHERE bar) so horizontal hairlines stay pixel-aligned across panes.
+const SQL_TOOLBAR_HEIGHT: f32 = 36.0;
 
 impl SqlWorkbenchView {
     pub fn render_workbench(
@@ -80,9 +84,9 @@ impl SqlWorkbenchView {
             .panel()
             .overflow_hidden()
             .child(
-                // Header toolbar
+                // Header toolbar (aligned with SUBBAR_HEIGHT & right tab bar)
                 div()
-                    .h(px(34.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .px_2p5()
                     .flex_shrink_0()
                     .border_b_1()
@@ -171,14 +175,16 @@ impl SqlWorkbenchView {
                     ),
             )
             .child(
-                // Quick filter bar
+                // Quick filter bar (pixel-aligned with right SQL_TOOLBAR_HEIGHT)
                 div()
+                    .h(px(SQL_TOOLBAR_HEIGHT))
                     .px_2()
-                    .py_1p5()
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .child(form_input(&self.tree_filter_input, false)),
+                    .flex()
+                    .items_center()
+                    .child(compact_bar_input(&self.tree_filter_input)),
             )
             .child(
                 div()
@@ -947,7 +953,7 @@ impl SqlWorkbenchView {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .h(px(34.0))
+            .h(px(SUBBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
             .bg(c(BG_CHROME))
@@ -1109,10 +1115,10 @@ impl SqlWorkbenchView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Console toolbar
+                    // Console toolbar (pixel-aligned with left filter bar)
                     .child(
                         div()
-                            .h(px(34.0))
+                            .h(px(SQL_TOOLBAR_HEIGHT))
                             .w_full()
                             .flex_shrink_0()
                             .bg(c(EDITOR_BG))
@@ -1594,10 +1600,10 @@ impl SqlWorkbenchView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Table Data WHERE filter & pagination toolbar
+                    // Table Data WHERE filter & pagination toolbar (pixel-aligned with left filter bar)
                     .child(
                         div()
-                            .h(px(38.0))
+                            .h(px(SQL_TOOLBAR_HEIGHT))
                             .px_2p5()
                             .flex_shrink_0()
                             .bg(c(EDITOR_BG))
@@ -1613,7 +1619,7 @@ impl SqlWorkbenchView {
                                     .text_color(c(SYN_KEYWORD))
                                     .child("WHERE"),
                             )
-                            .child(div().flex_1().min_w_0().child(form_input(filter_input, false)))
+                            .child(div().flex_1().min_w_0().child(compact_bar_input(filter_input)))
                             .child(
                                 div()
                                     .id("sql-td-refresh")
@@ -2909,6 +2915,25 @@ impl SqlWorkbenchView {
                     ),
             )
     }
+}
+
+fn compact_bar_input(state: &gpui::Entity<InputState>) -> impl IntoElement {
+    div()
+        .w_full()
+        .h(px(24.0))
+        .px_2()
+        .rounded(px(5.0))
+        .bg(c(BG_INPUT))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(state).xsmall().appearance(false)),
+        )
 }
 
 fn field_label(text: &'static str) -> impl IntoElement {
