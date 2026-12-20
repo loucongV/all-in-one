@@ -117,6 +117,7 @@ pub struct CodeWorkbenchView {
     pub(super) goto_line_input: Entity<InputState>,
     pub(super) overlay_error: Option<String>,
     pub(super) notice: Option<(String, bool)>,
+    pub(super) notice_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -231,6 +232,7 @@ impl CodeWorkbenchView {
             goto_line_input,
             overlay_error: None,
             notice: None,
+            notice_seq: 0,
             _subscriptions: vec![sub_ws, sub_recent, sub_goto],
         };
 
@@ -274,8 +276,42 @@ impl CodeWorkbenchView {
         self.overlay.is_some()
     }
 
-    fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
+    pub(super) fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
         self.notice = Some((msg.into(), is_error));
+    }
+
+    pub(super) fn clear_notice(&mut self) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        self.notice = None;
+    }
+
+    /// Shows a non-error status bar notice that automatically clears after `secs` seconds
+    /// unless superseded by a newer notice.
+    pub(super) fn set_transient_notice(
+        &mut self,
+        msg: impl Into<String>,
+        secs: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice = Some((msg.into(), false));
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.notice_seq == seq {
+                    view.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Snapshots open tabs, expanded directories, and cursor/scroll positions into SQLite.
@@ -573,7 +609,7 @@ impl CodeWorkbenchView {
                 self.overlay_error = None;
                 self.load_workspace_session(&id, window, cx);
                 let _ = self.store.save(&self.db);
-                self.set_notice(format!("已打开工作空间 {}", canonical.display()), false);
+                self.set_transient_notice(format!("已打开工作空间 {}", canonical.display()), 3, cx);
                 cx.notify();
             }
             Err(err) => {
@@ -1064,7 +1100,7 @@ impl CodeWorkbenchView {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.set_notice(format!("已保存 {name}"), false);
+                self.set_transient_notice(format!("已保存 {name}"), 3, cx);
             }
             Err(err) => {
                 self.set_notice(err.to_string(), true);
@@ -1093,7 +1129,7 @@ impl CodeWorkbenchView {
                         st.set_value(loaded.text, window, cx);
                     });
                 }
-                self.set_notice("已从磁盘重新加载文件", false);
+                self.set_transient_notice("已从磁盘重新加载文件", 3, cx);
             }
             Err(err) => self.set_notice(err.to_string(), true),
         }

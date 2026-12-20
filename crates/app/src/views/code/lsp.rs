@@ -282,6 +282,7 @@ impl CodeWorkbenchView {
 
             let _ = this.update_in(cx, |view, window, cx| match res {
                 Ok(Ok(vdoc)) => {
+                    view.clear_notice();
                     view.open_loaded_virtual_buffer(
                         subproject,
                         vdoc,
@@ -387,7 +388,11 @@ impl CodeWorkbenchView {
                                 cx,
                             );
                         } else if view.lsp_installing.is_some() {
-                            view.set_notice("语言服务正在下载安装中，完成后即可跳转", false);
+                            view.set_transient_notice(
+                                "语言服务正在下载安装中，完成后即可跳转",
+                                4,
+                                cx,
+                            );
                             cx.notify();
                         } else {
                             let label = if implementations {
@@ -395,7 +400,7 @@ impl CodeWorkbenchView {
                             } else {
                                 "未找到定义（若语言服务刚启动，请稍候片刻再试）"
                             };
-                            view.set_notice(label, false);
+                            view.set_transient_notice(label, 4, cx);
                             cx.notify();
                         }
                     }
@@ -482,6 +487,10 @@ impl CodeWorkbenchView {
                 None
             };
 
+            let still_starting = servers.iter().any(|s| {
+                matches!(s.status, aio_code::ide_core::event::ServerStatus::Starting)
+            });
+
             let _ = this.update_in(cx, |view, window, cx| {
                 view.subproject_servers.insert(opened.subproject.clone(), servers);
                 if let Some(tool) = missing_tool {
@@ -492,6 +501,8 @@ impl CodeWorkbenchView {
                         window,
                         cx,
                     );
+                } else if still_starting {
+                    view.refresh_active_lsp_status(window, cx);
                 }
                 cx.notify();
             });
@@ -518,7 +529,6 @@ impl CodeWorkbenchView {
         }
         self.auto_install_attempted.insert(tool_name.clone());
         self.lsp_installing = Some((tool_name.clone(), format!("正在下载 {display_name}...")));
-        self.set_notice(format!("首次使用，正在自动安装 {display_name}..."), false);
         cx.notify();
 
         let kernel = Arc::clone(&self.kernel);
@@ -586,9 +596,10 @@ impl CodeWorkbenchView {
                 match result {
                     Ok(Ok(_info)) => {
                         view.failed_install_tool = None;
-                        view.set_notice(
-                            format!("{display_name} 安装完成，正在初始化索引..."),
-                            false,
+                        view.set_transient_notice(
+                            format!("{display_name} 安装完成"),
+                            4,
+                            cx,
                         );
                         view.refresh_active_lsp_status(window, cx);
                     }
@@ -614,15 +625,32 @@ impl CodeWorkbenchView {
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let sub = subproject.clone();
-            let servers = runtime
-                .spawn(async move { kernel.lsp_pool().servers_for(&sub).await })
-                .await
-                .unwrap_or_default();
-            let _ = this.update(cx, |view, cx| {
-                view.subproject_servers.insert(subproject, servers);
-                cx.notify();
-            });
+            // Poll briefly while servers transition from Starting -> Ready so the status bar
+            // badge updates automatically without requiring another click.
+            for attempt in 0..15u8 {
+                let k = Arc::clone(&kernel);
+                let sub = subproject.clone();
+                let servers = runtime
+                    .spawn(async move {
+                        if attempt > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        }
+                        k.lsp_pool().servers_for(&sub).await
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                let still_starting = servers.iter().any(|s| {
+                    matches!(s.status, aio_code::ide_core::event::ServerStatus::Starting)
+                });
+                let updated = this.update(cx, |view, cx| {
+                    view.subproject_servers.insert(subproject.clone(), servers);
+                    cx.notify();
+                });
+                if updated.is_err() || !still_starting {
+                    break;
+                }
+            }
         })
         .detach();
     }
