@@ -78,18 +78,11 @@ pub enum SshTunnelMode {
     Custom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionFormTab {
-    General,
-    SshTunnel,
-}
-
 #[derive(Debug, Clone)]
 pub struct ConnectionFormState {
     pub editing_id: Option<String>,
     pub editing_is_redis: bool,
     pub preset: DbPreset,
-    pub active_tab: ConnectionFormTab,
     pub connection_type: ConnectionType,
     pub redis_mode: RedisDeployMode,
     pub redis_tls: bool,
@@ -868,7 +861,6 @@ impl SqlWorkbenchView {
             editing_id: None,
             editing_is_redis: false,
             preset,
-            active_tab: ConnectionFormTab::General,
             connection_type: ConnectionType::Default,
             redis_mode: RedisDeployMode::Standalone,
             redis_tls: false,
@@ -1026,7 +1018,6 @@ impl SqlWorkbenchView {
             editing_id: Some(src.id),
             editing_is_redis: false,
             preset,
-            active_tab: ConnectionFormTab::General,
             connection_type: conn_type,
             redis_mode: RedisDeployMode::Standalone,
             redis_tls: false,
@@ -1096,7 +1087,6 @@ impl SqlWorkbenchView {
             editing_id: Some(src.id),
             editing_is_redis: true,
             preset: DbPreset::Redis,
-            active_tab: ConnectionFormTab::General,
             connection_type: src.connection_type,
             redis_mode: src.mode,
             redis_tls: src.tls,

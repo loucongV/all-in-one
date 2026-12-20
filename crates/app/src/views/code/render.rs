@@ -12,18 +12,21 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
 
-use super::{CodeOverlay, CodeWorkbenchView, EditorPane, NavCandidate};
+use super::{
+    CodeOverlay, CodeWorkbenchView, EditorPane, NavCandidate, SearchEverywhereTab, SearchResultKind,
+};
 use crate::views::modals::{form_input, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
     BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TREE_DIR_EXCLUDED, TREE_DIR_MODULE, TREE_DIR_MODULE_BADGE, TREE_DIR_NORMAL,
-    TREE_DIR_RESOURCES_BADGE, TREE_DIR_RESOURCES_ROOT, TREE_DIR_SOURCE_ROOT, TREE_DIR_TEST_ROOT,
-    TREE_FILE_DATA, TREE_FILE_GO, TREE_FILE_IMAGE, TREE_FILE_JS_TS, TREE_FILE_JVM,
-    TREE_FILE_MARKUP, TREE_FILE_MAVEN, TREE_FILE_PYTHON, TREE_FILE_RUST, TREE_FILE_SPRING_CONFIG,
-    TREE_FILE_TEXT, TREE_ROW_EXCLUDED_BG, TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_SELECTED_BG,
+    TEXT_SECONDARY, TREE_BG, TREE_DIR_EXCLUDED, TREE_DIR_MODULE, TREE_DIR_MODULE_BADGE,
+    TREE_DIR_NORMAL, TREE_DIR_RESOURCES_BADGE, TREE_DIR_RESOURCES_ROOT, TREE_DIR_SOURCE_ROOT,
+    TREE_DIR_TEST_ROOT, TREE_FILE_DATA, TREE_FILE_GO, TREE_FILE_IMAGE, TREE_FILE_JS_TS,
+    TREE_FILE_JVM, TREE_FILE_MARKUP, TREE_FILE_MAVEN, TREE_FILE_PYTHON, TREE_FILE_RUST,
+    TREE_FILE_SPRING_CONFIG, TREE_FILE_TEXT, TREE_INDENT_GUIDE, TREE_ROW_EXCLUDED_BG,
+    TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, TREE_TEXT_DOTFILE,
     TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, icon, tip,
 };
 
@@ -291,13 +294,15 @@ impl CodeWorkbenchView {
 
         layout
             .panel()
+            .bg(c(TREE_BG))
             .overflow_hidden()
             .child(
-                // Tree header toolbar (IDEA Project tool window icons)
+                // Tree header toolbar (IDEA Project tool window header)
                 div()
                     .h(px(32.0))
                     .px_2p5()
                     .flex_shrink_0()
+                    .bg(c(TREE_BG))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -305,16 +310,44 @@ impl CodeWorkbenchView {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("文件"),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(icon(IconName::Folder, 12.5).text_color(c(TREE_DIR_NORMAL)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TREE_TEXT_MODULE))
+                                    .child("项目"),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_0p5()
+                            .child(
+                                div()
+                                    .id("code-tree-search-everywhere")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                                    .tooltip(tip("随处搜索 (双击 Shift)"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_search_everywhere(
+                                            super::SearchEverywhereTab::All,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(IconName::Search, 12.5).text_color(c(TEXT_SECONDARY))),
+                            )
                             .child(
                                 div()
                                     .id("code-tree-locate")
@@ -426,11 +459,11 @@ impl CodeWorkbenchView {
                     .id("code-project-tree-scroll")
                     .track_scroll(&self.tree_scroll)
                     .overflow_y_scroll()
-                    .px_1p5()
-                    .py_1p5()
+                    .px_1()
+                    .py_1()
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
+                    .gap(px(0.5))
                     .when(active_ws.is_none(), |d| {
                         d.child(
                             div()
@@ -447,28 +480,29 @@ impl CodeWorkbenchView {
                         let is_selected = active_file.as_deref() == Some(row.path.as_path());
                         let is_excluded = row.dir_role == TreeDirRole::Excluded;
                         let is_module = row.dir_role == TreeDirRole::Module;
-                        let indent = 6.0 + (row.depth as f32) * 15.0;
+                        let depth = row.depth;
+                        let indent = 6.0 + (depth as f32) * 16.0;
 
                         let row_bg = if is_selected {
                             c(TREE_ROW_SELECTED_BG)
                         } else if is_excluded {
                             c(TREE_ROW_EXCLUDED_BG)
                         } else {
-                            c(BG_PANEL)
+                            c(TREE_BG)
                         };
                         let row_hover_bg = if is_selected {
                             c(TREE_ROW_SELECTED_BG)
                         } else if is_excluded {
                             c(TREE_ROW_EXCLUDED_HOVER_BG)
                         } else {
-                            c(BG_HOVER)
+                            c(TREE_ROW_HOVER_BG)
                         };
                         let text_color = if is_selected {
                             c(TEXT_PRIMARY)
                         } else if is_excluded {
                             c(TREE_TEXT_EXCLUDED)
                         } else if row.is_dotfile {
-                            c(TEXT_MUTED)
+                            c(TREE_TEXT_DOTFILE)
                         } else if is_module {
                             c(TREE_TEXT_MODULE)
                         } else {
@@ -478,25 +512,34 @@ impl CodeWorkbenchView {
                         let node_icon = if row.is_dir {
                             render_dir_icon(row.dir_role, row.expanded, row_bg)
                         } else {
-                            let (ic, col) = file_icon_and_color(&row.display_name, row.is_dotfile);
-                            icon(ic, 13.5).text_color(c(col)).into_any_element()
+                            render_file_icon(&row.display_name, row.is_dotfile)
                         };
 
                         div()
                             .id(SharedString::from(format!("code-tree-row-{ix}")))
-                            .h(px(23.0))
+                            .relative()
+                            .h(px(22.0))
                             .pl(px(indent))
                             .pr_2()
-                            .rounded_sm()
+                            .rounded(px(4.0))
                             .cursor_pointer()
                             .bg(row_bg)
                             .hover(move |s| s.bg(row_hover_bg))
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_xs()
+                            .text_size(px(12.5))
                             .when(is_module, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                             .text_color(text_color)
+                            .children((0..depth).map(|lvl| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(11.0 + (lvl as f32) * 16.0))
+                                    .w(px(1.0))
+                                    .bg(c(TREE_INDENT_GUIDE))
+                            }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if is_dir {
                                     this.toggle_tree_dir(row_path.clone(), cx);
@@ -1114,6 +1157,9 @@ impl CodeWorkbenchView {
     ) -> impl IntoElement {
         let dialog = match overlay {
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
+            CodeOverlay::SearchEverywhere => {
+                self.render_search_everywhere_modal(cx).into_any_element()
+            }
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
@@ -1371,6 +1417,232 @@ impl CodeWorkbenchView {
                                 this.confirm_add_workspace(window, cx);
                             })),
                     ),
+            )
+    }
+
+    fn render_search_everywhere_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_tab = self.search_tab;
+        let query_empty = self.search_input.read(cx).value().trim().is_empty();
+        let selected = self
+            .search_selected_idx
+            .min(self.search_results.len().saturating_sub(1));
+
+        div()
+            .w(px(ModalSize::Lg.width_px()))
+            .max_h(px(520.0))
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .rounded(px(10.0))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // IDEA Search Everywhere tab strip
+            .child(
+                div()
+                    .px_3()
+                    .pt_2p5()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(SearchEverywhereTab::ALL.into_iter().map(|tab| {
+                                let is_cur = active_tab == tab;
+                                div()
+                                    .id(SharedString::from(format!("code-se-tab-{tab:?}")))
+                                    .h(px(24.0))
+                                    .px_2p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if is_cur { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                                    .border_b_2()
+                                    .border_color(if is_cur {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(BG_PANEL)
+                                    })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .font_weight(if is_cur {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_cur {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_search_everywhere_tab(tab, window, cx);
+                                    }))
+                                    .child(tab.label())
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(tab.shortcut()),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("Tab 切换页签 · Esc 关闭"),
+                    ),
+            )
+            // Search input bar
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(form_input(&self.search_input, false)),
+            )
+            // Results list
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(220.0))
+                    .max_h(px(360.0))
+                    .id("code-se-results-scroll")
+                    .overflow_y_scroll()
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .when(self.search_loading, |d| {
+                        d.child(
+                            div()
+                                .py_6()
+                                .text_center()
+                                .text_xs()
+                                .text_color(c(TEXT_MUTED))
+                                .child("搜索中..."),
+                        )
+                    })
+                    .when(!self.search_loading && self.search_results.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .py_8()
+                                .text_center()
+                                .text_xs()
+                                .text_color(c(TEXT_MUTED))
+                                .child(if query_empty {
+                                    match active_tab {
+                                        SearchEverywhereTab::Symbols => {
+                                            "输入类名、方法名或函数名开始检索符号"
+                                        }
+                                        SearchEverywhereTab::Text => {
+                                            "输入关键字执行工作空间全文检索"
+                                        }
+                                        _ => "输入文件名、类名或符号名开始搜索",
+                                    }
+                                } else {
+                                    "未找到匹配项（索引仍在初始化时请稍候片刻重试）"
+                                }),
+                        )
+                    })
+                    .when(!self.search_loading, |d| {
+                        d.children(self.search_results.iter().enumerate().map(|(ix, item)| {
+                            let is_sel = ix == selected;
+                            let path_open = item.path.clone();
+                            let target_pos = item.line.map(|l| (l, item.col.unwrap_or(0)));
+                            let leading_icon = match item.kind {
+                                SearchResultKind::File => {
+                                    render_file_icon(&item.title, item.title.starts_with('.'))
+                                }
+                                SearchResultKind::Symbol => {
+                                    badge_glyph("S", 0x223859, TREE_FILE_JVM, true)
+                                }
+                                SearchResultKind::TextMatch => icon(IconName::Search, 12.5)
+                                    .text_color(c(ACCENT_AMBER))
+                                    .into_any_element(),
+                            };
+
+                            div()
+                                .id(SharedString::from(format!("code-se-row-{ix}")))
+                                .h(px(30.0))
+                                .px_2p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(if is_sel {
+                                    c(TREE_ROW_SELECTED_BG)
+                                } else {
+                                    c(BG_PANEL)
+                                })
+                                .hover(|s| {
+                                    s.bg(if is_sel {
+                                        c(TREE_ROW_SELECTED_BG)
+                                    } else {
+                                        c(BG_HOVER)
+                                    })
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .text_xs()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.overlay = None;
+                                    this.open_file(
+                                        path_open.clone(),
+                                        this.active_pane,
+                                        target_pos,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(leading_icon)
+                                        .child(
+                                            div()
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .truncate()
+                                                .child(item.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .truncate()
+                                                .child(item.subtitle.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(c(BG_CARD))
+                                        .text_size(px(10.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(item.badge.clone()),
+                                )
+                        }))
+                    }),
             )
     }
 
@@ -1715,6 +1987,91 @@ fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::Hsla) -> gpu
             )
         })
         .into_any_element()
+}
+
+fn badge_glyph(text: &'static str, bg: u32, fg: u32, round: bool) -> gpui::AnyElement {
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_shrink_0()
+        .when(round, |d| d.rounded_full())
+        .when(!round, |d| d.rounded(px(3.0)))
+        .bg(c(bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(8.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(c(fg))
+        .child(text)
+        .into_any_element()
+}
+
+fn render_file_icon(name: &str, is_dotfile: bool) -> gpui::AnyElement {
+    let lower = name.to_ascii_lowercase();
+    if lower == "pom.xml" {
+        return div()
+            .w(px(14.0))
+            .h(px(14.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .font_weight(gpui::FontWeight::BOLD)
+            .italic()
+            .text_color(c(TREE_FILE_MAVEN))
+            .child("m")
+            .into_any_element();
+    }
+    if (lower.starts_with("application") || lower.starts_with("bootstrap"))
+        && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".properties"))
+    {
+        return badge_glyph("S", 0x1F3A26, TREE_FILE_SPRING_CONFIG, true);
+    }
+    if lower == "dockerfile" || lower.starts_with("dockerfile.") {
+        return badge_glyph("D", 0x1B314E, TREE_FILE_GO, false);
+    }
+    if lower == ".gitignore" || lower == ".dockerignore" {
+        return badge_glyph("/", 0x2A2D33, TEXT_MUTED, true);
+    }
+    let ext = Path::new(&lower)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    match ext {
+        "java" => badge_glyph("C", 0x223859, TREE_FILE_JVM, true),
+        "kt" | "kts" => badge_glyph("K", 0x352548, TREE_FILE_DATA, true),
+        "go" => badge_glyph("Go", 0x1B3540, TREE_FILE_GO, false),
+        "rs" => badge_glyph("Rs", 0x3F271E, TREE_FILE_RUST, false),
+        "ts" | "tsx" => badge_glyph("TS", 0x1E3354, TREE_FILE_JS_TS, false),
+        "js" | "jsx" => badge_glyph("JS", 0x3D351E, ACCENT_AMBER, false),
+        "py" => badge_glyph("Py", 0x1E344D, TREE_FILE_PYTHON, false),
+        "sh" | "bash" | "zsh" => icon(IconName::Terminal, 13.0)
+            .text_color(c(TREE_FILE_SPRING_CONFIG))
+            .into_any_element(),
+        "xml" | "html" | "htm" => icon(IconName::Code, 13.0)
+            .text_color(c(TREE_FILE_MARKUP))
+            .into_any_element(),
+        "json" => icon(IconName::Braces, 13.0)
+            .text_color(c(ACCENT_AMBER))
+            .into_any_element(),
+        "yml" | "yaml" | "toml" | "properties" => icon(IconName::FileCode, 13.0)
+            .text_color(c(TREE_FILE_DATA))
+            .into_any_element(),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => icon(IconName::Image, 13.0)
+            .text_color(c(TREE_FILE_IMAGE))
+            .into_any_element(),
+        "md" => icon(IconName::FileText, 13.0)
+            .text_color(c(TREE_FILE_PYTHON))
+            .into_any_element(),
+        _ if is_dotfile => icon(IconName::FileText, 13.0)
+            .text_color(c(TREE_TEXT_DOTFILE))
+            .into_any_element(),
+        _ => icon(IconName::FileText, 13.0)
+            .text_color(c(TREE_FILE_TEXT))
+            .into_any_element(),
+    }
 }
 
 fn file_icon_and_color(name: &str, is_dotfile: bool) -> (IconName, u32) {

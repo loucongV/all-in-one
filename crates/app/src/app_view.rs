@@ -12,7 +12,8 @@ use aio_workbench::{
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ImageFormat, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent, ParentElement, Render,
+    IntoElement, KeyDownEvent, Keystroke, ModifiersChangedEvent, MouseButton, MouseMoveEvent,
+    ParentElement, Render,
     ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
     prelude::FluentBuilder as _, px,
 };
@@ -1580,9 +1581,10 @@ impl AioApp {
             return false;
         }
         if self.domain == DomainTab::Code && self.active_modal.is_none() {
-            let outcome = self
-                .code
-                .update(cx, |view, cx| view.handle_keystroke(keystroke, window, cx));
+            let outcome = self.code.update(cx, |view, cx| {
+                view.notify_keystroke_for_double_shift();
+                view.handle_keystroke(keystroke, window, cx)
+            });
             match outcome {
                 CodeKeyOutcome::ToggleSidebar => {
                     if self.resizing.is_none() && self.can_toggle_sidebar(cx) {
@@ -1906,6 +1908,15 @@ impl Render for AioApp {
                     }
                 }),
             )
+            .on_modifiers_changed(cx.listener(
+                |this, ev: &ModifiersChangedEvent, window, cx| {
+                    if this.domain == DomainTab::Code && this.active_modal.is_none() {
+                        this.code.update(cx, |view, cx| {
+                            view.handle_modifiers_changed(&ev.modifiers, window, cx);
+                        });
+                    }
+                },
+            ))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.active_modal.is_none() && this.domain == DomainTab::Agent
                     && ev.keystroke.modifiers.control && ev.keystroke.key == "`"

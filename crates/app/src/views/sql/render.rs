@@ -1,10 +1,10 @@
 //! GPUI rendering for `SqlWorkbenchView` following `docs/UI-SYSTEM.md` and Islands Dark tokens.
 
-use aio_db::ide_db::{DbColor, DbSshAuth, DbTableKind};
+use aio_db::ide_db::{DbColor, DbTableKind};
 use aio_db::{ConnectionType, DbPreset, RedisDeployMode, ResultPaneDock, SqlRisk};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
+    Anchor, AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
@@ -15,15 +15,16 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::table::DataTable;
 
 use super::{
-    BottomPaneTab, ConnectionFormState, ConnectionFormTab, ConsoleResultSet, HistoryDrawerState,
-    SqlOverlay, SqlTab, SqlTabKind, SqlWorkbenchView, SshTunnelMode,
+    BottomPaneTab, ConnectionFormState, ConsoleResultSet, HistoryDrawerState, SqlOverlay, SqlTab,
+    SqlTabKind, SqlWorkbenchView,
 };
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT,
     SUBBAR_HEIGHT, SYN_ANNOTATION, SYN_FUNCTION, SYN_KEYWORD, SYN_NUMBER, SYN_PROPERTY, SYN_STRING,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, matched_dropdown_menu, tip,
+    width_probe,
 };
 use crate::views::modals::{form_input, form_input_frame, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -1389,11 +1390,6 @@ impl SqlWorkbenchView {
                 let result_collapsed = self.store.result_collapsed;
                 let result_maximized = self.result_maximized && !result_collapsed;
                 let history_open = self.history_drawer.is_some();
-                let dock_icon = if side_dock {
-                    IconName::PanelRight
-                } else {
-                    IconName::PanelBottom
-                };
                 let view_for_src = cx.entity().downgrade();
                 let view_for_db = cx.entity().downgrade();
                 let cur_src_for_src_menu = cur_src_id.clone();
@@ -1569,15 +1565,16 @@ impl SqlWorkbenchView {
                                     }),
                             )
                             .child(
-                                // Right: IDEA-style Data Source dropdown + Database dropdown + Result panel toggle
+                                // Right: IDEA-style Data Source dropdown + Database dropdown (matched width)
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(
+                                    .child(matched_dropdown_menu(
                                         Button::new("sql-toolbar-source-dd")
                                             .xsmall()
                                             .ghost()
+                                            .min_w(px(150.0))
                                             .h(px(24.0))
                                             .px_2()
                                             .bg(c(BG_CARD))
@@ -1587,68 +1584,79 @@ impl SqlWorkbenchView {
                                             .tooltip("切换当前控制台的数据源")
                                             .child(
                                                 div()
+                                                    .w_full()
                                                     .flex()
                                                     .items_center()
+                                                    .justify_between()
                                                     .gap_1p5()
                                                     .text_xs()
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(
-                                                        icon(IconName::Database, 11.5)
-                                                            .text_color(c(ACCENT_BLUE)),
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .min_w_0()
+                                                            .child(
+                                                                icon(IconName::Database, 11.5)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .truncate()
+                                                                    .child(cur_src_name),
+                                                            ),
                                                     )
-                                                    .child(cur_src_name)
                                                     .child(
                                                         icon(IconName::ChevronDown, 11.0)
                                                             .text_color(c(TEXT_MUTED)),
                                                     ),
-                                            )
-                                            .dropdown_menu(move |mut menu, _, _| {
-                                                if sources_menu_items.is_empty() {
+                                            ),
+                                        false,
+                                        160.0,
+                                        move |mut menu, _, _| {
+                                            if sources_menu_items.is_empty() {
+                                                menu = menu.item(
+                                                    PopupMenuItem::new("暂无 SQL 数据源")
+                                                        .disabled(true),
+                                                );
+                                            } else {
+                                                for (sid, sname, badge) in &sources_menu_items {
+                                                    let checked = cur_src_for_src_menu.as_deref()
+                                                        == Some(sid.as_str());
+                                                    let sid = sid.clone();
+                                                    let label = format!("{sname} ({badge})");
+                                                    let view = view_for_src.clone();
                                                     menu = menu.item(
-                                                        PopupMenuItem::new("暂无 SQL 数据源")
-                                                            .disabled(true),
-                                                    );
-                                                } else {
-                                                    for (sid, sname, badge) in &sources_menu_items {
-                                                        let checked =
-                                                            cur_src_for_src_menu.as_deref()
-                                                                == Some(sid.as_str());
-                                                        let sid = sid.clone();
-                                                        let label = format!("{sname} ({badge})");
-                                                        let view = view_for_src.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new(label)
-                                                                .checked(checked)
-                                                                .on_click(
-                                                                    move |_, window, cx| {
-                                                                        let _ = view.update(
+                                                        PopupMenuItem::new(label)
+                                                            .checked(checked)
+                                                            .on_click(move |_, window, cx| {
+                                                                let _ = view.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.set_active_tab_source(
+                                                                            sid.clone(),
+                                                                            window,
                                                                             cx,
-                                                                            |this, cx| {
-                                                                                this.set_active_tab_source(
-                                                                                    sid.clone(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            },
                                                                         );
                                                                     },
-                                                                ),
-                                                        );
-                                                    }
+                                                                );
+                                                            }),
+                                                    );
                                                 }
-                                                menu.min_w(px(200.0))
-                                                    .max_h(px(280.0))
-                                                    .scrollable(true)
-                                            }),
-                                    )
+                                            }
+                                            menu.max_h(px(280.0)).scrollable(true)
+                                        },
+                                    ))
                                     .when(cur_src_id.is_some(), |d| {
                                         let db_label = cur_db
                                             .clone()
                                             .unwrap_or_else(|| "选择数据库".to_owned());
-                                        d.child(
+                                        d.child(matched_dropdown_menu(
                                             Button::new("sql-toolbar-db-dd")
                                                 .xsmall()
                                                 .ghost()
+                                                .min_w(px(136.0))
                                                 .h(px(24.0))
                                                 .px_2()
                                                 .bg(c(BG_CARD))
@@ -1658,108 +1666,70 @@ impl SqlWorkbenchView {
                                                 .tooltip("切换当前数据库 / Schema")
                                                 .child(
                                                     div()
+                                                        .w_full()
                                                         .flex()
                                                         .items_center()
+                                                        .justify_between()
                                                         .gap_1()
                                                         .text_xs()
                                                         .text_color(c(TEXT_SECONDARY))
-                                                        .child(db_label)
+                                                        .child(div().truncate().child(db_label))
                                                         .child(
                                                             icon(IconName::ChevronDown, 11.0)
                                                                 .text_color(c(TEXT_MUTED)),
                                                         ),
-                                                )
-                                                .dropdown_menu(move |mut menu, _, _| {
-                                                    if dbs_for_menu.is_empty() {
-                                                        if let Some(sid) =
-                                                            cur_src_for_db_menu.clone()
-                                                        {
-                                                            let view = view_for_db.clone();
-                                                            menu = menu.item(
-                                                                PopupMenuItem::new("加载数据库列表...")
-                                                                    .on_click(
-                                                                        move |_, window, cx| {
-                                                                            let _ = view.update(
+                                                ),
+                                            false,
+                                            140.0,
+                                            move |mut menu, _, _| {
+                                                if dbs_for_menu.is_empty() {
+                                                    if let Some(sid) = cur_src_for_db_menu.clone() {
+                                                        let view = view_for_db.clone();
+                                                        menu = menu.item(
+                                                            PopupMenuItem::new("加载数据库列表...")
+                                                                .on_click(move |_, window, cx| {
+                                                                    let _ = view.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.expand_and_introspect_source(
+                                                                                sid.clone(),
+                                                                                true,
+                                                                                window,
                                                                                 cx,
-                                                                                |this, cx| {
-                                                                                    this.expand_and_introspect_source(
-                                                                                        sid.clone(),
-                                                                                        true,
-                                                                                        window,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
                                                                             );
                                                                         },
-                                                                    ),
-                                                            );
-                                                        }
-                                                    } else {
-                                                        for db_name in &dbs_for_menu {
-                                                            let checked = cur_db_for_menu
-                                                                .as_deref()
-                                                                == Some(db_name.as_str());
-                                                            let db_name_click = db_name.clone();
-                                                            let view = view_for_db.clone();
-                                                            menu = menu.item(
-                                                                PopupMenuItem::new(db_name.clone())
-                                                                    .checked(checked)
-                                                                    .on_click(
-                                                                        move |_, window, cx| {
-                                                                            let _ = view.update(
-                                                                                cx,
-                                                                                |this, cx| {
-                                                                                    this.set_active_tab_database(
-                                                                                        db_name_click.clone(),
-                                                                                        window,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        },
-                                                                    ),
-                                                            );
-                                                        }
+                                                                    );
+                                                                }),
+                                                        );
                                                     }
-                                                    menu.min_w(px(180.0))
-                                                        .max_h(px(320.0))
-                                                        .scrollable(true)
-                                                }),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id("sql-btn-result-panel")
-                                            .h(px(24.0))
-                                            .px_1p5()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(if !result_collapsed {
-                                                c(BG_ACTIVE)
-                                            } else {
-                                                c(EDITOR_BG)
-                                            })
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .tooltip(tip(if result_collapsed {
-                                                "展开结果面板"
-                                            } else {
-                                                "收起结果面板"
-                                            }))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(px(11.0))
-                                            .text_color(if !result_collapsed {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_result_collapsed(cx);
-                                            }))
-                                            .child(icon(dock_icon, 11.5))
-                                            .child("结果"),
-                                    ),
+                                                } else {
+                                                    for db_name in &dbs_for_menu {
+                                                        let checked = cur_db_for_menu.as_deref()
+                                                            == Some(db_name.as_str());
+                                                        let db_name_click = db_name.clone();
+                                                        let view = view_for_db.clone();
+                                                        menu = menu.item(
+                                                            PopupMenuItem::new(db_name.clone())
+                                                                .checked(checked)
+                                                                .on_click(move |_, window, cx| {
+                                                                    let _ = view.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.set_active_tab_database(
+                                                                                db_name_click.clone(),
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }),
+                                                        );
+                                                    }
+                                                }
+                                                menu.max_h(px(320.0)).scrollable(true)
+                                            },
+                                        ))
+                                    }),
                             ),
                     )
                     // Resizable Editor + Result split container (Bottom or Right dock)
@@ -2462,53 +2432,186 @@ impl SqlWorkbenchView {
             }
             BottomPaneTab::Message => div()
                 .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
                 .p_3()
                 .id("sql-message-scroll")
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .when_some(last_error.map(ToOwned::to_owned), |d, err| {
-                    d.child(
-                        div()
-                            .p_2p5()
-                            .rounded_md()
-                            .bg(c(ACCENT_RED_BG))
-                            .border_1()
-                            .border_color(c(ACCENT_RED))
-                            .text_xs()
-                            .text_color(c(ACCENT_RED))
-                            .child(err),
-                    )
+                .when(messages.is_empty(), |d| {
+                    d.when_some(last_error.map(ToOwned::to_owned), |d, err| {
+                        let copy_err = err.clone();
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .p_2p5()
+                                .rounded_md()
+                                .bg(c(ACCENT_RED_BG))
+                                .border_1()
+                                .border_color(c(ACCENT_RED))
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(
+                                    icon(IconName::TriangleAlert, 13.5)
+                                        .mt(px(1.5))
+                                        .flex_shrink_0()
+                                        .text_color(c(ACCENT_RED)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .text_xs()
+                                        .text_color(c(ACCENT_RED))
+                                        .child(err),
+                                )
+                                .child(
+                                    div()
+                                        .id("sql-msg-copy-err")
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded_sm()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .tooltip(tip("复制错误信息"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_err.clone(),
+                                            ));
+                                            this.set_transient_notice("已复制错误信息", 2, cx);
+                                            cx.notify();
+                                        }))
+                                        .child(icon(IconName::Copy, 11.0).text_color(c(ACCENT_RED))),
+                                ),
+                        )
+                    })
+                    .when_some(last_message.map(ToOwned::to_owned), |d, msg| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_xs()
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(msg),
+                        )
+                    })
                 })
                 .when(!messages.is_empty(), |d| {
                     d.children(messages.iter().enumerate().map(|(i, line)| {
                         let is_err = line.contains("执行失败");
+                        let (body_part, sql_part) = line
+                            .split_once(" — ")
+                            .map(|(a, b)| (a.to_owned(), Some(b.to_owned())))
+                            .unwrap_or_else(|| (line.clone(), None));
+                        let copy_text = line.clone();
                         div()
                             .id(SharedString::from(format!("sql-msg-line-{i}")))
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_sm()
-                            .bg(c(BG_CARD))
+                            .w_full()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(if is_err {
+                                c(ACCENT_RED_BG)
+                            } else {
+                                c(BG_CARD)
+                            })
                             .border_1()
                             .border_color(if is_err {
                                 c(ACCENT_RED)
                             } else {
                                 c(BORDER_SUBTLE)
                             })
-                            .text_xs()
-                            .text_color(if is_err {
-                                c(ACCENT_RED)
-                            } else {
-                                c(TEXT_PRIMARY)
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                icon(
+                                    if is_err {
+                                        IconName::TriangleAlert
+                                    } else {
+                                        IconName::Check
+                                    },
+                                    13.0,
+                                )
+                                .mt(px(1.5))
+                                .flex_shrink_0()
+                                .text_color(if is_err {
+                                    c(ACCENT_RED)
+                                } else {
+                                    c(ACCENT_GREEN)
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .text_xs()
+                                            .text_color(if is_err {
+                                                c(ACCENT_RED)
+                                            } else {
+                                                c(TEXT_PRIMARY)
+                                            })
+                                            .child(body_part),
+                                    )
+                                    .when_some(sql_part, |d, sql_str| {
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .text_size(px(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(sql_str),
+                                        )
+                                    }),
+                            )
+                            .when(is_err, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("sql-msg-copy-{i}")))
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded_sm()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .tooltip(tip("复制错误信息"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_text.clone(),
+                                            ));
+                                            this.set_transient_notice("已复制错误信息", 2, cx);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            icon(IconName::Copy, 11.0).text_color(c(ACCENT_RED)),
+                                        ),
+                                )
                             })
-                            .child(line.clone())
                     }))
-                })
-                .when(messages.is_empty(), |d| {
-                    d.when_some(last_message.map(ToOwned::to_owned), |d, msg| {
-                        d.child(div().text_xs().text_color(c(TEXT_PRIMARY)).child(msg))
-                    })
                 })
                 .into_any_element(),
         };
@@ -3079,7 +3182,6 @@ impl SqlWorkbenchView {
         };
         let is_file = form.preset.is_file_based();
         let is_redis = form.preset.is_redis();
-        let ssh_enabled = form.ssh_mode != SshTunnelMode::Disabled;
 
         div()
             .w(px(ModalSize::Lg.width_px()))
@@ -3092,7 +3194,7 @@ impl SqlWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Header with sleek General / SSH Tunnel tab switch
+            // Clean Header
             .child(
                 div()
                     .px_4()
@@ -3106,66 +3208,15 @@ impl SqlWorkbenchView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
+                            .child(icon(IconName::Database, 15.0).text_color(c(ACCENT_BLUE)))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        icon(IconName::Database, 15.0)
-                                            .text_color(c(ACCENT_BLUE)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(title),
-                                    ),
-                            )
-                            .when(!is_file, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .p(px(2.0))
-                                        .rounded_md()
-                                        .bg(c(BG_CARD))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .child(modal_section_tab(
-                                            "sql-tab-general",
-                                            "常规",
-                                            form.active_tab == ConnectionFormTab::General,
-                                            cx.listener(|this, _, _, cx| {
-                                                if let Some(SqlOverlay::ConnectionForm(f)) =
-                                                    &mut this.overlay
-                                                {
-                                                    f.active_tab = ConnectionFormTab::General;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ))
-                                        .child(modal_section_tab(
-                                            "sql-tab-ssh",
-                                            if ssh_enabled {
-                                                "SSH 隧道 ●"
-                                            } else {
-                                                "SSH 隧道"
-                                            },
-                                            form.active_tab == ConnectionFormTab::SshTunnel,
-                                            cx.listener(|this, _, _, cx| {
-                                                if let Some(SqlOverlay::ConnectionForm(f)) =
-                                                    &mut this.overlay
-                                                {
-                                                    f.active_tab = ConnectionFormTab::SshTunnel;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )),
-                                )
-                            }),
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(title),
+                            ),
                     )
                     .child(
                         div()
@@ -3196,7 +3247,7 @@ impl SqlWorkbenchView {
                     .flex()
                     .flex_col()
                     .gap_3p5()
-                    .when(form.active_tab == ConnectionFormTab::General, |d| {
+                    .when(true, |d| {
                         d
                             // Row 1: Engine dropdown + Connection name
                             .child(
@@ -3540,106 +3591,6 @@ impl SqlWorkbenchView {
                                     .child(self.render_tag_editor(&form, cx)),
                             )
                     })
-                    // Secondary SSH Tunnel Tab (keeps General clean while preserving AIO SSH Host reuse!)
-                    .when(
-                        !is_file && form.active_tab == ConnectionFormTab::SshTunnel,
-                        |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(field_label("跳板机隧道方式"))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .children(
-                                                        [
-                                                            (SshTunnelMode::Disabled, "不使用"),
-                                                            (
-                                                                SshTunnelMode::AioHost,
-                                                                "复用 AIO SSH 主机",
-                                                            ),
-                                                            (SshTunnelMode::Custom, "自定义 SSH"),
-                                                        ]
-                                                        .into_iter()
-                                                        .map(|(mode, label)| {
-                                                            let active = form.ssh_mode == mode;
-                                                            div()
-                                                                .id(SharedString::from(format!(
-                                                                    "sql-ssh-mode-{mode:?}"
-                                                                )))
-                                                                .h(px(26.0))
-                                                                .px_2p5()
-                                                                .rounded_sm()
-                                                                .cursor_pointer()
-                                                                .bg(if active {
-                                                                    c(ACCENT_BLUE_BG)
-                                                                } else {
-                                                                    c(BG_CARD)
-                                                                })
-                                                                .border_1()
-                                                                .border_color(if active {
-                                                                    c(ACCENT_BLUE)
-                                                                } else {
-                                                                    c(BORDER_SUBTLE)
-                                                                })
-                                                                .flex()
-                                                                .items_center()
-                                                                .text_xs()
-                                                                .text_color(if active {
-                                                                    c(TEXT_PRIMARY)
-                                                                } else {
-                                                                    c(TEXT_SECONDARY)
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    move |this, _, _, cx| {
-                                                                        if let Some(
-                                                                            SqlOverlay::ConnectionForm(
-                                                                                f,
-                                                                            ),
-                                                                        ) = &mut this.overlay
-                                                                        {
-                                                                            f.ssh_mode = mode;
-                                                                            cx.notify();
-                                                                        }
-                                                                    },
-                                                                ))
-                                                                .child(label)
-                                                        }),
-                                                    ),
-                                            ),
-                                    )
-                                    .when(form.ssh_mode == SshTunnelMode::Disabled, |d| {
-                                        d.child(
-                                            div()
-                                                .p_3()
-                                                .rounded_md()
-                                                .bg(c(BG_CARD))
-                                                .text_xs()
-                                                .text_color(c(TEXT_MUTED))
-                                                .child("直连数据库。如需经由跳板机访问内网库，可在上方一键复用 AIO「SSH 主机」或自定义 SSH。"),
-                                        )
-                                    })
-                                    .when(form.ssh_mode == SshTunnelMode::AioHost, |d| {
-                                        d.child(self.render_aio_ssh_host_picker(
-                                            form.selected_aio_host_id,
-                                            cx,
-                                        ))
-                                    })
-                                    .when(form.ssh_mode == SshTunnelMode::Custom, |d| {
-                                        d.child(self.render_custom_ssh_fields(&form, cx))
-                                    }),
-                            )
-                        },
-                    )
                     // Test feedback banner
                     .when_some(form.test_feedback.clone(), |d, fb| match fb {
                         Ok(msg) => d.child(
@@ -3772,50 +3723,49 @@ impl SqlWorkbenchView {
             return trigger.into_any_element();
         }
 
-        trigger
-            .dropdown_menu(move |mut menu, _, _| {
-                for preset in DbPreset::ALL {
-                    if locked_edit && preset.is_redis() != editing_is_redis {
-                        continue;
-                    }
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::element(move |_, _| {
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .w(px(90.0))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(preset.label()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(11.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .truncate()
-                                        .child(preset.description()),
-                                )
-                        })
-                        .checked(selected == preset)
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.switch_form_preset(preset, window, cx);
-                            });
-                        }),
-                    );
+        matched_dropdown_menu(trigger, true, 260.0, move |mut menu, _, _| {
+            for preset in DbPreset::ALL {
+                if locked_edit && preset.is_redis() != editing_is_redis {
+                    continue;
                 }
-                menu.min_w(px(340.0)).max_h(px(320.0)).scrollable(true)
-            })
-            .into_any_element()
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(76.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(preset.label()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .truncate()
+                                    .child(preset.description()),
+                            )
+                    })
+                    .checked(selected == preset)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.switch_form_preset(preset, window, cx);
+                        });
+                    }),
+                );
+            }
+            menu.max_h(px(320.0)).scrollable(true)
+        })
+        .into_any_element()
     }
 
     fn render_password_field(
@@ -3922,7 +3872,10 @@ impl SqlWorkbenchView {
                     .child(Input::new(&self.f_tag_input).small().appearance(false)),
             );
 
+        let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let probe_slot = std::rc::Rc::clone(&measured);
         form_input_frame(false)
+            .relative()
             .min_h(px(34.0))
             .py_1()
             .gap_1()
@@ -3931,6 +3884,7 @@ impl SqlWorkbenchView {
             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                 input.update(cx, |st, cx| st.focus(w, cx));
             })
+            .child(width_probe(probe_slot))
             .child(chips)
             .when(!known.is_empty(), |d| {
                 d.pr_1().child(
@@ -3939,7 +3893,7 @@ impl SqlWorkbenchView {
                         .ghost()
                         .icon(IconName::ChevronDown)
                         .tooltip("选择已有标签")
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                             for tag in &known {
                                 let view = view.clone();
                                 let tag = tag.clone();
@@ -3957,199 +3911,16 @@ impl SqlWorkbenchView {
                                     },
                                 ));
                             }
-                            menu.min_w(px(160.0)).max_h(px(220.0)).scrollable(true)
+                            let w = measured.get();
+                            let width = px(if w > 1.0 { w } else { 220.0 });
+                            menu.min_w(width)
+                                .max_w(width)
+                                .max_h(px(220.0))
+                                .scrollable(true)
                         }),
                 )
             })
             .into_any_element()
-    }
-
-    fn render_aio_ssh_host_picker(
-        &self,
-        selected_id: Option<uuid::Uuid>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        if self.aio_hosts.is_empty() {
-            return div()
-                .text_xs()
-                .text_color(c(TEXT_MUTED))
-                .child("当前 AIO「SSH 主机」库中还没有配置主机，请先在 SSH 主机页添加或切换为「自定义 SSH」。")
-                .into_any_element();
-        }
-        div()
-            .max_h(px(140.0))
-            .id("sql-aio-ssh-list")
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(self.aio_hosts.iter().map(|host| {
-                let hid = host.id;
-                let selected = selected_id == Some(hid);
-                div()
-                    .id(SharedString::from(format!("sql-aio-host-{hid}")))
-                    .h(px(30.0))
-                    .px_2p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        c(ACCENT_BLUE_BG)
-                    } else {
-                        c(BG_PANEL)
-                    })
-                    .border_1()
-                    .border_color(if selected {
-                        c(ACCENT_BLUE)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .hover(|s| s.bg(c(BG_HOVER)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_xs()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
-                            f.selected_aio_host_id = Some(hid);
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .truncate()
-                                    .child(host.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .truncate()
-                                    .child(host.endpoint()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(10.5))
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(host.auth.label()),
-                    )
-            }))
-            .into_any_element()
-    }
-
-    fn render_custom_ssh_fields(
-        &self,
-        form: &ConnectionFormState,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(field_label("SSH 主机"))
-                            .child(form_input(&self.f_ssh_host, false)),
-                    )
-                    .child(
-                        div()
-                            .w(px(90.0))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(field_label("端口"))
-                            .child(form_input(&self.f_ssh_port, false)),
-                    )
-                    .child(
-                        div()
-                            .w(px(140.0))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(field_label("SSH 用户"))
-                            .child(form_input(&self.f_ssh_user, false)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(field_label("认证方式"))
-                    .children(
-                        [
-                            (DbSshAuth::KeyPair, "私钥"),
-                            (DbSshAuth::Password, "密码"),
-                            (DbSshAuth::OpenSsh, "SSH Agent"),
-                        ]
-                        .into_iter()
-                        .map(|(auth, label)| {
-                            let active = form.ssh_auth == auth;
-                            div()
-                                .id(SharedString::from(format!("sql-ssh-auth-{auth:?}")))
-                                .h(px(22.0))
-                                .px_2()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .items_center()
-                                .text_size(px(11.0))
-                                .text_color(c(TEXT_SECONDARY))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
-                                        f.ssh_auth = auth;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(label)
-                        }),
-                    ),
-            )
-            .when(form.ssh_auth == DbSshAuth::KeyPair, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label("私钥路径"))
-                        .child(form_input(&self.f_ssh_key, false)),
-                )
-            })
-            .when(form.ssh_auth != DbSshAuth::OpenSsh, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(field_label(if form.ssh_auth == DbSshAuth::Password {
-                            "SSH 密码"
-                        } else {
-                            "私钥口令（无口令可留空）"
-                        }))
-                        .child(form_input(&self.f_ssh_secret, false)),
-                )
-            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4305,32 +4076,6 @@ impl SqlWorkbenchView {
                     ),
             )
     }
-}
-
-fn modal_section_tab(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(22.0))
-        .px_2p5()
-        .rounded_sm()
-        .cursor_pointer()
-        .bg(if active { c(BG_ACTIVE) } else { c(BG_CARD) })
-        .hover(|s| s.bg(c(BG_HOVER)))
-        .flex()
-        .items_center()
-        .text_size(px(11.0))
-        .text_color(if active {
-            c(TEXT_PRIMARY)
-        } else {
-            c(TEXT_SECONDARY)
-        })
-        .on_click(on_click)
-        .child(label)
 }
 
 fn compact_bar_input(state: &gpui::Entity<InputState>) -> impl IntoElement {

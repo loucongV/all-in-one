@@ -151,24 +151,27 @@ fn choice<T: Clone + PartialEq + 'static>(
         .child(div().w(px(96.)).child(label))
         .child(
             div().flex_1().min_w_0().child(
-                Button::new(label)
-                    .small()
-                    .outline()
-                    .w_full()
-                    .px_3()
-                    .h(px(34.))
-                    .bg(c(BG_INPUT))
-                    .border_color(c(BORDER_SUBTLE))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .items_center()
-                            .justify_between()
-                            .child(current)
-                            .child(icon(IconName::ChevronDown, 14.)),
-                    )
-                    .dropdown_menu(move |mut menu, _, _| {
+                crate::theme::matched_dropdown_menu(
+                    Button::new(label)
+                        .small()
+                        .outline()
+                        .w_full()
+                        .px_3()
+                        .h(px(34.))
+                        .bg(c(BG_INPUT))
+                        .border_color(c(BORDER_SUBTLE))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .items_center()
+                                .justify_between()
+                                .child(current)
+                                .child(icon(IconName::ChevronDown, 14.)),
+                        ),
+                    true,
+                    220.,
+                    move |mut menu, _, _| {
                         for (title, value) in &choices {
                             let view = view.clone();
                             let value = value.clone();
@@ -185,8 +188,9 @@ fn choice<T: Clone + PartialEq + 'static>(
                                     }),
                             );
                         }
-                        menu.min_w(px(220.)).max_h(px(240.)).scrollable(true)
-                    }),
+                        menu.max_h(px(240.)).scrollable(true)
+                    },
+                ),
             ),
         )
         .into_any_element()

@@ -11,7 +11,7 @@ use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::PopupMenuItem,
     switch::Switch,
 };
 
@@ -198,25 +198,28 @@ impl AioApp {
             .map(|o| o.name.clone())
             .unwrap_or_else(|| "跟随原生".into());
         let this = cx.entity().downgrade();
-        Button::new(id)
-            .small()
-            .outline()
-            .w_full()
-            .px_4()
-            .h(px(34.))
-            .bg(c(BG_INPUT))
-            .border_color(c(BORDER_SUBTLE))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .child(label)
-                    .child(icon(IconName::ChevronDown, 14.).text_color(c(TEXT_SECONDARY))),
-            )
-            .dropdown_menu(move |mut menu, _, _| {
+        crate::theme::matched_dropdown_menu(
+            Button::new(id)
+                .small()
+                .outline()
+                .w_full()
+                .px_4()
+                .h(px(34.))
+                .bg(c(BG_INPUT))
+                .border_color(c(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .child(label)
+                        .child(icon(IconName::ChevronDown, 14.).text_color(c(TEXT_SECONDARY))),
+                ),
+            true,
+            220.,
+            move |mut menu, _, _| {
                 let choices = std::iter::once((None, "跟随原生".to_owned())).chain(
                     options
                         .iter()
@@ -237,8 +240,9 @@ impl AioApp {
                         },
                     ));
                 }
-                menu.min_w(px(220.)).max_h(px(240.)).scrollable(true)
-            })
+                menu.max_h(px(240.)).scrollable(true)
+            },
+        )
     }
 
     fn agent_navigation(

@@ -1,8 +1,12 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aio_workbench::SessionStatus;
-use gpui::{AnyView, App, ElementId, Hsla, Styled, Window, px, rgb};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{AnyView, App, Context, Div, ElementId, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, px, rgb};
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
+use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     Icon, Sizable,
@@ -116,6 +120,40 @@ pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 's
     move |window, cx| Tooltip::new(text).build(window, cx)
 }
 
+/// Captures the rendered pixel width of its `relative()` parent container during prepaint so
+/// attached dropdown popups always match the dropdown box's exact width.
+pub fn width_probe(slot: Rc<Cell<f32>>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            slot.set(f32::from(bounds.size.width));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Wraps a `Button` with a `PopupMenu` whose width automatically matches the button's exact
+/// rendered width (with `fallback_width` used only before the first prepaint).
+pub fn matched_dropdown_menu(
+    button: Button,
+    full_width: bool,
+    fallback_width: f32,
+    build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Div {
+    let measured = Rc::new(Cell::new(0.0_f32));
+    let probe_slot = Rc::clone(&measured);
+    div()
+        .relative()
+        .when(full_width, |d| d.w_full())
+        .child(width_probe(probe_slot))
+        .child(button.dropdown_menu(move |menu, window, cx| {
+            let w = measured.get();
+            let width = px(if w > 1.0 { w } else { fallback_width });
+            build(menu, window, cx).min_w(width).max_w(width)
+        }))
+}
+
 pub fn status_color(status: SessionStatus) -> Hsla {
     match status {
         SessionStatus::Idle => c(ACCENT_GREEN),
@@ -208,32 +246,36 @@ pub const SYN_TAG: u32 = 0xD5B778;
 pub const SYN_VARIABLE: u32 = 0xBCBEC4;
 pub const SYN_PUNCT: u32 = 0xBCBEC4;
 
-// Project Tree Semantic Colors (Islands Dark)
-pub const TREE_ROW_SELECTED_BG: u32 = 0x1E3557;
-pub const TREE_ROW_EXCLUDED_BG: u32 = 0x211C16;
-pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x29221A;
-pub const TREE_TEXT_EXCLUDED: u32 = 0xA6927A;
-pub const TREE_TEXT_MODULE: u32 = 0xE3E6EC;
-pub const TREE_TEXT_NORMAL: u32 = 0xC5CAD3;
-pub const TREE_DIR_NORMAL: u32 = 0x8A919E;
-pub const TREE_DIR_MODULE: u32 = 0x969EAD;
-pub const TREE_DIR_MODULE_BADGE: u32 = 0x4C8DFF;
-pub const TREE_DIR_SOURCE_ROOT: u32 = 0x528BFF;
-pub const TREE_DIR_TEST_ROOT: u32 = 0x49B675;
-pub const TREE_DIR_RESOURCES_ROOT: u32 = 0x6FA7C4;
-pub const TREE_DIR_RESOURCES_BADGE: u32 = 0x7CC4B8;
-pub const TREE_DIR_EXCLUDED: u32 = 0xB27D4B;
-pub const TREE_FILE_MAVEN: u32 = 0x5CA4F8;
-pub const TREE_FILE_SPRING_CONFIG: u32 = 0x57B86E;
-pub const TREE_FILE_JVM: u32 = 0x67AEF5;
-pub const TREE_FILE_MARKUP: u32 = 0xD98A4E;
-pub const TREE_FILE_GO: u32 = 0x54C2CC;
-pub const TREE_FILE_RUST: u32 = 0xDE8556;
-pub const TREE_FILE_JS_TS: u32 = 0x5D9BF5;
-pub const TREE_FILE_PYTHON: u32 = 0x72A6D8;
-pub const TREE_FILE_DATA: u32 = 0xA896D6;
-pub const TREE_FILE_IMAGE: u32 = 0x6BB2D6;
-pub const TREE_FILE_TEXT: u32 = 0x8F98A6;
+// Project Tree Semantic Colors (JetBrains New UI — Islands Dark)
+pub const TREE_BG: u32 = 0x1E1F22;
+pub const TREE_INDENT_GUIDE: u32 = 0x2E3036;
+pub const TREE_ROW_HOVER_BG: u32 = 0x27292E;
+pub const TREE_ROW_SELECTED_BG: u32 = 0x2E436E;
+pub const TREE_ROW_EXCLUDED_BG: u32 = 0x29221A;
+pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x332A20;
+pub const TREE_TEXT_EXCLUDED: u32 = 0xC49A6C;
+pub const TREE_TEXT_DOTFILE: u32 = 0xB88A52;
+pub const TREE_TEXT_MODULE: u32 = 0xDFE1E5;
+pub const TREE_TEXT_NORMAL: u32 = 0xCED0D6;
+pub const TREE_DIR_NORMAL: u32 = 0x868A91;
+pub const TREE_DIR_MODULE: u32 = 0x9DA0A8;
+pub const TREE_DIR_MODULE_BADGE: u32 = 0x548AF7;
+pub const TREE_DIR_SOURCE_ROOT: u32 = 0x3574F0;
+pub const TREE_DIR_TEST_ROOT: u32 = 0x57965C;
+pub const TREE_DIR_RESOURCES_ROOT: u32 = 0x868A91;
+pub const TREE_DIR_RESOURCES_BADGE: u32 = 0xD4A754;
+pub const TREE_DIR_EXCLUDED: u32 = 0xC78D46;
+pub const TREE_FILE_MAVEN: u32 = 0x548AF7;
+pub const TREE_FILE_SPRING_CONFIG: u32 = 0x57965C;
+pub const TREE_FILE_JVM: u32 = 0x548AF7;
+pub const TREE_FILE_MARKUP: u32 = 0xE09145;
+pub const TREE_FILE_GO: u32 = 0x4DB8D9;
+pub const TREE_FILE_RUST: u32 = 0xDE7E4F;
+pub const TREE_FILE_JS_TS: u32 = 0x3574F0;
+pub const TREE_FILE_PYTHON: u32 = 0x56A8F5;
+pub const TREE_FILE_DATA: u32 = 0xC77DBB;
+pub const TREE_FILE_IMAGE: u32 = 0x548AF7;
+pub const TREE_FILE_TEXT: u32 = 0x9DA0A8;
 
 fn syn_style(hex: u32, italic: bool, bold: bool) -> ThemeStyle {
     let mut style: ThemeStyle =

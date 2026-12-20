@@ -583,7 +583,10 @@ impl HostsView {
                     .flex_1()
                     .child(Input::new(&editor.tag_input).small().appearance(false)),
             );
+        let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let probe_slot = std::rc::Rc::clone(&measured);
         form_input_frame(false)
+            .relative()
             .min_h(px(34.))
             .py_1()
             .gap_1()
@@ -592,12 +595,13 @@ impl HostsView {
             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                 input.update(cx, |state, cx| state.focus(w, cx));
             })
+            .child(crate::theme::width_probe(probe_slot))
             .child(tags)
             .when(!known.is_empty(), |d| {
                 d.pr_1().child(
                     tool("choose-tag", IconName::ChevronDown, "选择已有标签")
                         .xsmall()
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
                             for tag in &known {
                                 let view = view.clone();
                                 let tag = tag.clone();
@@ -614,7 +618,12 @@ impl HostsView {
                                     },
                                 ));
                             }
-                            menu.min_w(px(160.)).max_h(px(230.)).scrollable(true)
+                            let w = measured.get();
+                            let width = px(if w > 1.0 { w } else { 220. });
+                            menu.min_w(width)
+                                .max_w(width)
+                                .max_h(px(230.))
+                                .scrollable(true)
                         }),
                 )
             })

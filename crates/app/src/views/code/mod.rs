@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use aio_code::ide_core::{LanguageId, Location};
 use aio_code::ide_lsp::types::{ServerInfo, VirtualDocument};
@@ -21,7 +22,9 @@ use aio_code::{
     expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
 };
 use aio_platform::Database;
-use gpui::{App, AppContext as _, Context, Entity, Keystroke, ScrollHandle, Subscription, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, Keystroke, Modifiers, ScrollHandle, Subscription, Window,
+};
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
 
@@ -43,9 +46,114 @@ pub struct NavCandidate {
     pub subproject: Option<SubprojectKey>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchEverywhereTab {
+    All,
+    Files,
+    Symbols,
+    Text,
+}
+
+impl SearchEverywhereTab {
+    pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Text];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Files => "文件",
+            Self::Symbols => "符号",
+            Self::Text => "全文",
+        }
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::All => "Shift×2",
+            Self::Files => "Ctrl+Shift+N",
+            Self::Symbols => "Ctrl+N",
+            Self::Text => "Ctrl+Shift+F",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Files,
+            Self::Files => Self::Symbols,
+            Self::Symbols => Self::Text,
+            Self::Text => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchResultKind {
+    File,
+    Symbol,
+    TextMatch,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchEverywhereItem {
+    pub kind: SearchResultKind,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+    pub path: PathBuf,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+/// Pure state machine for detecting IDEA's bare Double-Shift gesture without false positives
+/// from Shift+Letter typing or Shift+Ctrl chords.
+#[derive(Debug, Default)]
+pub(super) struct DoubleShiftDetector {
+    shift_held: bool,
+    tainted: bool,
+    last_tap: Option<Instant>,
+}
+
+impl DoubleShiftDetector {
+    const WINDOW: Duration = Duration::from_millis(380);
+
+    pub(super) fn on_keystroke(&mut self) {
+        self.tainted = true;
+        self.last_tap = None;
+    }
+
+    pub(super) fn on_modifiers(&mut self, shift: bool, other_mods: bool, now: Instant) -> bool {
+        if other_mods {
+            self.tainted = true;
+            self.last_tap = None;
+            return false;
+        }
+        if !self.shift_held && shift {
+            self.shift_held = true;
+            self.tainted = false;
+            return false;
+        }
+        if self.shift_held && !shift {
+            self.shift_held = false;
+            if self.tainted {
+                self.tainted = false;
+                self.last_tap = None;
+                return false;
+            }
+            if let Some(prev) = self.last_tap
+                && now.duration_since(prev) <= Self::WINDOW
+            {
+                self.last_tap = None;
+                return true;
+            }
+            self.last_tap = Some(now);
+        }
+        false
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum CodeOverlay {
     AddWorkspace,
+    SearchEverywhere,
     RecentFiles,
     GoToLine,
     Locations {
@@ -111,6 +219,13 @@ pub struct CodeWorkbenchView {
     pub(super) workspace_path_input: Entity<InputState>,
     pub(super) browse_dir: PathBuf,
     pub(super) browse_entries: Vec<DirBrowseItem>,
+    pub(super) search_input: Entity<InputState>,
+    pub(super) search_tab: SearchEverywhereTab,
+    pub(super) search_results: Vec<SearchEverywhereItem>,
+    pub(super) search_selected_idx: usize,
+    pub(super) search_loading: bool,
+    pub(super) search_seq: u64,
+    pub(super) double_shift: DoubleShiftDetector,
     pub(super) recent_filter_input: Entity<InputState>,
     pub(super) recent_selected_idx: usize,
     pub(super) nav_selected_idx: usize,
@@ -144,6 +259,9 @@ impl CodeWorkbenchView {
         let workspace_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入本地代码目录路径，例如 /home/user/workspace")
         });
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索文件、类、方法或全文内容...")
+        });
         let recent_filter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选最近打开的文件...")
         });
@@ -167,6 +285,20 @@ impl CodeWorkbenchView {
                 }
                 InputEvent::PressEnter { .. } => {
                     this.confirm_add_workspace(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.search_selected_idx = 0;
+                    this.refresh_search_everywhere(window, cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_search_everywhere_selection(window, cx);
                 }
                 _ => {}
             },
@@ -226,6 +358,13 @@ impl CodeWorkbenchView {
             workspace_path_input,
             browse_dir,
             browse_entries: Vec::new(),
+            search_input,
+            search_tab: SearchEverywhereTab::All,
+            search_results: Vec::new(),
+            search_selected_idx: 0,
+            search_loading: false,
+            search_seq: 0,
+            double_shift: DoubleShiftDetector::default(),
             recent_filter_input,
             recent_selected_idx: 0,
             nav_selected_idx: 0,
@@ -233,7 +372,7 @@ impl CodeWorkbenchView {
             overlay_error: None,
             notice: None,
             notice_seq: 0,
-            _subscriptions: vec![sub_ws, sub_recent, sub_goto],
+            _subscriptions: vec![sub_ws, sub_search, sub_recent, sub_goto],
         };
 
         // Restore active workspace tabs & tree on startup.
@@ -1261,6 +1400,274 @@ impl CodeWorkbenchView {
         }
     }
 
+    pub fn notify_keystroke_for_double_shift(&mut self) {
+        self.double_shift.on_keystroke();
+    }
+
+    pub fn handle_modifiers_changed(
+        &mut self,
+        modifiers: &Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let other = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
+        if self
+            .double_shift
+            .on_modifiers(modifiers.shift, other, Instant::now())
+        {
+            if matches!(self.overlay, Some(CodeOverlay::SearchEverywhere)) {
+                // Pressing Double Shift again cycles the Search Everywhere tab (IDEA behavior).
+                self.switch_search_everywhere_tab(self.search_tab.next(), window, cx);
+            } else if self.overlay.is_none() {
+                self.open_search_everywhere(SearchEverywhereTab::All, window, cx);
+            }
+        }
+    }
+
+    pub fn open_search_everywhere(
+        &mut self,
+        tab: SearchEverywhereTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_workspace().is_none() {
+            self.set_transient_notice("请先打开一个代码工作空间", 3, cx);
+            cx.notify();
+            return;
+        }
+        self.overlay = Some(CodeOverlay::SearchEverywhere);
+        self.search_tab = tab;
+        self.search_selected_idx = 0;
+        self.overlay_error = None;
+        self.search_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        self.refresh_search_everywhere(window, cx);
+        cx.notify();
+    }
+
+    pub fn switch_search_everywhere_tab(
+        &mut self,
+        tab: SearchEverywhereTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.search_tab = tab;
+        self.search_selected_idx = 0;
+        self.refresh_search_everywhere(window, cx);
+        cx.notify();
+    }
+
+    pub fn refresh_search_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.active_workspace().cloned() else {
+            self.search_results.clear();
+            self.search_loading = false;
+            return;
+        };
+        let ws_root = ws.root();
+        let query = self.search_input.read(cx).value().trim().to_owned();
+        let tab = self.search_tab;
+        self.search_seq = self.search_seq.wrapping_add(1);
+        let seq = self.search_seq;
+
+        // When query is empty in All/Files mode, immediately show recent files like IDEA!
+        if query.is_empty() && matches!(tab, SearchEverywhereTab::All | SearchEverywhereTab::Files) {
+            self.search_results = ws
+                .recent_files
+                .iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .take(25)
+                .map(|p| {
+                    let title = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                    let rel = p
+                        .strip_prefix(&ws_root)
+                        .unwrap_or(&p)
+                        .to_string_lossy()
+                        .into_owned();
+                    SearchEverywhereItem {
+                        kind: SearchResultKind::File,
+                        title,
+                        subtitle: rel,
+                        badge: "最近".to_owned(),
+                        path: p,
+                        line: None,
+                        col: None,
+                    }
+                })
+                .collect();
+            self.search_loading = false;
+            cx.notify();
+            return;
+        }
+
+        if query.is_empty() {
+            self.search_results.clear();
+            self.search_loading = false;
+            cx.notify();
+            return;
+        }
+
+        self.search_loading = true;
+        cx.notify();
+
+        let kernel = Arc::clone(&self.kernel);
+        let index_holder = Arc::clone(&self.workspace_index);
+        let runtime = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let items = runtime
+                .spawn_blocking(move || -> Vec<SearchEverywhereItem> {
+                    let mut out = Vec::new();
+                    let index = index_holder.read().ok().and_then(|g| g.clone());
+
+                    match tab {
+                        SearchEverywhereTab::All => {
+                            if let Some(idx) = index.as_deref() {
+                                for m in CodeKernel::find_files(idx, &query, 18) {
+                                    let p = m.path.to_path_buf();
+                                    let title = p
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| m.rel_path.clone());
+                                    out.push(SearchEverywhereItem {
+                                        kind: SearchResultKind::File,
+                                        title,
+                                        subtitle: m.rel_path,
+                                        badge: "文件".to_owned(),
+                                        path: p,
+                                        line: None,
+                                        col: None,
+                                    });
+                                }
+                                for s in CodeKernel::find_symbols(idx, &query, false, 18) {
+                                    let subtitle = match s.container {
+                                        Some(c) if !c.is_empty() => {
+                                            format!("{c} · {}:{}", s.rel_path, s.range.start.line + 1)
+                                        }
+                                        _ => format!("{}:{}", s.rel_path, s.range.start.line + 1),
+                                    };
+                                    out.push(SearchEverywhereItem {
+                                        kind: SearchResultKind::Symbol,
+                                        title: s.name,
+                                        subtitle,
+                                        badge: format!("{:?}", s.kind),
+                                        path: s.path.to_path_buf(),
+                                        line: Some(s.range.start.line),
+                                        col: Some(s.range.start.col),
+                                    });
+                                }
+                            }
+                        }
+                        SearchEverywhereTab::Files => {
+                            if let Some(idx) = index.as_deref() {
+                                for m in CodeKernel::find_files(idx, &query, 40) {
+                                    let p = m.path.to_path_buf();
+                                    let title = p
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| m.rel_path.clone());
+                                    out.push(SearchEverywhereItem {
+                                        kind: SearchResultKind::File,
+                                        title,
+                                        subtitle: m.rel_path,
+                                        badge: "文件".to_owned(),
+                                        path: p,
+                                        line: None,
+                                        col: None,
+                                    });
+                                }
+                            }
+                        }
+                        SearchEverywhereTab::Symbols => {
+                            if let Some(idx) = index.as_deref() {
+                                for s in CodeKernel::find_symbols(idx, &query, false, 40) {
+                                    let subtitle = match s.container {
+                                        Some(c) if !c.is_empty() => {
+                                            format!("{c} · {}:{}", s.rel_path, s.range.start.line + 1)
+                                        }
+                                        _ => format!("{}:{}", s.rel_path, s.range.start.line + 1),
+                                    };
+                                    out.push(SearchEverywhereItem {
+                                        kind: SearchResultKind::Symbol,
+                                        title: s.name,
+                                        subtitle,
+                                        badge: format!("{:?}", s.kind),
+                                        path: s.path.to_path_buf(),
+                                        line: Some(s.range.start.line),
+                                        col: Some(s.range.start.col),
+                                    });
+                                }
+                            }
+                        }
+                        SearchEverywhereTab::Text => {
+                            if let Ok((files, _)) =
+                                kernel.search_in_files(&ws_root, &query, Vec::new(), 60)
+                            {
+                                for fm in files {
+                                    let p = fm.path.to_path_buf();
+                                    for lm in fm.matches {
+                                        let col = lm
+                                            .ranges
+                                            .first()
+                                            .map(|(s, _)| s + lm.text_offset)
+                                            .unwrap_or(0);
+                                        out.push(SearchEverywhereItem {
+                                            kind: SearchResultKind::TextMatch,
+                                            title: lm.text.trim().to_owned(),
+                                            subtitle: format!("{}:{}", fm.rel_path, lm.line + 1),
+                                            badge: format!("L{}", lm.line + 1),
+                                            path: p.clone(),
+                                            line: Some(lm.line),
+                                            col: Some(col),
+                                        });
+                                        if out.len() >= 60 {
+                                            break;
+                                        }
+                                    }
+                                    if out.len() >= 60 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |view, cx| {
+                if view.search_seq == seq {
+                    view.search_results = items;
+                    view.search_selected_idx = 0;
+                    view.search_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_search_everywhere_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_results.is_empty() {
+            return;
+        }
+        let idx = self.search_selected_idx.min(self.search_results.len() - 1);
+        let item = self.search_results[idx].clone();
+        self.overlay = None;
+        let target_pos = item.line.map(|l| (l, item.col.unwrap_or(0)));
+        self.open_file(item.path, self.active_pane, target_pos, true, window, cx);
+    }
+
     pub fn open_recent_files_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_workspace().is_none() {
             return;
@@ -1436,6 +1843,29 @@ impl CodeWorkbenchView {
                 return CodeKeyOutcome::Handled;
             }
             match overlay {
+                CodeOverlay::SearchEverywhere => {
+                    if key == "tab" {
+                        self.switch_search_everywhere_tab(self.search_tab.next(), window, cx);
+                        return CodeKeyOutcome::Handled;
+                    }
+                    let len = self.search_results.len();
+                    if len > 0 {
+                        if key == "down" {
+                            self.search_selected_idx = (self.search_selected_idx + 1) % len;
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
+                        if key == "up" {
+                            self.search_selected_idx = if self.search_selected_idx == 0 {
+                                len - 1
+                            } else {
+                                self.search_selected_idx - 1
+                            };
+                            cx.notify();
+                            return CodeKeyOutcome::Handled;
+                        }
+                    }
+                }
                 CodeOverlay::RecentFiles => {
                     let len = self.filtered_recent_files(cx).len();
                     if len > 0 {
@@ -1511,6 +1941,22 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
+        // Ctrl+Shift+N: Go to File (IDEA)
+        if ctrl && !alt && shift && key.eq_ignore_ascii_case("n") {
+            self.open_search_everywhere(SearchEverywhereTab::Files, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        // Ctrl+N: Go to Class / Symbol (IDEA)
+        if ctrl && !alt && !shift && key.eq_ignore_ascii_case("n") {
+            self.open_search_everywhere(SearchEverywhereTab::Symbols, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        // Ctrl+Shift+F: Find in Files (IDEA)
+        if ctrl && !alt && shift && key.eq_ignore_ascii_case("f") {
+            self.open_search_everywhere(SearchEverywhereTab::Text, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
         // Ctrl+E: Recent Files.
         if ctrl && !alt && !shift && key == "e" {
             self.open_recent_files_popup(window, cx);
@@ -1580,4 +2026,33 @@ fn pos_to_byte(text: &str, line: u32, col_utf16: u32) -> usize {
         byte_offset += line_str.len() + 1;
     }
     text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_double_shift_and_rejects_chords_or_slow_taps() {
+        let mut det = DoubleShiftDetector::default();
+        let t0 = Instant::now();
+
+        // First bare Shift tap
+        assert!(!det.on_modifiers(true, false, t0));
+        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(60)));
+        // Second bare Shift tap within window -> triggers!
+        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(160)));
+        assert!(det.on_modifiers(false, false, t0 + Duration::from_millis(220)));
+
+        // Shift + letter typing must NOT trigger
+        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(500)));
+        det.on_keystroke();
+        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(540)));
+        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(600)));
+        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(640)));
+
+        // Slow second tap (> 380ms) must NOT trigger
+        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(1200)));
+        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(1240)));
+    }
 }
