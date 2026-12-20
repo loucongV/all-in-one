@@ -1,4 +1,5 @@
-//! Lazy project file tree with IDEA-style Compact Middle Packages and Git repo markers.
+//! Lazy project file tree with IDEA-style semantic directory roles (Module, SourceRoot,
+//! TestSourceRoot, ResourcesRoot, Excluded) and Compact Middle Packages.
 
 use std::collections::HashSet;
 use std::fs;
@@ -6,17 +7,43 @@ use std::path::{Path, PathBuf};
 
 use ide_vfs::natural_cmp;
 
-/// Directories hidden by default unless `show_hidden` is enabled.
-const DEFAULT_HIDDEN_DIRS: &[&str] = &[
-    ".git",
-    ".idea",
-    ".worktrees",
+/// Build/generated directories shown with muted excluded styling (like IDEA's `target`).
+const EXCLUDED_DIRS: &[&str] = &[
     "target",
     "node_modules",
+    "dist",
+    "build",
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",
 ];
+
+/// Internal VCS/IDE metadata directories hidden unless `show_hidden` is enabled.
+const ALWAYS_HIDDEN_DIRS: &[&str] = &[".git", ".idea", ".worktrees"];
+
+const MODULE_MARKERS: &[&str] = &[
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "go.mod",
+    "go.work",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+];
+
+/// Semantic role of a directory row for IDEA-style visual hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeDirRole {
+    Normal,
+    Module,
+    SourceRoot,
+    TestSourceRoot,
+    ResourcesRoot,
+    Excluded,
+}
 
 /// A single flattened visible row in the lazy Project tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,8 +51,9 @@ pub struct TreeRow {
     pub path: PathBuf,
     pub display_name: String,
     pub is_dir: bool,
+    pub dir_role: TreeDirRole,
     pub is_git_repo: bool,
-    pub is_hidden: bool,
+    pub is_dotfile: bool,
     pub depth: usize,
     pub expanded: bool,
 }
@@ -35,8 +63,9 @@ struct RawEntry {
     path: PathBuf,
     name: String,
     is_dir: bool,
+    dir_role: TreeDirRole,
     is_git_repo: bool,
-    is_hidden: bool,
+    is_dotfile: bool,
 }
 
 /// Builds the visible flattened rows of `workspace_root`, reading only directories present
@@ -74,7 +103,6 @@ pub fn expand_ancestors_to_file(
         return;
     }
 
-    // Walk top-down so compacted package chains add their terminal compacted directory path.
     let mut current_dir = ws;
     loop {
         let children = list_display_children(&current_dir, show_hidden, compact_packages);
@@ -105,8 +133,9 @@ fn append_children(
             path: entry.path,
             display_name: entry.name,
             is_dir: entry.is_dir,
+            dir_role: entry.dir_role,
             is_git_repo: entry.is_git_repo,
-            is_hidden: entry.is_hidden,
+            is_dotfile: entry.is_dotfile,
             depth,
             expanded: is_expanded,
         });
@@ -127,8 +156,12 @@ fn list_display_children(dir: &Path, show_hidden: bool, compact_packages: bool) 
     let mut entries = read_dir_filtered(dir, show_hidden);
     if compact_packages {
         for entry in &mut entries {
-            if entry.is_dir && !entry.is_git_repo {
-                compact_single_child_chain(entry, show_hidden);
+            if entry.is_dir
+                && entry.dir_role == TreeDirRole::Normal
+                && !entry.is_git_repo
+                && is_jvm_package_dir(&entry.path)
+            {
+                compact_single_child_package_chain(entry, show_hidden);
             }
         }
     }
@@ -149,58 +182,72 @@ fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
         let name = item.file_name().to_string_lossy().into_owned();
         let path = item.path();
         let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let is_hidden =
-            name.starts_with('.') || (is_dir && DEFAULT_HIDDEN_DIRS.contains(&name.as_str()));
-        if !show_hidden && is_hidden {
+        let is_dotfile = name.starts_with('.');
+
+        if is_dir && !show_hidden && ALWAYS_HIDDEN_DIRS.contains(&name.as_str()) {
             continue;
         }
+        // Keep common project dotfiles (`.gitignore`, `.env`, `.editorconfig`) visible like IDEA;
+        // hide noisy dot-directories unless `show_hidden` is enabled.
+        if is_dir && is_dotfile && !show_hidden {
+            continue;
+        }
+
         let is_git_repo = is_dir && path.join(".git").exists();
+        let dir_role = if is_dir {
+            classify_dir_role(&path, &name)
+        } else {
+            TreeDirRole::Normal
+        };
+
         out.push(RawEntry {
             path,
             name,
             is_dir,
+            dir_role,
             is_git_repo,
-            is_hidden,
+            is_dotfile,
         });
     }
     out
 }
 
-/// IDEA-style Compact Middle Packages: collapses a chain of directories that each contain
-/// only one visible subdirectory (and no files) into a single display row.
-/// Uses `.` inside JVM source roots (`src/main/java`, `src/test/java`, `src/main/kotlin`)
-/// and `/` elsewhere.
-fn compact_single_child_chain(entry: &mut RawEntry, show_hidden: bool) {
+fn classify_dir_role(path: &Path, name: &str) -> TreeDirRole {
+    if EXCLUDED_DIRS.contains(&name) {
+        return TreeDirRole::Excluded;
+    }
+    let norm = path.to_string_lossy().replace('\\', "/");
+    if norm.ends_with("/src/main/java") || norm.ends_with("/src/main/kotlin") {
+        return TreeDirRole::SourceRoot;
+    }
+    if norm.ends_with("/src/test/java") || norm.ends_with("/src/test/kotlin") {
+        return TreeDirRole::TestSourceRoot;
+    }
+    if norm.ends_with("/src/main/resources") || norm.ends_with("/src/test/resources") {
+        return TreeDirRole::ResourcesRoot;
+    }
+    if MODULE_MARKERS.iter().any(|m| path.join(m).is_file()) {
+        return TreeDirRole::Module;
+    }
+    TreeDirRole::Normal
+}
+
+/// IDEA Compact Middle Packages: collapses single-subdirectory package chains beneath
+/// JVM source roots (`com` -> `workhub` -> `devops` becomes `com.workhub.devops`),
+/// while keeping `src -> main -> java` cleanly separate like IDEA.
+fn compact_single_child_package_chain(entry: &mut RawEntry, show_hidden: bool) {
     let mut guard = 0usize;
     while guard < 16 {
         guard += 1;
-        // Stop compacting at JVM source root boundaries so `src/main/java` stays distinct
-        // from the Java package row (`com.acme.order.service`) directly beneath it.
-        if is_jvm_source_root(&entry.path) {
-            break;
-        }
         let children = read_dir_filtered(&entry.path, show_hidden);
         if children.len() != 1 || !children[0].is_dir || children[0].is_git_repo {
             break;
         }
         let only = &children[0];
-        let sep = if is_jvm_package_dir(&entry.path) {
-            '.'
-        } else {
-            '/'
-        };
-        entry.name.push(sep);
+        entry.name.push('.');
         entry.name.push_str(&only.name);
         entry.path = only.path.clone();
     }
-}
-
-fn is_jvm_source_root(path: &Path) -> bool {
-    let norm = path.to_string_lossy().replace('\\', "/");
-    norm.ends_with("/src/main/java")
-        || norm.ends_with("/src/test/java")
-        || norm.ends_with("/src/main/kotlin")
-        || norm.ends_with("/src/test/kotlin")
 }
 
 fn is_jvm_package_dir(path: &Path) -> bool {
@@ -217,11 +264,17 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn compacts_java_middle_packages_and_reveals_nested_file() {
+    fn classifies_module_source_resources_excluded_and_compacts_java_packages() {
         let ws = tempdir().unwrap();
-        let pkg = ws.path().join("svc/src/main/java/com/acme/order/service");
+        let svc = ws.path().join("svc");
+        let pkg = svc.join("src/main/java/com/acme/order/service");
+        let res = svc.join("src/main/resources");
+        let target = svc.join("target");
         fs::create_dir_all(&pkg).unwrap();
-        fs::create_dir_all(ws.path().join("svc/.git")).unwrap();
+        fs::create_dir_all(&res).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(svc.join(".git")).unwrap();
+        fs::write(svc.join("pom.xml"), "<project/>").unwrap();
         let file = pkg.join("OrderService.java");
         fs::write(&file, "class OrderService {}").unwrap();
 
@@ -229,6 +282,11 @@ mod tests {
         expand_ancestors_to_file(ws.path(), &file, &mut expanded, false, true);
         let rows = flatten_tree(ws.path(), &expanded, false, true);
 
+        assert_eq!(rows[0].dir_role, TreeDirRole::Module);
+        assert!(rows[0].is_git_repo);
+        assert!(rows.iter().any(|r| r.display_name == "java" && r.dir_role == TreeDirRole::SourceRoot));
+        assert!(rows.iter().any(|r| r.display_name == "resources" && r.dir_role == TreeDirRole::ResourcesRoot));
+        assert!(rows.iter().any(|r| r.display_name == "target" && r.dir_role == TreeDirRole::Excluded));
         assert!(
             rows.iter()
                 .any(|r| r.display_name == "com.acme.order.service" && r.is_dir),
@@ -239,6 +297,5 @@ mod tests {
                 .any(|r| r.display_name == "OrderService.java" && !r.is_dir),
             "expected revealed Java file row"
         );
-        assert!(rows[0].is_git_repo, "svc should be marked as a git repo");
     }
 }

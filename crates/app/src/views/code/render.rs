@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use aio_code::TreeDirRole;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -439,46 +440,58 @@ impl CodeWorkbenchView {
                         let row_path = row.path.clone();
                         let is_dir = row.is_dir;
                         let is_selected = active_file.as_deref() == Some(row.path.as_path());
-                        let indent = 6.0 + (row.depth as f32) * 14.0;
-                        let file_icon = if row.is_git_repo {
-                            IconName::FolderGit2
-                        } else if row.is_dir && row.expanded {
-                            IconName::FolderOpen
-                        } else if row.is_dir {
-                            IconName::Folder
+                        let is_excluded = row.dir_role == TreeDirRole::Excluded;
+                        let is_module = row.dir_role == TreeDirRole::Module;
+                        let indent = 6.0 + (row.depth as f32) * 15.0;
+
+                        let row_bg = if is_selected {
+                            c(0x1E3557)
+                        } else if is_excluded {
+                            c(0x211C16)
                         } else {
-                            file_icon_for(&row.display_name)
+                            c(BG_PANEL)
                         };
-                        let icon_color = if row.is_git_repo {
-                            c(ACCENT_BLUE)
-                        } else if row.is_dir {
-                            c(ACCENT_AMBER)
-                        } else if is_selected {
-                            c(TEXT_PRIMARY)
+                        let row_hover_bg = if is_selected {
+                            c(0x1E3557)
+                        } else if is_excluded {
+                            c(0x29221A)
                         } else {
-                            c(TEXT_SECONDARY)
+                            c(BG_HOVER)
+                        };
+                        let text_color = if is_selected {
+                            c(TEXT_PRIMARY)
+                        } else if is_excluded {
+                            c(0xA6927A)
+                        } else if row.is_dotfile {
+                            c(TEXT_MUTED)
+                        } else if is_module {
+                            c(0xE3E6EC)
+                        } else {
+                            c(0xC5CAD3)
+                        };
+
+                        let node_icon = if row.is_dir {
+                            render_dir_icon(row.dir_role, row.expanded, row_bg)
+                        } else {
+                            let (ic, col) = file_icon_and_color(&row.display_name, row.is_dotfile);
+                            icon(ic, 13.5).text_color(c(col)).into_any_element()
                         };
 
                         div()
                             .id(SharedString::from(format!("code-tree-row-{ix}")))
-                            .h(px(24.0))
+                            .h(px(23.0))
                             .pl(px(indent))
                             .pr_2()
                             .rounded_sm()
                             .cursor_pointer()
-                            .bg(if is_selected { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                            .hover(|s| s.bg(if is_selected { c(BG_ACTIVE) } else { c(BG_HOVER) }))
+                            .bg(row_bg)
+                            .hover(move |s| s.bg(row_hover_bg))
                             .flex()
                             .items_center()
                             .gap_1p5()
                             .text_xs()
-                            .text_color(if row.is_hidden {
-                                c(TEXT_MUTED)
-                            } else if is_selected {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
+                            .when(is_module, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                            .text_color(text_color)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if is_dir {
                                     this.toggle_tree_dir(row_path.clone(), cx);
@@ -507,7 +520,7 @@ impl CodeWorkbenchView {
                             } else {
                                 div().w(px(11.0)).flex_shrink_0().into_any_element()
                             })
-                            .child(icon(file_icon, 13.0).text_color(icon_color))
+                            .child(node_icon)
                             .child(
                                 div()
                                     .flex_1()
@@ -1653,17 +1666,83 @@ fn file_name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn file_icon_for(name: &str) -> IconName {
-    let ext = Path::new(name)
+fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::Hsla) -> gpui::AnyElement {
+    let base_icon = if expanded {
+        IconName::FolderOpen
+    } else {
+        IconName::Folder
+    };
+    let color = match role {
+        TreeDirRole::Normal => c(0x8A919E),
+        TreeDirRole::Module => c(0x969EAD),
+        TreeDirRole::SourceRoot => c(0x528BFF),
+        TreeDirRole::TestSourceRoot => c(0x49B675),
+        TreeDirRole::ResourcesRoot => c(0x6FA7C4),
+        TreeDirRole::Excluded => c(0xB27D4B),
+    };
+    let badge_color = match role {
+        TreeDirRole::Module => Some(c(0x4C8DFF)),
+        TreeDirRole::ResourcesRoot => Some(c(0x7CC4B8)),
+        _ => None,
+    };
+
+    div()
+        .relative()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(base_icon, 13.5).text_color(color))
+        .when_some(badge_color, |d, badge| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(px(0.5))
+                    .right(px(0.5))
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(1.5))
+                    .bg(row_bg)
+                    .border_1()
+                    .border_color(badge),
+            )
+        })
+        .into_any_element()
+}
+
+fn file_icon_and_color(name: &str, is_dotfile: bool) -> (IconName, u32) {
+    let lower = name.to_ascii_lowercase();
+    if lower == "pom.xml" {
+        return (IconName::FileCode, 0x5CA4F8);
+    }
+    if (lower.starts_with("application") || lower.starts_with("bootstrap"))
+        && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".properties"))
+    {
+        return (IconName::FileCode, 0x57B86E);
+    }
+    let ext = Path::new(&lower)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "java" | "kt" | "go" | "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "vue" | "c" | "cpp"
-        | "h" | "sh" | "sql" | "xml" | "json" | "yaml" | "yml" | "toml" => IconName::FileCode,
-        _ => IconName::FileText,
+        .unwrap_or("");
+    match ext {
+        "java" | "kt" | "kts" => (IconName::FileCode, 0x67AEF5),
+        "xml" | "html" | "htm" => (IconName::Code, 0xD98A4E),
+        "go" => (IconName::FileCode, 0x54C2CC),
+        "rs" => (IconName::FileCode, 0xDE8556),
+        "ts" | "tsx" | "js" | "jsx" | "vue" => (IconName::FileCode, 0x5D9BF5),
+        "py" => (IconName::FileCode, 0x72A6D8),
+        "yml" | "yaml" | "json" | "toml" | "properties" => (IconName::FileCode, 0xA896D6),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => (IconName::Image, 0x6BB2D6),
+        "md" | "txt" | "sql" | "sh" => (IconName::FileText, 0x8F98A6),
+        _ if is_dotfile => (IconName::FileText, 0x6B7280),
+        _ => (IconName::FileText, 0x8F98A6),
     }
+}
+
+fn file_icon_for(name: &str) -> IconName {
+    file_icon_and_color(name, name.starts_with('.')).0
 }
 
 fn disambiguate_tab_names(tabs: &[PathBuf], ws_root: Option<PathBuf>) -> HashMap<PathBuf, String> {
