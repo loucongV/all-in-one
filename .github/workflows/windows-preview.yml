@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       label:
-        description: "临时包后缀标签（例如 preview / dev，留空默认使用短 commit SHA）"
+        description: "临时包后缀标签（例如 preview / dev，留空默认 preview）"
         required: false
         default: "preview"
         type: string
@@ -13,6 +13,9 @@ on:
         required: false
         default: true
         type: boolean
+  push:
+    branches:
+      - preview/windows
 
 permissions:
   contents: read
@@ -51,6 +54,7 @@ jobs:
           $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "0.1.0" }
           $shortSha = "${{ github.sha }}".Substring(0, 7)
           $rawLabel = "${{ inputs.label }}".Trim()
+          if (-not $rawLabel) { $rawLabel = "preview" }
           $safeLabel = ($rawLabel -replace '[^a-zA-Z0-9._-]', '')
           $suffix = if ($safeLabel) { "$safeLabel-$shortSha" } else { $shortSha }
           $outputBase = "All-in-One-Setup-x64-$version-$suffix"
@@ -59,7 +63,7 @@ jobs:
           echo "output_base=$outputBase" >> $env:GITHUB_OUTPUT
 
       - name: Run Windows unit tests
-        if: ${{ inputs.run_tests }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         shell: pwsh
         run: |
           cargo test --target x86_64-pc-windows-msvc -p aio-code --lib
