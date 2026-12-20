@@ -1,3 +1,4 @@
+use aio_workbench::SessionStatus;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div,
@@ -245,10 +246,21 @@ impl AioApp {
     }
 
     pub fn render_activity_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let session_count = self
-            .service
-            .list_sessions(self.selected_project_id.as_deref())
-            .len();
+        let sessions = self.service.list_sessions(None);
+        let active_session_count = sessions
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    SessionStatus::Connecting
+                        | SessionStatus::Running
+                        | SessionStatus::WaitingPermission
+                )
+            })
+            .count();
+        let waiting_permission = sessions
+            .iter()
+            .any(|s| s.status == SessionStatus::WaitingPermission);
 
         let top_items = [
             (
@@ -362,7 +374,7 @@ impl AioApp {
                                         })
                                         .child(short_label),
                                 )
-                                .when(show_badge && session_count > 0, |d| {
+                                .when(show_badge && active_session_count > 0, |d| {
                                     d.child(
                                         div()
                                             .absolute()
@@ -375,11 +387,15 @@ impl AioApp {
                                             .items_center()
                                             .justify_center()
                                             .rounded_full()
-                                            .bg(c(ACCENT_BLUE))
+                                            .bg(c(if waiting_permission {
+                                                ACCENT_AMBER
+                                            } else {
+                                                ACCENT_BLUE
+                                            }))
                                             .text_color(c(TEXT_PRIMARY))
                                             .text_size(px(9.0))
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .child(session_count.to_string()),
+                                            .child(active_session_count.to_string()),
                                     )
                                 })
                         },
