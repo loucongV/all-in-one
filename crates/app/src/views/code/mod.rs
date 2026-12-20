@@ -23,7 +23,8 @@ use aio_code::{
 };
 use aio_platform::Database;
 use gpui::{
-    App, AppContext as _, Context, Entity, Keystroke, Modifiers, ScrollHandle, Subscription, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, Modifiers, ScrollHandle,
+    Subscription, Window,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
@@ -38,6 +39,22 @@ use lsp::{
 pub enum EditorPane {
     Primary,
     Split,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDirection {
+    /// Left | Right (Columns)
+    Right,
+    /// Top / Bottom (Rows)
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPathKind {
+    Absolute,
+    Relative,
+    FileName,
+    PathWithLine,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +225,7 @@ pub struct CodeWorkbenchView {
     pub(super) active_primary: Option<PathBuf>,
     pub(super) split_tabs: Vec<PathBuf>,
     pub(super) active_split: Option<PathBuf>,
+    pub(super) split_direction: SplitDirection,
     pub(super) active_pane: EditorPane,
     pub(super) histories: HashMap<String, NavHistory>,
     pub(super) subproject_servers: HashMap<SubprojectKey, Vec<ServerInfo>>,
@@ -348,6 +366,7 @@ impl CodeWorkbenchView {
             active_primary: None,
             split_tabs: Vec::new(),
             active_split: None,
+            split_direction: SplitDirection::Right,
             active_pane: EditorPane::Primary,
             histories: HashMap::new(),
             subproject_servers: HashMap::new(),
@@ -1139,7 +1158,45 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_file(path, EditorPane::Split, None, true, window, cx);
+        self.split_open(path, EditorPane::Primary, SplitDirection::Right, false, window, cx);
+    }
+
+    pub fn split_open(
+        &mut self,
+        path: PathBuf,
+        source_pane: EditorPane,
+        direction: SplitDirection,
+        move_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_direction = direction;
+        let target_pane = match source_pane {
+            EditorPane::Primary => EditorPane::Split,
+            EditorPane::Split => EditorPane::Primary,
+        };
+        let source_tab_count = match source_pane {
+            EditorPane::Primary => self.primary_tabs.len(),
+            EditorPane::Split => self.split_tabs.len(),
+        };
+        let target_had_tabs = match target_pane {
+            EditorPane::Primary => !self.primary_tabs.is_empty(),
+            EditorPane::Split => !self.split_tabs.is_empty(),
+        };
+
+        self.open_file(path.clone(), target_pane, None, true, window, cx);
+
+        // Only remove from source pane when doing "Split and Move" and it won't collapse the split
+        // right back into a single pane.
+        if move_tab && (source_tab_count > 1 || target_had_tabs) {
+            self.close_tab(&path, source_pane, window, cx);
+            self.active_pane = if self.split_tabs.is_empty() {
+                EditorPane::Primary
+            } else {
+                target_pane
+            };
+            cx.notify();
+        }
     }
 
     pub fn close_tab(
@@ -1149,19 +1206,95 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_tabs_matching(pane, |p, _| p == path, window, cx);
+    }
+
+    pub fn close_other_tabs(
+        &mut self,
+        keep_path: &Path,
+        pane: EditorPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_tabs_matching(pane, |p, _| p != keep_path, window, cx);
+    }
+
+    pub fn close_all_tabs(
+        &mut self,
+        pane: EditorPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_tabs_matching(pane, |_, _| true, window, cx);
+    }
+
+    pub fn close_tabs_to_left(
+        &mut self,
+        anchor_path: &Path,
+        pane: EditorPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor_idx = match pane {
+            EditorPane::Primary => self.primary_tabs.iter().position(|p| p == anchor_path),
+            EditorPane::Split => self.split_tabs.iter().position(|p| p == anchor_path),
+        };
+        let Some(anchor_idx) = anchor_idx else {
+            return;
+        };
+        self.close_tabs_matching(pane, |_, ix| ix < anchor_idx, window, cx);
+    }
+
+    pub fn close_tabs_to_right(
+        &mut self,
+        anchor_path: &Path,
+        pane: EditorPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor_idx = match pane {
+            EditorPane::Primary => self.primary_tabs.iter().position(|p| p == anchor_path),
+            EditorPane::Split => self.split_tabs.iter().position(|p| p == anchor_path),
+        };
+        let Some(anchor_idx) = anchor_idx else {
+            return;
+        };
+        self.close_tabs_matching(pane, |_, ix| ix > anchor_idx, window, cx);
+    }
+
+    fn close_tabs_matching(
+        &mut self,
+        pane: EditorPane,
+        should_close: impl Fn(&Path, usize) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut removed = Vec::new();
         match pane {
             EditorPane::Primary => {
-                if let Some(pos) = self.primary_tabs.iter().position(|p| p == path) {
-                    self.primary_tabs.remove(pos);
-                    if self.active_primary.as_deref() == Some(path) {
-                        self.active_primary = if pos < self.primary_tabs.len() {
-                            Some(self.primary_tabs[pos].clone())
-                        } else {
-                            self.primary_tabs.last().cloned()
-                        };
+                let active_pos = self
+                    .active_primary
+                    .as_ref()
+                    .and_then(|a| self.primary_tabs.iter().position(|p| p == a));
+                let mut kept = Vec::with_capacity(self.primary_tabs.len());
+                for (ix, p) in self.primary_tabs.drain(..).enumerate() {
+                    if should_close(&p, ix) {
+                        removed.push(p);
+                    } else {
+                        kept.push(p);
                     }
                 }
-                // If primary becomes empty while split has tabs, promote split to primary.
+                self.primary_tabs = kept;
+                if let Some(cur) = &self.active_primary
+                    && !self.primary_tabs.contains(cur)
+                {
+                    let idx = active_pos.unwrap_or(0);
+                    self.active_primary = if idx < self.primary_tabs.len() {
+                        Some(self.primary_tabs[idx].clone())
+                    } else {
+                        self.primary_tabs.last().cloned()
+                    };
+                }
                 if self.primary_tabs.is_empty() && !self.split_tabs.is_empty() {
                     std::mem::swap(&mut self.primary_tabs, &mut self.split_tabs);
                     self.active_primary = self.active_split.take();
@@ -1169,15 +1302,28 @@ impl CodeWorkbenchView {
                 }
             }
             EditorPane::Split => {
-                if let Some(pos) = self.split_tabs.iter().position(|p| p == path) {
-                    self.split_tabs.remove(pos);
-                    if self.active_split.as_deref() == Some(path) {
-                        self.active_split = if pos < self.split_tabs.len() {
-                            Some(self.split_tabs[pos].clone())
-                        } else {
-                            self.split_tabs.last().cloned()
-                        };
+                let active_pos = self
+                    .active_split
+                    .as_ref()
+                    .and_then(|a| self.split_tabs.iter().position(|p| p == a));
+                let mut kept = Vec::with_capacity(self.split_tabs.len());
+                for (ix, p) in self.split_tabs.drain(..).enumerate() {
+                    if should_close(&p, ix) {
+                        removed.push(p);
+                    } else {
+                        kept.push(p);
                     }
+                }
+                self.split_tabs = kept;
+                if let Some(cur) = &self.active_split
+                    && !self.split_tabs.contains(cur)
+                {
+                    let idx = active_pos.unwrap_or(0);
+                    self.active_split = if idx < self.split_tabs.len() {
+                        Some(self.split_tabs[idx].clone())
+                    } else {
+                        self.split_tabs.last().cloned()
+                    };
                 }
                 if self.split_tabs.is_empty() {
                     self.active_pane = EditorPane::Primary;
@@ -1185,18 +1331,24 @@ impl CodeWorkbenchView {
             }
         }
 
-        // Drop buffer if neither pane references it anymore.
-        let still_open = self.primary_tabs.iter().any(|p| p == path)
-            || self.split_tabs.iter().any(|p| p == path);
-        if !still_open
-            && let Some(removed) = self.buffers.remove(path)
-            && let Some(doc) = removed.lsp_doc.lock().expect("doc lock").clone()
-        {
-            let kernel = Arc::clone(&self.kernel);
-            let runtime = self.runtime.clone();
-            runtime.spawn(async move {
-                kernel.lsp_pool().did_close(&doc).await;
-            });
+        if removed.is_empty() {
+            return;
+        }
+
+        // Drop buffers no longer referenced by either pane and notify LSP.
+        for path in removed {
+            let still_open = self.primary_tabs.iter().any(|p| p == &path)
+                || self.split_tabs.iter().any(|p| p == &path);
+            if !still_open
+                && let Some(buf) = self.buffers.remove(&path)
+                && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").clone()
+            {
+                let kernel = Arc::clone(&self.kernel);
+                let runtime = self.runtime.clone();
+                runtime.spawn(async move {
+                    kernel.lsp_pool().did_close(&doc).await;
+                });
+            }
         }
 
         if let Some(next_path) = self.active_file().cloned()
@@ -1206,6 +1358,24 @@ impl CodeWorkbenchView {
         }
 
         self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn copy_tab_path(&mut self, path: &Path, kind: CopyPathKind, cx: &mut Context<Self>) {
+        let ws_root = self.active_workspace().map(|w| w.root());
+        let line_1 = self
+            .buffers
+            .get(path)
+            .map(|buf| buf.editor.read(cx).cursor_position().line + 1);
+        let text = format_copy_path(path, ws_root.as_deref(), line_1, kind);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let label = match kind {
+            CopyPathKind::Absolute => "已复制绝对路径",
+            CopyPathKind::Relative => "已复制相对路径",
+            CopyPathKind::FileName => "已复制文件名",
+            CopyPathKind::PathWithLine => "已复制路径与行号",
+        };
+        self.set_transient_notice(label, 2, cx);
         cx.notify();
     }
 
@@ -2028,9 +2198,55 @@ fn pos_to_byte(text: &str, line: u32, col_utf16: u32) -> usize {
     text.len()
 }
 
+fn format_copy_path(
+    path: &Path,
+    ws_root: Option<&Path>,
+    line_1: Option<u32>,
+    kind: CopyPathKind,
+) -> String {
+    let rel = ws_root
+        .and_then(|root| path.strip_prefix(root).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    match kind {
+        CopyPathKind::Absolute => path.to_string_lossy().into_owned(),
+        CopyPathKind::Relative => rel,
+        CopyPathKind::FileName => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(rel),
+        CopyPathKind::PathWithLine => match line_1 {
+            Some(ln) => format!("{rel}:{ln}"),
+            None => rel,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_all_copy_path_reference_variants() {
+        let root = Path::new("/home/dev/erp");
+        let file = Path::new("/home/dev/erp/workhub-admin/src/App.java");
+        assert_eq!(
+            format_copy_path(file, Some(root), Some(42), CopyPathKind::Absolute),
+            "/home/dev/erp/workhub-admin/src/App.java"
+        );
+        assert_eq!(
+            format_copy_path(file, Some(root), Some(42), CopyPathKind::Relative),
+            "workhub-admin/src/App.java"
+        );
+        assert_eq!(
+            format_copy_path(file, Some(root), Some(42), CopyPathKind::FileName),
+            "App.java"
+        );
+        assert_eq!(
+            format_copy_path(file, Some(root), Some(42), CopyPathKind::PathWithLine),
+            "workhub-admin/src/App.java:42"
+        );
+    }
 
     #[test]
     fn detects_double_shift_and_rejects_chords_or_slow_taps() {

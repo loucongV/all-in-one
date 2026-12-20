@@ -11,9 +11,11 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 
 use super::{
-    CodeOverlay, CodeWorkbenchView, EditorPane, NavCandidate, SearchEverywhereTab, SearchResultKind,
+    CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, NavCandidate, SearchEverywhereTab,
+    SearchResultKind, SplitDirection,
 };
 use crate::views::modals::{form_input, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -60,13 +62,24 @@ impl CodeWorkbenchView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
                             .h_full()
                             .flex()
+                            .when(has_split && self.split_direction == SplitDirection::Down, |d| {
+                                d.flex_col()
+                            })
                             .overflow_hidden()
                             .child(self.render_editor_pane(EditorPane::Primary, has_split, cx))
                             .when(has_split, |d| {
-                                d.child(div().w(px(1.0)).h_full().bg(c(BORDER_SUBTLE)))
-                                    .child(self.render_editor_pane(EditorPane::Split, true, cx))
+                                let vertical = self.split_direction == SplitDirection::Down;
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .when(vertical, |s| s.h(px(1.0)).w_full())
+                                        .when(!vertical, |s| s.w(px(1.0)).h_full())
+                                        .bg(c(BORDER_SUBTLE)),
+                                )
+                                .child(self.render_editor_pane(EditorPane::Split, true, cx))
                             }),
                     ),
             )
@@ -595,10 +608,12 @@ impl CodeWorkbenchView {
 
         // Disambiguate duplicate file names across subprojects (e.g. `pom.xml · workhub-backend`).
         let tab_labels = disambiguate_tab_names(tabs, self.active_workspace().map(|w| w.root()));
+        let tab_count = tabs.len();
 
         div()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .bg(c(BG_CANVAS))
             .flex()
@@ -645,6 +660,13 @@ impl CodeWorkbenchView {
                                 .unwrap_or_else(|| file_name_of(path));
                             let open_path = path.clone();
                             let close_path = path.clone();
+                            let middle_close_path = path.clone();
+                            let menu_path = path.clone();
+                            let tab_view = cx.entity().downgrade();
+                            let has_left = ix > 0;
+                            let has_right = ix + 1 < tab_count;
+                            let has_others = tab_count > 1;
+                            let raw_name = file_name_of(path);
 
                             div()
                                 .id(SharedString::from(format!("code-tab-{pane:?}-{ix}")))
@@ -670,6 +692,13 @@ impl CodeWorkbenchView {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 })
+                                .on_mouse_down(
+                                    MouseButton::Middle,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.close_tab(&middle_close_path, pane, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_file(
                                         open_path.clone(),
@@ -684,10 +713,7 @@ impl CodeWorkbenchView {
                                     d.child(icon(IconName::Lock, 11.0).text_color(c(TEXT_MUTED)))
                                 })
                                 .when(!readonly, |d| {
-                                    d.child(
-                                        icon(file_icon_for(&label), 12.0)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    )
+                                    d.child(render_file_icon(&raw_name, raw_name.starts_with('.')))
                                 })
                                 .child(label)
                                 .when(dirty, |d| {
@@ -719,6 +745,203 @@ impl CodeWorkbenchView {
                                         }))
                                         .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
                                 )
+                                .context_menu(move |menu, window, cx| {
+                                    let p_close = menu_path.clone();
+                                    let p_other = menu_path.clone();
+                                    let p_left = menu_path.clone();
+                                    let p_right = menu_path.clone();
+                                    let p_copy = menu_path.clone();
+                                    let p_sr = menu_path.clone();
+                                    let p_smr = menu_path.clone();
+                                    let p_sd = menu_path.clone();
+                                    let p_smd = menu_path.clone();
+
+                                    let v1 = tab_view.clone();
+                                    let v2 = tab_view.clone();
+                                    let v3 = tab_view.clone();
+                                    let v4 = tab_view.clone();
+                                    let v5 = tab_view.clone();
+                                    let v_copy = tab_view.clone();
+                                    let v6 = tab_view.clone();
+                                    let v7 = tab_view.clone();
+                                    let v8 = tab_view.clone();
+                                    let v9 = tab_view.clone();
+
+                                    menu.item(
+                                        PopupMenuItem::element(|_, _| {
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_6()
+                                                .child("关闭")
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child("Ctrl+F4"),
+                                                )
+                                        })
+                                        .on_click(move |_, w, cx| {
+                                            let _ = v1.update(cx, |this, cx| {
+                                                this.close_tab(&p_close, pane, w, cx);
+                                            });
+                                        }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("关闭其他标签")
+                                            .disabled(!has_others)
+                                            .on_click(move |_, w, cx| {
+                                                let _ = v2.update(cx, |this, cx| {
+                                                    this.close_other_tabs(&p_other, pane, w, cx);
+                                                });
+                                            }),
+                                    )
+                                    .item(PopupMenuItem::new("关闭全部标签").on_click(
+                                        move |_, w, cx| {
+                                            let _ = v3.update(cx, |this, cx| {
+                                                this.close_all_tabs(pane, w, cx);
+                                            });
+                                        },
+                                    ))
+                                    .item(
+                                        PopupMenuItem::new("关闭左侧标签")
+                                            .disabled(!has_left)
+                                            .on_click(move |_, w, cx| {
+                                                let _ = v4.update(cx, |this, cx| {
+                                                    this.close_tabs_to_left(&p_left, pane, w, cx);
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new("关闭右侧标签")
+                                            .disabled(!has_right)
+                                            .on_click(move |_, w, cx| {
+                                                let _ = v5.update(cx, |this, cx| {
+                                                    this.close_tabs_to_right(&p_right, pane, w, cx);
+                                                });
+                                            }),
+                                    )
+                                    .separator()
+                                    .submenu("复制路径 / 引用", window, cx, move |sub, _, _| {
+                                        let p_abs = p_copy.clone();
+                                        let p_rel = p_copy.clone();
+                                        let p_name = p_copy.clone();
+                                        let p_line = p_copy.clone();
+                                        let va = v_copy.clone();
+                                        let vr = v_copy.clone();
+                                        let vn = v_copy.clone();
+                                        let vl = v_copy.clone();
+                                        sub.item(PopupMenuItem::new("绝对路径").on_click(
+                                            move |_, _, cx| {
+                                                let _ = va.update(cx, |this, cx| {
+                                                    this.copy_tab_path(
+                                                        &p_abs,
+                                                        CopyPathKind::Absolute,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("相对路径").on_click(
+                                            move |_, _, cx| {
+                                                let _ = vr.update(cx, |this, cx| {
+                                                    this.copy_tab_path(
+                                                        &p_rel,
+                                                        CopyPathKind::Relative,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("文件名").on_click(
+                                            move |_, _, cx| {
+                                                let _ = vn.update(cx, |this, cx| {
+                                                    this.copy_tab_path(
+                                                        &p_name,
+                                                        CopyPathKind::FileName,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("路径与行号").on_click(
+                                            move |_, _, cx| {
+                                                let _ = vl.update(cx, |this, cx| {
+                                                    this.copy_tab_path(
+                                                        &p_line,
+                                                        CopyPathKind::PathWithLine,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                        .min_w(px(150.0))
+                                    })
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new("向右分屏")
+                                            .icon(IconName::Columns2)
+                                            .on_click(move |_, w, cx| {
+                                                let _ = v6.update(cx, |this, cx| {
+                                                    this.split_open(
+                                                        p_sr.clone(),
+                                                        pane,
+                                                        SplitDirection::Right,
+                                                        false,
+                                                        w,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .item(PopupMenuItem::new("向右分屏并移动").on_click(
+                                        move |_, w, cx| {
+                                            let _ = v7.update(cx, |this, cx| {
+                                                this.split_open(
+                                                    p_smr.clone(),
+                                                    pane,
+                                                    SplitDirection::Right,
+                                                    true,
+                                                    w,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                    .item(
+                                        PopupMenuItem::new("向下分屏")
+                                            .icon(IconName::Rows2)
+                                            .on_click(move |_, w, cx| {
+                                                let _ = v8.update(cx, |this, cx| {
+                                                    this.split_open(
+                                                        p_sd.clone(),
+                                                        pane,
+                                                        SplitDirection::Down,
+                                                        false,
+                                                        w,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                    .item(PopupMenuItem::new("向下分屏并移动").on_click(
+                                        move |_, w, cx| {
+                                            let _ = v9.update(cx, |this, cx| {
+                                                this.split_open(
+                                                    p_smd.clone(),
+                                                    pane,
+                                                    SplitDirection::Down,
+                                                    true,
+                                                    w,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ))
+                                    .min_w(px(195.0))
+                                })
                         })),
                 )
                 .when_some(active_path, |d, path| {
