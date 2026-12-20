@@ -17,23 +17,6 @@ impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
         let radii = window_corner_radii(window, cx);
-        let report = self.current_report();
-        let (kind, _) = self.current_scope();
-        let settings = self.service.agent_settings();
-        let enabled = settings.agents[&kind].enabled;
-        let ready = enabled && report.ready();
-        let status = if !enabled {
-            "已停用"
-        } else if ready {
-            report.health.tier_name.as_deref().unwrap_or(report.state())
-        } else {
-            report.state()
-        };
-        let tier = if settings.enabled().count() > 1 {
-            format!("{} · {status}", kind.name())
-        } else {
-            status.to_owned()
-        };
 
         div()
             .id("aio-titlebar")
@@ -153,7 +136,7 @@ impl AioApp {
                     ),
             )
             .child(
-                // Right wing balanced with left flex-1 wing: account indicator + window controls
+                // Right wing balanced with left flex-1 wing: window controls
                 div()
                     .flex_1()
                     .min_w_0()
@@ -164,39 +147,8 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_0p5()
                             .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id("titlebar-tier-pill")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    }))
-                                    .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(
-                                        if ready {
-                                            c(ACCENT_GREEN)
-                                        } else {
-                                            c(ACCENT_RED)
-                                        },
-                                    ))
-                                    .child(div().max_w(px(126.)).truncate().child(tier)),
-                            )
                             .child(
                                 div()
                                     .flex()
