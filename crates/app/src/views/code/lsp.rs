@@ -163,8 +163,12 @@ pub(super) fn build_show_document_handler(
             .as_ref()
             .map(|d| d.subproject.clone());
 
-        view.update(cx, |this, cx| {
-            this.open_uri_target(uri_str, target_pos, subproject, window, cx);
+        // Defer view updates until after `EditorState::go_to_definition` finishes releasing
+        // its mutable borrow, avoiding GPUI re-entrant entity read/update panics.
+        window.defer(cx, move |window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_uri_target(uri_str, target_pos, subproject, window, cx);
+            });
         });
         true
     })
