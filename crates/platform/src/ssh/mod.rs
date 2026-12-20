@@ -6,7 +6,7 @@ pub mod sftp;
 #[cfg(target_os = "linux")]
 mod wsl_credentials;
 pub use config::{Import, discover};
-pub use credentials::{ASKPASS_ID, answer_askpass, forget, remember};
+pub use credentials::{ASKPASS_ID, answer_askpass, forget, read_secret, remember};
 pub use once::OneTimeCredential;
 
 use crate::ExecutionEnv;

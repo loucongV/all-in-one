@@ -303,7 +303,7 @@ impl AioApp {
             (DomainTab::Code, "code", IconName::Code, "代码工作台", false),
             (DomainTab::Terminal, "terminal", IconName::Terminal, "终端工作区", false),
             (DomainTab::Ssh, "ssh", IconName::Server, "SSH 主机", false),
-            (DomainTab::Sql, "sql", IconName::Database, "SQL 工作区 (Phase 4)", false),
+            (DomainTab::Sql, "sql", IconName::Database, "数据库", false),
         ];
 
         div()
@@ -687,44 +687,6 @@ impl AioApp {
                                 },
                             ))
                             .child("遥测"),
-                    ),
-            )
-    }
-
-    pub fn render_roadmap_placeholder(&self, title: &str, desc: &str) -> impl IntoElement {
-        div()
-            .flex_1()
-            .h_full()
-            .bg(c(BG_CANVAS))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(title.to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(TEXT_MUTED))
-                            .child(desc.to_string()),
                     ),
             )
     }

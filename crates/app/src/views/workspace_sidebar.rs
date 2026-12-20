@@ -16,6 +16,7 @@ pub(crate) struct Sidebars {
     pub settings_open: bool,
     pub ssh_open: bool,
     pub code_open: bool,
+    pub sql_open: bool,
     pub width: f32,
     hovered: bool,
 }
@@ -27,6 +28,7 @@ impl Sidebars {
             settings_open: prefs.settings_sidebar_open.unwrap_or(true),
             ssh_open: prefs.ssh_sidebar_open.unwrap_or(true),
             code_open: prefs.code_sidebar_open.unwrap_or(true),
+            sql_open: prefs.sql_sidebar_open.unwrap_or(true),
             width: prefs
                 .sidebar_width
                 .unwrap_or(SIDEBAR_WIDTH)
@@ -41,7 +43,8 @@ impl Sidebars {
             DomainTab::Settings => &mut self.settings_open,
             DomainTab::Ssh => &mut self.ssh_open,
             DomainTab::Code => &mut self.code_open,
-            DomainTab::Terminal | DomainTab::Sql => return,
+            DomainTab::Sql => &mut self.sql_open,
+            DomainTab::Terminal => return,
         };
         *open = !*open;
         self.hovered = false;
@@ -62,7 +65,8 @@ impl Sidebars {
             DomainTab::Settings => self.settings_open,
             DomainTab::Ssh => self.ssh_open,
             DomainTab::Code => self.code_open,
-            DomainTab::Terminal | DomainTab::Sql => false,
+            DomainTab::Sql => self.sql_open,
+            DomainTab::Terminal => false,
         };
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
         open.then_some(SidebarLayout {
@@ -162,8 +166,9 @@ impl AioApp {
             && match self.domain {
                 DomainTab::Agent | DomainTab::Settings => true,
                 DomainTab::Code => !self.code.read(cx).has_overlay(),
+                DomainTab::Sql => !self.sql.read(cx).has_overlay(),
                 DomainTab::Ssh => self.hosts.read(cx).sidebar_available(),
-                DomainTab::Terminal | DomainTab::Sql => false,
+                DomainTab::Terminal => false,
             }
     }
 
@@ -268,6 +273,8 @@ mod tests {
         assert_eq!(width(&bars, DomainTab::Settings, 1200.), Some(320.));
         assert_eq!(width(&bars, DomainTab::Ssh, 1200.), None);
         assert_eq!(width(&bars, DomainTab::Terminal, 1200.), None);
+        assert_eq!(width(&bars, DomainTab::Sql, 1200.), Some(320.));
+        bars.toggle(DomainTab::Sql);
         assert_eq!(width(&bars, DomainTab::Sql, 1200.), None);
     }
 

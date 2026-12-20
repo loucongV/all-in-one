@@ -70,6 +70,19 @@ fn load(id: Uuid) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(entry(id)?.get_password()?))
 }
 
+/// Reads the saved password or private-key passphrase for an AIO SSH `Host` strictly in-memory
+/// so dependent subsystems (e.g. database SSH tunnels) can reuse existing host credentials without
+/// asking the user to re-enter or duplicate secrets.
+pub fn read_secret(host: &Host) -> Result<Option<Zeroizing<String>>> {
+    let Some(id) = host.credential else {
+        return Ok(None);
+    };
+    let raw = load(id).context("无法从系统凭据管理器读取 SSH 凭据")?;
+    let (_expected_prompt, secret): (String, String) =
+        serde_json::from_str(&raw).context("SSH 凭据格式无效")?;
+    Ok(Some(Zeroizing::new(secret)))
+}
+
 pub fn forget(id: Uuid) -> Result<()> {
     #[cfg(target_os = "linux")]
     if wsl_credentials::running_in_wsl() {

@@ -103,6 +103,7 @@ pub struct UiPrefs {
     pub settings_sidebar_open: Option<bool>,
     pub ssh_sidebar_open: Option<bool>,
     pub code_sidebar_open: Option<bool>,
+    pub sql_sidebar_open: Option<bool>,
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
     pub selected_project_id: Option<String>,

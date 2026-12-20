@@ -13,6 +13,7 @@ aio-agent.workspace = true
 aio-agent-codex.workspace = true
 aio-agent-agy.workspace = true
 aio-code.workspace = true
+aio-db.workspace = true
 aio-platform.workspace = true
 aio-terminal.workspace = true
 aio-workbench.workspace = true

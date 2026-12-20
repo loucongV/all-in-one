@@ -27,6 +27,7 @@ use crate::theme::{
 use crate::views::code::{CodeKeyOutcome, CodeWorkbenchView};
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
+use crate::views::sql::{SqlKeyOutcome, SqlWorkbenchView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
@@ -93,6 +94,7 @@ pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
     pub code: Entity<CodeWorkbenchView>,
+    pub sql: Entity<SqlWorkbenchView>,
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
@@ -175,6 +177,15 @@ impl AioApp {
         let code = cx.new(|cx| CodeWorkbenchView::new(code_db, code_rt, window, cx));
         let observe_code = cx.observe(&code, |this, _, cx| {
             if this.domain == DomainTab::Code {
+                cx.notify();
+            }
+        });
+        let sql_db = service.database().clone();
+        let sql_rt = service.runtime().clone();
+        let sql_svc = service.clone();
+        let sql = cx.new(|cx| SqlWorkbenchView::new(sql_db, sql_svc, sql_rt, window, cx));
+        let observe_sql = cx.observe(&sql, |this, _, cx| {
+            if this.domain == DomainTab::Sql {
                 cx.notify();
             }
         });
@@ -429,6 +440,7 @@ impl AioApp {
             service,
             domain: DomainTab::Agent,
             code,
+            sql,
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
@@ -451,6 +463,7 @@ impl AioApp {
             side_parents: prefs.side_parents,
             _subscriptions: vec![
                 observe_code,
+                observe_sql,
                 observe_hosts,
                 sub_hosts,
                 sub_credentials,
@@ -1167,6 +1180,7 @@ impl AioApp {
             settings_sidebar_open: Some(self.sidebars.settings_open),
             ssh_sidebar_open: Some(self.sidebars.ssh_open),
             code_sidebar_open: Some(self.sidebars.code_open),
+            sql_sidebar_open: Some(self.sidebars.sql_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             selected_project_id: self.selected_project_id.clone(),
@@ -1583,6 +1597,23 @@ impl AioApp {
                 }
             }
         }
+        if self.domain == DomainTab::Sql && self.active_modal.is_none() {
+            let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+            let alt = keystroke.modifiers.alt;
+            let shift = keystroke.modifiers.shift;
+            if alt && !ctrl && !shift && keystroke.key == "1" {
+                if self.resizing.is_none() && self.can_toggle_sidebar(cx) {
+                    self.toggle_sidebar(cx);
+                }
+                return true;
+            }
+            let outcome = self.sql.update(cx, |view, cx| {
+                view.handle_key_down(&keystroke.key, ctrl, alt, shift, window, cx)
+            });
+            if outcome == SqlKeyOutcome::Handled {
+                return true;
+            }
+        }
         if keystroke.key == "b"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.shift
@@ -1885,6 +1916,7 @@ impl Render for AioApp {
                 } else if ev.keystroke.key == "k"
                     && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
                     && !(this.domain == DomainTab::Code && this.code.read(cx).has_overlay())
+                    && !(this.domain == DomainTab::Sql && this.sql.read(cx).has_overlay())
                 {
                     this.open_command_palette(window, cx);
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
@@ -1960,12 +1992,10 @@ impl Render for AioApp {
                                             view.render_library(sidebar, inspector, workspace_width, window, cx)
                                                 .into_any_element()
                                         }),
-                                        DomainTab::Sql => self
-                                            .render_roadmap_placeholder(
-                                                "SQL 数据库工作区（Phase 4）",
-                                                "MySQL / PostgreSQL / SQLite、虚拟滚动结果集与一键复用 SSH 隧道。",
-                                            )
-                                            .into_any_element(),
+                                        DomainTab::Sql => self.sql.update(cx, |view, cx| {
+                                            view.render_workbench(sidebar, window, cx)
+                                                .into_any_element()
+                                        }),
                                         DomainTab::Settings => {
                                             self.render_settings_view(sidebar, cx).into_any_element()
                                         }
@@ -2050,7 +2080,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code), |d| d.child(self.render_status_bar(window, cx)))
+            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code | DomainTab::Sql), |d| d.child(self.render_status_bar(window, cx)))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

@@ -8,6 +8,7 @@ members = [
     "crates/agent-agy",
     "crates/workbench",
     "crates/code",
+    "crates/db",
     "crates/app",
 ]
 
@@ -23,7 +24,7 @@ aio-agent-codex = { path = "crates/agent-codex" }
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6.0"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.45", features = ["full"] }
@@ -41,6 +42,7 @@ aio-terminal = { path = "crates/terminal" }
 aio-agent-agy = { path = "crates/agent-agy" }
 aio-workbench = { path = "crates/workbench" }
 aio-code = { path = "crates/code" }
+aio-db = { path = "crates/db" }
 
 # Pinned OpenIDEA core kernel crates (Apache-2.0, excluding ide-host / ide-workspace)
 ide-core = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
@@ -52,3 +54,5 @@ ide-index = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f
 ide-search = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-lsp = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-tools = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-db = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-ssh = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
