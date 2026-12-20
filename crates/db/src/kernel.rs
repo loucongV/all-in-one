@@ -163,10 +163,20 @@ impl DbKernel {
         &self.ssh
     }
 
-    /// Formats the `ide-db` target identifier for executing on a specific database within a source.
+    /// Returns `true` for 3-level engines (`databases() -> schemas() -> tables()`).
+    /// 2-level engines (MySQL/TiDB, ClickHouse, SQLite, Oracle) list their databases/schemas
+    /// directly via `DbManager::schemas()`.
+    pub fn has_database_level(driver: DbDriver) -> bool {
+        matches!(
+            driver,
+            DbDriver::Postgres | DbDriver::SqlServer | DbDriver::Snowflake
+        )
+    }
+
+    /// Formats the `ide-db` target identifier (`source_id:database`, matching `ide_db::split_target`).
     pub fn target_id(source_id: &str, database: Option<&str>) -> String {
         match database.map(str::trim).filter(|d| !d.is_empty()) {
-            Some(db) => format!("{source_id}/{db}"),
+            Some(db) => format!("{source_id}:{db}"),
             None => source_id.to_owned(),
         }
     }
@@ -212,6 +222,21 @@ mod tests {
     use super::*;
     use ide_core::{CancellationToken, IpcPath};
     use ide_db::{CellValue, DbRowEdit};
+
+    #[test]
+    fn target_id_matches_ide_db_split_target_and_engine_levels() {
+        let target = DbKernel::target_id("src-1", Some("erp_db"));
+        assert_eq!(ide_db::split_target(&target), ("src-1", Some("erp_db")));
+        assert_eq!(
+            ide_db::split_target(&DbKernel::target_id("src-1", None)),
+            ("src-1", None)
+        );
+        assert!(DbKernel::has_database_level(DbDriver::Postgres));
+        assert!(DbKernel::has_database_level(DbDriver::SqlServer));
+        assert!(!DbKernel::has_database_level(DbDriver::Mysql));
+        assert!(!DbKernel::has_database_level(DbDriver::Clickhouse));
+        assert!(!DbKernel::has_database_level(DbDriver::Sqlite));
+    }
 
     #[test]
     fn splits_and_picks_statement_at_utf8_cursor() {

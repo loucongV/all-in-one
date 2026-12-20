@@ -1163,6 +1163,11 @@ impl SqlWorkbenchView {
         self.source_errors.remove(&source_id);
         cx.notify();
 
+        let Some(src) = self.source_by_id(&source_id).cloned() else {
+            return;
+        };
+        let has_db_level = DbKernel::has_database_level(src.driver);
+        let configured_db = src.database.clone();
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
         let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
@@ -1172,44 +1177,86 @@ impl SqlWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     Self::sync_linked_ssh_secret(&kernel, &sid, ssh_secret).await;
-                    let dbs = kernel.manager().databases(&sid).await?;
-                    // For single-database sources (SQLite / default DB), eagerly fetch schemas
-                    // so expanding a source immediately shows tables in 1 click!
-                    let current_db = dbs.current.clone();
-                    let target = DbKernel::target_id(&sid, (!current_db.is_empty()).then_some(current_db.as_str()));
-                    let schemas = kernel.manager().schemas(&target).await.unwrap_or_default();
-                    let first_tables = if schemas.len() == 1 {
-                        let s = schemas[0].clone();
-                        let tables = kernel.manager().tables(&target, &s).await.unwrap_or_default();
-                        Some((s, tables))
+                    if has_db_level {
+                        // 3-level engines (PostgreSQL / SQL Server / Snowflake):
+                        // databases() -> schemas() -> tables().
+                        let dbs = kernel.manager().databases(&sid).await?;
+                        let current_db = dbs.current.clone();
+                        let target = DbKernel::target_id(
+                            &sid,
+                            (!current_db.is_empty()).then_some(current_db.as_str()),
+                        );
+                        let schemas = kernel.manager().schemas(&target).await.unwrap_or_default();
+                        let first_tables = if schemas.len() == 1 {
+                            let s = schemas[0].clone();
+                            let tables = kernel
+                                .manager()
+                                .tables(&target, &s)
+                                .await
+                                .unwrap_or_default();
+                            Some((current_db.clone(), s, tables))
+                        } else {
+                            None
+                        };
+                        Ok::<_, aio_db::ide_core::IdeError>((dbs, Some((current_db, schemas)), first_tables))
                     } else {
-                        None
-                    };
-                    Ok::<_, aio_db::ide_core::IdeError>((dbs, schemas, first_tables))
+                        // 2-level engines (MySQL / TiDB / ClickHouse / SQLite / Oracle):
+                        // schemas() directly returns the visible databases/schemas.
+                        let names = kernel.manager().schemas(&sid).await?;
+                        let current = if !configured_db.is_empty()
+                            && names.iter().any(|n| n == &configured_db)
+                        {
+                            configured_db
+                        } else {
+                            names.first().cloned().unwrap_or_default()
+                        };
+                        let dbs = Databases {
+                            current: current.clone(),
+                            names: names.clone(),
+                        };
+                        // Eagerly load tables for the active/only database so 1 click reveals tables.
+                        let auto_tables = if !current.is_empty()
+                            && (names.len() == 1 || !src.database.is_empty())
+                        {
+                            let tables = kernel
+                                .manager()
+                                .tables(&sid, &current)
+                                .await
+                                .unwrap_or_default();
+                            Some((current.clone(), current.clone(), tables))
+                        } else {
+                            None
+                        };
+                        let pre_schema = auto_tables
+                            .as_ref()
+                            .map(|(db, sc, _)| (db.clone(), vec![sc.clone()]));
+                        Ok((dbs, pre_schema, auto_tables))
+                    }
                 })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
                 view.loading_nodes.remove(&load_key);
                 match res {
-                    Ok(Ok((dbs, schemas, first_tables))) => {
+                    Ok(Ok((dbs, initial_schemas, first_tables))) => {
                         view.connected_sources.insert(source_id.clone());
-                        let cur_db = dbs.current.clone();
                         view.databases_by_source.insert(source_id.clone(), dbs);
-                        if !cur_db.is_empty() || !schemas.is_empty() {
+                        if let Some((db, schemas)) = initial_schemas
+                            && (!db.is_empty() || !schemas.is_empty())
+                        {
                             view.expanded_databases
-                                .insert((source_id.clone(), cur_db.clone()));
+                                .insert((source_id.clone(), db.clone()));
                             view.schemas_by_db
-                                .insert((source_id.clone(), cur_db.clone()), schemas);
+                                .insert((source_id.clone(), db), schemas);
                         }
-                        if let Some((schema, tables)) = first_tables {
+                        if let Some((db, schema, tables)) = first_tables {
                             view.expanded_schemas.insert((
                                 source_id.clone(),
-                                cur_db.clone(),
+                                db.clone(),
                                 schema.clone(),
                             ));
                             view.tables_by_schema
-                                .insert((source_id.clone(), cur_db, schema), tables);
+                                .insert((source_id.clone(), db, schema), tables);
                         }
                     }
                     Ok(Err(err)) => {
@@ -1252,25 +1299,44 @@ impl SqlWorkbenchView {
         }
         cx.notify();
 
+        let has_db_level = self
+            .source_by_id(&source_id)
+            .is_some_and(|s| DbKernel::has_database_level(s.driver));
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
-        let target = DbKernel::target_id(&source_id, (!database.is_empty()).then_some(database.as_str()));
+        let target = if has_db_level {
+            DbKernel::target_id(&source_id, (!database.is_empty()).then_some(database.as_str()))
+        } else {
+            source_id.clone()
+        };
         let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
         let sid = source_id.clone();
+        let db_for_task = database.clone();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
                 .spawn(async move {
                     Self::sync_linked_ssh_secret(&kernel, &sid, ssh_secret).await;
-                    let schemas = kernel.manager().schemas(&target).await?;
-                    let auto_tables = if schemas.len() == 1 {
-                        let s = schemas[0].clone();
-                        let tables = kernel.manager().tables(&target, &s).await.unwrap_or_default();
-                        Some((s, tables))
+                    if has_db_level {
+                        let schemas = kernel.manager().schemas(&target).await?;
+                        let auto_tables = if schemas.len() == 1 {
+                            let s = schemas[0].clone();
+                            let tables = kernel
+                                .manager()
+                                .tables(&target, &s)
+                                .await
+                                .unwrap_or_default();
+                            Some((s, tables))
+                        } else {
+                            None
+                        };
+                        Ok::<_, aio_db::ide_core::IdeError>((schemas, auto_tables))
                     } else {
-                        None
-                    };
-                    Ok::<_, aio_db::ide_core::IdeError>((schemas, auto_tables))
+                        // 2-level engine (MySQL / TiDB / ClickHouse / SQLite / Oracle):
+                        // `database` IS the schema name — load its tables directly.
+                        let tables = kernel.manager().tables(&target, &db_for_task).await?;
+                        Ok((vec![db_for_task.clone()], Some((db_for_task, tables))))
+                    }
                 })
                 .await;
 
@@ -1552,10 +1618,7 @@ impl SqlWorkbenchView {
         }
         cx.notify();
 
-        let source_id = target_id
-            .split_once('/')
-            .map(|(s, _)| s.to_owned())
-            .unwrap_or_else(|| target_id.clone());
+        let source_id = aio_db::ide_db::split_target(&target_id).0.to_owned();
         let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
