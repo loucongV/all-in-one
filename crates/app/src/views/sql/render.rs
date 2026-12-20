@@ -26,7 +26,7 @@ use crate::theme::{
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, matched_dropdown_menu, tip,
     width_probe,
 };
-use crate::views::modals::{form_input, form_input_frame, modal_shadow};
+use crate::views::modals::{form_input, form_input_frame, modal_backdrop, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 /// Shared height for the secondary toolbar row (left filter bar, right SQL Console toolbar,
@@ -3121,15 +3121,7 @@ impl SqlWorkbenchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id("sql-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(gpui::rgba(0x00000099))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_4()
+        modal_backdrop("sql-modal-backdrop")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.overlay = None;
                 cx.notify();

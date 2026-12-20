@@ -17,7 +17,7 @@ use super::{
     CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, NavCandidate, SearchEverywhereTab,
     SearchResultKind, SplitDirection,
 };
-use crate::views::modals::{form_input, modal_shadow};
+use crate::views::modals::{form_input, modal_backdrop, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
@@ -1390,15 +1390,7 @@ impl CodeWorkbenchView {
                 .into_any_element(),
         };
 
-        div()
-            .id("code-overlay-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.56))
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(64.0))
+        modal_backdrop("code-overlay-backdrop")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

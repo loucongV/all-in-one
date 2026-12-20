@@ -1,4 +1,4 @@
-use super::super::modals::{form_input, modal_shadow};
+use super::super::modals::{form_input, modal_backdrop, modal_shadow};
 use super::*;
 
 struct DragTab(TabId, String);
@@ -379,14 +379,7 @@ impl TerminalView {
                 "粘贴",
             ),
         };
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(gpui::black().opacity(0.5))
-            .flex()
-            .items_center()
-            .justify_center()
+        modal_backdrop("tty-dialog-backdrop")
             .child(
                 div()
                     .w(px(400.))
@@ -438,16 +431,7 @@ impl TerminalView {
             .min(filtered.len().saturating_sub(1));
         let has_any = !self.hosts.is_empty();
 
-        div()
-            .id("tty-host-picker-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(gpui::black().opacity(0.5))
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(64.0))
+        modal_backdrop("tty-host-picker-backdrop")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| this.focus_grid(w, cx)),

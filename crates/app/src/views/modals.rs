@@ -2,8 +2,8 @@ use aio_platform::ExecutionEnv;
 use aio_platform::worktree::{RepoKind, detect_repo_kind_local};
 use aio_workbench::is_image_path;
 use gpui::{
-    BoxShadow, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
+    BoxShadow, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, hsla, point,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -59,15 +59,7 @@ impl AioApp {
                 .into_any_element(),
         };
 
-        div()
-            .id("aio-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, 0.56))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
+        modal_backdrop("aio-modal-backdrop")
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.close_modal(cx);
             }))
@@ -2570,6 +2562,20 @@ fn inline_error(err: Option<String>) -> impl IntoElement {
                     .child(msg),
             )
         })
+}
+
+/// Shared full-bleed centered modal backdrop (Single Source of Truth for modal centering).
+pub(super) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(hsla(0.0, 0.0, 0.0, 0.56))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_6()
 }
 
 pub(super) fn modal_shadow() -> Vec<BoxShadow> {

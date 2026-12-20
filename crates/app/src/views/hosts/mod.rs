@@ -23,7 +23,7 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
-use super::modals::{form_input, modal_shadow};
+use super::modals::{form_input, modal_backdrop, modal_shadow};
 use super::workspace_sidebar::{InspectorLayout, SidebarLayout};
 use crate::theme::*;
 use editor::Editor;

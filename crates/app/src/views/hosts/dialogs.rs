@@ -87,14 +87,7 @@ impl HostsView {
                 )
             })
             .child(submit);
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(black().opacity(0.48))
-            .flex()
-            .items_center()
-            .justify_center()
+        modal_backdrop("hosts-dialog-backdrop")
             .child(
                 column()
                     .w(px((width - 40.).min(match dialog {
