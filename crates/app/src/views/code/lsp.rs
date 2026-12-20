@@ -451,12 +451,15 @@ impl CodeWorkbenchView {
             };
             *lsp_doc.lock().expect("doc lock") = Some(opened.clone());
 
-            // Give the server launcher a brief moment to check binary presence before inspecting status.
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            // Give the server launcher a brief moment (on Tokio's reactor) to probe binaries
+            // before inspecting server status.
             let k2 = Arc::clone(&kernel);
             let sub = opened.subproject.clone();
             let servers = runtime
-                .spawn(async move { k2.lsp_pool().servers_for(&sub).await })
+                .spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    k2.lsp_pool().servers_for(&sub).await
+                })
                 .await
                 .unwrap_or_default();
 
