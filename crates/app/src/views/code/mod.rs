@@ -1,0 +1,1264 @@
+//! Independent Code Workbench (Phase 1 MVP) powered by `aio-code` (OpenIDEA crates)
+//! and `gpui-component::input::Editor`.
+//!
+//! Keeps workspace state completely separate from Agent projects, persisted in AIO's
+//! SQLite `app_kv` (`code.workbench.v1`), never writing into opened project directories.
+
+mod render;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aio_code::ide_core::LanguageId;
+use aio_code::{
+    CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, LspPoolConfig,
+    NavHistory, NavLocation, SavedCursor, TreeRow, detect_subproject_root,
+    expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
+};
+use aio_platform::Database;
+use gpui::{App, AppContext as _, Context, Entity, Keystroke, ScrollHandle, Subscription, Window};
+use gpui_base::input::InputHighlighterFactory;
+use gpui_component::input::{EditorState, InputEvent, InputState, Position};
+
+use super::code_highlight::openidea_highlighter_factory;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorPane {
+    Primary,
+    Split,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeOverlay {
+    AddWorkspace,
+    RecentFiles,
+    GoToLine,
+}
+
+/// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKeyOutcome {
+    Ignored,
+    Handled,
+    ToggleSidebar,
+}
+
+pub(super) struct OpenBuffer {
+    pub language: LanguageId,
+    pub editor: Entity<EditorState>,
+    pub saved_text: String,
+    pub dirty: bool,
+    pub readonly: bool,
+    pub mtime_ms: f64,
+    pub selection_stack: Vec<std::ops::Range<usize>>,
+    _sub: Subscription,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DirBrowseItem {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_git_repo: bool,
+}
+
+pub struct CodeWorkbenchView {
+    db: Database,
+    pub(super) kernel: Arc<CodeKernel>,
+    highlighter_factory: InputHighlighterFactory,
+    pub(super) store: CodeWorkbenchStoreState,
+    pub(super) expanded_dirs: HashMap<String, HashSet<PathBuf>>,
+    pub(super) tree_rows: Vec<TreeRow>,
+    pub(super) tree_scroll: ScrollHandle,
+
+    pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
+    pub(super) primary_tabs: Vec<PathBuf>,
+    pub(super) active_primary: Option<PathBuf>,
+    pub(super) split_tabs: Vec<PathBuf>,
+    pub(super) active_split: Option<PathBuf>,
+    pub(super) active_pane: EditorPane,
+    pub(super) histories: HashMap<String, NavHistory>,
+
+    pub(super) overlay: Option<CodeOverlay>,
+    pub(super) workspace_path_input: Entity<InputState>,
+    pub(super) browse_dir: PathBuf,
+    pub(super) browse_entries: Vec<DirBrowseItem>,
+    pub(super) recent_filter_input: Entity<InputState>,
+    pub(super) recent_selected_idx: usize,
+    pub(super) goto_line_input: Entity<InputState>,
+    pub(super) overlay_error: Option<String>,
+    pub(super) notice: Option<(String, bool)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CodeWorkbenchView {
+    pub fn new(db: Database, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kernel = Arc::new(
+            CodeKernel::new(CodeKernel::default_cache_dir(), LspPoolConfig::default())
+                .expect("initialize CodeKernel"),
+        );
+        let highlighter_factory = openidea_highlighter_factory(Arc::clone(kernel.highlighter()));
+        let store = CodeWorkbenchStoreState::load(&db);
+
+        let mut expanded_dirs = HashMap::new();
+        for ws in &store.workspaces {
+            let set: HashSet<PathBuf> = ws.expanded_dirs.iter().map(PathBuf::from).collect();
+            expanded_dirs.insert(ws.id.clone(), set);
+        }
+
+        let workspace_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入本地工作空间目录路径，例如 /home/user/project/erp")
+        });
+        let recent_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("筛选最近打开的文件...")
+        });
+        let goto_line_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("行号 或 行号:列号（例如 120 或 120:8）")
+        });
+
+        let sub_ws = cx.subscribe_in(
+            &workspace_path_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.overlay_error = None;
+                    let raw = state.read(cx).value().to_string();
+                    let p = PathBuf::from(raw.trim());
+                    if p.is_dir() && p != this.browse_dir {
+                        this.browse_dir = p;
+                        this.refresh_browse_entries();
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_add_workspace(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_recent = cx.subscribe_in(
+            &recent_filter_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.recent_selected_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_recent_selection(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_goto = cx.subscribe_in(
+            &goto_line_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.overlay_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_goto_line(window, cx);
+                }
+                _ => {}
+            },
+        );
+
+        let browse_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let mut view = Self {
+            db,
+            kernel,
+            highlighter_factory,
+            store,
+            expanded_dirs,
+            tree_rows: Vec::new(),
+            tree_scroll: ScrollHandle::new(),
+            buffers: HashMap::new(),
+            primary_tabs: Vec::new(),
+            active_primary: None,
+            split_tabs: Vec::new(),
+            active_split: None,
+            active_pane: EditorPane::Primary,
+            histories: HashMap::new(),
+            overlay: None,
+            workspace_path_input,
+            browse_dir,
+            browse_entries: Vec::new(),
+            recent_filter_input,
+            recent_selected_idx: 0,
+            goto_line_input,
+            overlay_error: None,
+            notice: None,
+            _subscriptions: vec![sub_ws, sub_recent, sub_goto],
+        };
+
+        // Restore active workspace tabs & tree on startup.
+        if let Some(active_id) = view
+            .store
+            .active_workspace_id
+            .clone()
+            .or_else(|| view.store.workspaces.first().map(|w| w.id.clone()))
+        {
+            view.store.active_workspace_id = Some(active_id.clone());
+            view.load_workspace_session(&active_id, window, cx);
+        }
+        view
+    }
+
+    pub fn active_workspace(&self) -> Option<&CodeWorkspaceState> {
+        let id = self.store.active_workspace_id.as_deref()?;
+        self.store.workspaces.iter().find(|w| w.id == id)
+    }
+
+    fn active_workspace_mut(&mut self) -> Option<&mut CodeWorkspaceState> {
+        let id = self.store.active_workspace_id.clone()?;
+        self.store.workspaces.iter_mut().find(|w| w.id == id)
+    }
+
+    pub fn active_file_in_pane(&self, pane: EditorPane) -> Option<&PathBuf> {
+        match pane {
+            EditorPane::Primary => self.active_primary.as_ref(),
+            EditorPane::Split => self.active_split.as_ref(),
+        }
+    }
+
+    pub fn active_file(&self) -> Option<&PathBuf> {
+        self.active_file_in_pane(self.active_pane)
+            .or(self.active_primary.as_ref())
+            .or(self.active_split.as_ref())
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.notice = Some((msg.into(), is_error));
+    }
+
+    /// Snapshots open tabs, expanded directories, and cursor/scroll positions into SQLite.
+    pub fn persist_state(&mut self, cx: &App) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            let _ = self.store.save(&self.db);
+            return;
+        };
+
+        let expanded: Vec<String> = self
+            .expanded_dirs
+            .get(&ws_id)
+            .map(|set| {
+                set.iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut cursors = HashMap::new();
+        for (path, buf) in &self.buffers {
+            let st = buf.editor.read(cx);
+            let pos = st.cursor_position();
+            cursors.insert(
+                path.to_string_lossy().into_owned(),
+                SavedCursor {
+                    line: pos.line,
+                    col: pos.character,
+                    scroll_y: st.scroll_y_f64(),
+                },
+            );
+        }
+
+        let open_files: Vec<String> = self
+            .primary_tabs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let active_file = self
+            .active_primary
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let split_files: Vec<String> = self
+            .split_tabs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let active_split_file = self
+            .active_split
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+
+        if let Some(ws) = self.store.workspaces.iter_mut().find(|w| w.id == ws_id) {
+            ws.expanded_dirs = expanded;
+            ws.open_files = open_files;
+            ws.active_file = active_file;
+            ws.split_files = split_files;
+            ws.active_split_file = active_split_file;
+            ws.cursors.extend(cursors);
+        }
+
+        if let Err(err) = self.store.save(&self.db) {
+            tracing::warn!(%err, "failed to save code workbench state");
+        }
+    }
+
+    fn load_workspace_session(
+        &mut self,
+        ws_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffers.clear();
+        self.primary_tabs.clear();
+        self.active_primary = None;
+        self.split_tabs.clear();
+        self.active_split = None;
+        self.active_pane = EditorPane::Primary;
+        self.notice = None;
+
+        let Some(ws) = self.store.workspaces.iter().find(|w| w.id == ws_id).cloned() else {
+            self.tree_rows.clear();
+            return;
+        };
+        self.expanded_dirs
+            .entry(ws.id.clone())
+            .or_insert_with(|| ws.expanded_dirs.iter().map(PathBuf::from).collect());
+
+        self.rebuild_tree();
+
+        for raw in &ws.open_files {
+            let path = PathBuf::from(raw);
+            if path.is_file() {
+                let _ = self.ensure_buffer(&path, ws.cursors.get(raw).cloned(), window, cx);
+                if self.buffers.contains_key(&path) && !self.primary_tabs.contains(&path) {
+                    self.primary_tabs.push(path);
+                }
+            }
+        }
+        self.active_primary = ws
+            .active_file
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| self.primary_tabs.contains(p))
+            .or_else(|| self.primary_tabs.first().cloned());
+
+        for raw in &ws.split_files {
+            let path = PathBuf::from(raw);
+            if path.is_file() {
+                let _ = self.ensure_buffer(&path, ws.cursors.get(raw).cloned(), window, cx);
+                if self.buffers.contains_key(&path) && !self.split_tabs.contains(&path) {
+                    self.split_tabs.push(path);
+                }
+            }
+        }
+        self.active_split = ws
+            .active_split_file
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| self.split_tabs.contains(p))
+            .or_else(|| self.split_tabs.first().cloned());
+    }
+
+    pub fn select_workspace(
+        &mut self,
+        ws_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.active_workspace_id.as_deref() == Some(&ws_id) {
+            return;
+        }
+        self.persist_state(cx);
+        self.store.active_workspace_id = Some(ws_id.clone());
+        self.load_workspace_session(&ws_id, window, cx);
+        let _ = self.store.save(&self.db);
+        cx.notify();
+    }
+
+    pub fn close_workspace(
+        &mut self,
+        ws_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let was_active = self.store.active_workspace_id.as_deref() == Some(ws_id);
+        if was_active {
+            self.persist_state(cx);
+        }
+        self.store.workspaces.retain(|w| w.id != ws_id);
+        self.expanded_dirs.remove(ws_id);
+        self.histories.remove(ws_id);
+        if was_active {
+            let next = self.store.workspaces.first().map(|w| w.id.clone());
+            self.store.active_workspace_id = next.clone();
+            if let Some(next_id) = next {
+                self.load_workspace_session(&next_id, window, cx);
+            } else {
+                self.buffers.clear();
+                self.primary_tabs.clear();
+                self.active_primary = None;
+                self.split_tabs.clear();
+                self.active_split = None;
+                self.tree_rows.clear();
+            }
+        }
+        let _ = self.store.save(&self.db);
+        cx.notify();
+    }
+
+    pub fn open_add_workspace_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self
+            .active_workspace()
+            .and_then(|w| Path::new(&w.root_path).parent().map(Path::to_path_buf))
+            .or_else(|| {
+                let candidate = dirs::home_dir().map(|h| h.join("project"));
+                candidate.filter(|p| p.is_dir())
+            })
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        self.browse_dir = start.clone();
+        self.refresh_browse_entries();
+        self.overlay_error = None;
+        self.overlay = Some(CodeOverlay::AddWorkspace);
+        self.workspace_path_input.update(cx, |st, cx| {
+            st.set_value(start.to_string_lossy().into_owned(), window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn refresh_browse_entries(&mut self) {
+        let mut items = Vec::new();
+        if let Ok(read) = fs::read_dir(&self.browse_dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let is_git_repo = path.join(".git").exists();
+                items.push(DirBrowseItem {
+                    name,
+                    path,
+                    is_git_repo,
+                });
+            }
+        }
+        items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        self.browse_entries = items;
+    }
+
+    pub fn browse_into(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !dir.is_dir() {
+            return;
+        }
+        self.browse_dir = dir.clone();
+        self.refresh_browse_entries();
+        self.overlay_error = None;
+        self.workspace_path_input.update(cx, |st, cx| {
+            st.set_value(dir.to_string_lossy().into_owned(), window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.workspace_path_input.read(cx).value().to_string();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.overlay_error = Some("请输入工作空间目录路径".into());
+            cx.notify();
+            return;
+        }
+        let expanded_path = if let Some(rest) = trimmed.strip_prefix("~/") {
+            dirs::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| PathBuf::from(trimmed))
+        } else {
+            PathBuf::from(trimmed)
+        };
+        let canonical = match fs::canonicalize(&expanded_path) {
+            Ok(p) if p.is_dir() => p,
+            Ok(_) => {
+                self.overlay_error = Some("该路径不是目录".into());
+                cx.notify();
+                return;
+            }
+            Err(_) => {
+                self.overlay_error = Some("目录不存在或无访问权限".into());
+                cx.notify();
+                return;
+            }
+        };
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        // Lithe-style: activating an already-open workspace switches directly to its tab.
+        if let Some(existing) = self
+            .store
+            .workspaces
+            .iter()
+            .find(|w| w.root_path == canonical_str)
+            .map(|w| w.id.clone())
+        {
+            self.overlay = None;
+            self.overlay_error = None;
+            self.select_workspace(existing, window, cx);
+            return;
+        }
+
+        match CodeWorkspaceState::new(&canonical) {
+            Ok(ws) => {
+                self.persist_state(cx);
+                let id = ws.id.clone();
+                self.store.workspaces.push(ws);
+                self.store.active_workspace_id = Some(id.clone());
+                self.expanded_dirs.insert(id.clone(), HashSet::new());
+                self.overlay = None;
+                self.overlay_error = None;
+                self.load_workspace_session(&id, window, cx);
+                let _ = self.store.save(&self.db);
+                self.set_notice(format!("已打开工作空间 {}", canonical.display()), false);
+                cx.notify();
+            }
+            Err(err) => {
+                self.overlay_error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn rebuild_tree(&mut self) {
+        let Some(ws) = self.active_workspace().cloned() else {
+            self.tree_rows.clear();
+            return;
+        };
+        let expanded = self
+            .expanded_dirs
+            .entry(ws.id.clone())
+            .or_default();
+        self.tree_rows = flatten_tree(
+            &ws.root(),
+            expanded,
+            ws.show_hidden,
+            ws.compact_packages,
+        );
+    }
+
+    pub fn toggle_tree_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        let set = self.expanded_dirs.entry(ws_id).or_default();
+        if !set.remove(&dir) {
+            set.insert(dir);
+        }
+        self.rebuild_tree();
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_compact_packages(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.active_workspace_mut() {
+            ws.compact_packages = !ws.compact_packages;
+        }
+        self.rebuild_tree();
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.active_workspace_mut() {
+            ws.show_hidden = !ws.show_hidden;
+        }
+        self.rebuild_tree();
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    /// IDEA "Select Opened File" (靶心按钮): expands ancestor chain and scrolls to active file.
+    pub fn locate_active_file(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.active_workspace().cloned() else {
+            return;
+        };
+        let Some(active) = self.active_file().cloned() else {
+            return;
+        };
+        let expanded = self.expanded_dirs.entry(ws.id.clone()).or_default();
+        expand_ancestors_to_file(
+            &ws.root(),
+            &active,
+            expanded,
+            ws.show_hidden,
+            ws.compact_packages,
+        );
+        self.rebuild_tree();
+        if let Some(idx) = self.tree_rows.iter().position(|r| r.path == active) {
+            self.tree_scroll.scroll_to_item(idx);
+        }
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    fn ensure_buffer(
+        &mut self,
+        path: &Path,
+        saved_cursor: Option<SavedCursor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        if self.buffers.contains_key(path) {
+            return Ok(());
+        }
+        let ws_root = self
+            .active_workspace()
+            .map(CodeWorkspaceState::root)
+            .unwrap_or_else(|| path.parent().unwrap_or(Path::new("/")).to_path_buf());
+        let loaded = load_file_text(&ws_root, path)?;
+        let language = self
+            .kernel
+            .detect_language(path, loaded.text.lines().next());
+        let factory = self.highlighter_factory.clone();
+        let lang_str = language.as_str().to_owned();
+        let readonly = loaded.readonly;
+
+        let editor = cx.new(|cx| {
+            let mut st = EditorState::new(window, cx)
+                .line_number(true)
+                .folding(true)
+                .searchable(true)
+                .soft_wrap(false)
+                .indent_guides(true);
+            st.set_highlighter_factory(factory, cx);
+            st.set_highlighter(lang_str, cx);
+            st.set_readonly(readonly, cx);
+            st
+        });
+        editor.update(cx, |st, cx| {
+            st.set_value(loaded.text.clone(), window, cx);
+            if let Some(cur) = saved_cursor {
+                st.set_cursor_position(
+                    Position {
+                        line: cur.line,
+                        character: cur.col,
+                    },
+                    window,
+                    cx,
+                );
+                if cur.scroll_y > 0.0 {
+                    st.set_scroll_y_f64(cur.scroll_y, cx);
+                }
+            }
+        });
+
+        let path_owned = path.to_path_buf();
+        let sub_path = path_owned.clone();
+        let sub = cx.subscribe(&editor, move |this, state, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Some(buf) = this.buffers.get_mut(&sub_path)
+            {
+                let current = state.read(cx).value();
+                let is_dirty = current.as_ref() != buf.saved_text.as_str();
+                if buf.dirty != is_dirty {
+                    buf.dirty = is_dirty;
+                    cx.notify();
+                }
+                buf.selection_stack.clear();
+            }
+        });
+
+        self.buffers.insert(
+            path_owned,
+            OpenBuffer {
+                language,
+                editor,
+                saved_text: loaded.text,
+                dirty: false,
+                readonly: loaded.readonly,
+                mtime_ms: loaded.mtime_ms,
+                selection_stack: Vec::new(),
+                _sub: sub,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn open_file(
+        &mut self,
+        path: PathBuf,
+        pane: EditorPane,
+        target_pos: Option<(u32, u32)>,
+        record_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Record previous cursor position in NavHistory before jumping away.
+        if record_history {
+            self.push_current_to_history(cx);
+        }
+
+        let saved_cursor = self
+            .active_workspace()
+            .and_then(|w| w.cursors.get(&path.to_string_lossy().into_owned()).cloned());
+        if let Err(err) = self.ensure_buffer(&path, saved_cursor, window, cx) {
+            self.set_notice(err.to_string(), true);
+            cx.notify();
+            return;
+        }
+
+        match pane {
+            EditorPane::Primary => {
+                if !self.primary_tabs.contains(&path) {
+                    self.primary_tabs.push(path.clone());
+                }
+                self.active_primary = Some(path.clone());
+            }
+            EditorPane::Split => {
+                if !self.split_tabs.contains(&path) {
+                    self.split_tabs.push(path.clone());
+                }
+                self.active_split = Some(path.clone());
+            }
+        }
+        self.active_pane = pane;
+
+        if let Some(buf) = self.buffers.get(&path) {
+            buf.editor.update(cx, |st, cx| {
+                if let Some((line, col)) = target_pos {
+                    st.set_cursor_position(
+                        Position {
+                            line,
+                            character: col,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    st.focus(window, cx);
+                }
+            });
+        }
+
+        if let Some(ws) = self.active_workspace_mut() {
+            ws.record_recent(&path.to_string_lossy());
+        }
+        if record_history {
+            self.push_current_to_history(cx);
+        }
+        self.notice = None;
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn split_open_right(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(path, EditorPane::Split, None, true, window, cx);
+    }
+
+    pub fn close_tab(
+        &mut self,
+        path: &Path,
+        pane: EditorPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pane {
+            EditorPane::Primary => {
+                if let Some(pos) = self.primary_tabs.iter().position(|p| p == path) {
+                    self.primary_tabs.remove(pos);
+                    if self.active_primary.as_deref() == Some(path) {
+                        self.active_primary = if pos < self.primary_tabs.len() {
+                            Some(self.primary_tabs[pos].clone())
+                        } else {
+                            self.primary_tabs.last().cloned()
+                        };
+                    }
+                }
+                // If primary becomes empty while split has tabs, promote split to primary.
+                if self.primary_tabs.is_empty() && !self.split_tabs.is_empty() {
+                    std::mem::swap(&mut self.primary_tabs, &mut self.split_tabs);
+                    self.active_primary = self.active_split.take();
+                    self.active_pane = EditorPane::Primary;
+                }
+            }
+            EditorPane::Split => {
+                if let Some(pos) = self.split_tabs.iter().position(|p| p == path) {
+                    self.split_tabs.remove(pos);
+                    if self.active_split.as_deref() == Some(path) {
+                        self.active_split = if pos < self.split_tabs.len() {
+                            Some(self.split_tabs[pos].clone())
+                        } else {
+                            self.split_tabs.last().cloned()
+                        };
+                    }
+                }
+                if self.split_tabs.is_empty() {
+                    self.active_pane = EditorPane::Primary;
+                }
+            }
+        }
+
+        // Drop buffer if neither pane references it anymore.
+        let still_open = self.primary_tabs.iter().any(|p| p == path)
+            || self.split_tabs.iter().any(|p| p == path);
+        if !still_open {
+            self.buffers.remove(path);
+        }
+
+        if let Some(next_path) = self.active_file().cloned()
+            && let Some(buf) = self.buffers.get(&next_path)
+        {
+            buf.editor.update(cx, |st, cx| st.focus(window, cx));
+        }
+
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn save_active_file(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get_mut(&path) else {
+            return;
+        };
+        if buf.readonly {
+            self.set_notice("外部依赖或只读文件禁止保存", true);
+            cx.notify();
+            return;
+        }
+        let current_text = buf.editor.read(cx).value().to_string();
+        match save_file_text(&path, &current_text, Some(buf.mtime_ms), force) {
+            Ok(new_mtime) => {
+                buf.saved_text = current_text;
+                buf.mtime_ms = new_mtime;
+                buf.dirty = false;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.set_notice(format!("已保存 {name}"), false);
+            }
+            Err(err) => {
+                self.set_notice(err.to_string(), true);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn reload_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.active_file().cloned() else {
+            return;
+        };
+        let ws_root = self
+            .active_workspace()
+            .map(CodeWorkspaceState::root)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        match load_file_text(&ws_root, &path) {
+            Ok(loaded) => {
+                if let Some(buf) = self.buffers.get_mut(&path) {
+                    buf.saved_text = loaded.text.clone();
+                    buf.mtime_ms = loaded.mtime_ms;
+                    buf.dirty = false;
+                    buf.readonly = loaded.readonly;
+                    buf.editor.update(cx, |st, cx| {
+                        st.set_readonly(loaded.readonly, cx);
+                        st.set_value(loaded.text, window, cx);
+                    });
+                }
+                self.set_notice("已从磁盘重新加载文件", false);
+            }
+            Err(err) => self.set_notice(err.to_string(), true),
+        }
+        cx.notify();
+    }
+
+    fn push_current_to_history(&mut self, cx: &App) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        let Some(path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(&path) else {
+            return;
+        };
+        let pos = buf.editor.read(cx).cursor_position();
+        self.histories.entry(ws_id).or_default().push(NavLocation {
+            path,
+            line: pos.line,
+            col: pos.character,
+        });
+    }
+
+    pub fn can_nav_back(&self) -> bool {
+        self.store
+            .active_workspace_id
+            .as_deref()
+            .and_then(|id| self.histories.get(id))
+            .is_some_and(NavHistory::can_back)
+    }
+
+    pub fn can_nav_forward(&self) -> bool {
+        self.store
+            .active_workspace_id
+            .as_deref()
+            .and_then(|id| self.histories.get(id))
+            .is_some_and(NavHistory::can_forward)
+    }
+
+    pub fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        let loc = self
+            .histories
+            .get_mut(&ws_id)
+            .and_then(NavHistory::back);
+        if let Some(loc) = loc {
+            self.open_file(
+                loc.path,
+                self.active_pane,
+                Some((loc.line, loc.col)),
+                false,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        let loc = self
+            .histories
+            .get_mut(&ws_id)
+            .and_then(NavHistory::forward);
+        if let Some(loc) = loc {
+            self.open_file(
+                loc.path,
+                self.active_pane,
+                Some((loc.line, loc.col)),
+                false,
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// IDEA `Ctrl+W`: expands selection along OpenIDEA's Tree-sitter AST ranges.
+    pub fn expand_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get_mut(&path) else {
+            return;
+        };
+        let (text, cur_range, cursor) = {
+            let st = buf.editor.read(cx);
+            (st.value().to_string(), st.selected_range(), st.cursor())
+        };
+        let ast_ranges = self.kernel.selection_ranges(&buf.language, &text, cursor);
+        let next = ast_ranges
+            .into_iter()
+            .map(|r| {
+                let s = pos_to_byte(&text, r.start.line, r.start.col);
+                let e = pos_to_byte(&text, r.end.line, r.end.col);
+                s..e
+            })
+            .find(|r| {
+                r.start <= cur_range.start
+                    && r.end >= cur_range.end
+                    && (r.end - r.start) > (cur_range.end - cur_range.start)
+            });
+
+        if let Some(target) = next {
+            buf.selection_stack.push(cur_range);
+            buf.editor.update(cx, |st, cx| {
+                st.set_selected_range(target, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    /// IDEA `Ctrl+Shift+W`: shrinks selection back to the previous step.
+    pub fn shrink_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get_mut(&path) else {
+            return;
+        };
+        if let Some(prev) = buf.selection_stack.pop() {
+            buf.editor.update(cx, |st, cx| {
+                st.set_selected_range(prev, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn open_recent_files_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_workspace().is_none() {
+            return;
+        }
+        self.overlay = Some(CodeOverlay::RecentFiles);
+        self.recent_selected_idx = 0;
+        self.overlay_error = None;
+        self.recent_filter_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn filtered_recent_files(&self, cx: &App) -> Vec<PathBuf> {
+        let Some(ws) = self.active_workspace() else {
+            return Vec::new();
+        };
+        let query = self
+            .recent_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let ws_root = ws.root();
+        ws.recent_files
+            .iter()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .filter(|p| {
+                if query.is_empty() {
+                    return true;
+                }
+                let rel = p
+                    .strip_prefix(&ws_root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .to_lowercase();
+                rel.contains(&query)
+            })
+            .collect()
+    }
+
+    pub fn confirm_recent_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.filtered_recent_files(cx);
+        if items.is_empty() {
+            self.overlay = None;
+            cx.notify();
+            return;
+        }
+        let idx = self.recent_selected_idx.min(items.len() - 1);
+        let chosen = items[idx].clone();
+        self.overlay = None;
+        self.open_file(chosen, self.active_pane, None, true, window, cx);
+    }
+
+    pub fn open_goto_line_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_file().is_none() {
+            return;
+        }
+        self.overlay = Some(CodeOverlay::GoToLine);
+        self.overlay_error = None;
+        self.goto_line_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_goto_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.goto_line_input.read(cx).value().trim().to_string();
+        let mut parts = raw.split(':');
+        let Some(line_num) = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&n| n >= 1)
+        else {
+            self.overlay_error = Some("请输入有效行号（如 42 或 42:10）".into());
+            cx.notify();
+            return;
+        };
+        let col_num = parts
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(1)
+            .saturating_sub(1);
+
+        let Some(path) = self.active_file().cloned() else {
+            self.overlay = None;
+            return;
+        };
+        self.push_current_to_history(cx);
+        self.overlay = None;
+        self.overlay_error = None;
+        if let Some(buf) = self.buffers.get(&path) {
+            buf.editor.update(cx, |st, cx| {
+                st.set_cursor_position(
+                    Position {
+                        line: line_num - 1,
+                        character: col_num,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }
+        self.push_current_to_history(cx);
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = None;
+        self.overlay_error = None;
+        if let Some(path) = self.active_file().cloned()
+            && let Some(buf) = self.buffers.get(&path)
+        {
+            buf.editor.update(cx, |st, cx| st.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn subproject_label_for(&self, path: &Path) -> Option<(CodeLanguage, String)> {
+        let ws = self.active_workspace()?;
+        let lang = self
+            .buffers
+            .get(path)
+            .map(|b| CodeLanguage::from_language_id(&b.language))
+            .unwrap_or(CodeLanguage::Other);
+        let root = detect_subproject_root(&ws.root(), path, lang);
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ws.name.clone());
+        Some((lang, name))
+    }
+
+    /// IDEA-aligned keystroke dispatcher for `DomainTab::Code`.
+    pub fn handle_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CodeKeyOutcome {
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        let shift = keystroke.modifiers.shift;
+        let key = keystroke.key.as_str();
+
+        // Overlay navigation takes priority when a popup is open.
+        if let Some(overlay) = &self.overlay {
+            if key == "escape" {
+                self.close_overlay(window, cx);
+                return CodeKeyOutcome::Handled;
+            }
+            if *overlay == CodeOverlay::RecentFiles {
+                let len = self.filtered_recent_files(cx).len();
+                if len > 0 {
+                    if key == "down" {
+                        self.recent_selected_idx = (self.recent_selected_idx + 1) % len;
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
+                    }
+                    if key == "up" {
+                        self.recent_selected_idx = if self.recent_selected_idx == 0 {
+                            len - 1
+                        } else {
+                            self.recent_selected_idx - 1
+                        };
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
+                    }
+                }
+            }
+            return CodeKeyOutcome::Ignored;
+        }
+
+        // Alt+1: toggle Project sidebar (IDEA standard; frees Ctrl+B for Go to Definition).
+        if alt && !ctrl && !shift && key == "1" {
+            return CodeKeyOutcome::ToggleSidebar;
+        }
+
+        // Ctrl+Alt+Left / Ctrl+Alt+Right: cross-file navigation history.
+        if ctrl && alt && !shift && key == "left" {
+            self.navigate_back(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if ctrl && alt && !shift && key == "right" {
+            self.navigate_forward(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+E: Recent Files.
+        if ctrl && !alt && !shift && key == "e" {
+            self.open_recent_files_popup(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+G: Go to Line.
+        if ctrl && !alt && !shift && key == "g" {
+            self.open_goto_line_popup(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+S: Save active file.
+        if ctrl && !alt && !shift && key == "s" {
+            self.save_active_file(false, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+W / Ctrl+Shift+W: AST smart expand / shrink selection.
+        if ctrl && !alt && !shift && key == "w" {
+            self.expand_selection(cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if ctrl && !alt && shift && key == "w" {
+            self.shrink_selection(cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+F4: Close current tab (IDEA standard).
+        if ctrl && !alt && !shift && key == "f4" {
+            if let Some(path) = self.active_file().cloned() {
+                self.close_tab(&path, self.active_pane, window, cx);
+            }
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Escape: focus active editor cleanly.
+        if !ctrl && !alt && !shift && key == "escape" {
+            if let Some(path) = self.active_file().cloned()
+                && let Some(buf) = self.buffers.get(&path)
+            {
+                buf.editor.update(cx, |st, cx| st.focus(window, cx));
+                return CodeKeyOutcome::Handled;
+            }
+        }
+
+        CodeKeyOutcome::Ignored
+    }
+}
+
+/// Converts a 0-based `(line, utf16_col)` position from OpenIDEA AST ranges into a UTF-8 byte offset.
+fn pos_to_byte(text: &str, line: u32, col_utf16: u32) -> usize {
+    let mut byte_offset = 0usize;
+    for (idx, line_str) in text.split('\n').enumerate() {
+        if idx as u32 == line {
+            let mut u16_acc = 0u32;
+            for (local_b, ch) in line_str.char_indices() {
+                if u16_acc >= col_utf16 {
+                    return byte_offset + local_b;
+                }
+                u16_acc += ch.len_utf16() as u32;
+            }
+            return byte_offset + line_str.len();
+        }
+        byte_offset += line_str.len() + 1;
+    }
+    text.len()
+}

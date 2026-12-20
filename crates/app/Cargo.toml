@@ -17,6 +17,7 @@ aio-platform.workspace = true
 aio-terminal.workspace = true
 aio-workbench.workspace = true
 anyhow.workspace = true
+dirs.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true

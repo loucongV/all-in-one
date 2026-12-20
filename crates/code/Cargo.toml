@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aio-platform.workspace = true
 anyhow.workspace = true
 dirs.workspace = true
 ide-core.workspace = true
@@ -16,9 +17,11 @@ ide-syntax.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 streaming-iterator = "0.1"
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 # Unified with OpenIDEA's ide-language (zero duplicate compilation) so we can run
 # official tree-sitter highlight queries on the exact same parsed AST.
 tree-sitter = "0.25"

@@ -21,6 +21,10 @@ impl WorkbenchRepo {
         Self { db }
     }
 
+    pub fn database(&self) -> &Database {
+        &self.db
+    }
+
     /// Marks any stale in-flight sessions from a prior crash as `Interrupted` on startup.
     pub fn recover_stale_running_sessions(&self) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();

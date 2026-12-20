@@ -24,6 +24,7 @@ use crate::theme::{
     INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH,
     TEXT_PRIMARY, c, icon, tip,
 };
+use crate::views::code::{CodeKeyOutcome, CodeWorkbenchView};
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
@@ -32,6 +33,7 @@ use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
     Agent,
+    Code,
     Terminal,
     Ssh,
     Sql,
@@ -90,6 +92,7 @@ pub struct ModalError {
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
+    pub code: Entity<CodeWorkbenchView>,
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
@@ -167,6 +170,13 @@ impl AioApp {
             TerminalView::new(prefs.terminal.clone(), service.runtime().clone(), window, cx)
         });
         let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
+        let code_db = service.database().clone();
+        let code = cx.new(|cx| CodeWorkbenchView::new(code_db, window, cx));
+        let observe_code = cx.observe(&code, |this, _, cx| {
+            if this.domain == DomainTab::Code {
+                cx.notify();
+            }
+        });
         let observe_hosts = cx.observe(&hosts, |this, _, cx| {
             if this.domain == DomainTab::Ssh {
                 cx.notify();
@@ -417,6 +427,7 @@ impl AioApp {
             native_query: 0,
             service,
             domain: DomainTab::Agent,
+            code,
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
@@ -438,6 +449,7 @@ impl AioApp {
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
+                observe_code,
                 observe_hosts,
                 sub_hosts,
                 sub_credentials,
@@ -1153,6 +1165,7 @@ impl AioApp {
             sidebar_open: Some(self.sidebars.agent_open),
             settings_sidebar_open: Some(self.sidebars.settings_open),
             ssh_sidebar_open: Some(self.sidebars.ssh_open),
+            code_sidebar_open: Some(self.sidebars.code_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             selected_project_id: self.selected_project_id.clone(),
@@ -1551,6 +1564,24 @@ impl AioApp {
         {
             return false;
         }
+        if self.domain == DomainTab::Code && self.active_modal.is_none() {
+            let outcome = self
+                .code
+                .update(cx, |view, cx| view.handle_keystroke(keystroke, window, cx));
+            match outcome {
+                CodeKeyOutcome::ToggleSidebar => {
+                    if self.resizing.is_none() && self.can_toggle_sidebar(cx) {
+                        self.toggle_sidebar(cx);
+                    }
+                    return true;
+                }
+                CodeKeyOutcome::Handled => return true,
+                CodeKeyOutcome::Ignored => {
+                    // Never hijack Ctrl+B in Code domain (reserved for IDEA Go to Definition).
+                    return false;
+                }
+            }
+        }
         if keystroke.key == "b"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.shift
@@ -1852,6 +1883,7 @@ impl Render for AioApp {
                     window.toggle_fullscreen();
                 } else if ev.keystroke.key == "k"
                     && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && !(this.domain == DomainTab::Code && this.code.read(cx).has_overlay())
                 {
                     this.open_command_palette(window, cx);
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
@@ -1918,6 +1950,10 @@ impl Render for AioApp {
                                                 d.child(self.render_inspector(inspector, cx))
                                             })
                                             .into_any_element(),
+                                        DomainTab::Code => self.code.update(cx, |view, cx| {
+                                            view.render_workbench(sidebar, window, cx)
+                                                .into_any_element()
+                                        }),
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
                                             view.render_library(sidebar, inspector, workspace_width, window, cx)
@@ -2013,7 +2049,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh), |d| d.child(self.render_status_bar(window, cx)))
+            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code), |d| d.child(self.render_status_bar(window, cx)))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

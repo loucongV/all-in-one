@@ -98,6 +98,10 @@ impl WorkbenchService {
         &self.runtime
     }
 
+    pub fn database(&self) -> &Database {
+        self.repo.database()
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<WorkbenchEvent> {
         self.events_tx.subscribe()
     }

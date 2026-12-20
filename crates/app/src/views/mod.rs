@@ -1,5 +1,6 @@
 pub mod agent_stage;
 pub mod chrome;
+pub mod code;
 pub mod code_highlight;
 pub mod commands;
 pub mod hosts;

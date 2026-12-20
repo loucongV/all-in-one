@@ -15,6 +15,7 @@ pub(crate) struct Sidebars {
     pub agent_open: bool,
     pub settings_open: bool,
     pub ssh_open: bool,
+    pub code_open: bool,
     pub width: f32,
     hovered: bool,
 }
@@ -25,6 +26,7 @@ impl Sidebars {
             agent_open: prefs.sidebar_open.unwrap_or(true),
             settings_open: prefs.settings_sidebar_open.unwrap_or(true),
             ssh_open: prefs.ssh_sidebar_open.unwrap_or(true),
+            code_open: prefs.code_sidebar_open.unwrap_or(true),
             width: prefs
                 .sidebar_width
                 .unwrap_or(SIDEBAR_WIDTH)
@@ -38,6 +40,7 @@ impl Sidebars {
             DomainTab::Agent => &mut self.agent_open,
             DomainTab::Settings => &mut self.settings_open,
             DomainTab::Ssh => &mut self.ssh_open,
+            DomainTab::Code => &mut self.code_open,
             DomainTab::Terminal | DomainTab::Sql => return,
         };
         *open = !*open;
@@ -58,6 +61,7 @@ impl Sidebars {
             DomainTab::Agent => self.agent_open,
             DomainTab::Settings => self.settings_open,
             DomainTab::Ssh => self.ssh_open,
+            DomainTab::Code => self.code_open,
             DomainTab::Terminal | DomainTab::Sql => false,
         };
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
@@ -157,6 +161,7 @@ impl AioApp {
         self.active_modal.is_none()
             && match self.domain {
                 DomainTab::Agent | DomainTab::Settings => true,
+                DomainTab::Code => !self.code.read(cx).has_overlay(),
                 DomainTab::Ssh => self.hosts.read(cx).sidebar_available(),
                 DomainTab::Terminal | DomainTab::Sql => false,
             }
@@ -175,17 +180,18 @@ impl AioApp {
     ) -> impl IntoElement + use<> {
         let expanded = sidebar.is_some();
         let divider = RAIL_WIDTH + sidebar.map_or(0., |s| s.width);
-        let (label, arrow) = if expanded {
-            ("收起侧栏 (Ctrl+B)", IconName::ChevronLeft)
-        } else {
-            ("展开侧栏 (Ctrl+B)", IconName::ChevronRight)
+        let (label, arrow) = match (self.domain == DomainTab::Code, expanded) {
+            (true, true) => ("收起 Project 树 (Alt+1)", IconName::ChevronLeft),
+            (true, false) => ("展开 Project 树 (Alt+1)", IconName::ChevronRight),
+            (false, true) => ("收起侧栏 (Ctrl+B)", IconName::ChevronLeft),
+            (false, false) => ("展开侧栏 (Ctrl+B)", IconName::ChevronRight),
         };
         let show_toggle = self.resizing.is_none() && (!expanded || self.sidebars.hovered);
         div()
             .id("sidebar-seam-trigger")
             .absolute()
-            .top_0()
-            .bottom(px(if self.domain == DomainTab::Ssh {
+            .top(px(if self.domain == DomainTab::Code { 34. } else { 0. }))
+            .bottom(px(if matches!(self.domain, DomainTab::Ssh | DomainTab::Code) {
                 STATUSBAR_HEIGHT
             } else {
                 0.

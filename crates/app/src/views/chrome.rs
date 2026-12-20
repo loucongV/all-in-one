@@ -300,6 +300,7 @@ impl AioApp {
 
         let top_items = [
             (DomainTab::Agent, "agent", IconName::Bot, "Agent 工作台", true),
+            (DomainTab::Code, "code", IconName::Code, "代码工作台", false),
             (DomainTab::Terminal, "terminal", IconName::Terminal, "终端工作区", false),
             (DomainTab::Ssh, "ssh", IconName::Server, "SSH 主机", false),
             (DomainTab::Sql, "sql", IconName::Database, "SQL 工作区 (Phase 4)", false),

@@ -203,6 +203,7 @@ dependencies = [
  "aio-workbench",
  "anyhow",
  "chrono",
+ "dirs",
  "gpui",
  "gpui-base",
  "gpui-component",
@@ -220,6 +221,7 @@ dependencies = [
 name = "aio-code"
 version = "0.1.0"
 dependencies = [
+ "aio-platform",
  "anyhow",
  "dirs",
  "ide-core",
@@ -250,6 +252,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-xml",
  "tree-sitter-yaml",
+ "uuid",
 ]
 
 [[package]]

@@ -5,15 +5,24 @@
 //! subproject resource governance layer.
 
 pub mod highlight;
+pub mod history;
 pub mod kernel;
+pub mod state;
 pub mod subproject;
+pub mod tree;
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};
+pub use history::{NavHistory, NavLocation};
 pub use kernel::{ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc};
+pub use state::{
+    CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,
+    load_file_text, save_file_text,
+};
 pub use subproject::{
     CodeLanguage, SubprojectInfo, SubprojectKey, detect_subproject_root, disambiguate_display_names,
     discover_subprojects,
 };
+pub use tree::{TreeRow, expand_ancestors_to_file, flatten_tree};
 
 pub use ide_core;
 pub use ide_index;

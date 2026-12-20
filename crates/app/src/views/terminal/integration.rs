@@ -25,6 +25,9 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.domain == DomainTab::Code && domain != DomainTab::Code {
+            self.code.update(cx, |view, cx| view.persist_state(cx));
+        }
         self.domain = domain;
         if domain == DomainTab::Agent && self.dock_open {
             self.open_terminal_dock(window, cx);

@@ -1,0 +1,1481 @@
+//! GPUI rendering for `CodeWorkbenchView` following `docs/UI-SYSTEM.md`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::input::Editor;
+
+use super::{CodeOverlay, CodeWorkbenchView, EditorPane};
+use crate::views::modals::{form_input, modal_shadow};
+use crate::views::workspace_sidebar::SidebarLayout;
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, ModalSize, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, action_button, c, icon, tip,
+};
+
+impl CodeWorkbenchView {
+    pub fn render_workbench(
+        &mut self,
+        sidebar: Option<SidebarLayout>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let has_split = !self.split_tabs.is_empty();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(c(BG_CANVAS))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(self.render_workspace_bar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .when_some(sidebar, |d, layout| d.child(self.render_project_tree(layout, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .overflow_hidden()
+                            .child(self.render_editor_pane(EditorPane::Primary, has_split, cx))
+                            .when(has_split, |d| {
+                                d.child(div().w(px(1.0)).h_full().bg(c(BORDER_SUBTLE)))
+                                    .child(self.render_editor_pane(EditorPane::Split, true, cx))
+                            }),
+                    ),
+            )
+            .child(self.render_status_bar(cx))
+            .when_some(self.overlay.clone(), |d, overlay| {
+                d.child(self.render_overlay(overlay, window, cx))
+            })
+    }
+
+    fn render_workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let labels = self.store.disambiguated_workspace_labels();
+        let active_id = self.store.active_workspace_id.clone();
+        let can_back = self.can_nav_back();
+        let can_forward = self.can_nav_forward();
+        let active_file = self.active_file().cloned();
+
+        div()
+            .h(px(34.0))
+            .w_full()
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .px_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                // Left: Lithe-style top workspace tabs + '+' button
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .id("code-workspace-tabs-scroll")
+                    .overflow_x_scroll()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(self.store.workspaces.iter().map(|ws| {
+                        let ws_id = ws.id.clone();
+                        let ws_id_close = ws.id.clone();
+                        let label = labels
+                            .get(&ws.id)
+                            .cloned()
+                            .unwrap_or_else(|| ws.name.clone());
+                        let is_active = active_id.as_deref() == Some(ws.id.as_str());
+                        div()
+                            .id(SharedString::from(format!("code-ws-tab-{}", ws.id)))
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded_md()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .bg(if is_active { c(BG_ACTIVE) } else { c(BG_CHROME) })
+                            .border_1()
+                            .border_color(if is_active {
+                                c(BORDER_STRONG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(if is_active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_workspace(ws_id.clone(), window, cx);
+                            }))
+                            .child(icon(IconName::Folder, 12.0).text_color(if is_active {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_MUTED)
+                            }))
+                            .child(label)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("code-ws-close-{}", ws.id)))
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.close_workspace(&ws_id_close, window, cx);
+                                    }))
+                                    .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
+                            )
+                    }))
+                    .child(
+                        div()
+                            .id("code-add-workspace-btn")
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded_md()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("打开代码工作空间"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_workspace_modal(window, cx);
+                            }))
+                            .child(icon(IconName::Plus, 12.0).text_color(c(ACCENT_BLUE)))
+                            .child("工作空间"),
+                    ),
+            )
+            .child(
+                // Right: IDEA navigation & split toolbar
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("code-nav-back-btn")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(can_back, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.navigate_back(window, cx);
+                                    }))
+                            })
+                            .tooltip(tip("后退 (Ctrl+Alt+←)"))
+                            .child(icon(IconName::ArrowLeft, 13.0).text_color(if can_back {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("code-nav-forward-btn")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(can_forward, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.navigate_forward(window, cx);
+                                    }))
+                            })
+                            .tooltip(tip("前进 (Ctrl+Alt+→)"))
+                            .child(icon(IconName::ArrowRight, 13.0).text_color(if can_forward {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("code-recent-btn")
+                            .h(px(24.0))
+                            .px_1p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("最近打开的文件 (Ctrl+E)"))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.0))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_recent_files_popup(window, cx);
+                            }))
+                            .child("最近"),
+                    )
+                    .when_some(active_file, |d, file| {
+                        d.child(
+                            div()
+                                .id("code-split-right-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("向右分屏打开当前文件"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.split_open_right(file.clone(), window, cx);
+                                }))
+                                .child(
+                                    icon(IconName::Columns2, 13.0).text_color(c(TEXT_SECONDARY)),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    fn render_project_tree(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_ws = self.active_workspace();
+        let compact = active_ws.is_some_and(|w| w.compact_packages);
+        let show_hidden = active_ws.is_some_and(|w| w.show_hidden);
+        let active_file = self.active_file().cloned();
+
+        layout
+            .panel()
+            .overflow_hidden()
+            .child(
+                // Tree header toolbar (IDEA Project tool window icons)
+                div()
+                    .h(px(32.0))
+                    .px_2p5()
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("Project"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .id("code-tree-locate")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("定位当前打开的文件"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.locate_active_file(cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::LocateFixed, 12.5)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("code-tree-compact")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if compact { c(ACCENT_BLUE_BG) } else { c(BG_PANEL) })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip(if compact {
+                                        "空包折叠已开启（点击展开层级）"
+                                    } else {
+                                        "开启 IDEA 空包折叠"
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_compact_packages(cx);
+                                    }))
+                                    .child(icon(IconName::Braces, 12.5).text_color(if compact {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("code-tree-hidden")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip(if show_hidden {
+                                        "隐藏构建/点文件目录"
+                                    } else {
+                                        "显示隐藏目录与构建产物"
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_show_hidden(cx);
+                                    }))
+                                    .child(
+                                        icon(
+                                            if show_hidden {
+                                                IconName::Eye
+                                            } else {
+                                                IconName::EyeOff
+                                            },
+                                            12.5,
+                                        )
+                                        .text_color(if show_hidden {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("code-tree-refresh")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("刷新目录树"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rebuild_tree();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(IconName::RefreshCw, 12.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .id("code-project-tree-scroll")
+                    .track_scroll(&self.tree_scroll)
+                    .overflow_y_scroll()
+                    .px_1p5()
+                    .py_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .when(active_ws.is_none(), |d| {
+                        d.child(
+                            div()
+                                .m_1p5()
+                                .p_3()
+                                .rounded_md()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("添加本地代码目录即可开始浏览（不修改业务仓库）。"),
+                                )
+                                .child(
+                                    action_button("code-tree-empty-add")
+                                        .primary()
+                                        .icon(IconName::FolderPlus)
+                                        .label("打开工作空间")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_add_workspace_modal(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .children(self.tree_rows.iter().enumerate().map(|(ix, row)| {
+                        let row_path = row.path.clone();
+                        let is_dir = row.is_dir;
+                        let is_selected = active_file.as_deref() == Some(row.path.as_path());
+                        let indent = 6.0 + (row.depth as f32) * 14.0;
+                        let file_icon = if row.is_git_repo {
+                            IconName::FolderGit2
+                        } else if row.is_dir && row.expanded {
+                            IconName::FolderOpen
+                        } else if row.is_dir {
+                            IconName::Folder
+                        } else {
+                            file_icon_for(&row.display_name)
+                        };
+                        let icon_color = if row.is_git_repo {
+                            c(ACCENT_BLUE)
+                        } else if row.is_dir {
+                            c(ACCENT_AMBER)
+                        } else if is_selected {
+                            c(TEXT_PRIMARY)
+                        } else {
+                            c(TEXT_SECONDARY)
+                        };
+
+                        div()
+                            .id(SharedString::from(format!("code-tree-row-{ix}")))
+                            .h(px(24.0))
+                            .pl(px(indent))
+                            .pr_2()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if is_selected { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                            .hover(|s| s.bg(if is_selected { c(BG_ACTIVE) } else { c(BG_HOVER) }))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(if row.is_hidden {
+                                c(TEXT_MUTED)
+                            } else if is_selected {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if is_dir {
+                                    this.toggle_tree_dir(row_path.clone(), cx);
+                                } else {
+                                    this.open_file(
+                                        row_path.clone(),
+                                        this.active_pane,
+                                        None,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .child(if row.is_dir {
+                                icon(
+                                    if row.expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    11.0,
+                                )
+                                .text_color(c(TEXT_MUTED))
+                                .into_any_element()
+                            } else {
+                                div().w(px(11.0)).flex_shrink_0().into_any_element()
+                            })
+                            .child(icon(file_icon, 13.0).text_color(icon_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(row.display_name.clone()),
+                            )
+                    })),
+            )
+    }
+
+    fn render_editor_pane(
+        &self,
+        pane: EditorPane,
+        is_split_mode: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tabs = match pane {
+            EditorPane::Primary => &self.primary_tabs,
+            EditorPane::Split => &self.split_tabs,
+        };
+        let active_path = self.active_file_in_pane(pane).cloned();
+        let pane_focused = self.active_pane == pane;
+
+        // Disambiguate duplicate file names across subprojects (e.g. `pom.xml · workhub-backend`).
+        let tab_labels = disambiguate_tab_names(tabs, self.active_workspace().map(|w| w.root()));
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(c(BG_CANVAS))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this.active_pane != pane {
+                        this.active_pane = pane;
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(tabs.is_empty(), |d| d.child(self.render_empty_editor(cx)))
+            .when(!tabs.is_empty(), |d| {
+                d.child(
+                    // File tab bar (32px)
+                    div()
+                        .h(px(32.0))
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(c(BG_CHROME))
+                        .border_b_1()
+                        .border_color(if is_split_mode && pane_focused {
+                            c(ACCENT_BLUE)
+                        } else {
+                            c(BORDER_SUBTLE)
+                        })
+                        .px_1p5()
+                        .id(SharedString::from(format!("code-tab-bar-{pane:?}")))
+                        .overflow_x_scroll()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(tabs.iter().enumerate().map(|(ix, path)| {
+                            let is_active = active_path.as_ref() == Some(path);
+                            let buf = self.buffers.get(path);
+                            let dirty = buf.is_some_and(|b| b.dirty);
+                            let readonly = buf.is_some_and(|b| b.readonly);
+                            let label = tab_labels
+                                .get(path)
+                                .cloned()
+                                .unwrap_or_else(|| file_name_of(path));
+                            let open_path = path.clone();
+                            let close_path = path.clone();
+
+                            div()
+                                .id(SharedString::from(format!("code-tab-{pane:?}-{ix}")))
+                                .h(px(25.0))
+                                .px_2()
+                                .rounded_sm()
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .bg(if is_active { c(BG_CANVAS) } else { c(BG_CHROME) })
+                                .border_1()
+                                .border_color(if is_active {
+                                    c(BORDER_STRONG)
+                                } else {
+                                    c(BG_CHROME)
+                                })
+                                .hover(|s| s.bg(if is_active { c(BG_CANVAS) } else { c(BG_HOVER) }))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(if is_active {
+                                    c(TEXT_PRIMARY)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_file(
+                                        open_path.clone(),
+                                        pane,
+                                        None,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .when(readonly, |d| {
+                                    d.child(icon(IconName::Lock, 11.0).text_color(c(TEXT_MUTED)))
+                                })
+                                .when(!readonly, |d| {
+                                    d.child(
+                                        icon(file_icon_for(&label), 12.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                })
+                                .child(label)
+                                .when(dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(c(ACCENT_AMBER)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "code-tab-close-{pane:?}-{ix}"
+                                        )))
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .rounded_sm()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.close_tab(&close_path, pane, window, cx);
+                                        }))
+                                        .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
+                                )
+                        })),
+                )
+                .when_some(active_path, |d, path| {
+                    let breadcrumb = self.render_breadcrumb(&path, cx);
+                    let editor_el = self.buffers.get(&path).map(|buf| {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .bg(c(BG_CANVAS))
+                            .child(
+                                Editor::new(&buf.editor)
+                                    .h(gpui::relative(1.0))
+                                    .size_full()
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .readonly(buf.readonly),
+                            )
+                            .into_any_element()
+                    });
+                    d.child(breadcrumb).when_some(editor_el, |d, el| d.child(el))
+                })
+            })
+    }
+
+    fn render_breadcrumb(&self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+        let rel = self
+            .active_workspace()
+            .and_then(|ws| path.strip_prefix(ws.root()).ok())
+            .map(|p| p.to_string_lossy().replace('\\', " › "))
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let subproject = self.subproject_label_for(path);
+        let buf = self.buffers.get(path);
+        let dirty = buf.is_some_and(|b| b.dirty);
+        let readonly = buf.is_some_and(|b| b.readonly);
+
+        div()
+            .h(px(24.0))
+            .w_full()
+            .flex_shrink_0()
+            .bg(c(BG_PANEL))
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .px_2p5()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(c(TEXT_MUTED))
+                    .child(rel),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when_some(subproject, |d, (lang, name)| {
+                        d.child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .text_size(px(10.0))
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!("{} · {name}", lang.label())),
+                        )
+                    })
+                    .when(readonly, |d| {
+                        d.child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .bg(c(ACCENT_AMBER_BG))
+                                .text_size(px(10.0))
+                                .text_color(c(ACCENT_AMBER))
+                                .child("只读"),
+                        )
+                    })
+                    .when(dirty && !readonly, |d| {
+                        d.child(
+                            div()
+                                .id("code-breadcrumb-save")
+                                .px_1p5()
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(10.5))
+                                .text_color(c(ACCENT_BLUE))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_active_file(false, cx);
+                                }))
+                                .child(icon(IconName::Save, 10.0).text_color(c(ACCENT_BLUE)))
+                                .child("保存 (Ctrl+S)"),
+                        )
+                    }),
+            )
+    }
+
+    fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_ws = self.active_workspace().is_some();
+        let shortcuts = [
+            ("Alt+1", "展开 / 收起 Project 文件树"),
+            ("Ctrl+E", "最近打开的文件"),
+            ("Ctrl+G", "跳转到指定行号:列号"),
+            ("Ctrl+F", "当前文件内查找"),
+            ("Ctrl+W / Ctrl+Shift+W", "AST 智能扩展 / 收缩选区"),
+            ("Ctrl+Alt+← / →", "跨文件导航后退 / 前进"),
+            ("Ctrl+S / Ctrl+F4", "保存修改 / 关闭标签页"),
+        ];
+
+        div()
+            .flex_1()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .w(px(420.0))
+                    .p_5()
+                    .rounded_lg()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::Code, 16.0).text_color(c(ACCENT_BLUE)))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("代码工作台（OpenIDEA 内核）"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(if has_ws {
+                                "从左侧 Project 树点击任意源码文件打开，支持多语言 Tree-sitter 高亮、折叠、左右分屏与轻量编辑。"
+                            } else {
+                                "尚未打开代码工作空间。点击下方选择一个包含单仓或多仓的本地目录（如 ~/project/erp）。"
+                            }),
+                    )
+                    .when(!has_ws, |d| {
+                        d.child(
+                            div().pt_1().child(
+                                action_button("code-empty-open-ws")
+                                    .primary()
+                                    .icon(IconName::FolderPlus)
+                                    .label("打开代码工作空间")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_add_workspace_modal(window, cx);
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(shortcuts.into_iter().map(|(keys, desc)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_xs()
+                                    .child(div().text_color(c(TEXT_MUTED)).child(desc))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py(px(1.0))
+                                            .rounded_sm()
+                                            .bg(c(BG_CARD))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .text_size(px(10.5))
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child(keys),
+                                    )
+                            })),
+                    ),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_ws = self.active_workspace();
+        let active_buf = self.active_file().and_then(|p| self.buffers.get(p));
+        let (ln, col, lang_label, readonly) = match active_buf {
+            Some(buf) => {
+                let pos = buf.editor.read(cx).cursor_position();
+                let lang_name = self
+                    .kernel
+                    .languages()
+                    .get(&buf.language)
+                    .map(|c| c.name)
+                    .unwrap_or_else(|| buf.language.as_str().to_owned());
+                (pos.line + 1, pos.character + 1, lang_name, buf.readonly)
+            }
+            None => (0, 0, "—".into(), false),
+        };
+
+        div()
+            .h(px(STATUSBAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_t_1()
+            .border_color(c(BORDER_SUBTLE))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(if active_ws.is_some() {
+                                c(ACCENT_GREEN)
+                            } else {
+                                c(TEXT_MUTED)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(active_ws.map_or("未打开工作空间".to_owned(), |w| {
+                                format!("{} · {}", w.name, w.root_path)
+                            })),
+                    )
+                    .when_some(self.notice.as_ref(), |d, (msg, is_err)| {
+                        d.child(div().text_color(c(BORDER_STRONG)).child("|"))
+                            .child(
+                                div()
+                                    .text_color(if *is_err {
+                                        c(ACCENT_RED)
+                                    } else {
+                                        c(ACCENT_GREEN)
+                                    })
+                                    .child(msg.clone()),
+                            )
+                            .when(*is_err, |d| {
+                                d.child(
+                                    div()
+                                        .id("code-status-reload")
+                                        .px_1p5()
+                                        .rounded_sm()
+                                        .bg(c(BG_CARD))
+                                        .cursor_pointer()
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reload_active_file(window, cx);
+                                        }))
+                                        .child("重载"),
+                                )
+                            })
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_color(c(TEXT_MUTED))
+                    .when(ln > 0, |d| {
+                        d.child(
+                            div()
+                                .id("code-status-pos")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(c(TEXT_PRIMARY)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_goto_line_popup(window, cx);
+                                }))
+                                .child(format!("Ln {ln}, Col {col}")),
+                        )
+                    })
+                    .child("UTF-8")
+                    .child("LF")
+                    .child(div().text_color(c(TEXT_SECONDARY)).child(lang_label))
+                    .when(active_buf.is_some(), |d| {
+                        d.child(if readonly { "只读" } else { "可编辑" })
+                    }),
+            )
+    }
+
+    fn render_overlay(
+        &self,
+        overlay: CodeOverlay,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let dialog = match overlay {
+            CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
+            CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
+            CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
+        };
+
+        div()
+            .id("code-overlay-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.56))
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(64.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_overlay(window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(dialog),
+            )
+    }
+
+    fn render_add_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let parent_dir = self.browse_dir.parent().map(Path::to_path_buf);
+
+        div()
+            .w(px(ModalSize::Lg.width_px()))
+            .rounded_lg()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("打开代码工作空间"),
+                    )
+                    .child(
+                        div()
+                            .id("code-modal-close")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                            }))
+                            .child(icon(IconName::X, 13.0).text_color(c(TEXT_MUTED))),
+                    ),
+            )
+            .child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("工作空间目录路径（支持单仓库或多仓库工作空间，如 ~/project/erp）"),
+                            )
+                            .child(form_input(
+                                &self.workspace_path_input,
+                                self.overlay_error.is_some(),
+                            ))
+                            .when_some(self.overlay_error.as_ref(), |d, err| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(ACCENT_RED))
+                                        .child(err.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .rounded_md()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .h(px(28.0))
+                                    .px_2p5()
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .text_color(c(TEXT_MUTED))
+                                            .truncate()
+                                            .child(self.browse_dir.to_string_lossy().into_owned()),
+                                    )
+                                    .when_some(parent_dir, |d, parent| {
+                                        d.child(
+                                            div()
+                                                .id("code-browse-parent")
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.browse_into(parent.clone(), window, cx);
+                                                }))
+                                                .child("上一级"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .h(px(240.0))
+                                    .id("code-browse-list")
+                                    .overflow_y_scroll()
+                                    .p_1p5()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .children(self.browse_entries.iter().enumerate().map(
+                                        |(ix, item)| {
+                                            let path_enter = item.path.clone();
+                                            let path_select = item.path.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "code-browse-item-{ix}"
+                                                )))
+                                                .h(px(28.0))
+                                                .px_2()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .text_xs()
+                                                .on_click(cx.listener(
+                                                    move |this, ev: &gpui::ClickEvent, window, cx| {
+                                                    if ev.click_count() >= 2 {
+                                                        this.browse_into(
+                                                            path_enter.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        this.workspace_path_input.update(
+                                                            cx,
+                                                            |st, cx| {
+                                                                st.set_value(
+                                                                    path_select
+                                                                        .to_string_lossy()
+                                                                        .into_owned(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            icon(
+                                                                if item.is_git_repo {
+                                                                    IconName::FolderGit2
+                                                                } else {
+                                                                    IconName::Folder
+                                                                },
+                                                                13.0,
+                                                            )
+                                                            .text_color(if item.is_git_repo {
+                                                                c(ACCENT_BLUE)
+                                                            } else {
+                                                                c(ACCENT_AMBER)
+                                                            }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child(item.name.clone()),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child("单击选中 · 双击进入"),
+                                                )
+                                        },
+                                    )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        action_button("code-ws-cancel")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("code-ws-confirm")
+                            .primary()
+                            .label("打开工作空间")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_add_workspace(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn render_recent_files_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = self.filtered_recent_files(cx);
+        let ws_root = self.active_workspace().map(|w| w.root());
+        let selected_idx = if items.is_empty() {
+            0
+        } else {
+            self.recent_selected_idx.min(items.len() - 1)
+        };
+
+        div()
+            .w(px(ModalSize::Md.width_px()))
+            .rounded_lg()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .p_3()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("最近打开的文件 (Ctrl+E)"),
+                            )
+                            .child(div().text_color(c(TEXT_MUTED)).child("↑↓ 选择 · Enter 打开 · Esc 关闭")),
+                    )
+                    .child(form_input(&self.recent_filter_input, false)),
+            )
+            .child(
+                div()
+                    .h(px(300.0))
+                    .id("code-recent-list")
+                    .overflow_y_scroll()
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when(items.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .p_4()
+                                .text_xs()
+                                .text_color(c(TEXT_MUTED))
+                                .child("暂无匹配的最近打开文件。"),
+                        )
+                    })
+                    .children(items.into_iter().enumerate().map(|(ix, path)| {
+                        let is_selected = ix == selected_idx;
+                        let name = file_name_of(&path);
+                        let rel = ws_root
+                            .as_ref()
+                            .and_then(|r| path.strip_prefix(r).ok())
+                            .and_then(|p| p.parent())
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let click_path = path.clone();
+
+                        div()
+                            .id(SharedString::from(format!("code-recent-row-{ix}")))
+                            .h(px(30.0))
+                            .px_2p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if is_selected { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.overlay = None;
+                                this.open_file(
+                                    click_path.clone(),
+                                    this.active_pane,
+                                    None,
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        icon(file_icon_for(&name), 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child(div().text_color(c(TEXT_PRIMARY)).child(name)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .truncate()
+                                    .child(rel),
+                            )
+                    })),
+            )
+    }
+
+    fn render_goto_line_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(ModalSize::Sm.width_px()))
+            .rounded_lg()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child("跳转到行:列 (Ctrl+G)"),
+            )
+            .child(form_input(
+                &self.goto_line_input,
+                self.overlay_error.is_some(),
+            ))
+            .when_some(self.overlay_error.as_ref(), |d, err| {
+                d.child(div().text_xs().text_color(c(ACCENT_RED)).child(err.clone()))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        action_button("code-goto-cancel")
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("code-goto-confirm")
+                            .primary()
+                            .label("跳转")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_goto_line(window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+fn file_icon_for(name: &str) -> IconName {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "java" | "kt" | "go" | "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "vue" | "c" | "cpp"
+        | "h" | "sh" | "sql" | "xml" | "json" | "yaml" | "yml" | "toml" => IconName::FileCode,
+        _ => IconName::FileText,
+    }
+}
+
+fn disambiguate_tab_names(tabs: &[PathBuf], ws_root: Option<PathBuf>) -> HashMap<PathBuf, String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for p in tabs {
+        *counts.entry(file_name_of(p)).or_default() += 1;
+    }
+    let mut out = HashMap::with_capacity(tabs.len());
+    for p in tabs {
+        let base = file_name_of(p);
+        let label = if counts.get(&base).copied().unwrap_or(0) > 1 {
+            let ctx = ws_root
+                .as_ref()
+                .and_then(|root| p.strip_prefix(root).ok())
+                .and_then(|rel| rel.components().next())
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .or_else(|| {
+                    p.parent()
+                        .and_then(|d| d.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                });
+            match ctx {
+                Some(prefix) if prefix != base => format!("{base} · {prefix}"),
+                _ => base,
+            }
+        } else {
+            base
+        };
+        out.insert(p.clone(), label);
+    }
+    out
+}

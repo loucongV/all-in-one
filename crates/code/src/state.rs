@@ -1,0 +1,252 @@
+//! Persistent state and safe file I/O for the independent Code Workbench.
+//!
+//! All workspace metadata, open tabs, split panes, expanded tree nodes, recent files,
+//! and cursor/scroll positions are stored in AIO's SQLite `app_kv` table under
+//! `code.workbench.v1` — zero files are ever written into target project repositories.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use aio_platform::Database;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+const CODE_WORKBENCH_KV_KEY: &str = "code.workbench.v1";
+const MAX_OPEN_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_RECENT_FILES: usize = 50;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedCursor {
+    pub line: u32,
+    pub col: u32,
+    pub scroll_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeWorkspaceState {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    #[serde(default)]
+    pub expanded_dirs: Vec<String>,
+    #[serde(default)]
+    pub open_files: Vec<String>,
+    #[serde(default)]
+    pub active_file: Option<String>,
+    #[serde(default)]
+    pub split_files: Vec<String>,
+    #[serde(default)]
+    pub active_split_file: Option<String>,
+    #[serde(default)]
+    pub recent_files: Vec<String>,
+    #[serde(default)]
+    pub cursors: HashMap<String, SavedCursor>,
+    #[serde(default = "default_true")]
+    pub compact_packages: bool,
+    #[serde(default)]
+    pub show_hidden: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl CodeWorkspaceState {
+    pub fn new(root_path: &Path) -> Result<Self> {
+        let canonical = fs::canonicalize(root_path)
+            .with_context(|| format!("目录不存在: {}", root_path.display()))?;
+        if !canonical.is_dir() {
+            bail!("路径不是目录: {}", canonical.display());
+        }
+        let name = canonical
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| canonical.to_string_lossy().into_owned());
+        Ok(Self {
+            id: Uuid::new_v4().to_string(),
+            name,
+            root_path: canonical.to_string_lossy().into_owned(),
+            expanded_dirs: Vec::new(),
+            open_files: Vec::new(),
+            active_file: None,
+            split_files: Vec::new(),
+            active_split_file: None,
+            recent_files: Vec::new(),
+            cursors: HashMap::new(),
+            compact_packages: true,
+            show_hidden: false,
+        })
+    }
+
+    pub fn root(&self) -> PathBuf {
+        PathBuf::from(&self.root_path)
+    }
+
+    pub fn record_recent(&mut self, path: &str) {
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_owned());
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CodeWorkbenchStoreState {
+    #[serde(default)]
+    pub workspaces: Vec<CodeWorkspaceState>,
+    #[serde(default)]
+    pub active_workspace_id: Option<String>,
+}
+
+impl CodeWorkbenchStoreState {
+    pub fn load(db: &Database) -> Self {
+        db.get_kv(CODE_WORKBENCH_KV_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, db: &Database) -> Result<()> {
+        let json = serde_json::to_string(self)?;
+        db.set_kv(CODE_WORKBENCH_KV_KEY, &json)
+    }
+
+    pub fn disambiguated_workspace_labels(&self) -> HashMap<String, String> {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for ws in &self.workspaces {
+            *counts.entry(ws.name.as_str()).or_default() += 1;
+        }
+        let mut labels = HashMap::with_capacity(self.workspaces.len());
+        for ws in &self.workspaces {
+            let label = if counts.get(ws.name.as_str()).copied().unwrap_or(0) > 1 {
+                Path::new(&ws.root_path)
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|p| format!("{} ({})", ws.name, p.to_string_lossy()))
+                    .unwrap_or_else(|| ws.name.clone())
+            } else {
+                ws.name.clone()
+            };
+            labels.insert(ws.id.clone(), label);
+        }
+        labels
+    }
+}
+
+/// Returns `true` for external library/dependency sources that should automatically open read-only.
+pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
+    let ws = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let file = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    if !file.starts_with(&ws) {
+        return true;
+    }
+    let norm = file.to_string_lossy().replace('\\', "/");
+    norm.contains("/node_modules/")
+        || norm.contains("/.m2/")
+        || norm.contains("/.cargo/registry/")
+        || norm.contains("/.venv/")
+        || norm.contains("/site-packages/")
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedFile {
+    pub text: String,
+    pub mtime_ms: f64,
+    pub readonly: bool,
+}
+
+/// Loads a text file safely (bounded size, rejects obvious binary files, normalizes `\r\n` to `\n`).
+pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> {
+    let meta = fs::metadata(path).with_context(|| format!("无法访问文件: {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("不是普通文件: {}", path.display());
+    }
+    if meta.len() > MAX_OPEN_FILE_BYTES {
+        bail!(
+            "文件过大 ({:.1} MiB)，超过编辑器 8 MiB 限制",
+            meta.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let bytes = fs::read(path).with_context(|| format!("读取文件失败: {}", path.display()))?;
+    let sample_len = bytes.len().min(8192);
+    if bytes[..sample_len].contains(&0) {
+        bail!("二进制文件不支持文本编辑: {}", path.display());
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    let text = if raw.contains("\r\n") {
+        raw.replace("\r\n", "\n")
+    } else {
+        raw.into_owned()
+    };
+    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, path);
+    Ok(LoadedFile {
+        text,
+        mtime_ms: ide_vfs::mtime_ms(&meta),
+        readonly,
+    })
+}
+
+/// Checks if the file on disk changed since `loaded_mtime_ms` and saves atomically when safe.
+pub fn save_file_text(path: &Path, text: &str, loaded_mtime_ms: Option<f64>, force: bool) -> Result<f64> {
+    if !force
+        && let Some(expected) = loaded_mtime_ms
+        && let Ok(meta) = fs::metadata(path)
+    {
+        let current = ide_vfs::mtime_ms(&meta);
+        if (current - expected).abs() > 1.0 {
+            bail!("文件已在外部被修改，请先刷新或确认覆盖");
+        }
+    }
+    ide_vfs::write_atomic(path, text.as_bytes())
+        .map_err(|e| anyhow::anyhow!("保存文件失败: {e}"))?;
+    let meta = fs::metadata(path).with_context(|| format!("保存后读取元信息失败: {}", path.display()))?;
+    Ok(ide_vfs::mtime_ms(&meta))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn store_roundtrips_independent_workspaces_in_sqlite() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let mut ws = CodeWorkspaceState::new(dir.path()).unwrap();
+        ws.record_recent("/tmp/a.java");
+        ws.record_recent("/tmp/b.go");
+        ws.record_recent("/tmp/a.java");
+        assert_eq!(ws.recent_files, vec!["/tmp/a.java", "/tmp/b.go"]);
+
+        let store = CodeWorkbenchStoreState {
+            active_workspace_id: Some(ws.id.clone()),
+            workspaces: vec![ws.clone()],
+        };
+        store.save(&db).unwrap();
+
+        let loaded = CodeWorkbenchStoreState::load(&db);
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert_eq!(loaded.workspaces[0].root_path, ws.root_path);
+        assert_eq!(loaded.active_workspace_id, Some(ws.id));
+    }
+
+    #[test]
+    fn external_files_and_node_modules_are_marked_readonly() {
+        let ws = tempdir().unwrap();
+        let ext = tempdir().unwrap();
+        let inside = ws.path().join("src/App.tsx");
+        let dep = ws.path().join("node_modules/pkg/index.d.ts");
+        let outside = ext.path().join("String.java");
+        fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        fs::create_dir_all(dep.parent().unwrap()).unwrap();
+        fs::write(&inside, "export {}").unwrap();
+        fs::write(&dep, "export {}").unwrap();
+        fs::write(&outside, "class String {}").unwrap();
+
+        assert!(!is_external_readonly(ws.path(), &inside));
+        assert!(is_external_readonly(ws.path(), &dep));
+        assert!(is_external_readonly(ws.path(), &outside));
+    }
+}
