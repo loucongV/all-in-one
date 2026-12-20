@@ -7,15 +7,19 @@
 //! the platform keyring.
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
 use zeroize::Zeroizing;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 const KEYRING_SERVICE: &str = "all-in-one.db";
@@ -25,14 +29,18 @@ const POWERSHELL: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powersh
 
 /// Manages saved passwords for both SQL and Redis data sources, scoped by `source_id`.
 pub struct DbSecretStore {
+    #[cfg(target_os = "linux")]
     cred_dir: PathBuf,
-    /// In-memory session cache avoids repeated PowerShell DPAPI spawns during the same session.
+    /// In-memory session cache avoids repeated OS keyring / PowerShell DPAPI lookups.
     cache: Mutex<HashMap<String, Zeroizing<String>>>,
 }
 
 impl DbSecretStore {
     pub fn new(data_dir: &Path) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = data_dir;
         Self {
+            #[cfg(target_os = "linux")]
             cred_dir: data_dir.join("credentials"),
             cache: Mutex::new(HashMap::new()),
         }
@@ -46,6 +54,11 @@ impl DbSecretStore {
         if running_in_wsl() {
             return self.dpapi_path(source_id).exists();
         }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return self.load(source_id).ok().flatten().is_some();
+        }
+        #[cfg(target_os = "linux")]
         false
     }
 
