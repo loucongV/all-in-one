@@ -17,7 +17,7 @@ use gpui_component::{
 
 use super::modals::form_input;
 use super::workspace_sidebar::SidebarLayout;
-use crate::app_view::{AioApp, DomainTab};
+use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::*;
 use cli_picker::CliPicker;
 
@@ -82,7 +82,7 @@ enum Choice {
 impl AioApp {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_modal(cx);
-        self.terminal_settings_open = false;
+        self.settings_section = SettingsSection::Agent;
         self.domain = DomainTab::Settings;
         let (kind, project) = self.current_scope();
         for enabled in self.service.agent_settings().enabled() {
@@ -244,8 +244,8 @@ impl AioApp {
         let nav_item = |id: &'static str,
                         sym: IconName,
                         label: &'static str,
-                        open_terminal: bool,
-                        active: bool| {
+                        section: SettingsSection| {
+            let active = self.settings_section == section;
             div()
                 .id(id)
                 .focusable()
@@ -276,8 +276,13 @@ impl AioApp {
                     TEXT_SECONDARY
                 })))
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.terminal_settings_open = open_terminal;
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings_section = section;
+                    if section == SettingsSection::Shortcuts {
+                        this.shortcuts_search_input.update(cx, |st, cx| {
+                            st.focus(window, cx);
+                        });
+                    }
                     cx.notify();
                 }))
         };
@@ -325,15 +330,28 @@ impl AioApp {
                         "settings-nav-agent",
                         IconName::Bot,
                         "智能体",
-                        false,
-                        !self.terminal_settings_open,
+                        SettingsSection::Agent,
                     ))
                     .child(nav_item(
                         "settings-nav-terminal",
                         IconName::Terminal,
                         "终端",
-                        true,
-                        self.terminal_settings_open,
+                        SettingsSection::Terminal,
+                    ))
+                    .child(
+                        div()
+                            .px_2()
+                            .pt_3()
+                            .pb_0p5()
+                            .text_size(px(11.))
+                            .text_color(c(TEXT_MUTED))
+                            .child("通用"),
+                    )
+                    .child(nav_item(
+                        "settings-nav-shortcuts",
+                        IconName::Keyboard,
+                        "快捷键",
+                        SettingsSection::Shortcuts,
                     )),
             )
     }
@@ -676,18 +694,18 @@ impl AioApp {
             .child(
                 div()
                     .id(SharedString::from(format!(
-                        "settings-scroll-{}-{}",
-                        self.terminal_settings_open,
+                        "settings-scroll-{:?}-{}",
+                        self.settings_section,
                         kind.id()
                     )))
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
-                    .child(if self.terminal_settings_open {
-                        self.terminal_options(cx)
-                    } else {
-                        detail.into_any_element()
+                    .child(match self.settings_section {
+                        SettingsSection::Agent => detail.into_any_element(),
+                        SettingsSection::Terminal => self.terminal_options(cx),
+                        SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
                     }),
             )
     }

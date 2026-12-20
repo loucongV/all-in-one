@@ -4,8 +4,8 @@
 //! replacing scattered shortcut remarks inside individual feature pages.
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -314,11 +314,196 @@ pub fn filter_shortcuts(
 }
 
 impl AioApp {
-    pub fn render_shortcuts_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.shortcuts_search_input.read(cx).value().to_string();
+    fn render_shortcuts_category_pills(
+        &self,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active_cat = self.shortcuts_category;
-        let groups = filter_shortcuts(active_cat, &query);
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .children(ShortcutCategory::ALL.into_iter().map(|cat| {
+                let active = cat == active_cat;
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-{cat:?}")))
+                    .px_3()
+                    .py(px(4.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if active { c(ACCENT_BLUE) } else { c(BG_CARD) })
+                    .border_1()
+                    .border_color(if active {
+                        c(ACCENT_BLUE)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(c(if active {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shortcuts_category = cat;
+                        cx.notify();
+                    }))
+                    .child(cat.label())
+            }))
+            .into_any_element()
+    }
 
+    fn render_shortcuts_groups(&self, card_bg: u32, cx: &Context<Self>) -> AnyElement {
+        let query = self.shortcuts_search_input.read(cx).value().to_string();
+        let groups = filter_shortcuts(self.shortcuts_category, &query);
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when(groups.is_empty(), |d| {
+                d.child(
+                    div()
+                        .py_10()
+                        .text_center()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("未找到匹配的快捷键"),
+                )
+            })
+            .children(groups.into_iter().map(|(sec, items)| {
+                let mut card_rows = div().flex().flex_col();
+                for (idx, item) in items.into_iter().enumerate() {
+                    card_rows = card_rows.child(
+                        div()
+                            .when(idx > 0, |d| {
+                                d.border_t_1().border_color(c(BORDER_SUBTLE))
+                            })
+                            .px_4()
+                            .py_2p5()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(item.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(item.description),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .children(item.keys.iter().map(|key_label| {
+                                        div()
+                                            .px_2()
+                                            .py(px(2.5))
+                                            .rounded_md()
+                                            .bg(c(BG_CARD))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(*key_label)
+                                    })),
+                            ),
+                    );
+                }
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_0p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(sec.label()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded_xl()
+                            .bg(c(card_bg))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .overflow_hidden()
+                            .child(card_rows),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    pub fn render_shortcuts_settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .max_w(px(780.))
+            .mx_auto()
+            .px_6()
+            .py_6()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("快捷键"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("集中查看所有工作台的键盘快捷键，任意页面也可按 Ctrl+/ 快速打开弹窗预览。"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(form_input(&self.shortcuts_search_input, false))
+                    .child(self.render_shortcuts_category_pills("settings-shortcuts-cat", cx)),
+            )
+            .child(self.render_shortcuts_groups(BG_PANEL, cx))
+            .into_any_element()
+    }
+
+    pub fn render_shortcuts_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(px(ModalSize::Lg.width_px()))
             .max_w_full()
@@ -378,43 +563,7 @@ impl AioApp {
                     .pb_3()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .children(ShortcutCategory::ALL.into_iter().map(|cat| {
-                        let active = cat == active_cat;
-                        div()
-                            .id(SharedString::from(format!("shortcuts-cat-{cat:?}")))
-                            .px_3()
-                            .py(px(4.0))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(if active { c(ACCENT_BLUE) } else { c(BG_CARD) })
-                            .border_1()
-                            .border_color(if active {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(BORDER_SUBTLE)
-                            })
-                            .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                            .text_xs()
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(c(if active {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_SECONDARY
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shortcuts_category = cat;
-                                cx.notify();
-                            }))
-                            .child(cat.label())
-                    })),
+                    .child(self.render_shortcuts_category_pills("modal-shortcuts-cat", cx)),
             )
             // Scrollable grouped shortcut cards
             .child(
@@ -425,100 +574,7 @@ impl AioApp {
                     .overflow_y_scroll()
                     .px_5()
                     .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .when(groups.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .py_10()
-                                .text_center()
-                                .text_xs()
-                                .text_color(c(TEXT_MUTED))
-                                .child("未找到匹配的快捷键"),
-                        )
-                    })
-                    .children(groups.into_iter().map(|(sec, items)| {
-                        let mut card_rows = div().flex().flex_col();
-                        for (idx, item) in items.into_iter().enumerate() {
-                            card_rows = card_rows.child(
-                                div()
-                                    .when(idx > 0, |d| {
-                                        d.border_t_1().border_color(c(BORDER_SUBTLE))
-                                    })
-                                    .px_4()
-                                    .py_2p5()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(item.title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(item.description),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .children(item.keys.iter().map(|key_label| {
-                                                div()
-                                                    .px_2()
-                                                    .py(px(2.5))
-                                                    .rounded_md()
-                                                    .bg(c(BG_CARD))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(*key_label)
-                                            })),
-                                    ),
-                            );
-                        }
-
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_0p5()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(sec.label()),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .rounded_xl()
-                                    .bg(c(BG_CANVAS))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .overflow_hidden()
-                                    .child(card_rows),
-                            )
-                    })),
+                    .child(self.render_shortcuts_groups(BG_CANVAS, cx)),
             )
     }
 }

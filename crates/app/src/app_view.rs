@@ -44,6 +44,13 @@ pub enum DomainTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Agent,
+    Terminal,
+    Shortcuts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Telemetry,
     Preview,
@@ -101,7 +108,7 @@ pub struct AioApp {
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
-    pub terminal_settings_open: bool,
+    pub settings_section: SettingsSection,
     pub dock_open: bool,
     pub dock_height: f32,
     pub selected_project_id: Option<String>,
@@ -462,7 +469,7 @@ impl AioApp {
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
-            terminal_settings_open: false,
+            settings_section: SettingsSection::Agent,
             dock_open: false,
             dock_height: 278.,
             selected_project_id,
