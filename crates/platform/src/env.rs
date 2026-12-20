@@ -310,12 +310,16 @@ pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool)
 }
 
 pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
+    let normalized = host_path
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| host_path.to_owned());
     let bare_roots = [
         format!(r"\\wsl.localhost\{distro}"),
         format!(r"\\wsl$\{distro}"),
     ];
     for root in &bare_roots {
-        if host_path.eq_ignore_ascii_case(root) {
+        if normalized.eq_ignore_ascii_case(root) {
             return "/".to_owned();
         }
     }
@@ -324,11 +328,11 @@ pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
         format!(r"\\wsl$\{distro}\"),
     ];
     for prefix in &prefixes {
-        if let Some(rest) = host_path.strip_prefix(prefix) {
+        if let Some(rest) = normalized.strip_prefix(prefix) {
             return format!("/{}", rest.replace('\\', "/"));
         }
     }
-    host_path.replace('\\', "/")
+    normalized.replace('\\', "/")
 }
 
 pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {

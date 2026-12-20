@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use aio_code::{HttpMethod, TreeDirRole};
+use aio_platform::ExecutionEnv;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
@@ -1393,8 +1394,6 @@ impl CodeWorkbenchView {
     }
 
     fn render_add_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let parent_dir = self.browse_dir.parent().map(Path::to_path_buf);
-
         div()
             .w(px(ModalSize::Lg.width_px()))
             .rounded_lg()
@@ -1445,9 +1444,7 @@ impl CodeWorkbenchView {
                     .flex_col()
                     .gap_3()
                     .when(!self.wsl_distros.is_empty(), |d| {
-                        let cur_path = self.browse_dir.to_string_lossy().to_ascii_lowercase();
-                        let in_wsl = cur_path.starts_with(r"\\wsl.localhost\")
-                            || cur_path.starts_with(r"\\wsl$\");
+                        let is_local = !self.browse_env.is_wsl();
                         d.child(
                             div()
                                 .flex()
@@ -1457,7 +1454,7 @@ impl CodeWorkbenchView {
                                     div()
                                         .text_xs()
                                         .text_color(c(TEXT_SECONDARY))
-                                        .child("目录来源"),
+                                        .child("执行环境"),
                                 )
                                 .child(
                                     div()
@@ -1472,13 +1469,13 @@ impl CodeWorkbenchView {
                                                 .px_2p5()
                                                 .rounded_md()
                                                 .cursor_pointer()
-                                                .bg(if !in_wsl {
+                                                .bg(if is_local {
                                                     c(BG_ACTIVE)
                                                 } else {
                                                     c(BG_CHROME)
                                                 })
                                                 .border_1()
-                                                .border_color(if !in_wsl {
+                                                .border_color(if is_local {
                                                     c(TEXT_MUTED)
                                                 } else {
                                                     c(BORDER_SUBTLE)
@@ -1486,8 +1483,9 @@ impl CodeWorkbenchView {
                                                 .hover(|s| s.bg(c(BG_CARD)))
                                                 .flex()
                                                 .items_center()
+                                                .gap_1p5()
                                                 .text_xs()
-                                                .text_color(if !in_wsl {
+                                                .text_color(if is_local {
                                                     c(TEXT_PRIMARY)
                                                 } else {
                                                     c(TEXT_SECONDARY)
@@ -1495,19 +1493,19 @@ impl CodeWorkbenchView {
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.browse_local_home(window, cx);
                                                 }))
-                                                .child("本机 (Local)"),
+                                                .child("本机 (Local)")
+                                                .when(is_local, |d| {
+                                                    d.child(
+                                                        icon(IconName::Check, 11.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    )
+                                                }),
                                         )
                                         .children(self.wsl_distros.iter().map(|distro| {
-                                            let prefix_a = format!(
-                                                r"\\wsl.localhost\{}",
-                                                distro.to_ascii_lowercase()
+                                            let active = matches!(
+                                                &self.browse_env,
+                                                ExecutionEnv::Wsl { distro: d } if d == distro
                                             );
-                                            let prefix_b = format!(
-                                                r"\\wsl$\{}",
-                                                distro.to_ascii_lowercase()
-                                            );
-                                            let active = cur_path.starts_with(&prefix_a)
-                                                || cur_path.starts_with(&prefix_b);
                                             let distro_click = distro.clone();
                                             div()
                                                 .id(SharedString::from(format!(
@@ -1531,6 +1529,7 @@ impl CodeWorkbenchView {
                                                 .hover(|s| s.bg(c(BG_CARD)))
                                                 .flex()
                                                 .items_center()
+                                                .gap_1p5()
                                                 .text_xs()
                                                 .text_color(if active {
                                                     c(TEXT_PRIMARY)
@@ -1545,6 +1544,12 @@ impl CodeWorkbenchView {
                                                     );
                                                 }))
                                                 .child(format!("WSL: {distro}"))
+                                                .when(active, |d| {
+                                                    d.child(
+                                                        icon(IconName::Check, 11.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    )
+                                                })
                                         })),
                                 ),
                         )
@@ -1556,9 +1561,61 @@ impl CodeWorkbenchView {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("工作空间目录路径（支持单仓库或多仓库目录）"),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child("工作空间目录路径（支持单仓库或多仓库目录）"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .id("code-browse-parent")
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip("返回上级目录"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.browse_parent(window, cx);
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::ArrowUp, 13.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("code-browse-home")
+                                                    .w(px(24.0))
+                                                    .h(px(24.0))
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .tooltip(tip("跳转到主目录"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.browse_current_home(window, cx);
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::House, 13.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            ),
+                                    ),
                             )
                             .child(form_input(
                                 &self.workspace_path_input,
@@ -1583,46 +1640,26 @@ impl CodeWorkbenchView {
                             .flex_col()
                             .child(
                                 div()
-                                    .h(px(28.0))
-                                    .px_2p5()
-                                    .border_b_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .text_xs()
-                                    .child(
-                                        div()
-                                            .text_color(c(TEXT_MUTED))
-                                            .truncate()
-                                            .child(self.browse_dir.to_string_lossy().into_owned()),
-                                    )
-                                    .when_some(parent_dir, |d, parent| {
-                                        d.child(
-                                            div()
-                                                .id("code-browse-parent")
-                                                .px_1p5()
-                                                .py(px(1.0))
-                                                .rounded_sm()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                .text_color(c(TEXT_SECONDARY))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.browse_into(parent.clone(), window, cx);
-                                                }))
-                                                .child("上一级"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .h(px(240.0))
+                                    .h(px(256.0))
                                     .id("code-browse-list")
                                     .overflow_y_scroll()
                                     .p_1p5()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
+                                    .when(self.browse_entries.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .h(px(220.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("当前路径下无可进入的子目录"),
+                                        )
+                                    })
                                     .children(self.browse_entries.iter().enumerate().map(
                                         |(ix, item)| {
                                             let path_enter = item.path.clone();
@@ -1632,6 +1669,7 @@ impl CodeWorkbenchView {
                                                     "code-browse-item-{ix}"
                                                 )))
                                                 .h(px(28.0))
+                                                .flex_shrink_0()
                                                 .px_2()
                                                 .rounded_sm()
                                                 .cursor_pointer()
@@ -1649,16 +1687,13 @@ impl CodeWorkbenchView {
                                                             cx,
                                                         );
                                                     } else {
+                                                        let display = this
+                                                            .browse_env
+                                                            .to_env_path(&path_select);
                                                         this.workspace_path_input.update(
                                                             cx,
                                                             |st, cx| {
-                                                                st.set_value(
-                                                                    path_select
-                                                                        .to_string_lossy()
-                                                                        .into_owned(),
-                                                                    window,
-                                                                    cx,
-                                                                );
+                                                                st.set_value(display, window, cx);
                                                             },
                                                         );
                                                     }

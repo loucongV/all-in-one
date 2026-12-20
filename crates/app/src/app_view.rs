@@ -375,10 +375,6 @@ impl AioApp {
             if !distros.is_empty() {
                 let _ = this.update(cx, |app, cx| {
                     app.wsl_distros = distros;
-                    app.hosts.update(cx, |hosts, cx| {
-                        hosts.distros = app.wsl_distros.clone();
-                        cx.notify();
-                    });
                     app.terminal.update(cx, |view, cx| {
                         view.profiles.extend(
                             app.wsl_distros

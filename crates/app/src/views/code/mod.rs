@@ -230,6 +230,7 @@ pub struct CodeWorkbenchView {
 
     pub(super) overlay: Option<CodeOverlay>,
     pub(super) workspace_path_input: Entity<InputState>,
+    pub(super) browse_env: ExecutionEnv,
     pub(super) browse_dir: PathBuf,
     pub(super) browse_entries: Vec<DirBrowseItem>,
     pub(super) wsl_distros: Vec<String>,
@@ -291,7 +292,7 @@ impl CodeWorkbenchView {
                 InputEvent::Change => {
                     this.overlay_error = None;
                     let raw = state.read(cx).value().to_string();
-                    let p = PathBuf::from(raw.trim());
+                    let p = this.resolve_workspace_input_path(raw.trim());
                     if p.is_dir() && p != this.browse_dir {
                         this.browse_dir = p;
                         this.refresh_browse_entries();
@@ -375,6 +376,7 @@ impl CodeWorkbenchView {
             failed_install_tool: None,
             overlay: None,
             workspace_path_input,
+            browse_env: ExecutionEnv::Local,
             browse_dir,
             browse_entries: Vec::new(),
             wsl_distros: Vec::new(),
@@ -736,12 +738,14 @@ impl CodeWorkbenchView {
             })
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("/"));
+        self.browse_env = detect_env_from_host_path(&start);
         self.browse_dir = start.clone();
         self.refresh_browse_entries();
         self.overlay_error = None;
         self.overlay = Some(CodeOverlay::AddWorkspace);
+        let display = self.browse_env.to_env_path(&start);
         self.workspace_path_input.update(cx, |st, cx| {
-            st.set_value(start.to_string_lossy().into_owned(), window, cx);
+            st.set_value(display, window, cx);
             st.focus(window, cx);
         });
         if self.wsl_distros.is_empty() {
@@ -763,7 +767,24 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    fn resolve_workspace_input_path(&self, trimmed: &str) -> PathBuf {
+        if trimmed.starts_with(r"\\wsl.localhost\") || trimmed.starts_with(r"\\wsl$\") {
+            return PathBuf::from(trimmed);
+        }
+        if self.browse_env.is_wsl() {
+            return self.browse_env.to_host_path(trimmed);
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            dirs::home_dir()
+                .map(|h| h.join(rest))
+                .unwrap_or_else(|| PathBuf::from(trimmed))
+        } else {
+            PathBuf::from(trimmed)
+        }
+    }
+
     pub fn browse_local_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_env = ExecutionEnv::Local;
         let dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         self.browse_into(dir, window, cx);
     }
@@ -775,6 +796,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let env = ExecutionEnv::Wsl { distro };
+        self.browse_env = env.clone();
         let home_fallback = env.to_host_path("/home");
         let root_fallback = env.to_host_path("/");
         let initial = if home_fallback.is_dir() {
@@ -782,13 +804,7 @@ impl CodeWorkbenchView {
         } else {
             root_fallback
         };
-        self.browse_dir = initial.clone();
-        self.refresh_browse_entries();
-        self.overlay_error = None;
-        self.workspace_path_input.update(cx, |st, cx| {
-            st.set_value(initial.to_string_lossy().into_owned(), window, cx);
-        });
-        cx.notify();
+        self.browse_into(initial, window, cx);
 
         let runtime = self.runtime.clone();
         let target_env = env.clone();
@@ -802,7 +818,9 @@ impl CodeWorkbenchView {
                 let host_home = env.to_host_path(&posix);
                 if host_home.is_dir() {
                     let _ = this.update_in(cx, |view, window, cx| {
-                        if matches!(view.overlay, Some(CodeOverlay::AddWorkspace)) {
+                        if matches!(view.overlay, Some(CodeOverlay::AddWorkspace))
+                            && view.browse_env == env
+                        {
                             view.browse_into(host_home, window, cx);
                         }
                     });
@@ -810,6 +828,23 @@ impl CodeWorkbenchView {
             }
         })
         .detach();
+    }
+
+    pub fn browse_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur_display = self.browse_env.to_env_path(&self.browse_dir);
+        if let Some(parent_env) = self.browse_env.parent_directory(&cur_display) {
+            let parent_host = self.browse_env.to_host_path(&parent_env);
+            if parent_host.is_dir() {
+                self.browse_into(parent_host, window, cx);
+            }
+        }
+    }
+
+    pub fn browse_current_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.browse_env.clone() {
+            ExecutionEnv::Local => self.browse_local_home(window, cx),
+            ExecutionEnv::Wsl { distro } => self.browse_wsl_distro(distro, window, cx),
+        }
     }
 
     fn refresh_browse_entries(&mut self) {
@@ -843,8 +878,9 @@ impl CodeWorkbenchView {
         self.browse_dir = dir.clone();
         self.refresh_browse_entries();
         self.overlay_error = None;
+        let display = self.browse_env.to_env_path(&dir);
         self.workspace_path_input.update(cx, |st, cx| {
-            st.set_value(dir.to_string_lossy().into_owned(), window, cx);
+            st.set_value(display, window, cx);
         });
         cx.notify();
     }
@@ -857,13 +893,7 @@ impl CodeWorkbenchView {
             cx.notify();
             return;
         }
-        let expanded_path = if let Some(rest) = trimmed.strip_prefix("~/") {
-            dirs::home_dir()
-                .map(|h| h.join(rest))
-                .unwrap_or_else(|| PathBuf::from(trimmed))
-        } else {
-            PathBuf::from(trimmed)
-        };
+        let expanded_path = self.resolve_workspace_input_path(trimmed);
         let canonical = match fs::canonicalize(&expanded_path) {
             Ok(p) if p.is_dir() => p,
             Ok(_) => {
@@ -2383,9 +2413,48 @@ fn format_copy_path(
     }
 }
 
+fn detect_env_from_host_path(path: &Path) -> ExecutionEnv {
+    let raw = path.to_string_lossy();
+    let normalized = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| raw.into_owned());
+    let rest = normalized
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| normalized.strip_prefix(r"\\wsl$\"));
+    if let Some(after) = rest
+        && let Some(distro) = after.split('\\').next().filter(|s| !s.is_empty())
+    {
+        return ExecutionEnv::Wsl {
+            distro: distro.to_owned(),
+        };
+    }
+    ExecutionEnv::Local
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_wsl_env_from_standard_and_canonical_unc_paths() {
+        assert_eq!(
+            detect_env_from_host_path(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\liqin")),
+            ExecutionEnv::Wsl {
+                distro: "Ubuntu-24.04".into()
+            }
+        );
+        assert_eq!(
+            detect_env_from_host_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\liqin")),
+            ExecutionEnv::Wsl {
+                distro: "Ubuntu-24.04".into()
+            }
+        );
+        assert_eq!(
+            detect_env_from_host_path(Path::new(r"C:\Users\11032")),
+            ExecutionEnv::Local
+        );
+    }
 
     #[test]
     fn formats_all_copy_path_reference_variants() {

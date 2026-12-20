@@ -156,8 +156,9 @@ impl HostsView {
         }
     }
 
-    fn show_editor(&mut self, host: Host, w: &mut Window, cx: &mut Context<Self>) {
+    fn show_editor(&mut self, mut host: Host, w: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
+        host.env = ExecutionEnv::Local;
         let editor = Editor::new(host, w, cx);
         self.dialog = Some(Dialog::Edit(Box::new(editor)));
         cx.on_next_frame(w, |this, w, cx| {
@@ -362,38 +363,6 @@ impl HostsView {
             .gap_3()
             .when(height < 700., |d| d.gap_2())
             .flex_shrink_0();
-        if self.environments().len() > 1 || e.host.env.is_wsl() {
-            body = body.child(form_row(
-                "运行环境",
-                row()
-                    .flex_wrap()
-                    .children(self.environments().into_iter().enumerate().map(|(i, env)| {
-                        choice(("ssh-env", i), env.label(), env == e.host.env).on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                if let Some(Dialog::Edit(e)) = &mut this.dialog
-                                    && env != e.host.env
-                                {
-                                    e.host.env = env.clone();
-                                    e.identity.update(cx, |st, cx| st.set_value("", w, cx));
-                                    e.keys.clear();
-                                    e.remember_passphrase = false;
-                                    e.forget_password = false;
-                                    e.secret.update(cx, |st, cx| {
-                                        st.set_value("", w, cx);
-                                        st.set_placeholder(
-                                            credential_hint(e.host.auth, false),
-                                            w,
-                                            cx,
-                                        );
-                                    });
-                                    this.discover_keys(cx);
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })),
-            ));
-        }
 
         body = body
             .child(form_row(
@@ -691,9 +660,6 @@ impl HostsView {
     fn credential_row(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
         let key = e.host.auth == Auth::Key;
         let label = if key { "私钥口令" } else { "登录密码" };
-        if e.host.env.is_wsl() {
-            return form_row(label, muted("连接时在 WSL 终端输入"));
-        }
         if !key {
             let saved = self.hosts.iter().any(|h| {
                 h.id == e.host.id
@@ -892,30 +858,6 @@ fn auth_text(method: Auth) -> (&'static str, &'static str) {
         Auth::Key => ("私钥文件", "选择 .pem 或 id_ed25519 等私钥文件"),
         Auth::Agent => ("SSH Agent", "使用已通过 ssh-add 等工具加载的密钥"),
     }
-}
-
-fn choice(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    selected: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .max_w(px(185.))
-        .truncate()
-        .cursor_pointer()
-        .border_color(c(if selected { TEXT_MUTED } else { BORDER_STRONG }))
-        .bg(c(if selected { BG_ACTIVE } else { BG_INPUT }))
-        .flex()
-        .items_center()
-        .gap_1()
-        .when(selected, |d| d.child(icon(IconName::Check, 12.)))
-        .hover(|s| s.bg(c(BG_HOVER)))
-        .child(text.into())
 }
 
 #[cfg(test)]

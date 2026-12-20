@@ -60,7 +60,6 @@ pub struct HostsView {
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
     category: Category,
-    pub distros: Vec<String>,
     selected: Option<Uuid>,
     search: Entity<InputState>,
     _search_input: Subscription,
@@ -103,7 +102,6 @@ impl HostsView {
             active: HashMap::new(),
             probes: HashMap::new(),
             category: Category::All,
-            distros: vec![],
             search,
             _search_input: sub,
             dialog: None,
@@ -294,17 +292,6 @@ impl HostsView {
             self.dismiss(cx);
         }
         cx.notify();
-    }
-
-    fn environments(&self) -> Vec<ExecutionEnv> {
-        std::iter::once(ExecutionEnv::Local)
-            .chain(
-                self.distros
-                    .iter()
-                    .cloned()
-                    .map(|distro| ExecutionEnv::Wsl { distro }),
-            )
-            .collect()
     }
 }
 
