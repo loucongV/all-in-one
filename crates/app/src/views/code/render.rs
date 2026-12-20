@@ -12,10 +12,11 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::text::TextView;
 
 use super::{
-    CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, NavCandidate, SearchEverywhereTab,
-    SearchResultKind, SplitDirection,
+    CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, MarkdownViewMode, NavCandidate,
+    SearchEverywhereTab, SearchResultKind, SplitDirection,
 };
 use crate::views::modals::{form_input, modal_backdrop, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -253,24 +254,6 @@ impl CodeWorkbenchView {
                                 c(TEXT_MUTED)
                             })),
                     )
-                    .child(
-                        div()
-                            .id("code-recent-btn")
-                            .h(px(24.0))
-                            .px_1p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("最近打开的文件 (Ctrl+E)"))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.0))
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_recent_files_popup(window, cx);
-                            }))
-                            .child("最近"),
-                    )
                     .when_some(active_file, |d, file| {
                         d.child(
                             div()
@@ -301,8 +284,6 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_ws = self.active_workspace();
-        let compact = active_ws.is_some_and(|w| w.compact_packages);
-        let show_hidden = active_ws.is_some_and(|w| w.show_hidden);
         let active_file = self.active_file().cloned();
 
         layout
@@ -342,33 +323,12 @@ impl CodeWorkbenchView {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .id("code-tree-search-everywhere")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                    .tooltip(tip("随处搜索 (双击 Shift)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_search_everywhere(
-                                            super::SearchEverywhereTab::All,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(icon(IconName::Search, 12.5).text_color(c(TEXT_SECONDARY))),
-                            )
-                            .child(
-                                div()
                                     .id("code-tree-locate")
                                     .w(px(22.0))
                                     .h(px(22.0))
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
                                     .tooltip(tip("定位当前打开的文件"))
                                     .flex()
                                     .items_center()
@@ -377,89 +337,47 @@ impl CodeWorkbenchView {
                                         this.locate_active_file(cx);
                                     }))
                                     .child(
-                                        icon(IconName::LocateFixed, 12.5)
+                                        icon(IconName::LocateFixed, 13.0)
                                             .text_color(c(TEXT_SECONDARY)),
                                     ),
                             )
                             .child(
                                 div()
-                                    .id("code-tree-compact")
+                                    .id("code-tree-expand-all")
                                     .w(px(22.0))
                                     .h(px(22.0))
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .bg(if compact { c(ACCENT_BLUE_BG) } else { c(BG_PANEL) })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip(if compact {
-                                        "空包折叠已开启（点击展开层级）"
-                                    } else {
-                                        "折叠单层空包目录"
-                                    }))
+                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                                    .tooltip(tip("展开目录"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_compact_packages(cx);
-                                    }))
-                                    .child(icon(IconName::Braces, 12.5).text_color(if compact {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("code-tree-hidden")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip(if show_hidden {
-                                        "隐藏构建/点文件目录"
-                                    } else {
-                                        "显示隐藏目录与构建产物"
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_show_hidden(cx);
+                                        this.expand_all_tree_dirs(cx);
                                     }))
                                     .child(
-                                        icon(
-                                            if show_hidden {
-                                                IconName::Eye
-                                            } else {
-                                                IconName::EyeOff
-                                            },
-                                            12.5,
-                                        )
-                                        .text_color(if show_hidden {
-                                            c(TEXT_PRIMARY)
-                                        } else {
-                                            c(TEXT_MUTED)
-                                        }),
+                                        icon(IconName::ChevronsUpDown, 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
                                     ),
                             )
                             .child(
                                 div()
-                                    .id("code-tree-refresh")
+                                    .id("code-tree-collapse-all")
                                     .w(px(22.0))
                                     .h(px(22.0))
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("刷新目录树"))
+                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                                    .tooltip(tip("全部折叠"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.rebuild_tree();
-                                        cx.notify();
+                                        this.collapse_all_tree_dirs(cx);
                                     }))
                                     .child(
-                                        icon(IconName::RefreshCw, 12.0)
+                                        icon(IconName::ChevronsDownUp, 13.0)
                                             .text_color(c(TEXT_SECONDARY)),
                                     ),
                             ),
@@ -945,29 +863,122 @@ impl CodeWorkbenchView {
                         })),
                 )
                 .when_some(active_path, |d, path| {
-                    let breadcrumb = self.render_breadcrumb(&path, cx);
-                    let editor_el = self.buffers.get(&path).map(|buf| {
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .bg(c(EDITOR_BG))
-                            .child(
-                                Editor::new(&buf.editor)
-                                    .h(gpui::relative(1.0))
-                                    .size_full()
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .readonly(buf.readonly),
-                            )
-                            .into_any_element()
+                    let breadcrumb = self.render_breadcrumb(&path, pane, cx);
+                    let content_el = self.buffers.get(&path).map(|buf| {
+                        let is_md = is_markdown_path(&path);
+                        let md_mode = if is_md {
+                            self.markdown_mode_for(&path)
+                        } else {
+                            MarkdownViewMode::Source
+                        };
+
+                        let make_editor = || {
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .h_full()
+                                .bg(c(EDITOR_BG))
+                                .child(
+                                    Editor::new(&buf.editor)
+                                        .h(gpui::relative(1.0))
+                                        .size_full()
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .readonly(buf.readonly),
+                                )
+                        };
+
+                        match md_mode {
+                            MarkdownViewMode::Source => make_editor().w_full().into_any_element(),
+                            MarkdownViewMode::Preview => {
+                                let md_text = buf.editor.read(cx).value().to_string();
+                                self.render_markdown_preview(&path, pane, md_text, cx)
+                            }
+                            MarkdownViewMode::Split => {
+                                let md_text = buf.editor.read(cx).value().to_string();
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .min_w_0()
+                                    .w_full()
+                                    .flex()
+                                    .overflow_hidden()
+                                    .child(make_editor())
+                                    .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
+                                    .child(self.render_markdown_preview(&path, pane, md_text, cx))
+                                    .into_any_element()
+                            }
+                        }
                     });
-                    d.child(breadcrumb).when_some(editor_el, |d, el| d.child(el))
+                    d.child(breadcrumb).when_some(content_el, |d, el| d.child(el))
                 })
             })
     }
 
-    fn render_breadcrumb(&self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_markdown_preview(
+        &self,
+        path: &Path,
+        pane: EditorPane,
+        content: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let base_dir = path.parent().map(Path::to_path_buf);
+        let view = cx.entity().downgrade();
+        let scroll_id = SharedString::from(format!("code-md-scroll-{pane:?}-{}", path.display()));
+        let md_id = SharedString::from(format!("code-md-view-{pane:?}-{}", path.display()));
+
+        div()
+            .id(scroll_id)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .h_full()
+            .bg(c(EDITOR_BG))
+            .overflow_y_scroll()
+            .px_6()
+            .py_5()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(880.0))
+                    .child(
+                        TextView::markdown(md_id, content)
+                            .selectable(true)
+                            .on_link_click(move |href, _ev, window, cx| {
+                                let target = href.to_string();
+                                if target.starts_with("http://") || target.starts_with("https://") {
+                                    cx.open_url(&target);
+                                } else if let Some(dir) = &base_dir {
+                                    let clean = target.split('#').next().unwrap_or(&target);
+                                    if !clean.is_empty() {
+                                        let candidate = dir.join(clean);
+                                        if candidate.is_file() {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.open_file(
+                                                    candidate,
+                                                    pane,
+                                                    None,
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_breadcrumb(
+        &self,
+        path: &Path,
+        pane: EditorPane,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let buf = self.buffers.get(path);
         let rel = buf
             .and_then(|b| {
@@ -985,9 +996,16 @@ impl CodeWorkbenchView {
         let subproject = self.subproject_label_for(path);
         let dirty = buf.is_some_and(|b| b.dirty);
         let readonly = buf.is_some_and(|b| b.readonly);
+        let is_md = is_markdown_path(path);
+        let md_mode = if is_md {
+            Some(self.markdown_mode_for(path))
+        } else {
+            None
+        };
+        let md_path = path.to_path_buf();
 
         div()
-            .h(px(24.0))
+            .h(px(26.0))
             .w_full()
             .flex_shrink_0()
             .bg(c(EDITOR_BG))
@@ -1013,6 +1031,54 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when_some(md_mode, |d, cur_mode| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .p(px(1.5))
+                                .rounded(px(5.0))
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .children(
+                                    [
+                                        (MarkdownViewMode::Source, "源码"),
+                                        (MarkdownViewMode::Split, "分屏"),
+                                        (MarkdownViewMode::Preview, "预览"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(mode, label)| {
+                                        let active = cur_mode == mode;
+                                        let p = md_path.clone();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "code-md-mode-{pane:?}-{mode:?}"
+                                            )))
+                                            .h(px(18.0))
+                                            .px_2()
+                                            .rounded(px(3.5))
+                                            .cursor_pointer()
+                                            .bg(if active { c(BG_ACTIVE) } else { c(BG_CARD) })
+                                            .hover(|s| {
+                                                s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(10.5))
+                                            .text_color(if active {
+                                                c(TEXT_PRIMARY)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_markdown_mode(p.clone(), mode, cx);
+                                            }))
+                                            .child(label)
+                                    }),
+                                ),
+                        )
+                    })
                     .when_some(subproject, |d, (lang, name)| {
                         d.child(
                             div()
@@ -2150,6 +2216,12 @@ impl CodeWorkbenchView {
                     })),
             )
     }
+}
+
+fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
 }
 
 fn file_name_of(path: &Path) -> String {

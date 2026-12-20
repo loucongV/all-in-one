@@ -18,13 +18,13 @@ use aio_code::ide_core::{LanguageId, Location};
 use aio_code::ide_lsp::types::{ServerInfo, VirtualDocument};
 use aio_code::{
     CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, LspPoolConfig,
-    NavHistory, NavLocation, SavedCursor, SubprojectKey, TreeRow, detect_subproject_root,
-    expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
+    NavHistory, NavLocation, SavedCursor, SubprojectKey, TreeDirRole, TreeRow,
+    detect_subproject_root, expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
 };
 use aio_platform::Database;
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, Modifiers, ScrollHandle,
-    Subscription, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, ScrollHandle, Subscription,
+    Window,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
@@ -47,6 +47,14 @@ pub enum SplitDirection {
     Right,
     /// Top / Bottom (Rows)
     Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkdownViewMode {
+    Source,
+    Split,
+    #[default]
+    Preview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,49 +128,28 @@ pub struct SearchEverywhereItem {
     pub col: Option<u32>,
 }
 
-/// Pure state machine for detecting IDEA's bare Double-Shift gesture without false positives
-/// from Shift+Letter typing or Shift+Ctrl chords.
+/// Pure state machine for detecting IDEA's bare Double-Shift gesture from GPUI's
+/// synthesized `"shift"` keystroke (emitted natively by GPUI on clean bare Shift release).
 #[derive(Debug, Default)]
 pub(super) struct DoubleShiftDetector {
-    shift_held: bool,
-    tainted: bool,
     last_tap: Option<Instant>,
 }
 
 impl DoubleShiftDetector {
-    const WINDOW: Duration = Duration::from_millis(380);
+    const WINDOW: Duration = Duration::from_millis(420);
 
-    pub(super) fn on_keystroke(&mut self) {
-        self.tainted = true;
+    pub(super) fn reset(&mut self) {
         self.last_tap = None;
     }
 
-    pub(super) fn on_modifiers(&mut self, shift: bool, other_mods: bool, now: Instant) -> bool {
-        if other_mods {
-            self.tainted = true;
+    pub(super) fn on_bare_shift_tap(&mut self, now: Instant) -> bool {
+        if let Some(prev) = self.last_tap
+            && now.duration_since(prev) <= Self::WINDOW
+        {
             self.last_tap = None;
-            return false;
+            return true;
         }
-        if !self.shift_held && shift {
-            self.shift_held = true;
-            self.tainted = false;
-            return false;
-        }
-        if self.shift_held && !shift {
-            self.shift_held = false;
-            if self.tainted {
-                self.tainted = false;
-                self.last_tap = None;
-                return false;
-            }
-            if let Some(prev) = self.last_tap
-                && now.duration_since(prev) <= Self::WINDOW
-            {
-                self.last_tap = None;
-                return true;
-            }
-            self.last_tap = Some(now);
-        }
+        self.last_tap = Some(now);
         false
     }
 }
@@ -221,6 +208,7 @@ pub struct CodeWorkbenchView {
     pub(super) tree_scroll: ScrollHandle,
 
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
+    pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
     pub(super) primary_tabs: Vec<PathBuf>,
     pub(super) active_primary: Option<PathBuf>,
     pub(super) split_tabs: Vec<PathBuf>,
@@ -362,6 +350,7 @@ impl CodeWorkbenchView {
             tree_rows: Vec::new(),
             tree_scroll: ScrollHandle::new(),
             buffers: HashMap::new(),
+            markdown_modes: HashMap::new(),
             primary_tabs: Vec::new(),
             active_primary: None,
             split_tabs: Vec::new(),
@@ -807,18 +796,38 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
-    pub fn toggle_compact_packages(&mut self, cx: &mut Context<Self>) {
-        if let Some(ws) = self.active_workspace_mut() {
-            ws.compact_packages = !ws.compact_packages;
+    /// IDEA "Expand All": expands currently visible unexpanded non-excluded directories (capped
+    /// per click so large multi-repo workspaces stay instant).
+    pub fn expand_all_tree_dirs(&mut self, cx: &mut Context<Self>) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        let to_expand: Vec<PathBuf> = self
+            .tree_rows
+            .iter()
+            .filter(|r| r.is_dir && !r.expanded && r.dir_role != TreeDirRole::Excluded)
+            .take(250)
+            .map(|r| r.path.clone())
+            .collect();
+        if to_expand.is_empty() {
+            return;
+        }
+        let set = self.expanded_dirs.entry(ws_id).or_default();
+        for dir in to_expand {
+            set.insert(dir);
         }
         self.rebuild_tree();
         self.persist_state(cx);
         cx.notify();
     }
 
-    pub fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
-        if let Some(ws) = self.active_workspace_mut() {
-            ws.show_hidden = !ws.show_hidden;
+    /// IDEA "Collapse All": collapses all expanded directories in the active workspace tree.
+    pub fn collapse_all_tree_dirs(&mut self, cx: &mut Context<Self>) {
+        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+            return;
+        };
+        if let Some(set) = self.expanded_dirs.get_mut(&ws_id) {
+            set.clear();
         }
         self.rebuild_tree();
         self.persist_state(cx);
@@ -1361,6 +1370,23 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    pub fn markdown_mode_for(&self, path: &Path) -> MarkdownViewMode {
+        self.markdown_modes
+            .get(path)
+            .copied()
+            .unwrap_or(MarkdownViewMode::Preview)
+    }
+
+    pub fn set_markdown_mode(
+        &mut self,
+        path: PathBuf,
+        mode: MarkdownViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.markdown_modes.insert(path, mode);
+        cx.notify();
+    }
+
     pub fn copy_tab_path(&mut self, path: &Path, kind: CopyPathKind, cx: &mut Context<Self>) {
         let ws_root = self.active_workspace().map(|w| w.root());
         let line_1 = self
@@ -1567,30 +1593,6 @@ impl CodeWorkbenchView {
                 st.set_selected_range(prev, cx);
             });
             cx.notify();
-        }
-    }
-
-    pub fn notify_keystroke_for_double_shift(&mut self) {
-        self.double_shift.on_keystroke();
-    }
-
-    pub fn handle_modifiers_changed(
-        &mut self,
-        modifiers: &Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let other = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
-        if self
-            .double_shift
-            .on_modifiers(modifiers.shift, other, Instant::now())
-        {
-            if matches!(self.overlay, Some(CodeOverlay::SearchEverywhere)) {
-                // Pressing Double Shift again cycles the Search Everywhere tab (IDEA behavior).
-                self.switch_search_everywhere_tab(self.search_tab.next(), window, cx);
-            } else if self.overlay.is_none() {
-                self.open_search_everywhere(SearchEverywhereTab::All, window, cx);
-            }
         }
     }
 
@@ -2006,6 +2008,21 @@ impl CodeWorkbenchView {
         let shift = keystroke.modifiers.shift;
         let key = keystroke.key.as_str();
 
+        // IDEA Double Shift: GPUI emits `Keystroke { key: "shift", modifiers: empty }`
+        // natively when bare Shift is pressed and released with no intervening keystroke.
+        if !ctrl && !alt && !shift && key == "shift" {
+            if self.double_shift.on_bare_shift_tap(Instant::now()) {
+                if matches!(self.overlay, Some(CodeOverlay::SearchEverywhere)) {
+                    self.switch_search_everywhere_tab(self.search_tab.next(), window, cx);
+                } else if self.overlay.is_none() {
+                    self.open_search_everywhere(SearchEverywhereTab::All, window, cx);
+                }
+                return CodeKeyOutcome::Handled;
+            }
+            return CodeKeyOutcome::Ignored;
+        }
+        self.double_shift.reset();
+
         // Overlay navigation takes priority when a popup is open.
         if let Some(overlay) = &self.overlay {
             if key == "escape" {
@@ -2249,26 +2266,20 @@ mod tests {
     }
 
     #[test]
-    fn detects_double_shift_and_rejects_chords_or_slow_taps() {
+    fn detects_double_shift_and_rejects_interrupted_or_slow_taps() {
         let mut det = DoubleShiftDetector::default();
         let t0 = Instant::now();
 
-        // First bare Shift tap
-        assert!(!det.on_modifiers(true, false, t0));
-        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(60)));
-        // Second bare Shift tap within window -> triggers!
-        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(160)));
-        assert!(det.on_modifiers(false, false, t0 + Duration::from_millis(220)));
+        // Two bare Shift taps within window -> triggers!
+        assert!(!det.on_bare_shift_tap(t0));
+        assert!(det.on_bare_shift_tap(t0 + Duration::from_millis(200)));
 
-        // Shift + letter typing must NOT trigger
-        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(500)));
-        det.on_keystroke();
-        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(540)));
-        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(600)));
-        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(640)));
+        // Interrupted by another keystroke -> resets and does NOT trigger!
+        assert!(!det.on_bare_shift_tap(t0 + Duration::from_millis(500)));
+        det.reset();
+        assert!(!det.on_bare_shift_tap(t0 + Duration::from_millis(620)));
 
-        // Slow second tap (> 380ms) must NOT trigger
-        assert!(!det.on_modifiers(true, false, t0 + Duration::from_millis(1200)));
-        assert!(!det.on_modifiers(false, false, t0 + Duration::from_millis(1240)));
+        // Slow second tap (> 420ms) -> does NOT trigger!
+        assert!(!det.on_bare_shift_tap(t0 + Duration::from_millis(1200)));
     }
 }
