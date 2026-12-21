@@ -152,25 +152,6 @@ impl WorkbenchService {
             .cloned()
     }
 
-    pub fn ensure_default_project(&self, cwd: &str) -> Result<ProjectRecord> {
-        if let Some(existing) = self
-            .projects
-            .read()
-            .expect("projects lock")
-            .iter()
-            .find(|p| p.root_path == cwd)
-            .cloned()
-        {
-            return Ok(existing);
-        }
-        let name = Path::new(cwd)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("workspace")
-            .to_string();
-        self.add_project(name, cwd.to_string(), ExecutionEnv::Local)
-    }
-
     pub fn add_project(
         &self,
         name: String,

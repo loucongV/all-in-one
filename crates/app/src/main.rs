@@ -35,10 +35,6 @@ fn main() -> anyhow::Result<()> {
     ])?;
     let service = WorkbenchService::new(db, runtime.handle().clone(), registry)?;
 
-    if let Ok(cwd) = std::env::current_dir() {
-        let _ = service.ensure_default_project(&cwd.to_string_lossy());
-    }
-
     let service_for_ui = Arc::clone(&service);
     let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
