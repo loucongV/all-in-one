@@ -34,6 +34,15 @@ use crate::views::sql::{SqlKeyOutcome, SqlWorkbenchView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
+/// Cached derived metadata for a rendered `AssistantMessage` so streaming updates
+/// do not re-parse shell code fences or scan image paths for unchanged historical messages.
+#[derive(Clone)]
+pub struct CachedReplyMeta {
+    pub text_len: usize,
+    pub inline_images: Vec<String>,
+    pub shell_blocks: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
     Agent,
@@ -171,6 +180,9 @@ pub struct AioApp {
     /// Memoizes existence checks for inline image paths referenced inside Markdown replies
     /// so `render()` does not repeat `stat` syscalls on every paint frame.
     pub inline_image_exists: std::cell::RefCell<HashMap<String, bool>>,
+    /// Memoizes parsed shell blocks and inline image paths per `(message_id, text_len)`
+    /// so streaming `MessageDelta` updates avoid re-scanning historical replies.
+    pub assistant_reply_cache: std::cell::RefCell<HashMap<String, CachedReplyMeta>>,
 
     pub inspector_open: bool,
     pub inspector_width: f32,
@@ -547,6 +559,7 @@ impl AioApp {
             timeline_auto_follow: true,
             timeline_pin_until: Some(Instant::now() + Duration::from_millis(700)),
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
+            assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
             inspector_open: false,
             inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
@@ -689,7 +702,7 @@ impl AioApp {
         let runtime = self.service.runtime().clone();
         cx.spawn(async move |this, cx| {
             let entries = runtime
-                .spawn_blocking(move || crate::views::modals::list_dirs_and_images(&dir))
+                .spawn_blocking(move || crate::views::dir_browser::list_dirs_and_images(&dir))
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |app, cx| {
@@ -713,7 +726,10 @@ impl AioApp {
         cx.spawn(async move |this, cx| {
             let entries = runtime
                 .spawn_blocking(move || {
-                    crate::views::modals::list_subdirectories(&env, &dir, include_hidden)
+                    crate::views::dir_browser::list_subdirectories(&env, &dir, include_hidden)
+                        .into_iter()
+                        .map(|d| (d.name, d.env_path, d.repo_kind))
+                        .collect()
                 })
                 .await
                 .unwrap_or_default();
@@ -997,19 +1013,10 @@ impl AioApp {
         }
         self.new_project_env = env.clone();
         self.modal_error = None;
+        let fallback = crate::views::dir_browser::initial_env_browse_dir(&env);
+        self.set_browse_dir(fallback, window, cx);
         if env.is_wsl() {
-            let fallback = if env.to_host_path("/home").is_dir() {
-                "/home".to_string()
-            } else {
-                "/".to_string()
-            };
-            self.set_browse_dir(fallback, window, cx);
             self.browse_home_dir(window, cx);
-        } else {
-            let home = dirs::home_dir()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "/".to_string());
-            self.set_browse_dir(home, window, cx);
         }
     }
 

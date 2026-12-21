@@ -39,6 +39,14 @@ use uuid::Uuid;
 use self::grid::{RemoteSortHandler, SqlResultTableDelegate};
 use self::highlight::{SharedSqlCompletion, SqlCompletionProvider, SqlInputHighlighter};
 
+struct ConsoleTabSpec {
+    id: String,
+    title: String,
+    source_id: Option<String>,
+    database: Option<String>,
+    initial_sql: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlKeyOutcome {
     Handled,
@@ -351,11 +359,13 @@ impl SqlWorkbenchView {
         for saved in saved_tabs {
             view.next_console_num += 1;
             view.spawn_console_tab(
-                saved.id,
-                saved.title,
-                saved.source_id,
-                saved.database,
-                saved.sql,
+                ConsoleTabSpec {
+                    id: saved.id,
+                    title: saved.title,
+                    source_id: saved.source_id,
+                    database: saved.database,
+                    initial_sql: saved.sql,
+                },
                 window,
                 cx,
             );
@@ -531,11 +541,13 @@ impl SqlWorkbenchView {
         self.next_console_num += 1;
 
         self.spawn_console_tab(
-            id.clone(),
-            title,
-            chosen_source.clone(),
-            chosen_db.clone(),
-            initial_sql,
+            ConsoleTabSpec {
+                id: id.clone(),
+                title,
+                source_id: chosen_source.clone(),
+                database: chosen_db.clone(),
+                initial_sql,
+            },
             window,
             cx,
         );
@@ -547,17 +559,19 @@ impl SqlWorkbenchView {
         cx.notify();
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn spawn_console_tab(
         &mut self,
-        id: String,
-        title: String,
-        source_id: Option<String>,
-        database: Option<String>,
-        initial_sql: String,
+        spec: ConsoleTabSpec,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ConsoleTabSpec {
+            id,
+            title,
+            source_id,
+            database,
+            initial_sql,
+        } = spec;
         let completion: SharedSqlCompletion = Arc::new(Mutex::new(None));
         let completion_provider = Rc::new(SqlCompletionProvider::new(Arc::clone(&completion)));
         let factory: InputHighlighterFactory =

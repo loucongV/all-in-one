@@ -3,6 +3,7 @@ pub mod chrome;
 pub mod code;
 pub mod code_highlight;
 pub mod commands;
+pub mod dir_browser;
 pub mod hosts;
 pub mod inspector;
 pub mod modals;

@@ -776,24 +776,14 @@ impl CodeWorkbenchView {
     }
 
     fn resolve_workspace_input_path(&self, trimmed: &str) -> PathBuf {
-        if trimmed.starts_with(r"\\wsl.localhost\") || trimmed.starts_with(r"\\wsl$\") {
-            return PathBuf::from(trimmed);
-        }
-        if self.browse_env.is_wsl() {
-            return self.browse_env.to_host_path(trimmed);
-        }
-        if let Some(rest) = trimmed.strip_prefix("~/") {
-            dirs::home_dir()
-                .map(|h| h.join(rest))
-                .unwrap_or_else(|| PathBuf::from(trimmed))
-        } else {
-            PathBuf::from(trimmed)
-        }
+        crate::views::dir_browser::resolve_input_host_path(&self.browse_env, trimmed)
     }
 
     pub fn browse_local_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browse_env = ExecutionEnv::Local;
-        let dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let dir = PathBuf::from(crate::views::dir_browser::initial_env_browse_dir(
+            &ExecutionEnv::Local,
+        ));
         self.browse_into(dir, window, cx);
     }
 
@@ -805,14 +795,8 @@ impl CodeWorkbenchView {
     ) {
         let env = ExecutionEnv::Wsl { distro };
         self.browse_env = env.clone();
-        let home_fallback = env.to_host_path("/home");
-        let root_fallback = env.to_host_path("/");
-        let initial = if home_fallback.is_dir() {
-            home_fallback
-        } else {
-            root_fallback
-        };
-        self.browse_into(initial, window, cx);
+        let initial_env_dir = crate::views::dir_browser::initial_env_browse_dir(&env);
+        self.browse_into(env.to_host_path(&initial_env_dir), window, cx);
 
         let runtime = self.runtime.clone();
         let target_env = env.clone();
@@ -864,35 +848,22 @@ impl CodeWorkbenchView {
     fn refresh_browse_entries(&mut self, cx: &mut Context<Self>) {
         self.browse_seq = self.browse_seq.wrapping_add(1);
         let seq = self.browse_seq;
-        let dir = self.browse_dir.clone();
+        let env = self.browse_env.clone();
+        let dir_env_path = env.to_env_path(&self.browse_dir);
         let show_hidden = self.browse_show_hidden;
         self.browse_loading = true;
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let items = runtime
                 .spawn_blocking(move || {
-                    let mut items = Vec::new();
-                    if let Ok(read) = fs::read_dir(&dir) {
-                        for entry in read.flatten() {
-                            let path = entry.path();
-                            if !path.is_dir() {
-                                continue;
-                            }
-                            let name = entry.file_name().to_string_lossy().into_owned();
-                            if name == ".git" || (!show_hidden && name.starts_with('.')) {
-                                continue;
-                            }
-                            let is_git_repo = path.join(".git").exists();
-                            items.push(DirBrowseItem {
-                                name,
-                                path,
-                                is_git_repo,
-                            });
-                        }
-                    }
-                    items.sort_by_key(|a| a.name.to_lowercase());
-                    items.truncate(200);
-                    items
+                    crate::views::dir_browser::list_subdirectories(&env, &dir_env_path, show_hidden)
+                        .into_iter()
+                        .map(|d| DirBrowseItem {
+                            name: d.name,
+                            path: d.host_path,
+                            is_git_repo: d.repo_kind != aio_platform::worktree::RepoKind::Plain,
+                        })
+                        .collect()
                 })
                 .await
                 .unwrap_or_default();

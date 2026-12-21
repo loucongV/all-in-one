@@ -1,0 +1,788 @@
+use aio_workbench::{NoticeLevel, TimelineItem, is_image_path};
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::text::TextView;
+
+use super::tools::human_tool_action;
+use super::{plain_text_to_html, single_line_preview};
+use crate::app_view::{AioApp, CachedReplyMeta};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    action_button, c, icon,
+};
+
+impl AioApp {
+    fn render_timeline_item(
+        &self,
+        session_id: &str,
+        idx: usize,
+        item: &TimelineItem,
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        match item {
+            TimelineItem::UserMessage {
+                text, image_paths, ..
+            } => div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(gpui::rems(42.0))
+                        .px_4()
+                        .py_2p5()
+                        .rounded_2xl()
+                        .bg(c(BG_CARD))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(!text.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(
+                                        TextView::html(
+                                            SharedString::from(format!(
+                                                "user-msg-{session_id}-{idx}"
+                                            )),
+                                            plain_text_to_html(text),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            )
+                        })
+                        .when(!image_paths.is_empty(), |d| {
+                            let env = self.current_project_env();
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .children(image_paths.iter().map(|p| {
+                                        img(env.to_host_path(p))
+                                            .max_h(px(160.0))
+                                            .rounded_md()
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+
+            TimelineItem::Thought { id, text } => {
+                let key = format!("{idx}-{id}");
+                let expanded = self.expanded_thoughts.contains(&key);
+                let toggle_key = key.clone();
+                let preview = single_line_preview(
+                    text.lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or(""),
+                    88,
+                );
+
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("thought-{key}")))
+                            .cursor_pointer()
+                            .px_1()
+                            .py_0p5()
+                            .rounded_md()
+                            .hover(|s| s.bg(c(BG_PANEL)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(c(TEXT_MUTED))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded_thoughts.remove(&toggle_key) {
+                                    this.expanded_thoughts.insert(toggle_key.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_MUTED)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(format!("已思考 · {preview}")),
+                                    ),
+                            )
+                            .child(
+                                icon(
+                                    if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    13.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            ),
+                    )
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .ml_1p5()
+                                .pl_3()
+                                .py_1()
+                                .border_l_2()
+                                .border_color(c(BORDER_STRONG))
+                                .text_xs()
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(
+                                    TextView::html(
+                                        SharedString::from(format!(
+                                            "thought-body-{session_id}-{idx}"
+                                        )),
+                                        plain_text_to_html(text),
+                                    )
+                                    .selectable(true),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
+
+            TimelineItem::AssistantMessage { id, text } => {
+                let env = self.current_project_env();
+                let (inline_images, shell_blocks) = {
+                    let mut cache = self.assistant_reply_cache.borrow_mut();
+                    if let Some(hit) = cache.get(id)
+                        && hit.text_len == text.len()
+                    {
+                        (hit.inline_images.clone(), hit.shell_blocks.clone())
+                    } else {
+                        if cache.len() >= 512 {
+                            cache.clear();
+                        }
+                        let imgs = extract_existing_image_paths(
+                            text,
+                            cwd,
+                            &env,
+                            &self.inline_image_exists,
+                        );
+                        let shells = crate::views::terminal::shell_blocks(text);
+                        cache.insert(
+                            id.clone(),
+                            CachedReplyMeta {
+                                text_len: text.len(),
+                                inline_images: imgs.clone(),
+                                shell_blocks: shells.clone(),
+                            },
+                        );
+                        (imgs, shells)
+                    }
+                };
+                let weak_app = cx.entity().downgrade();
+                let copy_key = format!("msg-{idx}");
+                let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
+                let copy_text = text.clone();
+                let copy_key_click = copy_key.clone();
+
+                // Clean borderless editorial column directly on canvas
+                div()
+                    .w_full()
+                    .px_1()
+                    .py_0p5()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        TextView::markdown(
+                            SharedString::from(format!("md-{session_id}-{idx}")),
+                            text.clone(),
+                        )
+                        .selectable(true)
+                        .on_link_click(move |href, _ev, _window, cx| {
+                            let target = href.to_string();
+                            if target.starts_with("http://") || target.starts_with("https://") {
+                                cx.open_url(&target);
+                                return;
+                            }
+                            if let Some(app) = weak_app.upgrade() {
+                                app.update(cx, |this, cx| {
+                                    this.open_preview(target, false, cx);
+                                });
+                            }
+                        }),
+                    )
+                    .when(!inline_images.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .pt_1()
+                                .children(inline_images.into_iter().enumerate().map(|(i, p)| {
+                                    let click_p = p.clone();
+                                    div()
+                                        .id(SharedString::from(format!("inline-img-{idx}-{i}")))
+                                        .cursor_pointer()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .p_1()
+                                        .bg(c(BG_PANEL))
+                                        .hover(|s| s.border_color(c(BORDER_STRONG)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_preview(click_p.clone(), false, cx);
+                                        }))
+                                        .child(
+                                            img(env.to_host_path(&p))
+                                                .max_h(px(240.0))
+                                                .rounded_md(),
+                                        )
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(!shell_blocks.is_empty(), |d| {
+                                d.child(self.command_to_terminal(idx, shell_blocks, cx))
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("copy-btn-{idx}")))
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_CARD)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(crate::theme::fs(11.0))
+                                    .text_color(if is_copied {
+                                        c(ACCENT_GREEN)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text_with_feedback(
+                                            copy_key_click.clone(),
+                                            copy_text.clone(),
+                                            None,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        icon(
+                                            if is_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(if is_copied {
+                                            c(ACCENT_GREEN)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }),
+                                    )
+                                    .child(if is_copied { "已复制" } else { "复制" }),
+                            ),
+                    )
+                    .into_any_element()
+            }
+
+            TimelineItem::ToolCall(tc) => {
+                self.render_tool_card(idx, tc, cwd, cx).into_any_element()
+            }
+
+            TimelineItem::Permission {
+                request,
+                resolved_option,
+            } => {
+                let req_id = request.request_id.clone();
+                let header_title = single_line_preview(
+                    &format!(
+                        "等待审批 · {} {}",
+                        request.tool_call.name,
+                        request.tool_call.title.as_deref().unwrap_or_default()
+                    ),
+                    180,
+                );
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(if resolved_option.is_some() {
+                        c(BORDER_SUBTLE)
+                    } else {
+                        c(ACCENT_AMBER)
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(ACCENT_AMBER))
+                                    .child(header_title),
+                            )
+                            .when_some(resolved_option.clone(), |d, chosen| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(c(ACCENT_GREEN))
+                                        .child(format!("已处理: {chosen}")),
+                                )
+                            }),
+                    )
+                    .when_some(request.tool_call.raw_input.as_ref(), |d, inp| {
+                        let summary = serde_json::to_string_pretty(inp).unwrap_or_default();
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("perm-input-{idx}")))
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px(260.0))
+                                .overflow_y_scroll()
+                                .p_2()
+                                .rounded_md()
+                                .bg(c(BG_CANVAS))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .text_xs()
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(
+                                    TextView::html(
+                                        SharedString::from(format!(
+                                            "perm-input-body-{session_id}-{idx}"
+                                        )),
+                                        plain_text_to_html(&summary),
+                                    )
+                                    .selectable(true),
+                                ),
+                        )
+                    })
+                    .when(resolved_option.is_none(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .children(request.options.iter().map(|opt| {
+                                    let opt_id = opt.option_id.clone();
+                                    let req_id_btn = req_id.clone();
+                                    let is_deny = opt
+                                        .kind
+                                        .as_deref()
+                                        .is_some_and(|k| k.contains("reject"))
+                                        || opt.option_id.contains("deny");
+                                    let button = action_button(SharedString::from(format!(
+                                        "perm-{idx}-{}", opt.option_id
+                                    )));
+                                    let button = if is_deny {
+                                        button.danger()
+                                    } else {
+                                        button.success()
+                                    };
+                                    button
+                                        .max_w_full()
+                                        .label(opt.name.clone())
+                                        .tooltip(opt.name.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.respond_permission(
+                                                req_id_btn.clone(),
+                                                opt_id.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
+
+            TimelineItem::SystemNotice { level, message } => {
+                let border = match level {
+                    NoticeLevel::Info => c(ACCENT_BLUE),
+                    NoticeLevel::Warning => c(ACCENT_AMBER),
+                    NoticeLevel::Error => c(ACCENT_RED),
+                };
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(border)
+                    .text_xs()
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(message.clone())
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// Groups consecutive thought/tool activity items and auto-collapses any completed
+    /// multi-step activity prefix (`>= 2` items, including alternating thought + tool calls)
+    /// into a single expandable summary row, while keeping any currently running step visible.
+    pub(super) fn render_timeline_blocks(
+        &self,
+        session_id: &str,
+        timeline: &[TimelineItem],
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < timeline.len() {
+            if matches!(
+                timeline[i],
+                TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+            ) {
+                let block_start = i;
+                while i < timeline.len()
+                    && matches!(
+                        timeline[i],
+                        TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+                    )
+                {
+                    i += 1;
+                }
+                let block = &timeline[block_start..i];
+                let collapsed_len = collapsible_activity_prefix_len(block);
+                let mut rows: Vec<AnyElement> = Vec::new();
+                if collapsed_len >= 2 {
+                    rows.push(
+                        self.render_activity_group(
+                            session_id,
+                            block_start,
+                            &block[..collapsed_len],
+                            cwd,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                let tail_start = if collapsed_len >= 2 {
+                    block_start + collapsed_len
+                } else {
+                    block_start
+                };
+                for (offset, item) in timeline[tail_start..i].iter().enumerate() {
+                    rows.push(
+                        self.render_timeline_item(session_id, tail_start + offset, item, cwd, cx)
+                            .into_any_element(),
+                    );
+                }
+                out.push(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(rows)
+                        .into_any_element(),
+                );
+            } else {
+                out.push(
+                    self.render_timeline_item(session_id, i, &timeline[i], cwd, cx)
+                        .into_any_element(),
+                );
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn render_activity_group(
+        &self,
+        session_id: &str,
+        start_idx: usize,
+        items: &[TimelineItem],
+        cwd: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let group_key = format!("activity-grp-{session_id}-{start_idx}");
+        let expanded = self.expanded_tool_groups.contains(&group_key);
+        let toggle_key = group_key.clone();
+        let (heading, summary, has_failure) = summarize_activity_group(items);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id(SharedString::from(group_key))
+                    .h(gpui::rems(1.75))
+                    .overflow_hidden()
+                    .px_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_PANEL)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_tool_groups.remove(&toggle_key) {
+                            this.expanded_tool_groups.insert(toggle_key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(c(if has_failure {
+                                        ACCENT_AMBER
+                                    } else {
+                                        ACCENT_GREEN
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(heading),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(crate::theme::fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(if expanded { "收起" } else { "展开" })
+                            .child(
+                                icon(
+                                    if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    },
+                                    12.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            ),
+                    ),
+            )
+            .when(expanded, |d| {
+                d.child(
+                    div()
+                        .ml_2()
+                        .pl_2p5()
+                        .border_l_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(items.iter().enumerate().map(|(offset, item)| {
+                            self.render_timeline_item(session_id, start_idx + offset, item, cwd, cx)
+                                .into_any_element()
+                        })),
+                )
+            })
+    }
+
+}
+
+fn looks_like_has_image_ext(markdown: &str) -> bool {
+    let bytes = markdown.as_bytes();
+    bytes.iter().enumerate().any(|(i, &b)| {
+        if b != b'.' {
+            return false;
+        }
+        let rest = &bytes[i..];
+        let matches_ext = |ext: &[u8]| {
+            rest.len() >= ext.len() && rest[..ext.len()].eq_ignore_ascii_case(ext)
+        };
+        matches_ext(b".png")
+            || matches_ext(b".jpg")
+            || matches_ext(b".jpeg")
+            || matches_ext(b".webp")
+            || matches_ext(b".gif")
+            || matches_ext(b".bmp")
+            || matches_ext(b".svg")
+    })
+}
+
+fn extract_existing_image_paths(
+    markdown: &str,
+    cwd: &str,
+    env: &aio_platform::ExecutionEnv,
+    exists_cache: &std::cell::RefCell<std::collections::HashMap<String, bool>>,
+) -> Vec<String> {
+    if !looks_like_has_image_ext(markdown) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for token in markdown.split_whitespace() {
+        let cleaned = token.trim_matches(|ch: char| {
+            matches!(ch, '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',' | ';' | '<' | '>')
+        });
+        let candidate = cleaned.strip_prefix("file://").unwrap_or(cleaned);
+        if !is_image_path(candidate) {
+            continue;
+        }
+        let full = if candidate.starts_with('/') || aio_platform::env::is_windows_host_path(candidate)
+        {
+            candidate.to_string()
+        } else {
+            format!("{}/{}", cwd.trim_end_matches('/'), candidate)
+        };
+        let host_path = env.to_host_path(&full);
+        let cache_key = host_path.to_string_lossy().into_owned();
+        let exists = {
+            let mut cache = exists_cache.borrow_mut();
+            if let Some(&cached) = cache.get(&cache_key) {
+                cached
+            } else {
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+                let ok = host_path.exists();
+                cache.insert(cache_key, ok);
+                ok
+            }
+        };
+        if exists && !found.contains(&full) {
+            found.push(full);
+        }
+    }
+    found
+}
+
+
+pub(super) fn collapsible_activity_prefix_len(items: &[TimelineItem]) -> usize {
+    items
+        .iter()
+        .position(|item| {
+            matches!(
+                item,
+                TimelineItem::ToolCall(tc)
+                    if !matches!(tc.status.as_str(), "completed" | "failed" | "error")
+            )
+        })
+        .unwrap_or(items.len())
+}
+
+pub(super) fn summarize_activity_group(items: &[TimelineItem]) -> (String, String, bool) {
+    let mut thoughts = 0usize;
+    let mut read = 0usize;
+    let mut edit = 0usize;
+    let mut cmd = 0usize;
+    let mut search = 0usize;
+    let mut other = 0usize;
+    let mut failed = 0usize;
+    for item in items {
+        match item {
+            TimelineItem::Thought { .. } => thoughts += 1,
+            TimelineItem::ToolCall(tc) => {
+                if matches!(tc.status.as_str(), "failed" | "error") {
+                    failed += 1;
+                }
+                match human_tool_action(&tc.name) {
+                    "读取" => read += 1,
+                    "编辑" | "写入" => edit += 1,
+                    "命令" => cmd += 1,
+                    "搜索" => search += 1,
+                    _ => other += 1,
+                }
+            }
+            _ => {}
+        }
+    }
+    let tool_count = read + edit + cmd + search + other;
+    let heading = if tool_count > 0 {
+        format!("执行过程 · {tool_count} 步")
+    } else {
+        format!("思考过程 · {thoughts} 段")
+    };
+    let mut parts = Vec::new();
+    if thoughts > 0 && tool_count > 0 {
+        parts.push(format!("思考 {thoughts}"));
+    }
+    if read > 0 {
+        parts.push(format!("读取 {read}"));
+    }
+    if edit > 0 {
+        parts.push(format!("修改 {edit}"));
+    }
+    if cmd > 0 {
+        parts.push(format!("命令 {cmd}"));
+    }
+    if search > 0 {
+        parts.push(format!("搜索 {search}"));
+    }
+    if other > 0 {
+        parts.push(format!("其他 {other}"));
+    }
+    if failed > 0 {
+        parts.push(format!("失败 {failed}"));
+    }
+    (heading, parts.join(" · "), failed > 0)
+}
+
