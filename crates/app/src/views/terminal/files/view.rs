@@ -588,7 +588,7 @@ impl FilePanel {
                     .h(px(25.))
                     .flex_shrink_0()
                     .px_3()
-                    .text_size(px(11.))
+                    .text_size(crate::theme::fs(11.))
                     .text_color(c(TEXT_MUTED))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))

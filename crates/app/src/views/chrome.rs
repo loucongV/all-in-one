@@ -131,7 +131,7 @@ impl AioApp {
                             .bg(c(BG_CHROME))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_size(px(10.5))
+                            .text_size(crate::theme::fs(10.5))
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl K"),
                     ),
@@ -360,7 +360,7 @@ impl AioApp {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(crate::theme::fs(10.0))
                                         .line_height(px(12.0))
                                         .font_weight(if active {
                                             gpui::FontWeight::MEDIUM
@@ -393,7 +393,7 @@ impl AioApp {
                                                 ACCENT_BLUE
                                             }))
                                             .text_color(c(TEXT_PRIMARY))
-                                            .text_size(px(9.0))
+                                            .text_size(crate::theme::fs(9.0))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child(active_session_count.to_string()),
                                     )
@@ -429,7 +429,7 @@ impl AioApp {
                             .child(icon(IconName::Search, 15.0).text_color(c(TEXT_MUTED)))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .line_height(px(12.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child("搜索"),
@@ -472,7 +472,7 @@ impl AioApp {
                             ))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .line_height(px(12.0))
                                     .text_color(if self.domain == DomainTab::Settings {
                                         c(TEXT_PRIMARY)
@@ -556,7 +556,7 @@ impl AioApp {
             .flex()
             .items_center()
             .justify_between()
-            .text_size(px(11.0))
+            .text_size(crate::theme::fs(11.0))
             .child(
                 // Left telemetry strip
                 div()

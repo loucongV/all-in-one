@@ -187,18 +187,30 @@ impl TerminalView {
             .child(tabs)
             .child(
                 tool("tty-new", IconName::Plus, "新建终端（本地或 SSH 主机）").dropdown_menu(
-                    move |menu, _, _| {
-                        menu.item(
-                            menu_item(&view, "本地终端", |this, w, cx| this.new_tab(None, w, cx))
+                    move |mut menu, _, cx| {
+                        let local_choices = view
+                            .upgrade()
+                            .map(|v| super::local_terminal_choices(&v.read(cx).profiles))
+                            .unwrap_or_else(|| vec![("本地终端".to_string(), None)]);
+                        let has_wsl = local_choices.len() > 1;
+                        for (label, shell) in local_choices {
+                            menu = menu.item(
+                                menu_item(&view, label, move |this, w, cx| {
+                                    this.new_tab(shell.clone(), w, cx)
+                                })
                                 .icon(IconName::Terminal),
-                        )
-                        .item(
+                            );
+                        }
+                        if has_wsl {
+                            menu = menu.separator();
+                        }
+                        menu.item(
                             menu_item(&view, "连接 SSH 主机...", |this, w, cx| {
                                 this.open_host_picker(w, cx)
                             })
                             .icon(IconName::Server),
                         )
-                        .min_w(px(176.))
+                        .min_w(px(196.))
                     },
                 ),
             )
@@ -558,7 +570,7 @@ impl TerminalView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
+                                                    .text_size(crate::theme::fs(11.0))
                                                     .text_color(c(TEXT_MUTED))
                                                     .truncate()
                                                     .child(host.endpoint()),
@@ -572,7 +584,7 @@ impl TerminalView {
                                                 .py(px(1.0))
                                                 .rounded_sm()
                                                 .bg(c(BG_CARD))
-                                                .text_size(px(10.5))
+                                                .text_size(crate::theme::fs(10.5))
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .child(grp),
                                         )

@@ -107,7 +107,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(if path_copied {
                                             c(ACCENT_GREEN)
                                         } else {
@@ -151,7 +151,7 @@ impl AioApp {
                                         .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(c(TEXT_SECONDARY))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.preview_raw = !this.preview_raw;
@@ -173,7 +173,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(if content_copied {
                                             c(ACCENT_GREEN)
                                         } else {
@@ -310,7 +310,7 @@ impl AioApp {
                                             )),
                                     )
                                     .child(
-                                        div().text_size(px(11.0)).text_color(c(TEXT_MUTED)).child(
+                                        div().text_size(crate::theme::fs(11.0)).text_color(c(TEXT_MUTED)).child(
                                             health
                                                 .tier_name
                                                 .clone()
@@ -328,7 +328,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(px(11.0))
+                            .text_size(crate::theme::fs(11.0))
                             .text_color(if ready {
                                 c(ACCENT_GREEN)
                             } else {
@@ -382,7 +382,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(11.0))
+                            .text_size(crate::theme::fs(11.0))
                             .text_color(c(TEXT_MUTED))
                             .child(format!(
                                 "{} / {}",
@@ -427,7 +427,7 @@ impl AioApp {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)))
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(ACCENT_BLUE))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_current_agent(true);
@@ -452,7 +452,7 @@ impl AioApp {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(g.name),
@@ -474,7 +474,7 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .child(
                                                 div()
                                                     .text_color(c(TEXT_MUTED))
@@ -512,7 +512,7 @@ impl AioApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child("累计输入"),
                             )
@@ -525,7 +525,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("缓存命中 {}", format_tokens(cache_tok))),
                             ),
@@ -543,7 +543,7 @@ impl AioApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child("累计输出"),
                             )
@@ -556,7 +556,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("思考消耗 {}", format_tokens(thought_tok))),
                             ),

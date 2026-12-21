@@ -192,7 +192,7 @@ impl TableDelegate for SqlResultTableDelegate {
                 div().into_any_element()
             } else {
                 div()
-                    .text_size(px(10.0))
+                    .text_size(crate::theme::fs(10.0))
                     .text_color(c(TEXT_MUTED))
                     .truncate()
                     .child(type_name)
@@ -210,7 +210,7 @@ impl TableDelegate for SqlResultTableDelegate {
         if col_ix == 0 {
             return div()
                 .w_full()
-                .text_size(px(11.0))
+                .text_size(crate::theme::fs(11.0))
                 .text_color(c(TEXT_MUTED))
                 .child(format!("{}", self.row_offset + row_ix + 1))
                 .into_any_element();
@@ -227,7 +227,7 @@ impl TableDelegate for SqlResultTableDelegate {
                 };
                 div()
                     .w_full()
-                    .text_size(px(12.0))
+                    .text_size(crate::theme::fs(12.0))
                     .text_color(if is_numeric {
                         c(SYN_NUMBER)
                     } else {
@@ -239,7 +239,7 @@ impl TableDelegate for SqlResultTableDelegate {
             }
             _ => div()
                 .w_full()
-                .text_size(px(11.0))
+                .text_size(crate::theme::fs(11.0))
                 .italic()
                 .text_color(c(TEXT_MUTED))
                 .child("NULL")

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use aio_workbench::SessionStatus;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyView, App, Context, Div, ElementId, Hsla, IntoElement, ParentElement, Styled, Window, canvas, div, px, rgb};
+use gpui::{AnyView, App, Context, Div, ElementId, Hsla, IntoElement, ParentElement, Rems, Styled, Window, canvas, div, px, rems, rgb};
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::tooltip::Tooltip;
@@ -86,6 +86,38 @@ pub const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 pub const INSPECTOR_WIDTH: f32 = 560.0;
 pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
 pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
+
+pub const UI_FONT_SIZE_MIN: u8 = 14;
+pub const UI_FONT_SIZE_MAX: u8 = 24;
+pub const UI_FONT_SIZE_DEFAULT: u8 = 16;
+
+/// Converts a design-time pixel font size (authored against 16px root) into `Rems`
+/// so all text scales proportionally when `Theme::font_size` / `window.rem_size()` changes.
+pub fn fs(base_px: f32) -> Rems {
+    rems(base_px / 16.0)
+}
+
+/// Picks a comfortable initial UI font size from the primary display's logical width
+/// when the user has not saved an explicit override.
+pub fn recommended_ui_font_size(display_width_px: f32) -> u8 {
+    if display_width_px >= 2200.0 {
+        19
+    } else if display_width_px >= 1700.0 {
+        17
+    } else {
+        UI_FONT_SIZE_DEFAULT
+    }
+}
+
+pub fn apply_ui_font_size(size: u8, cx: &mut App) {
+    let clamped = size.clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX);
+    let base = f32::from(clamped);
+    let mono = (base * 0.84).round();
+    Theme::update(cx, |theme| {
+        theme.font_size = px(base);
+        theme.mono_font_size = px(mono);
+    });
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalSize {
@@ -384,5 +416,14 @@ mod tests {
         let constant = theme.style("constant").expect("constant style");
         assert_eq!(constant.color, Some(c(SYN_CONSTANT)));
         assert_eq!(constant.font_style, Some(gpui::FontStyle::Italic));
+    }
+
+    #[test]
+    fn scales_ui_font_size_for_large_displays_and_converts_base_px_to_rems() {
+        assert_eq!(recommended_ui_font_size(1440.0), 16);
+        assert_eq!(recommended_ui_font_size(1920.0), 17);
+        assert_eq!(recommended_ui_font_size(2560.0), 19);
+        assert!((fs(16.0).0 - 1.0).abs() < f32::EPSILON);
+        assert!((fs(12.0).0 - 0.75).abs() < f32::EPSILON);
     }
 }

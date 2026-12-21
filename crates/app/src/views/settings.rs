@@ -288,7 +288,7 @@ impl AioApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(px(13.))
+                .text_size(crate::theme::fs(13.))
                 .font_weight(if active {
                     FontWeight::MEDIUM
                 } else {
@@ -351,7 +351,7 @@ impl AioApp {
                             .px_2()
                             .pt_1()
                             .pb_0p5()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::fs(11.))
                             .text_color(c(TEXT_MUTED))
                             .child("工作台"),
                     )
@@ -372,10 +372,16 @@ impl AioApp {
                             .px_2()
                             .pt_3()
                             .pb_0p5()
-                            .text_size(px(11.))
+                            .text_size(fs(11.))
                             .text_color(c(TEXT_MUTED))
                             .child("通用"),
                     )
+                    .child(nav_item(
+                        "settings-nav-appearance",
+                        IconName::ALargeSmall,
+                        "外观",
+                        SettingsSection::Appearance,
+                    ))
                     .child(nav_item(
                         "settings-nav-shortcuts",
                         IconName::Keyboard,
@@ -482,7 +488,7 @@ impl AioApp {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(crate::theme::fs(13.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(agent.name()),
@@ -495,7 +501,7 @@ impl AioApp {
                                             .child(div().size(px(6.)).rounded_full().bg(c(dot_col)))
                                             .child(
                                                 div()
-                                                    .text_size(px(11.))
+                                                    .text_size(crate::theme::fs(11.))
                                                     .text_color(c(TEXT_MUTED))
                                                     .truncate()
                                                     .child(status),
@@ -511,7 +517,7 @@ impl AioApp {
                                 .py(px(1.5))
                                 .rounded_sm()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(px(10.5))
+                                .text_size(crate::theme::fs(10.5))
                                 .text_color(c(ACCENT_BLUE))
                                 .child("默认"),
                         )
@@ -572,7 +578,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(crate::theme::fs(11.5))
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(format!(
@@ -595,7 +601,7 @@ impl AioApp {
                                 .py(px(2.))
                                 .rounded_sm()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(px(11.))
+                                .text_size(crate::theme::fs(11.))
                                 .text_color(c(ACCENT_BLUE))
                                 .child("默认智能体"),
                         )
@@ -619,7 +625,7 @@ impl AioApp {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(crate::theme::fs(11.5))
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(if config.enabled { "已启用" } else { "已停用" }),
                             )
@@ -801,9 +807,194 @@ impl AioApp {
                     .child(match self.settings_section {
                         SettingsSection::Agent => detail.into_any_element(),
                         SettingsSection::Terminal => self.terminal_options(cx),
+                        SettingsSection::Appearance => self.render_appearance_settings_page(cx),
                         SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
                     }),
             )
+    }
+
+    fn render_appearance_settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let effective = self.effective_ui_font_size(cx);
+        let is_auto = self.ui_font_size.is_none();
+        let pct = ((f32::from(effective) / f32::from(UI_FONT_SIZE_DEFAULT)) * 100.0).round() as u32;
+        let presets: &[(Option<u8>, &str)] = &[
+            (None, "自动适配"),
+            (Some(16), "标准 16px"),
+            (Some(18), "舒适 18px"),
+            (Some(20), "大屏 20px"),
+            (Some(22), "超大 22px"),
+        ];
+
+        div()
+            .w_full()
+            .max_w(px(780.))
+            .mx_auto()
+            .px_6()
+            .py_6()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(fs(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("外观"),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(12.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("调整全局界面文字与阅读列缩放，适配大屏和高分辨率显示器"),
+                    ),
+            )
+            .child(
+                div()
+                    .rounded_xl()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(fs(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("界面字号"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fs(12.))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!(
+                                                "当前 {effective}px（{pct}%{}），也可使用 Ctrl+= / Ctrl+- / Ctrl+0 快速缩放",
+                                                if is_auto { " · 按屏幕分辨率自动" } else { "" }
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        action_button("ui-font-dec")
+                                            .secondary()
+                                            .disabled(effective <= UI_FONT_SIZE_MIN)
+                                            .label("A-")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.step_ui_font_size(-1, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(px(52.))
+                                            .text_center()
+                                            .text_size(fs(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!("{effective}px")),
+                                    )
+                                    .child(
+                                        action_button("ui-font-inc")
+                                            .secondary()
+                                            .disabled(effective >= UI_FONT_SIZE_MAX)
+                                            .label("A+")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.step_ui_font_size(1, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .children(presets.iter().enumerate().map(|(i, (target, label))| {
+                                let selected = match target {
+                                    None => is_auto,
+                                    Some(v) => !is_auto && *v == effective,
+                                };
+                                let value = *target;
+                                div()
+                                    .id(SharedString::from(format!("ui-font-preset-{i}")))
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if selected {
+                                        c(ACCENT_BLUE_BG)
+                                    } else {
+                                        c(BG_CARD)
+                                    })
+                                    .border_1()
+                                    .border_color(if selected {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
+                                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+                                    .text_size(fs(12.))
+                                    .text_color(if selected {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_ui_font_size(value, cx);
+                                    }))
+                                    .child(*label)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .rounded_lg()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .px_3p5()
+                            .py_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("预览：智能体对话与侧边栏文字将按当前字号同步缩放"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("终端字号可在「设置 → 终端」单独调节，互不干扰。"),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn cli_path_row(
@@ -828,7 +1019,7 @@ impl AioApp {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::fs(11.5))
                     .text_color(c(TEXT_MUTED))
                     .child(if manual { "手动指定路径" } else { "自动探测路径" }),
             )
@@ -938,7 +1129,7 @@ impl AioApp {
             .child(setting_row(
                 "权限与审批",
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::fs(11.5))
                     .text_color(c(if full_access {
                         ACCENT_AMBER
                     } else {
@@ -957,7 +1148,7 @@ impl AioApp {
             .child(setting_row(
                 "默认模型",
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::fs(11.5))
                     .text_color(c(TEXT_MUTED))
                     .child("留空则跟随 CLI 原生默认模型"),
                 div().w(px(280.)).child(form_input(&self.editor.model, false)),
@@ -966,7 +1157,7 @@ impl AioApp {
             .child(setting_row(
                 "推理强度",
                 div()
-                    .text_size(px(11.5))
+                    .text_size(crate::theme::fs(11.5))
                     .text_color(c(TEXT_MUTED))
                     .child("控制新建会话的默认思考深度"),
                 div().w(px(280.)).child(self.setting_choices(
@@ -989,7 +1180,7 @@ impl AioApp {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(crate::theme::fs(11.5))
                                 .text_color(c(if dirty {
                                     ACCENT_AMBER
                                 } else {
@@ -1192,7 +1383,7 @@ fn setting_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::fs(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT_PRIMARY))
                         .child(title),

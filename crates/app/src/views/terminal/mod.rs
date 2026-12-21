@@ -336,6 +336,10 @@ impl TerminalView {
         self.focus_grid(window, cx);
     }
 
+    pub fn is_terminal_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     fn new_tab(&mut self, shell: Option<Shell>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = &self.dock_launch
             && let Target::Shell(default) = &project.target
@@ -596,32 +600,43 @@ impl TerminalView {
                     )
                     .child(
                         div()
-                            .text_size(px(18.0))
+                            .text_size(crate::theme::fs(18.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("终端工作区"),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(crate::theme::fs(12.5))
                             .text_color(c(TEXT_MUTED))
                             .child("本地终端与 SSH 远程会话统一管理"),
                     ),
             )
-            .child(
+            .child({
+                let local_choices = local_terminal_choices(&self.profiles);
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_center()
                     .gap_2p5()
-                    .child(
-                        action_button("new-terminal")
-                            .primary()
+                    .children(local_choices.into_iter().enumerate().map(|(idx, (label, shell))| {
+                        let btn = action_button(SharedString::from(format!("new-terminal-{idx}")))
                             .icon(IconName::Terminal)
-                            .label("新建本地终端")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_tab(None, window, cx)),
-                            ),
-                    )
+                            .label(if idx == 0 && shell.is_none() {
+                                "新建本地终端".to_string()
+                            } else {
+                                label
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.new_tab(shell.clone(), window, cx);
+                            }));
+                        if idx == 0 {
+                            btn.primary()
+                        } else {
+                            btn.secondary()
+                        }
+                    }))
                     .child(
                         action_button("connect-ssh-host")
                             .secondary()
@@ -630,10 +645,49 @@ impl TerminalView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_host_picker(window, cx);
                             })),
-                    ),
-            )
+                    )
+            })
             .into_any_element()
     }
+}
+
+/// Returns the concise local terminal choices for the `+` menu and welcome page.
+/// When WSL distributions are available (Windows), exposes PowerShell plus each WSL
+/// distribution instead of listing legacy shells like cmd/sh/bash; otherwise keeps a single
+/// "本地终端" entry using the default local shell.
+pub(crate) fn local_terminal_choices(profiles: &[Shell]) -> Vec<(String, Option<Shell>)> {
+    let wsl_shells: Vec<&Shell> = profiles
+        .iter()
+        .filter(|s| matches!(s, Shell::Wsl(_)))
+        .collect();
+    if wsl_shells.is_empty() {
+        return vec![("本地终端".to_string(), None)];
+    }
+    let is_powershell = |shell: &&Shell| match shell {
+        Shell::Local(p) => {
+            let file = p
+                .to_string_lossy()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            matches!(file.as_str(), "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe")
+        }
+        Shell::Wsl(_) => false,
+    };
+    let mut choices = Vec::new();
+    if let Some(ps) = profiles.iter().find(is_powershell) {
+        choices.push(("PowerShell".to_string(), Some(ps.clone())));
+    } else if let Some(local) = profiles.iter().find(|s| matches!(s, Shell::Local(_))) {
+        choices.push(("本地终端".to_string(), Some(local.clone())));
+    }
+    for wsl in wsl_shells {
+        choices.push((wsl.label(), Some(wsl.clone())));
+    }
+    if choices.is_empty() {
+        choices.push(("本地终端".to_string(), None));
+    }
+    choices
 }
 
 #[cfg(test)]
@@ -773,5 +827,36 @@ impl Render for TerminalView {
             })
             .when(self.dock_launch.is_none(), |d| d.child(self.status_bar(cx)))
             .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_terminal_choices;
+    use aio_terminal::Shell;
+    use std::path::PathBuf;
+
+    #[test]
+    fn terminal_menu_exposes_powershell_and_wsl_on_windows_and_stays_single_without_wsl() {
+        let linux_profiles = vec![
+            Shell::Local(PathBuf::from("/bin/bash")),
+            Shell::Local(PathBuf::from("/bin/sh")),
+        ];
+        assert_eq!(
+            local_terminal_choices(&linux_profiles),
+            vec![("本地终端".to_string(), None)]
+        );
+
+        let pwsh = Shell::Local(PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+        let cmd = Shell::Local(PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        let ubuntu = Shell::Wsl("Ubuntu-24.04".into());
+        let win_profiles = vec![cmd, pwsh.clone(), ubuntu.clone()];
+        assert_eq!(
+            local_terminal_choices(&win_profiles),
+            vec![
+                ("PowerShell".to_string(), Some(pwsh)),
+                ("WSL · Ubuntu-24.04".to_string(), Some(ubuntu)),
+            ]
+        );
     }
 }

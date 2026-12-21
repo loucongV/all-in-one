@@ -772,7 +772,7 @@ impl SqlWorkbenchView {
                                 .py(px(1.5))
                                 .rounded_sm()
                                 .bg(c(ACCENT_AMBER_BG))
-                                .text_size(px(10.5))
+                                .text_size(crate::theme::fs(10.5))
                                 .text_color(c(ACCENT_AMBER))
                                 .child("Cluster"),
                         )
@@ -808,7 +808,7 @@ impl SqlWorkbenchView {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(crate::theme::fs(11.0))
                             .text_color(c(TEXT_MUTED))
                             .child(format!("已扫描 {} 个 Key", rb.keys.len())),
                     )
@@ -1030,7 +1030,7 @@ impl SqlWorkbenchView {
                                                         .py(px(1.0))
                                                         .rounded_sm()
                                                         .bg(c(BG_CARD))
-                                                        .text_size(px(10.0))
+                                                        .text_size(crate::theme::fs(10.0))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(c(redis_type_color(
                                                             &detail.key_type,
@@ -1086,7 +1086,7 @@ impl SqlWorkbenchView {
                                                 .gap_1p5()
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(crate::theme::fs(11.0))
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("TTL(s):"),
                                                 )
@@ -1121,7 +1121,7 @@ impl SqlWorkbenchView {
                                                             .hover(|s| s.bg(c(BG_HOVER)))
                                                             .flex()
                                                             .items_center()
-                                                            .text_size(px(11.0))
+                                                            .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -1150,7 +1150,7 @@ impl SqlWorkbenchView {
                                                                     .bg(c(ACCENT_GREEN_BG))
                                                                     .flex()
                                                                     .items_center()
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(crate::theme::fs(11.0))
                                                                     .text_color(c(ACCENT_GREEN))
                                                                     .on_click(cx.listener(
                                                                         move |this,
@@ -1178,7 +1178,7 @@ impl SqlWorkbenchView {
                                                             .bg(c(ACCENT_RED_BG))
                                                             .flex()
                                                             .items_center()
-                                                            .text_size(px(11.0))
+                                                            .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(ACCENT_RED))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -1251,7 +1251,7 @@ impl SqlWorkbenchView {
                                                 .when(entry.elapsed_ms > 0.0, |d| {
                                                     d.child(
                                                         div()
-                                                            .text_size(px(10.0))
+                                                            .text_size(crate::theme::fs(10.0))
                                                             .text_color(c(TEXT_MUTED))
                                                             .child(format!(
                                                                 "{:.1} ms",
@@ -1302,7 +1302,7 @@ impl SqlWorkbenchView {
                                         .hover(|s| s.bg(c(BG_HOVER)))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(c(TEXT_PRIMARY))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.redis_exec_cli(tid_cli_run.clone(), window, cx);
@@ -1391,7 +1391,7 @@ impl SqlWorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child(key_count.to_string()),
                             )
@@ -1439,7 +1439,7 @@ impl SqlWorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(9.5))
+                                    .text_size(crate::theme::fs(9.5))
                                     .text_color(c(redis_type_color(&summary.key_type)))
                                     .child(short_redis_type(&summary.key_type)),
                             )

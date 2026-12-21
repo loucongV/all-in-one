@@ -305,7 +305,7 @@ impl TerminalView {
             .flex()
             .items_center()
             .gap_3()
-            .text_size(px(11.))
+            .text_size(crate::theme::fs(11.))
             .text_color(c(TEXT_SECONDARY))
             .child(
                 div()

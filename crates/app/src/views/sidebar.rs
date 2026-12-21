@@ -203,7 +203,7 @@ impl AioApp {
                                             .when(sess_count > 0, |d| {
                                                 d.child(
                                                     div()
-                                                        .text_size(px(10.0))
+                                                        .text_size(crate::theme::fs(10.0))
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(format!("{sess_count}")),
                                                 )
@@ -514,7 +514,7 @@ impl AioApp {
                                                     .tooltip(tip("点击新建会话"))
                                                     .flex()
                                                     .items_center()
-                                                    .text_size(px(11.0))
+                                                    .text_size(crate::theme::fs(11.0))
                                                     .text_color(c(TEXT_MUTED))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
@@ -591,7 +591,7 @@ impl AioApp {
                                                         )
                                                         .when(multiple, |d| {
                                                             d.child(div().px_1().rounded_sm().bg(c(BG_CARD))
-                                                                .text_size(px(10.0)).text_color(c(TEXT_SECONDARY))
+                                                                .text_size(crate::theme::fs(10.0)).text_color(c(TEXT_SECONDARY))
                                                                 .child(sess.agent_kind.name()))
                                                         })
                                                         .when(is_pinned, |d| {
@@ -627,7 +627,7 @@ impl AioApp {
                                                                     .px_1()
                                                                     .rounded_sm()
                                                                     .bg(c(BG_CARD))
-                                                                    .text_size(px(9.0))
+                                                                    .text_size(crate::theme::fs(9.0))
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child("归档"),
                                                             )
@@ -643,7 +643,7 @@ impl AioApp {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap_0p5()
-                                                                    .text_size(px(9.0))
+                                                                    .text_size(crate::theme::fs(9.0))
                                                                     .text_color(c(ACCENT_AMBER))
                                                                     .child(
                                                                         icon(
@@ -1048,7 +1048,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(10.0))
+                    .text_size(crate::theme::fs(10.0))
                     .text_color(c(TEXT_MUTED))
                     .child(if archived_total > 0 || self.show_archived_sessions {
                         div()

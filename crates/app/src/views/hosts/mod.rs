@@ -385,7 +385,7 @@ fn chip(text: impl Into<SharedString>) -> Div {
         .rounded_md()
         .px_1p5()
         .py_0p5()
-        .text_size(px(11.))
+        .text_size(crate::theme::fs(11.))
         .text_color(c(TEXT_SECONDARY))
         .bg(c(BG_ACTIVE))
         .truncate()

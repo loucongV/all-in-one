@@ -96,13 +96,13 @@ impl AioApp {
                         .bg(c(BG_PANEL))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(px(10.0))
+                        .text_size(crate::theme::fs(10.0))
                         .text_color(c(TEXT_SECONDARY))
                         .child(keys),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(crate::theme::fs(11.0))
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
@@ -415,7 +415,7 @@ impl AioApp {
                                     } else {
                                         c(BG_CARD)
                                     })
-                                    .text_size(px(10.0))
+                                    .text_size(crate::theme::fs(10.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(if is_wt {
                                         c(ACCENT_AMBER)
@@ -450,7 +450,7 @@ impl AioApp {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .text_color(c(TEXT_MUTED))
                                             .child(short_cwd),
                                     )
@@ -511,7 +511,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(860.0))
+                                    .max_w(gpui::rems(56.0))
                                     .flex_none()
                                     .pb_8()
                                     .flex()
@@ -550,7 +550,7 @@ impl AioApp {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(11.0))
+                                                            .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child(status_text),
                                                     ),
@@ -600,7 +600,7 @@ impl AioApp {
                                 .child(
                                     div()
                                         .w_full()
-                                        .max_w(px(860.0))
+                                        .max_w(gpui::rems(56.0))
                                         .flex()
                                         .justify_end()
                                         .child(
@@ -652,7 +652,7 @@ impl AioApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .max_w(px(860.0))
+                                .max_w(gpui::rems(56.0))
                                 .max_h(px(268.0))
                                 .id("composer-slash-popup")
                                 .track_scroll(self.slash_selection.scroll_handle())
@@ -759,7 +759,7 @@ impl AioApp {
                                                                 .py_0p5()
                                                                 .rounded_sm()
                                                                 .bg(c(BG_CARD))
-                                                                .text_size(px(10.0))
+                                                                .text_size(crate::theme::fs(10.0))
                                                                 .text_color(c(TEXT_MUTED))
                                                                 .child("面板"),
                                                         )
@@ -772,7 +772,7 @@ impl AioApp {
                                                             .bg(c(BG_PANEL))
                                                             .border_1()
                                                             .border_color(c(BORDER_SUBTLE))
-                                                            .text_size(px(10.0))
+                                                            .text_size(crate::theme::fs(10.0))
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child("Enter")
                                                             .into_any_element()
@@ -791,7 +791,7 @@ impl AioApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .max_w(px(860.0))
+                                .max_w(gpui::rems(56.0))
                                 .max_h(px(268.0))
                                 .id("composer-at-popup")
                                 .track_scroll(self.slash_selection.scroll_handle())
@@ -868,7 +868,7 @@ impl AioApp {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(px(11.0))
+                                                            .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(TEXT_MUTED))
                                                             .child(dir_s),
                                                     )
@@ -883,7 +883,7 @@ impl AioApp {
                                                     .bg(c(BG_PANEL))
                                                     .border_1()
                                                     .border_color(c(BORDER_SUBTLE))
-                                                    .text_size(px(10.0))
+                                                    .text_size(crate::theme::fs(10.0))
                                                     .text_color(c(TEXT_SECONDARY))
                                                     .child("Tab"),
                                             )
@@ -954,7 +954,7 @@ impl AioApp {
                                                         div()
                                                             .max_w(px(140.0))
                                                             .truncate()
-                                                            .text_size(px(11.0))
+                                                            .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child(fname),
                                                     )
@@ -1119,7 +1119,7 @@ impl AioApp {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(10.0))
+                                                                            .text_size(crate::theme::fs(10.0))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("Ctrl+V"),
                                                                     ),
@@ -1174,7 +1174,7 @@ impl AioApp {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(10.0))
+                                                                            .text_size(crate::theme::fs(10.0))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("@"),
                                                                     ),
@@ -1223,7 +1223,7 @@ impl AioApp {
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(px(10.0))
+                                                                            .text_size(crate::theme::fs(10.0))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("/"),
                                                                     ),
@@ -1283,7 +1283,7 @@ impl AioApp {
                                                                 div()
                                                                     .px_2p5()
                                                                     .py_1p5()
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(crate::theme::fs(11.0))
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child("执行权限模式"),
                                                             )
@@ -1372,7 +1372,7 @@ impl AioApp {
                                                                                     )
                                                                                     .child(
                                                                                         div()
-                                                                                            .text_size(px(11.0))
+                                                                                            .text_size(crate::theme::fs(11.0))
                                                                                             .text_color(c(TEXT_MUTED))
                                                                                             .child(desc),
                                                                                     ),
@@ -1455,7 +1455,7 @@ impl AioApp {
                                                                 div()
                                                                     .px_2p5()
                                                                     .py_1p5()
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(crate::theme::fs(11.0))
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child("选择模型"),
                                                             )
@@ -1562,7 +1562,7 @@ impl AioApp {
                                                                                         |d, s| {
                                                                                             d.child(
                                                                                                 div()
-                                                                                                    .text_size(px(10.0))
+                                                                                                    .text_size(crate::theme::fs(10.0))
                                                                                                     .text_color(c(TEXT_MUTED))
                                                                                                     .truncate()
                                                                                                     .child(s),
@@ -1626,7 +1626,7 @@ impl AioApp {
                                                                 div()
                                                                     .px_2p5()
                                                                     .py_1p5()
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(crate::theme::fs(11.0))
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child("思考深度"),
                                                             )
@@ -1708,7 +1708,7 @@ impl AioApp {
                                                                                     )
                                                                                     .child(
                                                                                         div()
-                                                                                            .text_size(px(10.0))
+                                                                                            .text_size(crate::theme::fs(10.0))
                                                                                             .text_color(c(TEXT_MUTED))
                                                                                             .child(desc),
                                                                                     ),
@@ -1778,7 +1778,7 @@ impl AioApp {
                 .child(
                     div()
                         .min_w_0()
-                        .max_w(px(640.0))
+                        .max_w(gpui::rems(42.0))
                         .px_4()
                         .py_2p5()
                         .rounded_2xl()
@@ -1994,7 +1994,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(if is_copied {
                                         c(ACCENT_GREEN)
                                     } else {
@@ -2038,7 +2038,18 @@ impl AioApp {
                 resolved_option,
             } => {
                 let req_id = request.request_id.clone();
+                let header_title = single_line_preview(
+                    &format!(
+                        "等待审批 · {} {}",
+                        request.tool_call.name,
+                        request.tool_call.title.as_deref().unwrap_or_default()
+                    ),
+                    180,
+                );
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .p_3()
                     .rounded_lg()
                     .bg(c(BG_CARD))
@@ -2053,23 +2064,26 @@ impl AioApp {
                     .gap_2()
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(ACCENT_AMBER))
-                                    .child(format!(
-                                        "等待审批 · {} {}",
-                                        request.tool_call.name,
-                                        request.tool_call.title.clone().unwrap_or_default()
-                                    )),
+                                    .child(header_title),
                             )
                             .when_some(resolved_option.clone(), |d, chosen| {
                                 d.child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_xs()
                                         .text_color(c(ACCENT_GREEN))
                                         .child(format!("已处理: {chosen}")),
@@ -2080,6 +2094,11 @@ impl AioApp {
                         let summary = serde_json::to_string_pretty(inp).unwrap_or_default();
                         d.child(
                             div()
+                                .id(SharedString::from(format!("perm-input-{idx}")))
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px(260.0))
+                                .overflow_y_scroll()
                                 .p_2()
                                 .rounded_md()
                                 .bg(c(BG_CANVAS))
@@ -2087,7 +2106,15 @@ impl AioApp {
                                 .border_color(c(BORDER_SUBTLE))
                                 .text_xs()
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(summary),
+                                .child(
+                                    TextView::html(
+                                        SharedString::from(format!(
+                                            "perm-input-body-{session_id}-{idx}"
+                                        )),
+                                        plain_text_to_html(&summary),
+                                    )
+                                    .selectable(true),
+                                ),
                         )
                     })
                     .when(resolved_option.is_none(), |d| {
@@ -2312,7 +2339,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(px(11.0))
+                            .text_size(crate::theme::fs(11.0))
                             .text_color(c(TEXT_MUTED))
                             .child(if expanded { "收起" } else { "展开" })
                             .child(
@@ -2396,7 +2423,7 @@ impl AioApp {
             .child(
                 div()
                     .id(SharedString::from(format!("tool-hdr-{key}")))
-                    .h(px(26.0))
+                    .h(gpui::rems(1.75))
                     .overflow_hidden()
                     .px_1p5()
                     .rounded_md()
@@ -2476,7 +2503,7 @@ impl AioApp {
                             .when(is_failed, |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(c(ACCENT_RED))
                                         .child("失败"),
                                 )
@@ -2484,7 +2511,7 @@ impl AioApp {
                             .when(is_running, |d| {
                                 d.child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(c(ACCENT_BLUE))
                                         .child("执行中"),
                                 )
@@ -2497,7 +2524,7 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .when(added > 0, |s| {
                                                 s.child(
                                                     div()
@@ -2520,7 +2547,7 @@ impl AioApp {
                                 |d| {
                                     d.child(
                                         div()
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .text_color(c(TEXT_MUTED))
                                             .child(format!("{out_lines} 行")),
                                     )
@@ -2579,7 +2606,7 @@ impl AioApp {
                                             .hover(|s| {
                                                 s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
                                             })
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_preview(path_click.clone(), false, cx);
@@ -2611,7 +2638,7 @@ impl AioApp {
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(px(10.0))
+                                                    .text_size(crate::theme::fs(10.0))
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(format!(
                                                         "{} · {} 行",
@@ -2631,7 +2658,7 @@ impl AioApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap_1()
-                                                    .text_size(px(10.0))
+                                                    .text_size(crate::theme::fs(10.0))
                                                     .text_color(if out_copied {
                                                         c(ACCENT_GREEN)
                                                     } else {
@@ -2690,7 +2717,7 @@ impl AioApp {
                         .when(tc.raw_output.is_none() && tc.diff_preview.is_none(), |inner| {
                             inner.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("{} · 状态: {}", tc.name, tc.status)),
                             )

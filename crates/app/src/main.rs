@@ -65,6 +65,14 @@ fn main() -> anyhow::Result<()> {
                 .into_iter()
                 .find(|name| installed.iter().any(|f| f == name));
 
+            let initial_ui_font_size = service_for_ui.load_ui_prefs().ui_font_size.unwrap_or_else(
+                || {
+                    cx.primary_display()
+                        .map(|d| theme::recommended_ui_font_size(f32::from(d.bounds().size.width)))
+                        .unwrap_or(theme::UI_FONT_SIZE_DEFAULT)
+                },
+            );
+
             Theme::update(cx, |theme| {
                 if let Some(font) = preferred_ui_font {
                     theme.font_family = font.into();
@@ -77,6 +85,7 @@ fn main() -> anyhow::Result<()> {
                 theme::apply_button_colors(theme);
                 theme::apply_code_editor_theme(theme);
             });
+            theme::apply_ui_font_size(initial_ui_font_size, cx);
         }
 
         let default_size = if let Some(display) = cx.primary_display() {

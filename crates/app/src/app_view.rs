@@ -48,6 +48,7 @@ pub enum DomainTab {
 pub enum SettingsSection {
     Agent,
     Terminal,
+    Appearance,
     Shortcuts,
 }
 
@@ -109,6 +110,7 @@ pub struct AioApp {
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
+    pub ui_font_size: Option<u8>,
     pub settings_section: SettingsSection,
     pub dock_open: bool,
     pub dock_height: f32,
@@ -473,6 +475,7 @@ impl AioApp {
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
+            ui_font_size: prefs.ui_font_size,
             settings_section: SettingsSection::Agent,
             dock_open: false,
             dock_height: 278.,
@@ -1363,9 +1366,46 @@ impl AioApp {
             sql_sidebar_open: Some(self.sidebars.sql_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
+            ui_font_size: self.ui_font_size,
             selected_project_id: self.selected_project_id.clone(),
             selected_session_id: self.selected_session_id.clone(),
         });
+    }
+
+    pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {
+        self.ui_font_size
+            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX))
+            .unwrap_or_else(|| {
+                cx.primary_display()
+                    .map(|d| {
+                        crate::theme::recommended_ui_font_size(f32::from(d.bounds().size.width))
+                    })
+                    .unwrap_or(crate::theme::UI_FONT_SIZE_DEFAULT)
+            })
+    }
+
+    pub fn set_ui_font_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
+        self.ui_font_size = size
+            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX));
+        let applied = self.effective_ui_font_size(cx);
+        crate::theme::apply_ui_font_size(applied, cx);
+        self.save_ui_prefs();
+        let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
+            .round() as u32;
+        if self.ui_font_size.is_none() {
+            self.show_toast(format!("已恢复默认界面字号 · {applied}px ({pct}%)"), cx);
+        } else {
+            self.show_toast(format!("界面字号 · {applied}px ({pct}%)"), cx);
+        }
+    }
+
+    pub fn step_ui_font_size(&mut self, delta: i8, cx: &mut Context<Self>) {
+        let cur = self.effective_ui_font_size(cx) as i16;
+        let next = (cur + i16::from(delta)).clamp(
+            i16::from(crate::theme::UI_FONT_SIZE_MIN),
+            i16::from(crate::theme::UI_FONT_SIZE_MAX),
+        ) as u8;
+        self.set_ui_font_size(Some(next), cx);
     }
 
     pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
@@ -1816,6 +1856,30 @@ impl AioApp {
         {
             self.toggle_sidebar(cx);
             return true;
+        }
+        // Global UI zoom (Ctrl+= / Ctrl+- / Ctrl+0) outside focused terminal emulator,
+        // which keeps its own terminal font zoom shortcut.
+        if (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && !keystroke.modifiers.alt
+            && self.active_modal.is_none()
+            && self.domain != DomainTab::Terminal
+            && !self.terminal.read(cx).is_terminal_focused(window)
+        {
+            match keystroke.key.as_str() {
+                "=" | "+" => {
+                    self.step_ui_font_size(1, cx);
+                    return true;
+                }
+                "-" if !keystroke.modifiers.shift => {
+                    self.step_ui_font_size(-1, cx);
+                    return true;
+                }
+                "0" if !keystroke.modifiers.shift => {
+                    self.set_ui_font_size(None, cx);
+                    return true;
+                }
+                _ => {}
+            }
         }
         // 输入框聚焦但没有框选文本时，Ctrl+C 仍会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在对话区划选的文本无法复制；仅在非弹窗且输入框自身无选区时优先复制窗口文本选区。

@@ -379,7 +379,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .text_size(px(12.5))
+                                    .text_size(crate::theme::fs(12.5))
                                     .when(is_module, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                                     .text_color(text_color)
                                     .children((0..depth).map(|lvl| {
@@ -626,7 +626,7 @@ impl CodeWorkbenchView {
                                                 .child("关闭")
                                                 .child(
                                                     div()
-                                                        .text_size(px(11.0))
+                                                        .text_size(crate::theme::fs(11.0))
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("Ctrl+F4"),
                                                 )
@@ -951,7 +951,7 @@ impl CodeWorkbenchView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.0))
+                    .text_size(crate::theme::fs(11.0))
                     .text_color(c(TEXT_MUTED))
                     .child(rel),
             )
@@ -995,7 +995,7 @@ impl CodeWorkbenchView {
                                             })
                                             .flex()
                                             .items_center()
-                                            .text_size(px(10.5))
+                                            .text_size(crate::theme::fs(10.5))
                                             .text_color(if active {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -1018,7 +1018,7 @@ impl CodeWorkbenchView {
                                 .bg(c(BG_CARD))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .text_size(px(10.0))
+                                .text_size(crate::theme::fs(10.0))
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(format!("{} · {name}", lang.label())),
                         )
@@ -1030,7 +1030,7 @@ impl CodeWorkbenchView {
                                 .py(px(1.0))
                                 .rounded_sm()
                                 .bg(c(ACCENT_AMBER_BG))
-                                .text_size(px(10.0))
+                                .text_size(crate::theme::fs(10.0))
                                 .text_color(c(ACCENT_AMBER))
                                 .child("只读"),
                         )
@@ -1047,7 +1047,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(px(10.5))
+                                .text_size(crate::theme::fs(10.5))
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.save_active_file(false, cx);
@@ -1086,13 +1086,13 @@ impl CodeWorkbenchView {
                         .bg(c(BG_PANEL))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(px(10.0))
+                        .text_size(crate::theme::fs(10.0))
                         .text_color(c(TEXT_SECONDARY))
                         .child(keys),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(crate::theme::fs(11.0))
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
@@ -1247,7 +1247,7 @@ impl CodeWorkbenchView {
             .flex()
             .items_center()
             .justify_between()
-            .text_size(px(11.0))
+            .text_size(crate::theme::fs(11.0))
             .child(
                 div()
                     .flex()
@@ -1768,7 +1768,7 @@ impl CodeWorkbenchView {
                                                             .py(px(1.0))
                                                             .rounded_sm()
                                                             .bg(c(ACCENT_BLUE_BG))
-                                                            .text_size(px(10.0))
+                                                            .text_size(crate::theme::fs(10.0))
                                                             .text_color(c(ACCENT_BLUE))
                                                             .child("Git"),
                                                     )
@@ -2004,7 +2004,7 @@ impl CodeWorkbenchView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(crate::theme::fs(11.0))
                                                 .text_color(c(TEXT_MUTED))
                                                 .truncate()
                                                 .child(item.subtitle.clone()),
@@ -2017,7 +2017,7 @@ impl CodeWorkbenchView {
                                         .py(px(1.0))
                                         .rounded_sm()
                                         .bg(c(BG_CARD))
-                                        .text_size(px(10.0))
+                                        .text_size(crate::theme::fs(10.0))
                                         .text_color(c(TEXT_SECONDARY))
                                         .child(item.badge.clone()),
                                 )
@@ -2132,7 +2132,7 @@ impl CodeWorkbenchView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(rel),
@@ -2301,7 +2301,7 @@ impl CodeWorkbenchView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(crate::theme::fs(11.0))
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(rel),
@@ -2388,7 +2388,7 @@ fn render_http_method_badge(method: HttpMethod) -> gpui::AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(9.5))
+        .text_size(crate::theme::fs(9.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(c(fg))
         .child(method.as_str())
@@ -2406,7 +2406,7 @@ fn badge_glyph(text: &'static str, bg: u32, fg: u32, round: bool) -> gpui::AnyEl
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(8.5))
+        .text_size(crate::theme::fs(8.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(c(fg))
         .child(text)
@@ -2423,7 +2423,7 @@ fn render_file_icon(name: &str, is_dotfile: bool) -> gpui::AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(12.0))
+            .text_size(crate::theme::fs(12.0))
             .font_weight(gpui::FontWeight::BOLD)
             .italic()
             .text_color(c(TREE_FILE_MAVEN))

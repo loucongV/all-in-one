@@ -87,6 +87,12 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Global,
+        title: "界面字号放大 / 缩小 / 重置",
+        description: "调节全局界面文字缩放（终端聚焦时仅调节终端字号）",
+        keys: &["Ctrl+=", "Ctrl+-", "Ctrl+0"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Global,
         title: "切换全屏模式",
         description: "进入或退出应用全屏窗口",
         keys: &["F11"],
@@ -401,14 +407,14 @@ impl AioApp {
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(crate::theme::fs(12.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(item.title),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(crate::theme::fs(11.5))
                                             .text_color(c(TEXT_MUTED))
                                             .child(item.description),
                                     ),
@@ -427,7 +433,7 @@ impl AioApp {
                                             .bg(c(BG_CARD))
                                             .border_1()
                                             .border_color(c(BORDER_SUBTLE))
-                                            .text_size(px(11.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(*key_label)
@@ -486,7 +492,7 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::fs(12.))
                             .text_color(c(TEXT_SECONDARY))
                             .child("集中查看所有工作台的键盘快捷键，任意页面也可按 Ctrl+/ 快速打开弹窗预览。"),
                     ),
