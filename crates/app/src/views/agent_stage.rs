@@ -2303,8 +2303,9 @@ impl AioApp {
         }
     }
 
-    /// Groups consecutive thought/tool activity items tightly (2px spacing) and auto-collapses
-    /// consecutive runs of >=3 completed non-diff tool calls into a single expandable summary row.
+    /// Groups consecutive thought/tool activity items and auto-collapses any completed
+    /// multi-step activity prefix (`>= 2` items, including alternating thought + tool calls)
+    /// into a single expandable summary row, while keeping any currently running step visible.
     fn render_timeline_blocks(
         &self,
         session_id: &str,
@@ -2328,46 +2329,31 @@ impl AioApp {
                 {
                     i += 1;
                 }
+                let block = &timeline[block_start..i];
+                let collapsed_len = collapsible_activity_prefix_len(block);
                 let mut rows: Vec<AnyElement> = Vec::new();
-                let mut j = block_start;
-                while j < i {
-                    match &timeline[j] {
-                        TimelineItem::ToolCall(_) => {
-                            let run_start = j;
-                            let mut tools: Vec<(usize, &ToolCallState)> = Vec::new();
-                            while j < i {
-                                if let TimelineItem::ToolCall(tc) = &timeline[j] {
-                                    tools.push((j, tc));
-                                    j += 1;
-                                } else {
-                                    break;
-                                }
-                            }
-                            let can_collapse = tools.len() >= 3
-                                && tools.iter().all(|(_, tc)| {
-                                    tc.status == "completed" && tc.diff_preview.is_none()
-                                });
-                            if can_collapse {
-                                rows.push(
-                                    self.render_tool_group(run_start, &tools, cwd, cx)
-                                        .into_any_element(),
-                                );
-                            } else {
-                                for (idx, tc) in tools {
-                                    rows.push(
-                                        self.render_tool_card(idx, tc, cwd, cx).into_any_element(),
-                                    );
-                                }
-                            }
-                        }
-                        item => {
-                            rows.push(
-                                self.render_timeline_item(session_id, j, item, cwd, cx)
-                                    .into_any_element(),
-                            );
-                            j += 1;
-                        }
-                    }
+                if collapsed_len >= 2 {
+                    rows.push(
+                        self.render_activity_group(
+                            session_id,
+                            block_start,
+                            &block[..collapsed_len],
+                            cwd,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                let tail_start = if collapsed_len >= 2 {
+                    block_start + collapsed_len
+                } else {
+                    block_start
+                };
+                for (offset, item) in timeline[tail_start..i].iter().enumerate() {
+                    rows.push(
+                        self.render_timeline_item(session_id, tail_start + offset, item, cwd, cx)
+                            .into_any_element(),
+                    );
                 }
                 out.push(
                     div()
@@ -2389,18 +2375,18 @@ impl AioApp {
         out
     }
 
-    fn render_tool_group(
+    fn render_activity_group(
         &self,
+        session_id: &str,
         start_idx: usize,
-        tools: &[(usize, &ToolCallState)],
+        items: &[TimelineItem],
         cwd: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let group_key = format!("tool-grp-{start_idx}-{}", tools.len());
+        let group_key = format!("activity-grp-{session_id}-{start_idx}");
         let expanded = self.expanded_tool_groups.contains(&group_key);
         let toggle_key = group_key.clone();
-        let summary = summarize_tool_group(tools);
-        let count = tools.len();
+        let (heading, summary, has_failure) = summarize_activity_group(items);
 
         div()
             .w_full()
@@ -2410,7 +2396,8 @@ impl AioApp {
             .child(
                 div()
                     .id(SharedString::from(group_key))
-                    .h(px(26.0))
+                    .h(gpui::rems(1.75))
+                    .overflow_hidden()
                     .px_1p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -2438,7 +2425,11 @@ impl AioApp {
                                     .w(px(6.0))
                                     .h(px(6.0))
                                     .rounded_full()
-                                    .bg(c(ACCENT_GREEN)),
+                                    .bg(c(if has_failure {
+                                        ACCENT_AMBER
+                                    } else {
+                                        ACCENT_GREEN
+                                    })),
                             )
                             .child(
                                 div()
@@ -2446,7 +2437,7 @@ impl AioApp {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_SECONDARY))
-                                    .child(format!("已执行 {count} 项操作")),
+                                    .child(heading),
                             )
                             .child(
                                 div()
@@ -2490,8 +2481,9 @@ impl AioApp {
                         .flex()
                         .flex_col()
                         .gap_0p5()
-                        .children(tools.iter().map(|(idx, tc)| {
-                            self.render_tool_card(*idx, tc, cwd, cx).into_any_element()
+                        .children(items.iter().enumerate().map(|(offset, item)| {
+                            self.render_timeline_item(session_id, start_idx + offset, item, cwd, cx)
+                                .into_any_element()
                         })),
                 )
             })
@@ -2977,22 +2969,55 @@ fn human_tool_action(name: &str) -> &str {
     }
 }
 
-fn summarize_tool_group(tools: &[(usize, &ToolCallState)]) -> String {
+fn collapsible_activity_prefix_len(items: &[TimelineItem]) -> usize {
+    items
+        .iter()
+        .position(|item| {
+            matches!(
+                item,
+                TimelineItem::ToolCall(tc)
+                    if !matches!(tc.status.as_str(), "completed" | "failed" | "error")
+            )
+        })
+        .unwrap_or(items.len())
+}
+
+fn summarize_activity_group(items: &[TimelineItem]) -> (String, String, bool) {
+    let mut thoughts = 0usize;
     let mut read = 0usize;
     let mut edit = 0usize;
     let mut cmd = 0usize;
     let mut search = 0usize;
     let mut other = 0usize;
-    for (_, tc) in tools {
-        match human_tool_action(&tc.name) {
-            "读取" => read += 1,
-            "编辑" | "写入" => edit += 1,
-            "命令" => cmd += 1,
-            "搜索" => search += 1,
-            _ => other += 1,
+    let mut failed = 0usize;
+    for item in items {
+        match item {
+            TimelineItem::Thought { .. } => thoughts += 1,
+            TimelineItem::ToolCall(tc) => {
+                if matches!(tc.status.as_str(), "failed" | "error") {
+                    failed += 1;
+                }
+                match human_tool_action(&tc.name) {
+                    "读取" => read += 1,
+                    "编辑" | "写入" => edit += 1,
+                    "命令" => cmd += 1,
+                    "搜索" => search += 1,
+                    _ => other += 1,
+                }
+            }
+            _ => {}
         }
     }
+    let tool_count = read + edit + cmd + search + other;
+    let heading = if tool_count > 0 {
+        format!("执行过程 · {tool_count} 步")
+    } else {
+        format!("思考过程 · {thoughts} 段")
+    };
     let mut parts = Vec::new();
+    if thoughts > 0 && tool_count > 0 {
+        parts.push(format!("思考 {thoughts}"));
+    }
     if read > 0 {
         parts.push(format!("读取 {read}"));
     }
@@ -3008,7 +3033,10 @@ fn summarize_tool_group(tools: &[(usize, &ToolCallState)]) -> String {
     if other > 0 {
         parts.push(format!("其他 {other}"));
     }
-    parts.join(" · ")
+    if failed > 0 {
+        parts.push(format!("失败 {failed}"));
+    }
+    (heading, parts.join(" · "), failed > 0)
 }
 
 fn localized_options(available: &[SelectOption], labels: Vec<SelectOption>) -> Vec<SelectOption> {
@@ -3096,7 +3124,51 @@ fn plain_text_to_html(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_text_to_html, single_line_preview};
+    use super::{
+        collapsible_activity_prefix_len, plain_text_to_html, single_line_preview,
+        summarize_activity_group,
+    };
+    use aio_agent::ToolCallState;
+    use aio_workbench::TimelineItem;
+
+    fn sample_tool(name: &str, status: &str) -> TimelineItem {
+        TimelineItem::ToolCall(ToolCallState {
+            tool_call_id: format!("id-{name}-{status}"),
+            name: name.into(),
+            title: None,
+            kind: None,
+            status: status.into(),
+            locations: Vec::new(),
+            raw_input: None,
+            raw_output: None,
+            diff_preview: None,
+        })
+    }
+
+    #[test]
+    fn collapses_alternating_thought_and_tool_steps_while_keeping_running_tail_visible() {
+        let items = vec![
+            TimelineItem::Thought {
+                id: "t1".into(),
+                text: "inspect pod".into(),
+            },
+            sample_tool("run_command", "completed"),
+            TimelineItem::Thought {
+                id: "t2".into(),
+                text: "read output".into(),
+            },
+            sample_tool("read_file", "completed"),
+            sample_tool("run_command", "in_progress"),
+        ];
+        assert_eq!(collapsible_activity_prefix_len(&items), 4);
+        let (heading, summary, has_failure) = summarize_activity_group(&items[..4]);
+        assert_eq!(heading, "执行过程 · 2 步");
+        assert_eq!(summary, "思考 2 · 读取 1 · 命令 1");
+        assert!(!has_failure);
+
+        let all_done = &items[..4];
+        assert_eq!(collapsible_activity_prefix_len(all_done), 4);
+    }
 
     #[test]
     fn flattens_multiline_tool_commands_without_vertical_overflow() {
