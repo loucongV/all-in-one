@@ -223,6 +223,45 @@ impl VaultView {
         cx.notify();
     }
 
+    pub(super) fn apply_kind_placeholders(
+        &self,
+        kind: VaultEntryKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title_ph = match kind {
+            VaultEntryKind::Secret => "输入凭证名称，如：WSL sudo 密码 / 测试环境 MySQL...",
+            VaultEntryKind::Command => "输入命令名称，如：查看 Pod 实时日志...",
+            VaultEntryKind::Note => "输入笔记标题，如：线上故障排查手册...",
+            VaultEntryKind::Link => "输入链接名称，如：测试环境 Kibana 控制台...",
+        };
+        let content_ph = match kind {
+            VaultEntryKind::Command => "输入命令模板，支持 {{变量名}} 占位符（发送终端前自动弹窗填空）...",
+            VaultEntryKind::Note => "输入 Markdown 正文，支持标题、列表、表格、代码块与任务清单...",
+            _ => "输入正文内容...",
+        };
+        self.title_input
+            .update(cx, |s, cx| s.set_placeholder(title_ph, window, cx));
+        self.content_input
+            .update(cx, |s, cx| s.set_placeholder(content_ph, window, cx));
+    }
+
+    pub(super) fn set_form_kind(
+        &mut self,
+        kind: VaultEntryKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_kind = kind;
+        self.form_md_mode = if kind == VaultEntryKind::Note {
+            MarkdownEditorMode::Split
+        } else {
+            MarkdownEditorMode::Edit
+        };
+        self.apply_kind_placeholders(kind, window, cx);
+        cx.notify();
+    }
+
     pub fn start_new_entry(
         &mut self,
         kind: VaultEntryKind,
@@ -233,7 +272,11 @@ impl VaultView {
         self.editing = true;
         self.editing_id = None;
         self.form_show_extra_secrets = false;
-        self.form_md_mode = MarkdownEditorMode::Edit;
+        self.form_md_mode = if kind == VaultEntryKind::Note {
+            MarkdownEditorMode::Split
+        } else {
+            MarkdownEditorMode::Edit
+        };
         self.form_kind = kind;
         self.form_env = None;
         self.form_pinned = false;
@@ -244,6 +287,7 @@ impl VaultView {
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
+        self.apply_kind_placeholders(kind, window, cx);
         self.title_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.tags_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.username_input
@@ -277,7 +321,12 @@ impl VaultView {
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
         self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
-        self.form_md_mode = MarkdownEditorMode::Edit;
+        self.form_md_mode = if entry.kind == VaultEntryKind::Note {
+            MarkdownEditorMode::Split
+        } else {
+            MarkdownEditorMode::Edit
+        };
+        self.apply_kind_placeholders(entry.kind, window, cx);
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();

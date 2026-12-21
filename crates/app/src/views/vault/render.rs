@@ -1035,11 +1035,9 @@ impl VaultView {
                         PopupMenuItem::new(k.label_zh())
                             .icon(ic)
                             .checked(kind == k)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = w.update(cx, |this, cx| {
-                                    this.form_kind = k;
-                                    this.form_md_mode = MarkdownEditorMode::Edit;
-                                    cx.notify();
+                                    this.set_form_kind(k, window, cx);
                                 });
                             }),
                     );
@@ -1214,12 +1212,11 @@ impl VaultView {
                             .h_full()
                             .bg(c(BG_CANVAS))
                             .overflow_y_scroll()
-                            .px_10()
+                            .px_8()
                             .py_6()
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(960.0))
                                     .flex()
                                     .flex_col()
                                     .gap_5()
