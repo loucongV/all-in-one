@@ -1517,7 +1517,10 @@ impl AioApp {
             st.set_value("", window, cx);
         });
         self.banner_message = None;
-        self.service.spawn_send_prompt(sid, prompt_text, images);
+        let queued = self.service.spawn_send_prompt(sid, prompt_text, images);
+        if queued {
+            self.show_toast("已加入待发送队列，当前轮次完成后自动发送", cx);
+        }
         self.scroll_timeline_to_bottom(cx);
     }
 

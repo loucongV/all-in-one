@@ -891,11 +891,136 @@ impl AioApp {
                                 })),
                         )
                     })
+                    .when(!snap.queued_prompts.is_empty(), |d| {
+                        let queued_sid = snap.record.id.clone();
+                        let queued_count = snap.queued_prompts.len();
+                        let queued_items = snap.queued_prompts.clone();
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(gpui::rems(56.0))
+                                .rounded_xl()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .text_size(crate::theme::fs(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(c(ACCENT_BLUE)),
+                                                )
+                                                .child(format!(
+                                                    "待发送队列 · {queued_count} 条{}",
+                                                    if is_running {
+                                                        "（当前轮次完成后自动发送）"
+                                                    } else {
+                                                        ""
+                                                    }
+                                                )),
+                                        )
+                                        .when(!is_running, |hdr| {
+                                            let flush_sid = queued_sid.clone();
+                                            hdr.child(
+                                                div()
+                                                    .id("queued-flush-now")
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .bg(c(crate::theme::ACCENT_BLUE_BG))
+                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.service
+                                                            .flush_next_queued_prompt(&flush_sid);
+                                                        cx.notify();
+                                                    }))
+                                                    .child("立即发送"),
+                                            )
+                                        }),
+                                )
+                                .children(queued_items.into_iter().enumerate().map(|(qi, item)| {
+                                    let rm_sid = queued_sid.clone();
+                                    let rm_id = item.id.clone();
+                                    let preview = single_line_preview(&item.text, 120);
+                                    let img_suffix = if item.image_paths.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" · {} 张图片", item.image_paths.len())
+                                    };
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(c(BG_CARD))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(crate::theme::fs(12.0))
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .child(format!("{preview}{img_suffix}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "rm-queued-prompt-{qi}"
+                                                )))
+                                                .flex_shrink_0()
+                                                .w(px(18.0))
+                                                .h(px(18.0))
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .tooltip(tip("取消排队"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.service
+                                                        .remove_queued_prompt(&rm_sid, &rm_id);
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    icon(IconName::X, 11.0)
+                                                        .text_color(c(TEXT_MUTED)),
+                                                ),
+                                        )
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
                             .min_w_0()
-                            .max_w(px(860.0))
+                            .max_w(gpui::rems(56.0))
                             .rounded_2xl()
                             .bg(c(BG_PANEL))
                             .border_1()

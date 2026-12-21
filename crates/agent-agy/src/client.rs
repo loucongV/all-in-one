@@ -173,6 +173,7 @@ impl AgyAcpClient {
                             if matches!(
                                 ev,
                                 AgentEvent::MessageDelta { .. }
+                                    | AgentEvent::ThoughtDelta { .. }
                                     | AgentEvent::ToolCall { .. }
                             ) {
                                 reader_saw_output.store(true, Ordering::SeqCst);

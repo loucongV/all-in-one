@@ -1,7 +1,7 @@
 mod commands;
 pub use commands::{CommandOutcome, SessionCommand};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -17,8 +17,8 @@ use base64::Engine;
 use tokio::sync::broadcast;
 
 use crate::models::{
-    NoticeLevel, PreviewContent, ProjectRecord, SessionRecord, SessionStatus, SessionViewSnapshot,
-    TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
+    NoticeLevel, PreviewContent, ProjectRecord, QueuedPrompt, SessionRecord, SessionStatus,
+    SessionViewSnapshot, TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
 
@@ -38,6 +38,7 @@ pub struct WorkbenchService {
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    in_flight_turns: std::sync::Mutex<HashSet<String>>,
 }
 
 impl WorkbenchService {
@@ -74,6 +75,7 @@ impl WorkbenchService {
                     commands: Vec::new(),
                     timeline,
                     pending_permissions: Vec::new(),
+                    queued_prompts: Vec::new(),
                     connected: false,
                 },
             );
@@ -91,6 +93,7 @@ impl WorkbenchService {
             live: RwLock::new(HashMap::new()),
             agents,
             connecting: Default::default(),
+            in_flight_turns: Default::default(),
         }))
     }
 
@@ -535,6 +538,7 @@ impl WorkbenchService {
                 commands: Vec::new(),
                 timeline: Vec::new(),
                 pending_permissions: Vec::new(),
+                queued_prompts: Vec::new(),
                 connected: false,
             },
         );
@@ -619,6 +623,7 @@ impl WorkbenchService {
                 commands: Vec::new(),
                 timeline: Vec::new(),
                 pending_permissions: Vec::new(),
+                queued_prompts: Vec::new(),
                 connected: false,
             },
         );
@@ -787,6 +792,26 @@ impl WorkbenchService {
                         live.remove(&sid);
                     }
                 }
+                let next_queued = match &event {
+                    AgentEvent::TurnFinished {
+                        stop_reason,
+                        empty_reply,
+                        ..
+                    } => {
+                        this.in_flight_turns.lock().unwrap().remove(&sid);
+                        if stop_reason != "cancelled" && stop_reason != "compacted" && !*empty_reply
+                        {
+                            this.pop_next_queued_prompt(&sid)
+                        } else {
+                            None
+                        }
+                    }
+                    AgentEvent::ProcessExited { .. } => {
+                        this.in_flight_turns.lock().unwrap().remove(&sid);
+                        None
+                    }
+                    _ => None,
+                };
                 if !matches!(
                     event,
                     AgentEvent::MessageDelta { .. }
@@ -794,6 +819,9 @@ impl WorkbenchService {
                         | AgentEvent::AvailableCommands { .. }
                 ) {
                     this.persist_session(&sid);
+                }
+                if let Some(queued) = next_queued {
+                    this.spawn_send_prompt(sid.clone(), queued.text, queued.image_paths);
                 }
                 if exited {
                     break;
@@ -803,22 +831,77 @@ impl WorkbenchService {
         Ok(())
     }
 
+    /// Sends a prompt immediately when the session is idle, or queues it behind the active
+    /// turn so overlapping `session/prompt` / `turn/start` RPCs never race (matching native `agy`).
+    /// Returns `true` when queued behind an in-flight turn.
     pub fn spawn_send_prompt(
         self: &Arc<Self>,
         session_id: String,
         text: String,
         image_paths: Vec<String>,
-    ) {
+    ) -> bool {
+        let should_queue = {
+            let mut in_flight = self.in_flight_turns.lock().unwrap();
+            let active_status = self.session_snapshot(&session_id).is_some_and(|s| {
+                matches!(
+                    s.record.status,
+                    SessionStatus::Running | SessionStatus::WaitingPermission
+                )
+            });
+            if in_flight.contains(&session_id) || active_status {
+                true
+            } else {
+                in_flight.insert(session_id.clone());
+                false
+            }
+        };
+
+        if should_queue {
+            self.mutate_session(&session_id, |s| {
+                s.queued_prompts.push(QueuedPrompt {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    text,
+                    image_paths,
+                });
+            });
+            return true;
+        }
+
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
             // ensure_connected records initialization failures once for every entry point.
             if this.ensure_connected(&session_id).await.is_err() {
+                this.in_flight_turns.lock().unwrap().remove(&session_id);
                 return;
             }
             if let Err(err) = this.send_prompt_inner(&session_id, text, image_paths).await {
+                this.in_flight_turns.lock().unwrap().remove(&session_id);
                 this.record_session_error(&session_id, err.to_string());
             }
         });
+        false
+    }
+
+    pub fn remove_queued_prompt(&self, session_id: &str, queued_id: &str) {
+        self.mutate_session(session_id, |s| {
+            s.queued_prompts.retain(|q| q.id != queued_id);
+        });
+    }
+
+    pub fn flush_next_queued_prompt(self: &Arc<Self>, session_id: &str) {
+        if let Some(next) = self.pop_next_queued_prompt(session_id) {
+            self.spawn_send_prompt(session_id.to_string(), next.text, next.image_paths);
+        }
+    }
+
+    fn pop_next_queued_prompt(&self, session_id: &str) -> Option<QueuedPrompt> {
+        let mut popped = None;
+        self.mutate_session(session_id, |s| {
+            if !s.queued_prompts.is_empty() {
+                popped = Some(s.queued_prompts.remove(0));
+            }
+        });
+        popped
     }
 
     async fn send_prompt_inner(
@@ -1342,6 +1425,42 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn queues_follow_up_prompts_while_session_is_running() {
+        let db = Database::open_in_memory().expect("db");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
+        let project = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("add project");
+        let session = svc
+            .create_session(&project.id, AgentKind::Agy, None, false, None, Vec::new())
+            .await
+            .expect("create");
+
+        svc.mutate_session(&session.id, |s| {
+            s.record.status = SessionStatus::Running;
+        });
+        assert!(svc.spawn_send_prompt(
+            session.id.clone(),
+            "第二条追加消息".into(),
+            Vec::new()
+        ));
+        let snap = svc.session_snapshot(&session.id).expect("snap");
+        assert_eq!(snap.queued_prompts.len(), 1);
+        assert_eq!(snap.queued_prompts[0].text, "第二条追加消息");
+        assert!(snap.timeline.is_empty());
+
+        let qid = snap.queued_prompts[0].id.clone();
+        svc.remove_queued_prompt(&session.id, &qid);
+        assert!(
+            svc.session_snapshot(&session.id)
+                .expect("snap")
+                .queued_prompts
+                .is_empty()
+        );
     }
 
     #[tokio::test]

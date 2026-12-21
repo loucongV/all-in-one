@@ -147,6 +147,13 @@ pub enum TimelineItem {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    pub id: String,
+    pub text: String,
+    pub image_paths: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionViewSnapshot {
     pub record: SessionRecord,
@@ -154,6 +161,7 @@ pub struct SessionViewSnapshot {
     pub commands: Vec<SlashCommandInfo>,
     pub timeline: Vec<TimelineItem>,
     pub pending_permissions: Vec<PermissionRequest>,
+    pub queued_prompts: Vec<QueuedPrompt>,
     pub connected: bool,
 }
 
@@ -346,8 +354,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
                 snapshot.record.status = SessionStatus::Interrupted;
                 snapshot.timeline.push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
-                    message: "本轮回复为空（可能提前结束），已保留进度，可点击续接或重试。"
-                        .to_string(),
+                    message: "本轮未收到回复内容，已保留进度，可直接继续发送。".to_string(),
                 });
             } else {
                 snapshot.record.status = SessionStatus::Idle;
