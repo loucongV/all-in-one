@@ -17,7 +17,8 @@ use gpui::{
     ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, Window, div, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::{LineDecoration, LineDecorationCollection, LineDecorationProvider};
+use gpui_component::input::{EditorState, InputEvent, InputState, Position, TextareaState};
 use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
@@ -111,6 +112,109 @@ pub struct ModalError {
     pub message: String,
 }
 
+struct PreviewHighlightProvider {
+    range: std::sync::Arc<std::sync::RwLock<Option<(u32, u32)>>>,
+}
+
+impl LineDecorationProvider for PreviewHighlightProvider {
+    fn line_decorations(
+        &self,
+        rows: std::ops::Range<usize>,
+        _cx: &gpui::App,
+    ) -> Vec<LineDecoration> {
+        let Ok(guard) = self.range.read() else {
+            return Vec::new();
+        };
+        let Some((start_1based, end_1based)) = *guard else {
+            return Vec::new();
+        };
+        let lo = start_1based.saturating_sub(1) as usize;
+        let hi = end_1based.saturating_sub(1).max(lo as u32) as usize;
+        let start = rows.start.max(lo);
+        let end = rows.end.min(hi.saturating_add(1));
+        (start..end)
+            .map(|row| LineDecoration::new(row).with_background(crate::theme::c(0x203452)))
+            .collect()
+    }
+}
+
+/// Parses a file link or path with an optional `#L468`, `#L468-L485`, `#468-485`, `:468`,
+/// `:468-485`, or `:468:12` line reference into `(clean_path, Option<(start_1based, end_1based)>)`.
+pub fn parse_preview_target(raw: &str) -> (String, Option<(u32, u32)>) {
+    let trimmed = raw.trim();
+    let without_scheme = if let Some(rest) = trimmed.strip_prefix("file://") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            &rest[1..]
+        } else {
+            rest
+        }
+    } else {
+        trimmed
+    };
+
+    if let Some((path_part, frag)) = without_scheme.split_once('#') {
+        if let Some(range) = parse_line_range_token(frag) {
+            return (path_part.to_owned(), Some(range));
+        }
+        return (path_part.to_owned(), None);
+    }
+
+    let min_colon_idx = if without_scheme.as_bytes().get(1) == Some(&b':') {
+        2
+    } else {
+        0
+    };
+    if let Some(colon_pos) = without_scheme.rfind(':')
+        && colon_pos >= min_colon_idx
+    {
+        let tail = &without_scheme[colon_pos + 1..];
+        let head = &without_scheme[..colon_pos];
+        if let Some(range) = parse_line_range_token(tail) {
+            if range.0 == range.1
+                && let Some(prev_colon) = head.rfind(':')
+                && prev_colon >= min_colon_idx
+                && let Some((ln, _)) = parse_line_range_token(&head[prev_colon + 1..])
+            {
+                return (head[..prev_colon].to_owned(), Some((ln, ln)));
+            }
+            return (head.to_owned(), Some(range));
+        }
+    }
+
+    (without_scheme.to_owned(), None)
+}
+
+fn parse_line_range_token(raw: &str) -> Option<(u32, u32)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parse_one = |part: &str| -> Option<u32> {
+        let digits = part
+            .trim()
+            .strip_prefix('L')
+            .or_else(|| part.trim().strip_prefix('l'))
+            .unwrap_or(part.trim());
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    };
+    if let Some((a, b)) = s.split_once('-') {
+        let start = parse_one(a)?;
+        let end = parse_one(b)?.max(start);
+        Some((start, end))
+    } else {
+        let line = parse_one(s)?;
+        Some((line, line))
+    }
+}
+
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
@@ -191,6 +295,11 @@ pub struct AioApp {
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
     pub preview_raw: bool,
+    pub preview_editor: Entity<EditorState>,
+    pub preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>>,
+    _preview_line_decorations: LineDecorationCollection,
+    pub preview_target_range: Option<(u32, u32)>,
+    pub preview_load_seq: u64,
     pub changed_files: Vec<ChangedFile>,
     pub banner_message: Option<String>,
     pub toast_message: Option<String>,
@@ -231,6 +340,28 @@ impl AioApp {
                     }
                 }
             }
+        });
+        let preview_factory = code.read(cx).preview_highlighter_factory();
+        let preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>> =
+            Arc::new(std::sync::RwLock::new(None));
+        let preview_editor = cx.new(|cx| {
+            let mut st = EditorState::new(window, cx)
+                .line_number(true)
+                .folding(true)
+                .searchable(true)
+                .soft_wrap(false)
+                .indent_guides(true);
+            st.set_highlighter_factory(preview_factory, cx);
+            st.set_readonly(true, cx);
+            st
+        });
+        let preview_line_decorations = preview_editor.update(cx, |st, cx| {
+            st.create_line_decorations_collection(
+                std::rc::Rc::new(PreviewHighlightProvider {
+                    range: Arc::clone(&preview_highlight_lines),
+                }),
+                cx,
+            )
         });
         let sql_db = service.database().clone();
         let sql_rt = service.runtime().clone();
@@ -582,6 +713,11 @@ impl AioApp {
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
             preview_raw: false,
+            preview_editor,
+            preview_highlight_lines,
+            _preview_line_decorations: preview_line_decorations,
+            preview_target_range: None,
+            preview_load_seq: 0,
             changed_files: Vec::new(),
             banner_message: None,
             toast_message: None,
@@ -2071,30 +2207,39 @@ impl AioApp {
         false
     }
 
-    pub fn open_preview(&mut self, raw_path: String, is_diff: bool, cx: &mut Context<Self>) {
+    pub fn open_preview(
+        &mut self,
+        raw_path: String,
+        is_diff: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
-        let clean = raw_path
-            .strip_prefix("file://")
-            .unwrap_or(&raw_path)
-            .split('#')
-            .next()
-            .unwrap_or(&raw_path)
-            .to_string();
+        let (clean, target_range) = parse_preview_target(&raw_path);
+        self.preview_load_seq = self.preview_load_seq.wrapping_add(1);
+        let seq = self.preview_load_seq;
 
         self.inspector_open = true;
         self.inspector_tab = InspectorTab::Preview;
         self.preview_raw = false;
+        self.preview_target_range = target_range;
+        if let Ok(mut guard) = self.preview_highlight_lines.write() {
+            *guard = target_range;
+        }
         self.preview = Some(PreviewContent::Text {
             path: clean.clone(),
             content: "加载中...".to_string(),
             is_diff: false,
         });
+        self.preview_editor.update(cx, |st, cx| {
+            st.set_value("加载中...", window, cx);
+        });
         cx.notify();
 
         let svc = Arc::clone(&self.service);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let rt = svc.runtime().clone();
             let content = rt
                 .spawn(async move {
@@ -2109,7 +2254,56 @@ impl AioApp {
                     path: raw_path,
                     message: e.to_string(),
                 });
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.preview_load_seq != seq {
+                    return;
+                }
+                if let PreviewContent::Text {
+                    ref path,
+                    ref content,
+                    is_diff: false,
+                } = content
+                {
+                    let lang_id = app
+                        .code
+                        .read(cx)
+                        .detect_language_id(std::path::Path::new(path), content.lines().next());
+                    let text_for_editor = content.clone();
+                    app.preview_editor.update(cx, |st, cx| {
+                        st.set_highlighter(lang_id, cx);
+                        st.set_readonly(true, cx);
+                        st.set_value(text_for_editor, window, cx);
+                        if let Some((start_line, _)) = target_range {
+                            st.set_cursor_position(
+                                Position {
+                                    line: start_line.saturating_sub(1),
+                                    character: 0,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                    if let Some((start_line, _)) = target_range {
+                        let target_0based = start_line.saturating_sub(1);
+                        cx.on_next_frame(window, move |app, window, cx| {
+                            if app.preview_load_seq != seq {
+                                return;
+                            }
+                            app.preview_editor.update(cx, |st, cx| {
+                                st.set_cursor_position(
+                                    Position {
+                                        line: target_0based,
+                                        character: 0,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        });
+                    }
+                }
                 app.preview = Some(content);
                 cx.notify();
             });

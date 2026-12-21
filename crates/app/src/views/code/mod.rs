@@ -512,6 +512,18 @@ impl CodeWorkbenchView {
         self.overlay.is_some()
     }
 
+    pub fn preview_highlighter_factory(&self) -> InputHighlighterFactory {
+        self.highlighter_factory.clone()
+    }
+
+    pub fn detect_language_id(&self, path: &Path, first_line: Option<&str>) -> String {
+        self.kernel
+            .languages()
+            .detect(path, first_line)
+            .as_str()
+            .to_owned()
+    }
+
     pub(super) fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
         self.notice_seq = self.notice_seq.wrapping_add(1);
         self.notice = Some((msg.into(), is_error));

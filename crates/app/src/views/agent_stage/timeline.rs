@@ -399,7 +399,7 @@ impl AioApp {
                             markdown_body,
                         )
                         .selectable(true)
-                        .on_link_click(move |href, _ev, _window, cx| {
+                        .on_link_click(move |href, _ev, window, cx| {
                             let target = href.to_string();
                             if target.starts_with("http://") || target.starts_with("https://") {
                                 cx.open_url(&target);
@@ -407,7 +407,7 @@ impl AioApp {
                             }
                             if let Some(app) = weak_app.upgrade() {
                                 app.update(cx, |this, cx| {
-                                    this.open_preview(target, false, cx);
+                                    this.open_preview(target, false, window, cx);
                                 });
                             }
                         }),
@@ -569,8 +569,8 @@ impl AioApp {
                                         .p_1()
                                         .bg(c(BG_PANEL))
                                         .hover(|s| s.border_color(c(BORDER_STRONG)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_preview(click_p.clone(), false, cx);
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_preview(click_p.clone(), false, window, cx);
                                         }))
                                         .child(
                                             img(env.to_host_path(&p))

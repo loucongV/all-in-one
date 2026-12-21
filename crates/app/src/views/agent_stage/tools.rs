@@ -120,9 +120,9 @@ impl AioApp {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        this.open_preview(loc_path.clone(), false, cx);
+                                        this.open_preview(loc_path.clone(), false, window, cx);
                                     }))
                                     .child(loc_label)
                                     .into_any_element(),
@@ -230,7 +230,10 @@ impl AioApp {
                                     .flex_wrap()
                                     .gap_1()
                                     .children(tc.locations.iter().enumerate().map(|(li, loc)| {
-                                        let path_click = loc.path.clone();
+                                        let path_click = match loc.line {
+                                            Some(ln) => format!("{}:{ln}", loc.path),
+                                            None => loc.path.clone(),
+                                        };
                                         let display = compact_path_label(&loc.path, cwd);
                                         let label = match loc.line {
                                             Some(ln) => format!("{display}:{ln}"),
@@ -250,8 +253,13 @@ impl AioApp {
                                             })
                                             .text_size(crate::theme::fs(11.0))
                                             .text_color(c(TEXT_SECONDARY))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_preview(path_click.clone(), false, cx);
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_preview(
+                                                    path_click.clone(),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
                                             }))
                                             .child(label)
                                     })),

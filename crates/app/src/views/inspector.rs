@@ -1,17 +1,17 @@
 use aio_workbench::PreviewContent;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, div, img, prelude::FluentBuilder as _, px,
-    relative,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::highlighter::HighlightTheme;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::input::Editor;
+use gpui_component::text::TextView;
 
 use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
-    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct, format_pct_int, format_tokens, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
+    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_SUBTLE, EDITOR_BG,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct,
+    format_pct_int, format_tokens, fs, icon, tip,
 };
 use crate::views::agent_stage::render_diff_block;
 use crate::views::workspace_sidebar::InspectorLayout;
@@ -39,15 +39,12 @@ impl AioApp {
                     path,
                     content,
                     is_diff,
-                }) => {
-                    let kind = detect_preview_kind(path);
-                    (
-                        file_basename(path),
-                        Some(path.clone()),
-                        Some(content.clone()),
-                        !*is_diff && kind.supports_raw_toggle(),
-                    )
-                }
+                }) => (
+                    file_basename(path),
+                    Some(path.clone()),
+                    Some(content.clone()),
+                    !*is_diff && is_markdown_path(path),
+                ),
                 Some(PreviewContent::Image { path, .. }) => {
                     (file_basename(path), Some(path.clone()), None, false)
                 }
@@ -90,6 +87,27 @@ impl AioApp {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(header_title),
+                            )
+                            .when_some(
+                                is_preview_tab.then_some(self.preview_target_range).flatten(),
+                                |d, (start, end)| {
+                                    let badge = if start == end {
+                                        format!("L{start}")
+                                    } else {
+                                        format!("L{start}-{end}")
+                                    };
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py(px(1.0))
+                                            .rounded_sm()
+                                            .bg(c(ACCENT_BLUE_BG))
+                                            .text_size(fs(10.5))
+                                            .text_color(c(ACCENT_BLUE))
+                                            .child(badge),
+                                    )
+                                },
                             )
                             .when_some(header_path, |d, full_path| {
                                 let short_dir = shorten_parent_dir(&full_path)
@@ -567,7 +585,37 @@ impl AioApp {
     fn render_preview_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak_app = cx.entity().downgrade();
 
-        // Full-bleed borderless reading canvas (no box-inside-a-box clutter)
+        // Reuse the OpenIDEA tree-sitter Islands Dark readonly Editor for code/plain/raw previews
+        // so syntax highlighting, line numbers, folding, Ctrl+F search, and jump-to-line work identically
+        // to the Code Workbench.
+        if let Some(PreviewContent::Text {
+            path,
+            is_diff: false,
+            ..
+        }) = &self.preview
+        {
+            let use_code_editor = self.preview_raw || !is_markdown_path(path);
+            if use_code_editor {
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
+                    .bg(c(EDITOR_BG))
+                    .overflow_hidden()
+                    .child(
+                        Editor::new(&self.preview_editor)
+                            .h(relative(1.0))
+                            .size_full()
+                            .appearance(false)
+                            .bordered(false)
+                            .readonly(true),
+                    )
+                    .into_any_element();
+            }
+        }
+
+        // Full-bleed borderless reading canvas for Markdown, diffs, images, and errors
         div()
             .flex_1()
             .min_h_0()
@@ -598,7 +646,6 @@ impl AioApp {
                     content,
                     is_diff,
                 }) => {
-                    let kind = detect_preview_kind(path);
                     let parent_dir = std::path::Path::new(path)
                         .parent()
                         .map(|p| p.to_string_lossy().into_owned())
@@ -606,73 +653,38 @@ impl AioApp {
 
                     if *is_diff {
                         render_diff_block(content).into_any_element()
-                    } else if self.preview_raw {
-                        let fenced = wrap_in_code_fence(content, "");
-                        TextView::markdown(
-                            SharedString::from(format!("preview-raw-{path}")),
-                            fenced,
-                        )
-                        .style(borderless_code_style())
-                        .selectable(true)
-                        .into_any_element()
                     } else {
-                        match kind {
-                            PreviewKind::Markdown => {
-                                let base_dir = parent_dir;
-                                TextView::markdown(
-                                    SharedString::from(format!("preview-md-{path}")),
-                                    content.clone(),
-                                )
-                                .selectable(true)
-                                .on_link_click(move |href, _ev, _window, cx| {
-                                    let target = href.to_string();
-                                    if target.starts_with("http://")
-                                        || target.starts_with("https://")
-                                    {
-                                        cx.open_url(&target);
-                                        return;
-                                    }
-                                    let resolved = if target.starts_with('/')
-                                        || target.starts_with("file://")
-                                        || base_dir.is_empty()
-                                    {
-                                        target
-                                    } else {
-                                        format!(
-                                            "{}/{}",
-                                            base_dir.trim_end_matches('/'),
-                                            target.trim_start_matches("./")
-                                        )
-                                    };
-                                    if let Some(app) = weak_app.upgrade() {
-                                        app.update(cx, |this, cx| {
-                                            this.open_preview(resolved, false, cx);
-                                        });
-                                    }
-                                })
-                                .into_any_element()
+                        let base_dir = parent_dir;
+                        TextView::markdown(
+                            SharedString::from(format!("preview-md-{path}")),
+                            content.clone(),
+                        )
+                        .selectable(true)
+                        .on_link_click(move |href, _ev, window, cx| {
+                            let target = href.to_string();
+                            if target.starts_with("http://") || target.starts_with("https://") {
+                                cx.open_url(&target);
+                                return;
                             }
-                            PreviewKind::Code(lang) => {
-                                let fenced = wrap_in_code_fence(content, lang);
-                                TextView::markdown(
-                                    SharedString::from(format!("preview-code-{path}")),
-                                    fenced,
+                            let resolved = if target.starts_with('/')
+                                || target.starts_with("file://")
+                                || base_dir.is_empty()
+                            {
+                                target
+                            } else {
+                                format!(
+                                    "{}/{}",
+                                    base_dir.trim_end_matches('/'),
+                                    target.trim_start_matches("./")
                                 )
-                                .style(borderless_code_style())
-                                .selectable(true)
-                                .into_any_element()
+                            };
+                            if let Some(app) = weak_app.upgrade() {
+                                app.update(cx, |this, cx| {
+                                    this.open_preview(resolved, false, window, cx);
+                                });
                             }
-                            PreviewKind::Plain => {
-                                let fenced = wrap_in_code_fence(content, "");
-                                TextView::markdown(
-                                    SharedString::from(format!("preview-txt-{path}")),
-                                    fenced,
-                                )
-                                .style(borderless_code_style())
-                                .selectable(true)
-                                .into_any_element()
-                            }
-                        }
+                        })
+                        .into_any_element()
                     }
                 }
                 Some(PreviewContent::Error { path, message }) => div()
@@ -693,6 +705,7 @@ impl AioApp {
                     )
                     .into_any_element(),
             })
+            .into_any_element()
     }
 
     fn render_changes_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -732,8 +745,8 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_preview(rel.clone(), true, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_preview(rel.clone(), true, window, cx);
                     }))
                     .child(
                         div()
@@ -764,17 +777,14 @@ fn render_progress_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
         .child(div().h_full().w(relative(clamped)).rounded_full().bg(fill))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewKind {
-    Markdown,
-    Code(&'static str),
-    Plain,
-}
-
-impl PreviewKind {
-    fn supports_raw_toggle(self) -> bool {
-        matches!(self, Self::Markdown)
-    }
+fn is_markdown_path(path: &str) -> bool {
+    let lower = file_basename(path).to_ascii_lowercase();
+    matches!(
+        std::path::Path::new(&lower)
+            .extension()
+            .and_then(|e| e.to_str()),
+        Some("md" | "markdown" | "mdx")
+    )
 }
 
 fn shorten_parent_dir(path: &str) -> Option<String> {
@@ -799,71 +809,31 @@ fn file_basename(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-fn detect_preview_kind(path: &str) -> PreviewKind {
-    let lower_name = file_basename(path).to_ascii_lowercase();
-    if lower_name == "dockerfile" {
-        return PreviewKind::Code("dockerfile");
-    }
-    if lower_name == "makefile" {
-        return PreviewKind::Code("makefile");
-    }
-    let ext = std::path::Path::new(&lower_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    match ext {
-        "md" | "markdown" | "mdx" => PreviewKind::Markdown,
-        "rs" => PreviewKind::Code("rust"),
-        "ts" => PreviewKind::Code("typescript"),
-        "tsx" => PreviewKind::Code("tsx"),
-        "js" | "mjs" | "cjs" => PreviewKind::Code("javascript"),
-        "jsx" => PreviewKind::Code("jsx"),
-        "py" => PreviewKind::Code("python"),
-        "go" => PreviewKind::Code("go"),
-        "java" => PreviewKind::Code("java"),
-        "kt" | "kts" => PreviewKind::Code("kotlin"),
-        "c" | "h" => PreviewKind::Code("c"),
-        "cc" | "cpp" | "cxx" | "hpp" => PreviewKind::Code("cpp"),
-        "json" | "jsonc" => PreviewKind::Code("json"),
-        "toml" => PreviewKind::Code("toml"),
-        "yaml" | "yml" => PreviewKind::Code("yaml"),
-        "sql" => PreviewKind::Code("sql"),
-        "sh" | "bash" | "zsh" => PreviewKind::Code("bash"),
-        "css" | "scss" => PreviewKind::Code("css"),
-        "html" | "htm" => PreviewKind::Code("html"),
-        "xml" | "svg" => PreviewKind::Code("xml"),
-        "ini" | "conf" | "env" => PreviewKind::Code("ini"),
-        _ => PreviewKind::Plain,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use crate::app_view::parse_preview_target;
 
-/// Seamless borderless code block style matching the rendered Markdown canvas.
-fn borderless_code_style() -> TextViewStyle {
-    let mut cb = StyleRefinement::default()
-        .bg(c(BG_CANVAS))
-        .p_0()
-        .rounded_none()
-        .border_0();
-    cb.margin.top = Some(px(0.0).into());
-    cb.margin.bottom = Some(px(0.0).into());
-    let mut style = TextViewStyle::default().code_block(cb);
-    style.highlight_theme = HighlightTheme::default_dark();
-    style.is_dark = true;
-    style
-}
-
-/// Wraps source text in a Markdown code fence guaranteed longer than any backtick run inside `content`.
-fn wrap_in_code_fence(content: &str, lang: &str) -> String {
-    let mut max_run = 0usize;
-    let mut cur = 0usize;
-    for b in content.bytes() {
-        if b == b'`' {
-            cur += 1;
-            max_run = max_run.max(cur);
-        } else {
-            cur = 0;
-        }
+    #[test]
+    fn parses_file_links_with_hash_and_colon_line_ranges() {
+        assert_eq!(
+            parse_preview_target("file:///home/dev/Service.java#L468-L485"),
+            ("/home/dev/Service.java".to_owned(), Some((468, 485)))
+        );
+        assert_eq!(
+            parse_preview_target("/home/dev/Service.java:468-485"),
+            ("/home/dev/Service.java".to_owned(), Some((468, 485)))
+        );
+        assert_eq!(
+            parse_preview_target("/home/dev/Service.java:468:12"),
+            ("/home/dev/Service.java".to_owned(), Some((468, 468)))
+        );
+        assert_eq!(
+            parse_preview_target("file:///C:/repo/App.java#L12"),
+            ("C:/repo/App.java".to_owned(), Some((12, 12)))
+        );
+        assert_eq!(
+            parse_preview_target(r"C:\repo\App.java"),
+            (r"C:\repo\App.java".to_owned(), None)
+        );
     }
-    let fence = "`".repeat(max_run.max(2) + 1);
-    format!("{fence}{lang}\n{content}\n{fence}")
 }
