@@ -2700,6 +2700,13 @@ impl AioApp {
                 };
             }
         }
+        if self.domain == DomainTab::Vault
+            && self.active_modal.is_none()
+            && keystroke.key == "escape"
+            && self.vault.update(cx, |v, cx| v.handle_escape(cx))
+        {
+            return true;
+        }
         if self.domain == DomainTab::Sql && self.active_modal.is_none() {
             let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
             let alt = keystroke.modifiers.alt;

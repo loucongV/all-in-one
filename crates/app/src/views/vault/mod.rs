@@ -49,14 +49,16 @@ pub struct VaultView {
     pub(super) tag_filter: Option<String>,
     pub(super) search_input: Entity<InputState>,
     pub(super) selected_id: Option<String>,
+    pub(super) detail_open: bool,
 
     pub(super) revealed_id: Option<String>,
     pub(super) revealed_payload: Option<VaultSecretPayload>,
     pub(super) confirm_delete_id: Option<String>,
 
-    // Create / edit form state
+    // Create / edit centered modal form state
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
+    pub(super) form_show_more: bool,
     pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_pinned: bool,
@@ -82,30 +84,30 @@ impl VaultView {
         let ssh_hosts = service.load_hosts().unwrap_or_default();
         let selected_id = entries.first().map(|e| e.id.clone());
 
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、标签、账号、命令..."));
-        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("例如：WSL sudo 密码 / 测试环境 MySQL"));
-        let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("逗号或空格分隔，如 sudo, k8s, mysql"));
-        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号 / AppID"));
-        let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("地址 / 主机 / URL"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("如：WSL sudo / 测试 MySQL"));
+        let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("sudo, mysql, k8s"));
+        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号"));
+        let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("主机 / 地址 / URL"));
         let secret_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("密码 / Token / 密钥（加密存入系统凭据库）")
+                .placeholder("输入密码、Token 或密钥")
                 .masked(true)
         });
         let extra_secrets_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("可选额外敏感字段，每行 名称=值（例如 AK=xxx）")
-                .rows(3)
+                .placeholder("每行 名称=值（如 AK=xxx）")
+                .rows(2)
         });
         let content_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("输入命令（支持 {{变量}} 占位符）或 Markdown 正文...")
-                .rows(8)
+                .placeholder("命令支持 {{变量}} 占位符，笔记支持 Markdown")
+                .rows(6)
         });
         let notes_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("补充说明或使用注意事项...")
-                .rows(3)
+                .placeholder("备注（可选）")
+                .rows(2)
         });
 
         let sub_search = cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
@@ -113,11 +115,15 @@ impl VaultView {
                 cx.notify();
             }
         });
-        let sub_secret = cx.subscribe_in(&secret_input, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
+        let sub_secret = cx.subscribe_in(&secret_input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => {
                 this.form_secret_dirty = true;
                 cx.notify();
             }
+            InputEvent::PressEnter { .. } if this.editing => {
+                this.save_form(window, cx);
+            }
+            _ => {}
         });
         let sub_extra =
             cx.subscribe_in(&extra_secrets_input, window, |this, _, event: &InputEvent, _, cx| {
@@ -135,11 +141,13 @@ impl VaultView {
             tag_filter: None,
             search_input,
             selected_id,
+            detail_open: false,
             revealed_id: None,
             revealed_payload: None,
             confirm_delete_id: None,
             editing: false,
             editing_id: None,
+            form_show_more: false,
             form_kind: VaultEntryKind::Secret,
             form_env: None,
             form_pinned: false,
@@ -157,6 +165,22 @@ impl VaultView {
             notes_input,
             _subs: vec![sub_search, sub_secret, sub_extra],
         }
+    }
+
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editing {
+            self.editing = false;
+            self.form_error = None;
+            cx.notify();
+            return true;
+        }
+        if self.detail_open {
+            self.detail_open = false;
+            self.clear_revealed();
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -180,11 +204,17 @@ impl VaultView {
     }
 
     pub(super) fn select_entry(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected_id.as_deref() == Some(id.as_str()) && self.detail_open {
+            self.detail_open = false;
+            self.clear_revealed();
+            cx.notify();
+            return;
+        }
         if self.selected_id.as_deref() != Some(id.as_str()) {
             self.clear_revealed();
         }
         self.selected_id = Some(id);
-        self.editing = false;
+        self.detail_open = true;
         self.confirm_delete_id = None;
         cx.notify();
     }
@@ -198,6 +228,7 @@ impl VaultView {
         self.clear_revealed();
         self.editing = true;
         self.editing_id = None;
+        self.form_show_more = false;
         self.form_kind = kind;
         self.form_env = None;
         self.form_pinned = false;
@@ -214,7 +245,7 @@ impl VaultView {
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.target_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.secret_input.update(cx, |s, cx| {
-            s.set_placeholder("密码 / Token / 密钥（加密存入系统凭据库）", window, cx);
+            s.set_placeholder("输入密码、Token 或密钥", window, cx);
             s.set_value("", window, cx);
         });
         self.extra_secrets_input
@@ -240,6 +271,12 @@ impl VaultView {
         self.form_pinned = entry.pinned;
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
+        self.form_show_more = entry.env.is_some()
+            || entry.pinned
+            || entry.terminal_binding.is_some()
+            || !entry.tags.is_empty()
+            || !entry.notes.trim().is_empty()
+            || !entry.extra_secret_labels.is_empty();
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
@@ -260,9 +297,9 @@ impl VaultView {
             .update(cx, |s, cx| s.set_value(entry.target.clone(), window, cx));
         self.secret_input.update(cx, |s, cx| {
             let ph = if entry.has_secret {
-                "已保存加密密码（留空不修改，输入新值则覆盖）"
+                "留空保留原密码"
             } else {
-                "密码 / Token / 密钥（加密存入系统凭据库）"
+                "输入密码、Token 或密钥"
             };
             s.set_placeholder(ph, window, cx);
             s.set_value(
