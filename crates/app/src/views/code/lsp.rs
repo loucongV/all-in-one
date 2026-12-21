@@ -12,9 +12,9 @@ use aio_code::ide_index::ProjectIndex;
 use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
 use aio_code::ide_tools::InstallEvent;
 use aio_code::{
-    CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey,
+    CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
     find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    scan_gutter_nav_markers,
+    read_location_line_preview, scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -28,6 +28,20 @@ use super::{CodeOverlay, CodeWorkbenchView, NavCandidate};
 use crate::theme::c;
 
 const IDEA_GUTTER_IMPL_GREEN: u32 = 0x57965C;
+
+/// Navigation mode for `CodeWorkbenchView::trigger_code_navigation_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodeNavMode {
+    /// IDEA `Ctrl+B` / `Ctrl+Click`: Go to Declaration, or pivot to Implementations / Usages
+    /// when invoked directly on a declaration.
+    DeclarationOrUsages,
+    /// IDEA `Ctrl+Alt+B` / `I↓` gutter icon: Go to concrete Implementation(s).
+    Implementations,
+    /// IDEA `Ctrl+U` / `I↑` gutter icon: Go to Super-Method / Interface declaration.
+    Super,
+    /// IDEA `Alt+F7` / Context Menu: Find all callers & usages across the workspace.
+    Usages,
+}
 
 /// Per-buffer shared handle populated once the async `LspPool::open_file` completes.
 pub(super) type SharedOpenedDoc = Arc<Mutex<Option<OpenedDoc>>>;
@@ -143,21 +157,22 @@ impl DefinitionProvider for CodeDefinitionProvider {
             }
 
             // If definition lands on the exact same line (e.g. Ctrl+Clicking an interface method
-            // declaration like `checkDelete(Long id);`), pivot to concrete implementations just like IDEA.
+            // declaration or a concrete method declaration), pivot to implementations or usages
+            // so `Ctrl+Hover` always displays the clickable blue underline link.
             let only_self_line = !locations.is_empty()
                 && locations.iter().all(|loc| {
-                    std::path::Path::new(loc.path.as_ref()) == file_path.as_path()
-                        && loc.range.start.line == pos.line
+                    is_same_location_line(loc, &file_path, pos.line)
                 });
 
             if only_self_line || (locations.is_empty() && is_impl_decl) {
                 let mut impl_locs = Vec::new();
-                if let Some(doc) = opened {
+                if let Some(ref doc) = opened {
                     let k = Arc::clone(&kernel);
+                    let d = doc.clone();
                     if let Ok(lsp_impls) = runtime
                         .spawn(async move {
                             k.lsp_pool()
-                                .goto_implementation_fast(&doc, lsp_pos, Duration::from_millis(800))
+                                .goto_implementation_fast(&d, lsp_pos, Duration::from_millis(800))
                                 .await
                         })
                         .await
@@ -178,6 +193,9 @@ impl DefinitionProvider for CodeDefinitionProvider {
                 }
                 if !impl_locs.is_empty() {
                     locations = impl_locs;
+                } else if only_self_line {
+                    // Keep the self link on `Ctrl+Hover` so `Ctrl+Click` shows a blue underline
+                    // and invokes `trigger_code_navigation_at` to open the full Usages/Callers list.
                 }
             }
 
@@ -192,6 +210,19 @@ impl DefinitionProvider for CodeDefinitionProvider {
                     &file_path,
                     Some(&scope_root),
                 );
+            }
+
+            // If still empty on a valid identifier (e.g. cold LSP on a concrete method decl),
+            // expose a synthetic hover link so `Ctrl+Hover` shows underline and `Ctrl+Click`
+            // triggers Find Usages cleanly.
+            if locations.is_empty()
+                && let Some((_, r)) = identifier_at_pos(&full_text, pos.line, pos.character)
+            {
+                locations.push(Location {
+                    path: aio_code::ide_core::IpcPath::from(file_path.clone()),
+                    uri: Some(path_to_uri_string(&file_path)),
+                    range: r,
+                });
             }
 
             let links = locations
@@ -288,6 +319,51 @@ pub(super) fn build_show_document_handler(
         });
         true
     })
+}
+
+fn is_same_location_line(loc: &Location, file_path: &std::path::Path, line: u32) -> bool {
+    if loc.range.start.line != line {
+        return false;
+    }
+    let loc_path = std::path::Path::new(loc.path.as_os_str());
+    loc_path == file_path
+        || aio_code::normalize_comparable_path(loc_path)
+            == aio_code::normalize_comparable_path(file_path)
+}
+
+async fn enrich_locations_with_previews(
+    locations: Vec<Location>,
+    runtime: &tokio::runtime::Handle,
+) -> Vec<UsageMatch> {
+    if locations.len() <= 1 {
+        return locations
+            .into_iter()
+            .map(|location| UsageMatch {
+                location,
+                preview: None,
+            })
+            .collect();
+    }
+    runtime
+        .spawn_blocking(move || {
+            locations
+                .into_iter()
+                .take(120)
+                .map(|location| {
+                    let preview = if location.uri.as_deref().is_some_and(is_virtual_uri) {
+                        None
+                    } else {
+                        read_location_line_preview(
+                            std::path::Path::new(location.path.as_os_str()),
+                            location.range.start.line,
+                        )
+                    };
+                    UsageMatch { location, preview }
+                })
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
 }
 
 fn to_lsp_range(r: aio_code::ide_core::Range) -> lsp_types::Range {
@@ -420,7 +496,7 @@ impl CodeWorkbenchView {
         .detach();
     }
 
-    /// Triggers Go to Definition (`Ctrl+B`) or Go to Implementation (`Ctrl+Alt+B`).
+    /// Triggers Go to Definition / Usages (`Ctrl+B` / `Ctrl+Click`) or Go to Implementation (`Ctrl+Alt+B`).
     pub fn trigger_code_navigation(
         &mut self,
         implementations: bool,
@@ -439,10 +515,29 @@ impl CodeWorkbenchView {
             pos.line,
             pos.character,
             if implementations {
-                Some(GutterNavDirection::ToImplementations)
+                CodeNavMode::Implementations
             } else {
-                None
+                CodeNavMode::DeclarationOrUsages
             },
+            window,
+            cx,
+        );
+    }
+
+    /// Triggers Find Usages / Callers (`Alt+F7` or Context Menu).
+    pub fn trigger_find_usages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active_path) = self.active_file().cloned() else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(&active_path) else {
+            return;
+        };
+        let pos = buf.editor.read(cx).cursor_position();
+        self.trigger_code_navigation_at(
+            active_path,
+            pos.line,
+            pos.character,
+            CodeNavMode::Usages,
             window,
             cx,
         );
@@ -456,14 +551,11 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.trigger_code_navigation_at(
-            path,
-            marker.line,
-            marker.col,
-            Some(marker.direction),
-            window,
-            cx,
-        );
+        let mode = match marker.direction {
+            GutterNavDirection::ToImplementations => CodeNavMode::Implementations,
+            GutterNavDirection::ToSuper => CodeNavMode::Super,
+        };
+        self.trigger_code_navigation_at(path, marker.line, marker.col, mode, window, cx);
     }
 
     /// Triggers Go to Super-Method / Interface declaration (`Ctrl+U`).
@@ -479,18 +571,18 @@ impl CodeWorkbenchView {
             active_path,
             pos.line,
             pos.character,
-            Some(GutterNavDirection::ToSuper),
+            CodeNavMode::Super,
             window,
             cx,
         );
     }
 
-    fn trigger_code_navigation_at(
+    pub(super) fn trigger_code_navigation_at(
         &mut self,
         active_path: PathBuf,
         line: u32,
         character: u32,
-        direction: Option<GutterNavDirection>,
+        mode: CodeNavMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -512,6 +604,7 @@ impl CodeWorkbenchView {
             });
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
+        let symbol_name = identifier_at_pos(&text, line, character).map(|(w, _)| w);
 
         cx.spawn_in(window, async move |this, cx| {
             let lsp_pos = Pos::new(line, character);
@@ -519,12 +612,96 @@ impl CodeWorkbenchView {
                 .as_ref()
                 .map(|d| d.subproject.root.clone())
                 .unwrap_or_else(|| ws_root.clone());
-            let mut locations = Vec::new();
             let mut subproject = opened.as_ref().map(|d| d.subproject.clone());
-            let mut effective_dir = direction;
+            let mut effective_mode = mode;
+            let mut results: Vec<UsageMatch> = Vec::new();
 
-            match direction {
-                Some(GutterNavDirection::ToSuper) => {
+            let resolve_usages = |opened_opt: Option<OpenedDoc>,
+                                  kernel: Arc<CodeKernel>,
+                                  runtime: tokio::runtime::Handle,
+                                  scope_root: PathBuf,
+                                  active_path: PathBuf,
+                                  lang: LanguageId,
+                                  text: String| async move {
+                let mut lsp_refs = Vec::new();
+                if let Some(doc) = opened_opt {
+                    let k = Arc::clone(&kernel);
+                    if let Ok(locs) = runtime
+                        .spawn(async move {
+                            k.lsp_pool()
+                                .find_references_fast(&doc, lsp_pos, Duration::from_millis(1800))
+                                .await
+                        })
+                        .await
+                    {
+                        lsp_refs = locs
+                            .into_iter()
+                            .filter(|loc| !is_same_location_line(loc, &active_path, line))
+                            .collect();
+                    }
+                }
+                if !lsp_refs.is_empty() {
+                    let enriched = runtime
+                        .spawn_blocking(move || {
+                            lsp_refs
+                                .into_iter()
+                                .take(120)
+                                .map(|loc| {
+                                    let preview = if loc
+                                        .uri
+                                        .as_deref()
+                                        .is_some_and(is_virtual_uri)
+                                    {
+                                        None
+                                    } else {
+                                        read_location_line_preview(
+                                            std::path::Path::new(loc.path.as_os_str()),
+                                            loc.range.start.line,
+                                        )
+                                    };
+                                    UsageMatch {
+                                        location: loc,
+                                        preview,
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await
+                        .unwrap_or_default();
+                    return enriched;
+                }
+                // Instant parallel ripgrep fallback via OpenIDEA `ide-search`
+                // (`ExceptCommentsAndStringLiterals`, language masks, call sites ranked first).
+                runtime
+                    .spawn_blocking(move || {
+                        kernel.find_usages_fallback(
+                            &scope_root,
+                            &active_path,
+                            &lang,
+                            &text,
+                            line,
+                            character,
+                            120,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default()
+            };
+
+            match mode {
+                CodeNavMode::Usages => {
+                    results = resolve_usages(
+                        opened.clone(),
+                        Arc::clone(&kernel),
+                        runtime.clone(),
+                        scope_root.clone(),
+                        active_path.clone(),
+                        lang.clone(),
+                        text.clone(),
+                    )
+                    .await;
+                }
+                CodeNavMode::Super => {
                     let scope = scope_root.clone();
                     let fp = active_path.clone();
                     let l = lang.clone();
@@ -544,10 +721,11 @@ impl CodeWorkbenchView {
                         })
                         .await
                     {
-                        locations = found;
+                        results = enrich_locations_with_previews(found, &runtime).await;
                     }
                 }
-                Some(GutterNavDirection::ToImplementations) => {
+                CodeNavMode::Implementations => {
+                    let mut impl_locs = Vec::new();
                     if let Some(doc) = opened {
                         let k = Arc::clone(&kernel);
                         if let Ok(locs) = runtime
@@ -562,10 +740,10 @@ impl CodeWorkbenchView {
                             })
                             .await
                         {
-                            locations = locs;
+                            impl_locs = locs;
                         }
                     }
-                    if locations.is_empty() {
+                    if impl_locs.is_empty() {
                         let scope = scope_root.clone();
                         let fp = active_path.clone();
                         let l = lang.clone();
@@ -585,17 +763,19 @@ impl CodeWorkbenchView {
                             })
                             .await
                         {
-                            locations = found;
+                            impl_locs = found;
                         }
                     }
+                    results = enrich_locations_with_previews(impl_locs, &runtime).await;
                 }
-                None => {
+                CodeNavMode::DeclarationOrUsages => {
                     let is_impl_decl = scan_gutter_nav_markers(&lang, &text)
                         .iter()
                         .any(|m| {
                             m.line == line && m.direction == GutterNavDirection::ToImplementations
                         });
 
+                    let mut locations = Vec::new();
                     if let Some(ref doc) = opened {
                         let k = Arc::clone(&kernel);
                         let d = doc.clone();
@@ -612,7 +792,7 @@ impl CodeWorkbenchView {
                     }
 
                     // Instant in-memory ProjectIndex definition lookup (<1ms) before any
-                    // implementation search when cursor is not directly on an interface decl.
+                    // implementation/usage search when cursor is not directly on an interface decl.
                     if locations.is_empty()
                         && !is_impl_decl
                         && let Some(ref idx) = index
@@ -627,76 +807,107 @@ impl CodeWorkbenchView {
                         );
                     }
 
-                    // If Ctrl+B on an interface method lands on itself, pivot to implementations.
+                    // IDEA "Go to Declaration or Usages":
+                    // When definition lands on the exact same line (cursor is already on a
+                    // declaration!), pivot to Implementations (for interfaces/abstracts) or
+                    // Callers / Usages (for concrete methods, classes, fields).
                     let only_self_line = !locations.is_empty()
-                        && locations.iter().all(|loc| {
-                            std::path::Path::new(loc.path.as_ref()) == active_path.as_path()
-                                && loc.range.start.line == line
-                        });
+                        && locations
+                            .iter()
+                            .all(|loc| is_same_location_line(loc, &active_path, line));
+
                     if only_self_line || (locations.is_empty() && is_impl_decl) {
-                        let mut impl_locs = Vec::new();
-                        if let Some(doc) = opened {
-                            let k = Arc::clone(&kernel);
-                            if let Ok(locs) = runtime
-                                .spawn(async move {
-                                    k.lsp_pool()
-                                        .goto_implementation_fast(
-                                            &doc,
-                                            lsp_pos,
-                                            Duration::from_millis(1500),
+                        if is_impl_decl {
+                            let mut impl_locs = Vec::new();
+                            if let Some(ref doc) = opened {
+                                let k = Arc::clone(&kernel);
+                                let d = doc.clone();
+                                if let Ok(locs) = runtime
+                                    .spawn(async move {
+                                        k.lsp_pool()
+                                            .goto_implementation_fast(
+                                                &d,
+                                                lsp_pos,
+                                                Duration::from_millis(1500),
+                                            )
+                                            .await
+                                    })
+                                    .await
+                                {
+                                    impl_locs = locs;
+                                }
+                            }
+                            if impl_locs.is_empty() {
+                                let scope = scope_root.clone();
+                                let fp = active_path.clone();
+                                let l = lang.clone();
+                                let t = text.clone();
+                                let idx_c = index.clone();
+                                if let Ok(found) = runtime
+                                    .spawn_blocking(move || {
+                                        find_implementations_indexed(
+                                            idx_c.as_deref(),
+                                            &scope,
+                                            &fp,
+                                            &l,
+                                            &t,
+                                            line,
+                                            character,
                                         )
-                                        .await
-                                })
-                                .await
-                            {
-                                impl_locs = locs;
+                                    })
+                                    .await
+                                {
+                                    impl_locs = found;
+                                }
+                            }
+                            if !impl_locs.is_empty() {
+                                results = enrich_locations_with_previews(impl_locs, &runtime).await;
+                                effective_mode = CodeNavMode::Implementations;
                             }
                         }
-                        if impl_locs.is_empty() {
-                            let scope = scope_root.clone();
-                            let fp = active_path.clone();
-                            let l = lang.clone();
-                            let t = text.clone();
-                            let idx_c = index.clone();
-                            if let Ok(found) = runtime
-                                .spawn_blocking(move || {
-                                    find_implementations_indexed(
-                                        idx_c.as_deref(),
-                                        &scope,
-                                        &fp,
-                                        &l,
-                                        &t,
-                                        line,
-                                        character,
-                                    )
-                                })
-                                .await
-                            {
-                                impl_locs = found;
+
+                        if results.is_empty() {
+                            let usages = resolve_usages(
+                                opened.clone(),
+                                Arc::clone(&kernel),
+                                runtime.clone(),
+                                scope_root.clone(),
+                                active_path.clone(),
+                                lang.clone(),
+                                text.clone(),
+                            )
+                            .await;
+                            if !usages.is_empty() {
+                                results = usages;
+                                effective_mode = CodeNavMode::Usages;
                             }
-                        }
-                        if !impl_locs.is_empty() {
-                            locations = impl_locs;
-                            effective_dir = Some(GutterNavDirection::ToImplementations);
                         }
                     }
 
-                    if locations.is_empty()
-                        && let Some(ref idx) = index
-                    {
-                        locations = CodeKernel::index_fallback_definitions(
-                            idx,
-                            &text,
-                            line,
-                            character,
-                            &active_path,
-                            Some(&scope_root),
-                        );
+                    if results.is_empty() && !locations.is_empty() && !only_self_line {
+                        results = enrich_locations_with_previews(locations, &runtime).await;
+                    } else if results.is_empty() && !only_self_line {
+                        // Last resort: if definition search found nothing at all (e.g. private or
+                        // local helper declaration before LSP warmed up), check callers/usages.
+                        let usages = resolve_usages(
+                            opened.clone(),
+                            Arc::clone(&kernel),
+                            runtime.clone(),
+                            scope_root.clone(),
+                            active_path.clone(),
+                            lang.clone(),
+                            text.clone(),
+                        )
+                        .await;
+                        if !usages.is_empty() {
+                            results = usages;
+                            effective_mode = CodeNavMode::Usages;
+                        }
                     }
                 }
             }
 
-            let missing_tool = if locations.is_empty() {
+            let missing_tool = if results.is_empty() {
                 let k = Arc::clone(&kernel);
                 let l = lang.clone();
                 runtime
@@ -712,7 +923,7 @@ impl CodeWorkbenchView {
                 if subproject.is_none() {
                     subproject = view.active_subproject_key();
                 }
-                match locations.len() {
+                match results.len() {
                     0 => {
                         if let Some(tool) = missing_tool {
                             view.ensure_managed_server_install(
@@ -730,37 +941,48 @@ impl CodeWorkbenchView {
                             );
                             cx.notify();
                         } else {
-                            let label = match effective_dir {
-                                Some(GutterNavDirection::ToImplementations) => {
+                            let label = match effective_mode {
+                                CodeNavMode::Implementations => {
                                     "未找到具体实现（请确认工作空间包含实现类或等待语言服务就绪）"
                                 }
-                                Some(GutterNavDirection::ToSuper) => {
-                                    "未找到对应的接口或父类声明"
+                                CodeNavMode::Super => "未找到对应的接口或父类声明",
+                                CodeNavMode::Usages => "未找到该符号的调用处或引用",
+                                CodeNavMode::DeclarationOrUsages => {
+                                    "未找到定义或调用处（若语言服务刚启动，请稍候片刻再试）"
                                 }
-                                None => "未找到定义（若语言服务刚启动，请稍候片刻再试）",
                             };
                             view.set_transient_notice(label, 4, cx);
                             cx.notify();
                         }
                     }
                     1 => {
-                        view.open_location(&locations[0], subproject, window, cx);
+                        view.open_location(&results[0].location, subproject, window, cx);
                     }
                     _ => {
-                        let title = match effective_dir {
-                            Some(GutterNavDirection::ToImplementations) => {
-                                format!("选择实现 ({})", locations.len())
+                        let sym_suffix = symbol_name
+                            .as_deref()
+                            .map(|s| format!(" · {s}"))
+                            .unwrap_or_default();
+                        let title = match effective_mode {
+                            CodeNavMode::Implementations => {
+                                format!("选择实现{sym_suffix} ({})", results.len())
                             }
-                            Some(GutterNavDirection::ToSuper) => {
-                                format!("选择接口 / 父类声明 ({})", locations.len())
+                            CodeNavMode::Super => {
+                                format!("选择接口 / 父类声明{sym_suffix} ({})", results.len())
                             }
-                            None => format!("选择定义 ({})", locations.len()),
+                            CodeNavMode::Usages => {
+                                format!("调用处 / 用法{sym_suffix} ({})", results.len())
+                            }
+                            CodeNavMode::DeclarationOrUsages => {
+                                format!("选择定义{sym_suffix} ({})", results.len())
+                            }
                         };
-                        let items = locations
+                        let items = results
                             .into_iter()
-                            .map(|loc| NavCandidate {
-                                location: loc,
+                            .map(|u| NavCandidate {
+                                location: u.location,
                                 subproject: subproject.clone(),
+                                preview: u.preview,
                             })
                             .collect();
                         view.nav_selection.reset();

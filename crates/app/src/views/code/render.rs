@@ -1496,6 +1496,7 @@ impl CodeWorkbenchView {
                         });
                         let make_editor = |cx: &mut Context<Self>| {
                             let click_path = editor_path.clone();
+                            let ctrl_click_path = editor_path.clone();
                             let move_path = editor_path.clone();
                             let menu_path = editor_path.clone();
                             let menu_editor = buf.editor.clone();
@@ -1509,6 +1510,35 @@ impl CodeWorkbenchView {
                                 .min_w_0()
                                 .h_full()
                                 .bg(c(EDITOR_BG))
+                                // Capture Ctrl+Left Click before `Editor` handles it so multi-target
+                                // declarations/implementations/callers open the full IDEA popup.
+                                .capture_any_mouse_down(cx.listener(
+                                    move |this, ev: &MouseDownEvent, window, cx| {
+                                        if ev.button == MouseButton::Left
+                                            && (ev.modifiers.control || ev.modifiers.platform)
+                                            && !ev.modifiers.alt
+                                            && !ev.modifiers.shift
+                                            && let Some(buf) = this.buffers.get(&ctrl_click_path)
+                                            && let Some(hit) =
+                                                buf.editor.read(cx).hit_test(ev.position)
+                                            && let InputHitArea::Text { offset, .. } = hit.area
+                                        {
+                                            let text = buf.editor.read(cx).value();
+                                            let (line, col) =
+                                                byte_offset_to_utf16_line_col(text.as_ref(), offset);
+                                            cx.stop_propagation();
+                                            window.prevent_default();
+                                            this.trigger_code_navigation_at(
+                                                ctrl_click_path.clone(),
+                                                line,
+                                                col,
+                                                super::lsp::CodeNavMode::DeclarationOrUsages,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ))
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
                                         let dragging =
@@ -2697,7 +2727,8 @@ fn build_code_area_context_menu(
 
     if let Some(ed) = editor {
         let v_def = view.clone();
-        let v_impl = view;
+        let v_impl = view.clone();
+        let v_usages = view;
         let ed_copy = ed.clone();
         let ed_cut = ed.clone();
         let ed_paste = ed.clone();
@@ -2706,16 +2737,25 @@ fn build_code_area_context_menu(
 
         menu = menu
             .separator()
-            .item(PopupMenuItem::new("跳转到定义 (Ctrl+B)").on_click(move |_, w, cx| {
-                let _ = v_def.update(cx, |this, cx| {
-                    this.trigger_code_navigation(false, w, cx);
-                });
-            }))
+            .item(PopupMenuItem::new("跳转到定义 / 调用处 (Ctrl+B)").on_click(
+                move |_, w, cx| {
+                    let _ = v_def.update(cx, |this, cx| {
+                        this.trigger_code_navigation(false, w, cx);
+                    });
+                },
+            ))
             .item(PopupMenuItem::new("跳转到实现 (Ctrl+Alt+B)").on_click(move |_, w, cx| {
                 let _ = v_impl.update(cx, |this, cx| {
                     this.trigger_code_navigation(true, w, cx);
                 });
             }))
+            .item(PopupMenuItem::new("查找用法 / 调用处 (Alt+F7)").on_click(
+                move |_, w, cx| {
+                    let _ = v_usages.update(cx, |this, cx| {
+                        this.trigger_find_usages(w, cx);
+                    });
+                },
+            ))
             .separator()
             .item(
                 PopupMenuItem::new("复制")
@@ -2750,6 +2790,19 @@ fn build_code_area_context_menu(
     }
 
     menu.min_w(px(210.0))
+}
+
+/// Converts a UTF-8 byte offset in `text` to a 0-based `(line, utf16_col)` pair.
+fn byte_offset_to_utf16_line_col(text: &str, offset: usize) -> (u32, u32) {
+    let mut clamped = offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+    let col = prefix[line_start..].encode_utf16().count() as u32;
+    (line, col)
 }
 
 /// Computes `(left_px, top_px)` relative to the editor wrapper for the floating selection

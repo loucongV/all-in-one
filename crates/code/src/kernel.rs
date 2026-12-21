@@ -304,6 +304,35 @@ impl LspPool {
         }
     }
 
+    /// Finds workspace-wide references/callers via OpenIDEA's `LspManager::references_streaming`
+    /// (`textDocument/references` + JDT.LS `openidea.java.usages` extension), bounded by `timeout`.
+    /// Returns immediately when no language server is `Ready`.
+    pub async fn find_references_fast(
+        &self,
+        doc: &OpenedDoc,
+        pos: Pos,
+        timeout: Duration,
+    ) -> Vec<Location> {
+        if !self.has_ready_server(&doc.subproject).await {
+            return Vec::new();
+        }
+        let manager = self.get_or_create(&doc.subproject).await;
+        let cancel = CancellationToken::new();
+        let cancel_on_timeout = cancel.clone();
+        match tokio::time::timeout(
+            timeout,
+            manager.references_streaming(doc.doc_id, pos, false, true, false, cancel, None),
+        )
+        .await
+        {
+            Ok(Ok(refs)) => refs.locations,
+            _ => {
+                cancel_on_timeout.cancel();
+                Vec::new()
+            }
+        }
+    }
+
     pub async fn hover(&self, doc: &OpenedDoc, pos: Pos) -> Result<Option<Hover>> {
         if !self.has_ready_server(&doc.subproject).await {
             return Ok(None);
@@ -647,6 +676,117 @@ impl CodeKernel {
         Ok((results.into_inner().expect("results lock"), summary))
     }
 
+    /// Parallel ripgrep-backed Find Usages / Callers fallback via OpenIDEA `ide-search`.
+    /// Skips comments and string literals (`SearchContext::ExceptCommentsAndStringLiterals`),
+    /// restricts to matching language files, excludes the declaration line itself, and ranks
+    /// likely call sites (`name(`, `.name`, `::name`, `->name`) ahead of general references.
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_usages_fallback(
+        &self,
+        search_root: &Path,
+        current_file: &Path,
+        language: &LanguageId,
+        text: &str,
+        line: u32,
+        col: u32,
+        limit: usize,
+    ) -> Vec<UsageMatch> {
+        let Some((ident, _)) = identifier_at_pos(text, line, col) else {
+            return Vec::new();
+        };
+        if ident.len() < 2 {
+            return Vec::new();
+        }
+        let include = language_usage_file_masks(language);
+        let query = SearchQuery {
+            pattern: ident.clone(),
+            is_regex: false,
+            case_sensitive: true,
+            whole_word: true,
+            include,
+            exclude: DEFAULT_INDEX_EXCLUDES.iter().map(|s| (*s).to_owned()).collect(),
+            scope: SearchScope::Project,
+            max_matches: (limit as u32).saturating_mul(2).max(160),
+            context: SearchContext::ExceptCommentsAndStringLiterals,
+            include_excluded: false,
+            skip_large_files: true,
+        };
+        let cancel = CancellationToken::new();
+        let results = std::sync::Mutex::new(Vec::new());
+        if ide_search::search(
+            search_root,
+            &query,
+            &|_| None,
+            &cancel,
+            &|file_matches| {
+                results.lock().expect("results lock").push(file_matches);
+            },
+        )
+        .is_err()
+        {
+            return Vec::new();
+        }
+
+        let current_norm = crate::paths::normalize_comparable_path(current_file);
+        let mut ranked: Vec<(u8, UsageMatch)> = Vec::new();
+        let mut seen: std::collections::HashSet<(String, u32)> = std::collections::HashSet::new();
+
+        for fm in results.into_inner().expect("results lock") {
+            let file_path = PathBuf::from(fm.path.as_os_str());
+            let file_norm = crate::paths::normalize_comparable_path(&file_path);
+            let same_file = file_norm == current_norm;
+            let uri = ide_lsp::path_to_uri_string(&file_path);
+            for lm in fm.matches {
+                if same_file && lm.line == line {
+                    continue;
+                }
+                if !seen.insert((file_norm.clone(), lm.line)) {
+                    continue;
+                }
+                let trimmed = lm.text.trim();
+                // Skip pure `import` / `package` statements and comment lines.
+                if trimmed.starts_with("import ")
+                    || trimmed.starts_with("package ")
+                    || trimmed.starts_with("//")
+                    || trimmed.starts_with("/*")
+                    || trimmed.starts_with('*')
+                    || trimmed.starts_with('#')
+                {
+                    continue;
+                }
+                let code_range = lm
+                    .ranges
+                    .iter()
+                    .copied()
+                    .find(|&(s, _)| !utf16_col_in_comment_or_string(&lm.text, s as usize));
+                let Some((rel_start, rel_end)) = code_range else {
+                    continue;
+                };
+                let (start_col, end_col) = (rel_start + lm.text_offset, rel_end + lm.text_offset);
+                let rank = usage_line_rank(trimmed, &ident);
+                let loc = Location {
+                    path: fm.path.clone(),
+                    uri: Some(uri.clone()),
+                    range: Range::new(Pos::new(lm.line, start_col), Pos::new(lm.line, end_col)),
+                };
+                ranked.push((
+                    rank,
+                    UsageMatch {
+                        location: loc,
+                        preview: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                    },
+                ));
+            }
+        }
+
+        ranked.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.location.path.as_os_str().cmp(b.1.location.path.as_os_str()))
+                .then_with(|| a.1.location.range.start.line.cmp(&b.1.location.range.start.line))
+        });
+        ranked.into_iter().take(limit).map(|(_, u)| u).collect()
+    }
+
     pub fn highlighter(&self) -> &Arc<HighlightEngine> {
         &self.highlighter
     }
@@ -732,6 +872,102 @@ pub fn identifier_at_pos(text: &str, line: u32, col_utf16: u32) -> Option<(Strin
     ))
 }
 
+/// A symbol usage / caller location paired with an optional trimmed single-line code preview.
+#[derive(Debug, Clone)]
+pub struct UsageMatch {
+    pub location: Location,
+    pub preview: Option<String>,
+}
+
+/// Reads a single 0-based line from a local file for display in the Usages/Locations picker.
+pub fn read_location_line_preview(path: &Path, line: u32) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.lines().nth(line as usize)?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(140).collect())
+    }
+}
+
+fn language_usage_file_masks(language: &LanguageId) -> Vec<String> {
+    let masks: &[&str] = match language.as_str() {
+        "java" | "kotlin" => &["*.java", "*.kt"],
+        "rust" => &["*.rs"],
+        "typescript" | "tsx" | "javascript" | "jsx" => {
+            &["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.vue"]
+        }
+        "go" => &["*.go"],
+        "python" => &["*.py"],
+        "c" | "cpp" => &["*.c", "*.h", "*.cc", "*.cpp", "*.hpp"],
+        _ => &[],
+    };
+    masks.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// Lightweight single-line lexer check returning true when UTF-16 column `target_col`
+/// falls inside a double/single-quoted string literal or trailing line comment (`//`).
+fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
+    let mut col = 0usize;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if col >= target_col {
+            return in_double || in_single;
+        }
+        if escaped {
+            escaped = false;
+        } else if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '/' if matches!(chars.peek(), Some('/' | '*')) => return true,
+                _ => {}
+            }
+        }
+        col += ch.len_utf16();
+    }
+    false
+}
+
+/// Ranks usage lines so direct call sites (`obj.foo(`, `foo(`, `Type::foo`) surface first.
+fn usage_line_rank(trimmed_line: &str, ident: &str) -> u8 {
+    let call_dot = format!(".{ident}(");
+    let call_scope = format!("::{ident}(");
+    let call_arrow = format!("->{ident}(");
+    let call_bare = format!("{ident}(");
+    let method_ref = format!("::{ident}");
+    if trimmed_line.contains(&call_dot)
+        || trimmed_line.contains(&call_scope)
+        || trimmed_line.contains(&call_arrow)
+        || trimmed_line.contains(&method_ref)
+    {
+        0
+    } else if trimmed_line.contains(&call_bare) {
+        1
+    } else {
+        2
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -797,6 +1033,63 @@ mod tests {
         assert!(
             java_tools.iter().any(|t| t.can_install),
             "expected at least one auto-installable Java server, got: {java_tools:?}"
+        );
+    }
+
+    #[test]
+    fn finds_method_callers_excluding_declaration_comments_and_strings() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join(".cache");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let service_file = repo.join("OrderService.java");
+        let service_src = "\
+public class OrderService {
+    public void createOrder(String id) {
+        // createOrder(commentOnly)
+        String msg = \"createOrder(inString)\";
+    }
+}
+";
+        std::fs::write(&service_file, service_src).unwrap();
+
+        let controller_file = repo.join("OrderController.java");
+        std::fs::write(
+            &controller_file,
+            "\
+public class OrderController {
+    private OrderService orderService;
+    public void submit() {
+        orderService.createOrder(\"1001\");
+    }
+}
+",
+        )
+        .unwrap();
+
+        let kernel = CodeKernel::new(cache, LspPoolConfig::default()).unwrap();
+        let usages = kernel.find_usages_fallback(
+            &repo,
+            &service_file,
+            &LanguageId::new("java"),
+            service_src,
+            1,
+            18,
+            50,
+        );
+        assert_eq!(usages.len(), 1, "expected only the real caller, got: {usages:?}");
+        let hit_path = usages[0].location.path.as_os_str().to_string_lossy();
+        assert!(
+            hit_path.ends_with("OrderController.java"),
+            "unexpected path: {hit_path}"
+        );
+        assert_eq!(usages[0].location.range.start.line, 3);
+        assert!(
+            usages[0]
+                .preview
+                .as_deref()
+                .is_some_and(|p| p.contains("orderService.createOrder"))
         );
     }
 }

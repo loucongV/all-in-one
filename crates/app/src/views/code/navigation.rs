@@ -603,6 +603,11 @@ impl CodeWorkbenchView {
             self.trigger_goto_super(window, cx);
             return CodeKeyOutcome::Handled;
         }
+        // Alt+F7: Find Usages / Callers (IDEA default).
+        if alt && !ctrl && !shift && key == "f7" {
+            self.trigger_find_usages(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
 
         // Ctrl+Alt+Left / Ctrl+Alt+Right: cross-file navigation history.
         if ctrl && alt && !shift && key == "left" {

@@ -173,9 +173,15 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,
-        title: "跳转到定义",
-        description: "跳转到光标或鼠标指向符号的定义位置",
+        title: "跳转到定义 / 调用处",
+        description: "在调用处跳转到定义；在方法或类声明处直接查找所有调用处与用法（IDEA 默认）",
         keys: &["Ctrl+B", "Ctrl+左键"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "查找用法 / 调用处",
+        description: "跨工作空间检索光标处方法、类或字段的所有调用处（IDEA 默认）",
+        keys: &["Alt+F7"],
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,

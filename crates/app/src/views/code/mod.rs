@@ -81,6 +81,7 @@ pub enum CopyPathKind {
 pub struct NavCandidate {
     pub location: Location,
     pub subproject: Option<SubprojectKey>,
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

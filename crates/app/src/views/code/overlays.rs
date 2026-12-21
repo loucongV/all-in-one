@@ -1089,7 +1089,7 @@ impl CodeWorkbenchView {
         let selected_idx = self.nav_selection.clamped(items.len());
 
         div()
-            .w(px(ModalSize::Md.width_px()))
+            .w(px(ModalSize::Lg.width_px()))
             .rounded_lg()
             .bg(c(BG_PANEL))
             .border_1()
@@ -1113,11 +1113,17 @@ impl CodeWorkbenchView {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::theme::fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child("↑↓ 选择 · Enter 跳转 · Esc 关闭"),
                     ),
             )
             .child(
                 div()
-                    .max_h(px(320.0))
+                    .max_h(px(400.0))
                     .id("code-nav-locations-list")
                     .track_scroll(self.nav_selection.scroll_handle())
                     .overflow_y_scroll()
@@ -1149,21 +1155,23 @@ impl CodeWorkbenchView {
                                 .and_then(|r| super::strip_workspace_prefix(&path_buf, r))
                                 .unwrap_or_else(|| super::format_clean_host_path(&path_buf))
                         };
+                        let preview = cand.preview.clone();
+                        let row_h = if preview.is_some() { 44.0 } else { 30.0 };
 
                         div()
                             .id(SharedString::from(format!("code-nav-loc-{ix}")))
-                            .h(px(30.0))
+                            .h(px(row_h))
                             .flex_shrink_0()
                             .px_2p5()
+                            .py_1()
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if is_selected { c(BG_ACTIVE) } else { c(BG_PANEL) })
                             .hover(|s| s.bg(c(BG_HOVER)))
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .text_xs()
+                            .flex_col()
+                            .justify_center()
+                            .gap_0p5()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.overlay = None;
                                 this.open_location(
@@ -1175,27 +1183,50 @@ impl CodeWorkbenchView {
                             }))
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap_2()
-                                    .flex_shrink_0()
+                                    .text_xs()
                                     .child(
-                                        icon(file_icon_for(&name), 13.0)
-                                            .text_color(c(TEXT_SECONDARY)),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_shrink_0()
+                                            .child(
+                                                icon(file_icon_for(&name), 13.0)
+                                                    .text_color(c(TEXT_SECONDARY)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(format!("{name}:{line_1}")),
+                                            ),
                                     )
                                     .child(
                                         div()
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!("{name}:{line_1}")),
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .truncate()
+                                            .child(rel),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(crate::theme::fs(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .truncate()
-                                    .child(rel),
-                            )
+                            .when_some(preview, |row, code_line| {
+                                row.child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .pl(px(21.0))
+                                        .truncate()
+                                        .text_size(crate::theme::fs(11.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(code_line),
+                                )
+                            })
                     })),
             )
     }
