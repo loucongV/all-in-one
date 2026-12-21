@@ -317,11 +317,14 @@ impl TerminalView {
     }
 
     pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(self.dialog, Some(Dialog::PickHost)) {
+        let Some(dialog) = self.dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        if matches!(dialog, Dialog::PickHost) {
             return self.render_host_picker_dialog(cx);
         }
-        let (title, body, label) = match self.dialog.as_ref().unwrap() {
-            Dialog::PickHost => unreachable!(),
+        let (title, body, label) = match dialog {
+            Dialog::PickHost => return self.render_host_picker_dialog(cx),
             Dialog::Rename(_) => (
                 "重命名终端",
                 form_input(&self.rename, false).into_any_element(),

@@ -787,14 +787,14 @@ impl SqlWorkbenchView {
                             menu.item(PopupMenuItem::new("复制单元格").on_click(
                                 move |_, _, cx| {
                                     let _ = v1.update(cx, |this, cx| {
-                                        this.copy_active_result("cell", cx);
+                                        this.copy_active_result(crate::views::sql::ResultCopyFormat::Cell, cx);
                                     });
                                 },
                             ))
                             .item(PopupMenuItem::new("复制当前行 (TSV)").on_click(
                                 move |_, _, cx| {
                                     let _ = v2.update(cx, |this, cx| {
-                                        this.copy_active_result("row", cx);
+                                        this.copy_active_result(crate::views::sql::ResultCopyFormat::RowTsv, cx);
                                     });
                                 },
                             ))
@@ -802,21 +802,21 @@ impl SqlWorkbenchView {
                             .item(PopupMenuItem::new("复制为 CSV").on_click(
                                 move |_, _, cx| {
                                     let _ = v3.update(cx, |this, cx| {
-                                        this.copy_active_result("csv", cx);
+                                        this.copy_active_result(crate::views::sql::ResultCopyFormat::Csv, cx);
                                     });
                                 },
                             ))
                             .item(PopupMenuItem::new("复制为 JSON").on_click(
                                 move |_, _, cx| {
                                     let _ = v4.update(cx, |this, cx| {
-                                        this.copy_active_result("json", cx);
+                                        this.copy_active_result(crate::views::sql::ResultCopyFormat::Json, cx);
                                     });
                                 },
                             ))
                             .item(PopupMenuItem::new("复制为 SQL INSERT").on_click(
                                 move |_, _, cx| {
                                     let _ = v5.update(cx, |this, cx| {
-                                        this.copy_active_result("insert", cx);
+                                        this.copy_active_result(crate::views::sql::ResultCopyFormat::SqlInsert, cx);
                                     });
                                 },
                             ))

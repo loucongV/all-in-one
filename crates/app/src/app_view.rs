@@ -1152,35 +1152,48 @@ impl AioApp {
         };
         for entry in item.entries() {
             if let ClipboardEntry::Image(img) = entry {
-                let (bytes, mime) =
-                    match aio_workbench::normalize_image_payload(img.bytes().to_vec(), "clipboard")
-                    {
-                        Ok(normalized) => normalized,
-                        Err(err) => {
-                            self.show_toast(format!("粘贴图片失败: {err}"), cx);
-                            return true;
+                let raw_bytes = img.bytes().to_vec();
+                let seq_hint = self.pending_images.len();
+                let runtime = self.service.runtime().clone();
+                // Offload BMP/TIFF -> PNG transcoding & disk write so large 4K Windows
+                // clipboard screenshots never block the UI thread on Ctrl+V.
+                cx.spawn(async move |this, cx| {
+                    let result = runtime
+                        .spawn_blocking(move || -> anyhow::Result<String> {
+                            let (bytes, mime) =
+                                aio_workbench::normalize_image_payload(raw_bytes, "clipboard")?;
+                            let ext = match mime {
+                                "image/jpeg" => "jpg",
+                                "image/webp" => "webp",
+                                "image/gif" => "gif",
+                                _ => "png",
+                            };
+                            let dir = aio_platform::env::clipboard_temp_dir();
+                            std::fs::create_dir_all(&dir)?;
+                            let ts = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0);
+                            let file = dir.join(format!("paste-{ts}-{seq_hint}.{ext}"));
+                            std::fs::write(&file, &bytes)?;
+                            Ok(file.to_string_lossy().into_owned())
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match result {
+                        Ok(Ok(path)) => {
+                            app.pending_images.push(path);
+                            app.show_toast("已粘贴剪贴板图片", cx);
                         }
-                    };
-                let ext = match mime {
-                    "image/jpeg" => "jpg",
-                    "image/webp" => "webp",
-                    "image/gif" => "gif",
-                    _ => "png",
-                };
-                let dir = aio_platform::env::clipboard_temp_dir();
-                if std::fs::create_dir_all(&dir).is_ok() {
-                    let ts = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let file = dir.join(format!("paste-{ts}-{}.{ext}", self.pending_images.len()));
-                    if std::fs::write(&file, &bytes).is_ok() {
-                        let p = file.to_string_lossy().into_owned();
-                        self.pending_images.push(p);
-                        self.show_toast("已粘贴剪贴板图片", cx);
-                        return true;
-                    }
-                }
+                        Ok(Err(err)) => {
+                            app.show_toast(format!("粘贴图片失败: {err}"), cx);
+                        }
+                        Err(err) => {
+                            app.show_toast(format!("粘贴图片任务异常: {err}"), cx);
+                        }
+                    });
+                })
+                .detach();
+                return true;
             }
         }
         false

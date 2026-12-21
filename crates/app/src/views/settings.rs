@@ -192,7 +192,9 @@ impl AioApp {
     fn save_parameters(&mut self, cx: &mut Context<Self>) {
         let mut settings = self.service.agent_settings();
         let kind = self.editor.kind;
-        let config = settings.agents.get_mut(&kind).unwrap();
+        let Some(config) = settings.agents.get_mut(&kind) else {
+            return;
+        };
         let env = self.editor.env();
         let path_changed = config.path(&env) != self.editor.path.as_deref();
         config.set_path(&env, self.editor.path.clone());
@@ -636,8 +638,10 @@ impl AioApp {
                                     .checked(config.enabled)
                                     .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
                                         let mut settings = this.service.agent_settings();
-                                        settings.agents.get_mut(&kind).unwrap().enabled = *enabled;
-                                        this.save_settings(settings, Some(kind), cx);
+                                        if let Some(cfg) = settings.agents.get_mut(&kind) {
+                                            cfg.enabled = *enabled;
+                                            this.save_settings(settings, Some(kind), cx);
+                                        }
                                     })),
                             ),
                     ),
