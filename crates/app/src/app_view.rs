@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,7 +13,7 @@ use aio_workbench::{
     UiPrefs, WorkbenchEvent, WorkbenchService, list_workspace_files,
 };
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, ImageFormat,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent,
     ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, Window, div, point, prelude::FluentBuilder as _, px,
@@ -86,6 +87,12 @@ pub enum ActiveModal {
     Usage,
     Mcp,
     AttachImage,
+    ImagePreview {
+        host_path: PathBuf,
+        title: String,
+        display_path: String,
+        zoom_percent: u16,
+    },
     CliPicker,
     SessionAction { sid: String, dialog: CommandDialog },
     RenameProject { project_id: String },
@@ -846,6 +853,45 @@ impl AioApp {
         cx.notify();
     }
 
+    pub fn open_image_preview(&mut self, path: String, cx: &mut Context<Self>) {
+        let env = self.current_project_env();
+        let candidate = env.to_host_path(&path);
+        let host_path = if candidate.exists() {
+            candidate
+        } else {
+            let direct = PathBuf::from(&path);
+            if direct.exists() {
+                direct
+            } else {
+                candidate
+            }
+        };
+        let title = host_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "图片预览".to_owned());
+        self.active_modal = Some(ActiveModal::ImagePreview {
+            host_path,
+            title,
+            display_path: path,
+            zoom_percent: 100,
+        });
+        cx.notify();
+    }
+
+    pub fn adjust_image_preview_zoom(&mut self, delta: i16, reset: bool, cx: &mut Context<Self>) {
+        if let Some(ActiveModal::ImagePreview { zoom_percent, .. }) = self.active_modal.as_mut() {
+            if reset {
+                *zoom_percent = 100;
+            } else {
+                let next = (*zoom_percent as i16 + delta).clamp(50, 300) as u16;
+                *zoom_percent = next;
+            }
+            cx.notify();
+        }
+    }
+
     pub fn refresh_image_browse_entries(&mut self, cx: &mut Context<Self>) {
         self.image_browse_seq = self.image_browse_seq.wrapping_add(1);
         let seq = self.image_browse_seq;
@@ -1093,10 +1139,19 @@ impl AioApp {
         };
         for entry in item.entries() {
             if let ClipboardEntry::Image(img) = entry {
-                let ext = match img.format() {
-                    ImageFormat::Jpeg => "jpg",
-                    ImageFormat::Webp => "webp",
-                    ImageFormat::Gif => "gif",
+                let (bytes, mime) =
+                    match aio_workbench::normalize_image_payload(img.bytes().to_vec(), "clipboard")
+                    {
+                        Ok(normalized) => normalized,
+                        Err(err) => {
+                            self.show_toast(format!("粘贴图片失败: {err}"), cx);
+                            return true;
+                        }
+                    };
+                let ext = match mime {
+                    "image/jpeg" => "jpg",
+                    "image/webp" => "webp",
+                    "image/gif" => "gif",
                     _ => "png",
                 };
                 let dir = aio_platform::env::clipboard_temp_dir();
@@ -1106,7 +1161,7 @@ impl AioApp {
                         .map(|d| d.as_millis())
                         .unwrap_or(0);
                     let file = dir.join(format!("paste-{ts}-{}.{ext}", self.pending_images.len()));
-                    if std::fs::write(&file, img.bytes()).is_ok() {
+                    if std::fs::write(&file, &bytes).is_ok() {
                         let p = file.to_string_lossy().into_owned();
                         self.pending_images.push(p);
                         self.show_toast("已粘贴剪贴板图片", cx);
@@ -2049,9 +2104,30 @@ impl AioApp {
             self.open_shortcuts_modal(window, cx);
             return true;
         }
-        if matches!(self.active_modal, Some(ActiveModal::Shortcuts)) && keystroke.key == "escape" {
+        if matches!(
+            self.active_modal,
+            Some(ActiveModal::Shortcuts | ActiveModal::ImagePreview { .. })
+        ) && keystroke.key == "escape"
+        {
             self.close_modal(cx);
             return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::ImagePreview { .. })) {
+            match keystroke.key.as_str() {
+                "+" | "=" => {
+                    self.adjust_image_preview_zoom(25, false, cx);
+                    return true;
+                }
+                "-" => {
+                    self.adjust_image_preview_zoom(-25, false, cx);
+                    return true;
+                }
+                "0" => {
+                    self.adjust_image_preview_zoom(0, true, cx);
+                    return true;
+                }
+                _ => {}
+            }
         }
         if (self.domain == DomainTab::Terminal || (self.domain == DomainTab::Agent && self.dock_open))
             && self.terminal.read(cx).has_focus(window, cx)

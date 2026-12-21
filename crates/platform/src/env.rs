@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -368,44 +369,114 @@ pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
     normalized.replace('\\', "/")
 }
 
+static WSL_SYMLINK_CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>> =
+    OnceLock::new();
+
+fn wsl_symlink_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>> {
+    WSL_SYMLINK_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Resolves a host-OS path that points to a Linux symlink over Windows' WSL 9P share
 /// (`\\wsl.localhost\<distro>\...` or `\\?\UNC\wsl.localhost\<distro>\...`).
 ///
-/// Fast-paths immediately when `std::fs::metadata(path)` succeeds or when `path` is not a WSL
-/// UNC path, so normal files pay zero subprocess overhead.
+/// Fast-paths immediately via in-memory cache or when `std::fs::metadata(path)` succeeds,
+/// so normal files and previously resolved symlinks pay zero subprocess overhead.
 pub fn resolve_wsl_symlink_host_path(path: &Path) -> PathBuf {
+    if let Ok(cache) = wsl_symlink_cache().lock()
+        && let Some(hit) = cache.get(path)
+    {
+        return hit.clone();
+    }
     if std::fs::metadata(path).is_ok() {
         return path.to_path_buf();
     }
-    let ExecutionEnv::Wsl { distro } = detect_wsl_env_from_host_path(path) else {
+    if !matches!(detect_wsl_env_from_host_path(path), ExecutionEnv::Wsl { .. }) {
         return path.to_path_buf();
-    };
-    let posix = map_host_to_wsl_path(&distro, &path.to_string_lossy());
-    let mut cmd = std::process::Command::new("wsl.exe");
-    cmd.arg("-d")
-        .arg(&distro)
-        .arg("--exec")
-        .arg("readlink")
-        .arg("-f")
-        .arg("--")
-        .arg(&posix)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    if let Ok(out) = cmd.output()
-        && out.status.success()
+    let batch = resolve_wsl_symlinks_batch(&[path.to_path_buf()]);
+    batch.get(path).cloned().unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Resolves multiple WSL symlink host paths in a single batched `wsl.exe` invocation per distro
+/// and caches every result in memory, avoiding N × subprocess latency when expanding symlinked
+/// directories over Windows 9P.
+pub fn resolve_wsl_symlinks_batch(
+    paths: &[PathBuf],
+) -> std::collections::HashMap<PathBuf, PathBuf> {
+    let mut out = std::collections::HashMap::with_capacity(paths.len());
+    let mut by_distro: std::collections::HashMap<String, Vec<(PathBuf, String)>> =
+        std::collections::HashMap::new();
+
     {
-        let resolved = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !resolved.is_empty() {
-            return map_wsl_to_host_path(&distro, &resolved, cfg!(windows));
+        let cache = wsl_symlink_cache().lock().ok();
+        for p in paths {
+            if let Some(hit) = cache.as_ref().and_then(|c| c.get(p)) {
+                out.insert(p.clone(), hit.clone());
+                continue;
+            }
+            if std::fs::metadata(p).is_ok() {
+                out.insert(p.clone(), p.clone());
+                continue;
+            }
+            if let ExecutionEnv::Wsl { distro } = detect_wsl_env_from_host_path(p) {
+                let posix = map_host_to_wsl_path(&distro, &p.to_string_lossy());
+                by_distro.entry(distro).or_default().push((p.clone(), posix));
+            } else {
+                out.insert(p.clone(), p.clone());
+            }
         }
     }
-    path.to_path_buf()
+
+    for (distro, items) in by_distro {
+        // Resolve every uncached symlink in this distro in one subprocess call.
+        let mut cmd = std::process::Command::new("wsl.exe");
+        cmd.arg("-d")
+            .arg(&distro)
+            .arg("--exec")
+            .arg("sh")
+            .arg("-c")
+            .arg(r#"for p in "$@"; do readlink -f -- "$p" 2>/dev/null || printf '\n'; done"#)
+            .arg("_");
+        for (_, posix) in &items {
+            cmd.arg(posix);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+
+        let resolved_lines: Vec<String> = match cmd.output() {
+            Ok(res) if res.status.success() => String::from_utf8_lossy(&res.stdout)
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        let mut cache_guard = wsl_symlink_cache().lock().ok();
+        if let Some(ref mut cache) = cache_guard
+            && cache.len() > 4_096
+        {
+            cache.clear();
+        }
+        for (idx, (orig, _)) in items.into_iter().enumerate() {
+            let mapped = resolved_lines
+                .get(idx)
+                .filter(|s| !s.is_empty())
+                .map(|s| map_wsl_to_host_path(&distro, s, cfg!(windows)))
+                .unwrap_or_else(|| orig.clone());
+            if let Some(ref mut cache) = cache_guard {
+                cache.insert(orig.clone(), mapped.clone());
+            }
+            out.insert(orig, mapped);
+        }
+    }
+
+    out
 }
 
 pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {

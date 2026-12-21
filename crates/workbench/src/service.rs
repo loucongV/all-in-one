@@ -1037,10 +1037,10 @@ impl WorkbenchService {
             } else {
                 project.env.read_file_bytes(p, 15 * 1024 * 1024).await?
             };
-            let mime = guess_image_mime(p).to_string();
-            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let (normalized_bytes, mime) = normalize_image_payload(bytes, p)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(normalized_bytes);
             images.push(ImageAttachment {
-                mime_type: mime,
+                mime_type: mime.to_string(),
                 base64_data: b64,
                 display_path: Some(p.clone()),
             });
@@ -1399,17 +1399,33 @@ fn select_allow_option(request: &aio_agent::PermissionRequest) -> Option<String>
         .map(|opt| opt.option_id.clone())
 }
 
-fn guess_image_mime(path: &str) -> &'static str {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        "image/jpeg"
-    } else if lower.ends_with(".webp") {
-        "image/webp"
-    } else if lower.ends_with(".gif") {
-        "image/gif"
-    } else {
-        "image/png"
+/// Detects the true image format from magic header bytes (never trusting file extensions)
+/// and transcodes formats unsupported by ACP/Codex (such as Windows clipboard BMP or TIFF)
+/// into standard PNG so payload bytes and MIME type always match.
+pub fn normalize_image_payload(bytes: Vec<u8>, path_hint: &str) -> Result<(Vec<u8>, &'static str)> {
+    if bytes.is_empty() {
+        return Err(anyhow!("图片附件内容为空: {path_hint}"));
     }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Ok((bytes, "image/png"));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok((bytes, "image/jpeg"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok((bytes, "image/webp"));
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Ok((bytes, "image/gif"));
+    }
+
+    // Transcode BMP / TIFF / other decoded image payloads into real PNG bytes.
+    let img = image::load_from_memory(&bytes)
+        .map_err(|err| anyhow!("无法解析图片格式 ({path_hint}): {err}"))?;
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .map_err(|err| anyhow!("图片转码为 PNG 失败 ({path_hint}): {err}"))?;
+    Ok((png_bytes, "image/png"))
 }
 
 /// Fast bounded file walk for `@` file path autocomplete (skips VCS & build output folders).
@@ -1903,5 +1919,29 @@ mod tests {
                 .title,
             "自动生成标题"
         );
+    }
+
+    #[test]
+    fn transcodes_bmp_payload_to_png_and_sniffs_real_magic_headers() {
+        // Synthesize a genuine 2x2 BMP image (like Windows clipboard CF_DIB screenshots)
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 120, 240, 255]));
+        let mut bmp_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bmp_bytes),
+                image::ImageFormat::Bmp,
+            )
+            .unwrap();
+        assert!(bmp_bytes.starts_with(b"BM"));
+
+        let (normalized, mime) = normalize_image_payload(bmp_bytes, "paste.png").unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(normalized.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+        // Real JPEG bytes pass through as image/jpeg even if extension is .png
+        let fake_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        let (out, jpeg_mime) = normalize_image_payload(fake_jpeg.clone(), "misnamed.png").unwrap();
+        assert_eq!(jpeg_mime, "image/jpeg");
+        assert_eq!(out, fake_jpeg);
     }
 }

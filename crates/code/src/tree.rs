@@ -88,6 +88,27 @@ pub fn flatten_tree(
     rows
 }
 
+/// Builds the visible flattened subtree beneath a single expanded directory `dir` starting at
+/// `child_depth`, allowing incremental folder expansion without re-reading the entire workspace.
+pub fn flatten_dir_subtree(
+    dir: &Path,
+    child_depth: usize,
+    expanded: &HashSet<PathBuf>,
+    show_hidden: bool,
+    compact_packages: bool,
+) -> Vec<TreeRow> {
+    let mut rows = Vec::new();
+    append_children(
+        dir,
+        child_depth,
+        expanded,
+        show_hidden,
+        compact_packages,
+        &mut rows,
+    );
+    rows
+}
+
 /// Expands every ancestor directory between `workspace_root` and `file_path` so
 /// "Select Opened File" reveals `file_path` in the flattened tree.
 pub fn expand_ancestors_to_file(
@@ -104,8 +125,9 @@ pub fn expand_ancestors_to_file(
     }
 
     let mut current_dir = ws;
+    let mut depth = 0usize;
     loop {
-        let children = list_display_children(&current_dir, show_hidden, compact_packages);
+        let children = list_display_children(&current_dir, depth, show_hidden, compact_packages);
         let Some(next) = children
             .into_iter()
             .find(|entry| entry.is_dir && target.starts_with(&entry.path) && target != entry.path)
@@ -114,6 +136,7 @@ pub fn expand_ancestors_to_file(
         };
         expanded.insert(next.path.clone());
         current_dir = next.path;
+        depth += 1;
     }
 }
 
@@ -125,7 +148,7 @@ fn append_children(
     compact_packages: bool,
     out: &mut Vec<TreeRow>,
 ) {
-    let entries = list_display_children(dir, show_hidden, compact_packages);
+    let entries = list_display_children(dir, depth, show_hidden, compact_packages);
     for entry in entries {
         let is_expanded = entry.is_dir && expanded.contains(&entry.path);
         let path = entry.path.clone();
@@ -152,8 +175,13 @@ fn append_children(
     }
 }
 
-fn list_display_children(dir: &Path, show_hidden: bool, compact_packages: bool) -> Vec<RawEntry> {
-    let mut entries = read_dir_filtered(dir, show_hidden);
+fn list_display_children(
+    dir: &Path,
+    depth: usize,
+    show_hidden: bool,
+    compact_packages: bool,
+) -> Vec<RawEntry> {
+    let mut entries = read_dir_filtered(dir, depth, show_hidden);
     if compact_packages {
         for entry in &mut entries {
             if entry.is_dir
@@ -161,7 +189,7 @@ fn list_display_children(dir: &Path, show_hidden: bool, compact_packages: bool) 
                 && !entry.is_git_repo
                 && is_jvm_package_dir(&entry.path)
             {
-                compact_single_child_package_chain(entry, show_hidden);
+                compact_single_child_package_chain(entry, depth, show_hidden);
             }
         }
     }
@@ -173,20 +201,51 @@ fn list_display_children(dir: &Path, show_hidden: bool, compact_packages: bool) 
     entries
 }
 
-fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
+fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntry> {
     let effective_dir = aio_platform::env::resolve_wsl_symlink_host_path(dir);
     let Ok(read_dir) = fs::read_dir(&effective_dir) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+
+    // Collect entries in one pass and batch-resolve any symlinks whose target metadata cannot
+    // be read directly over Windows' WSL 9P share (1 subprocess instead of N).
+    let mut pending: Vec<(String, PathBuf, Option<fs::FileType>)> = Vec::new();
+    let mut symlinks_to_resolve: Vec<PathBuf> = Vec::new();
     for item in read_dir.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
         let path = item.path();
         let ft = item.file_type().ok();
+        if ft.as_ref().is_some_and(|t| t.is_symlink()) {
+            symlinks_to_resolve.push(path.clone());
+        }
+        pending.push((name, path, ft));
+    }
+
+    let resolved_symlinks = if symlinks_to_resolve.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        aio_platform::env::resolve_wsl_symlinks_batch(&symlinks_to_resolve)
+    };
+
+    // `.git` and Maven/Cargo/Node module markers live at shallow project/submodule levels;
+    // skipping those 11 `stat()` probes per folder at deep levels keeps large trees & symlinks fast.
+    let probe_project_markers = depth <= 2;
+
+    let mut out = Vec::with_capacity(pending.len());
+    for (name, path, ft) in pending {
         let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
+        let resolved_path = if is_symlink {
+            resolved_symlinks
+                .get(&path)
+                .map(PathBuf::as_path)
+                .unwrap_or(path.as_path())
+        } else {
+            path.as_path()
+        };
         let is_dir = if is_symlink {
-            let resolved = aio_platform::env::resolve_wsl_symlink_host_path(&path);
-            fs::metadata(&resolved).map(|m| m.is_dir()).unwrap_or(false)
+            fs::metadata(resolved_path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
         } else {
             ft.as_ref().is_some_and(|t| t.is_dir())
         };
@@ -201,9 +260,9 @@ fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
             continue;
         }
 
-        let is_git_repo = is_dir && path.join(".git").exists();
+        let is_git_repo = is_dir && probe_project_markers && resolved_path.join(".git").exists();
         let dir_role = if is_dir {
-            classify_dir_role(&path, &name)
+            classify_dir_role(resolved_path, &name, probe_project_markers)
         } else {
             TreeDirRole::Normal
         };
@@ -220,7 +279,7 @@ fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
     out
 }
 
-fn classify_dir_role(path: &Path, name: &str) -> TreeDirRole {
+fn classify_dir_role(path: &Path, name: &str, probe_module_markers: bool) -> TreeDirRole {
     if EXCLUDED_DIRS.contains(&name) {
         return TreeDirRole::Excluded;
     }
@@ -234,7 +293,7 @@ fn classify_dir_role(path: &Path, name: &str) -> TreeDirRole {
     if norm.ends_with("/src/main/resources") || norm.ends_with("/src/test/resources") {
         return TreeDirRole::ResourcesRoot;
     }
-    if MODULE_MARKERS.iter().any(|m| path.join(m).is_file()) {
+    if probe_module_markers && MODULE_MARKERS.iter().any(|m| path.join(m).is_file()) {
         return TreeDirRole::Module;
     }
     TreeDirRole::Normal
@@ -243,11 +302,11 @@ fn classify_dir_role(path: &Path, name: &str) -> TreeDirRole {
 /// IDEA Compact Middle Packages: collapses single-subdirectory package chains beneath
 /// JVM source roots (`com` -> `workhub` -> `devops` becomes `com.workhub.devops`),
 /// while keeping `src -> main -> java` cleanly separate like IDEA.
-fn compact_single_child_package_chain(entry: &mut RawEntry, show_hidden: bool) {
+fn compact_single_child_package_chain(entry: &mut RawEntry, depth: usize, show_hidden: bool) {
     let mut guard = 0usize;
     while guard < 16 {
         guard += 1;
-        let children = read_dir_filtered(&entry.path, show_hidden);
+        let children = read_dir_filtered(&entry.path, depth + guard, show_hidden);
         if children.len() != 1 || !children[0].is_dir || children[0].is_git_repo {
             break;
         }

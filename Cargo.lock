@@ -351,6 +351,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs",
+ "image",
  "percent-encoding",
  "rusqlite",
  "serde",

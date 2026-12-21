@@ -12,7 +12,7 @@ use crate::app_view::{AioApp, CachedReplyMeta};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, tip,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,10 +244,30 @@ impl AioApp {
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
-                                    .children(image_paths.iter().map(|p| {
-                                        img(env.to_host_path(p))
-                                            .max_h(px(160.0))
-                                            .rounded_md()
+                                    .children(image_paths.iter().enumerate().map(|(img_i, p)| {
+                                        let click_p = p.clone();
+                                        let host_path = env.to_host_path(p);
+                                        let img_src = if host_path.exists() {
+                                            host_path
+                                        } else {
+                                            std::path::PathBuf::from(p)
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "user-msg-img-{idx}-{img_i}"
+                                            )))
+                                            .cursor_pointer()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .p_0p5()
+                                            .bg(c(BG_PANEL))
+                                            .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                            .tooltip(tip("点击预览大图"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_image_preview(click_p.clone(), cx);
+                                            }))
+                                            .child(img(img_src).max_h(px(160.0)).rounded_md())
                                     })),
                             )
                         }),
@@ -562,6 +582,12 @@ impl AioApp {
                                 .pt_1()
                                 .children(inline_images.into_iter().enumerate().map(|(i, p)| {
                                     let click_p = p.clone();
+                                    let host_path = env.to_host_path(&p);
+                                    let img_src = if host_path.exists() {
+                                        host_path
+                                    } else {
+                                        std::path::PathBuf::from(&p)
+                                    };
                                     div()
                                         .id(SharedString::from(format!("inline-img-{idx}-{i}")))
                                         .cursor_pointer()
@@ -570,15 +596,12 @@ impl AioApp {
                                         .border_color(c(BORDER_SUBTLE))
                                         .p_1()
                                         .bg(c(BG_PANEL))
-                                        .hover(|s| s.border_color(c(BORDER_STRONG)))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_preview(click_p.clone(), false, window, cx);
+                                        .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                        .tooltip(tip("点击预览大图"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_image_preview(click_p.clone(), cx);
                                         }))
-                                        .child(
-                                            img(env.to_host_path(&p))
-                                                .max_h(px(240.0))
-                                                .rounded_md(),
-                                        )
+                                        .child(img(img_src).max_h(px(240.0)).rounded_md())
                                 })),
                         )
                     })
@@ -1074,7 +1097,12 @@ fn extract_existing_image_paths(
     }
     let mut found = Vec::new();
     for token in markdown.split_whitespace() {
-        let cleaned = token.trim_matches(|ch: char| {
+        // Also unwrap Markdown image/link syntax like `![alt](/path/to/img.png)` or `[img](file:///...)`.
+        let inner = token
+            .rsplit_once("](")
+            .map(|(_, url)| url)
+            .unwrap_or(token);
+        let cleaned = inner.trim_matches(|ch: char| {
             matches!(ch, '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',' | ';' | '<' | '>')
         });
         let candidate = cleaned.strip_prefix("file://").unwrap_or(cleaned);

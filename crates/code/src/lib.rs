@@ -53,7 +53,7 @@ pub use subproject::{
     CodeLanguage, SubprojectInfo, SubprojectKey, detect_subproject_root, disambiguate_display_names,
     discover_subprojects,
 };
-pub use tree::{TreeDirRole, TreeRow, expand_ancestors_to_file, flatten_tree};
+pub use tree::{TreeDirRole, TreeRow, expand_ancestors_to_file, flatten_dir_subtree, flatten_tree};
 
 pub use ide_core;
 pub use ide_index;

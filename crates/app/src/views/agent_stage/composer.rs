@@ -1,8 +1,9 @@
 use aio_agent::{ConfigKey, SelectOption};
 use aio_workbench::SessionViewSnapshot;
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, hsla, img, point, prelude::FluentBuilder as _, px,
+    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, hsla, img, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
@@ -531,8 +532,14 @@ impl AioApp {
                                         .gap_2()
                                         .children(self.pending_images.iter().enumerate().map(
                                             |(idx, path)| {
-                                                let host_path =
+                                                let click_p = path.clone();
+                                                let mapped =
                                                     self.current_project_env().to_host_path(path);
+                                                let host_path = if mapped.exists() {
+                                                    mapped
+                                                } else {
+                                                    std::path::PathBuf::from(path)
+                                                };
                                                 let fname = host_path
                                                     .file_name()
                                                     .and_then(|n| n.to_str())
@@ -549,9 +556,20 @@ impl AioApp {
                                                     .bg(c(BG_CARD))
                                                     .border_1()
                                                     .border_color(c(BORDER_SUBTLE))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                                    .tooltip(tip("点击预览图片"))
                                                     .flex()
                                                     .items_center()
                                                     .gap_2()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.open_image_preview(
+                                                                click_p.clone(),
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
                                                     .child(
                                                         img(host_path)
                                                             .w(px(30.0))
@@ -579,6 +597,10 @@ impl AioApp {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     this.remove_pending_image(

@@ -1201,13 +1201,95 @@ impl CodeWorkbenchView {
     }
 
     pub fn toggle_tree_dir(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        let Some(ws_id) = self.store.active_workspace_id.clone() else {
+        let Some(ws) = self.active_workspace().cloned() else {
             return;
         };
-        let set = self.expanded_dirs.entry(ws_id).or_default();
-        if !set.remove(&dir) {
-            set.insert(dir);
+        let ws_id = ws.id.clone();
+        let show_hidden = ws.show_hidden;
+        let compact_packages = ws.compact_packages;
+
+        let set = self.expanded_dirs.entry(ws_id.clone()).or_default();
+        let now_expanded = if set.remove(&dir) {
+            false
+        } else {
+            set.insert(dir.clone());
+            true
+        };
+        let expanded_snapshot = set.clone();
+
+        // Fast incremental splice:
+        // - Collapsing removes descendant rows in O(N) memory with ZERO filesystem I/O.
+        // - Expanding reads ONLY the clicked directory's subtree off the UI thread instead of
+        //   re-walking every other expanded directory (huge win on WSL symlinks / 9P mounts).
+        if let Some(row_idx) = self.tree_rows.iter().position(|r| r.path == dir) {
+            let parent_depth = self.tree_rows[row_idx].depth;
+            if !now_expanded {
+                self.tree_rows[row_idx].expanded = false;
+                let mut end = row_idx + 1;
+                while end < self.tree_rows.len() && self.tree_rows[end].depth > parent_depth {
+                    end += 1;
+                }
+                if end > row_idx + 1 {
+                    self.tree_rows.drain(row_idx + 1..end);
+                }
+                self.persist_state(cx);
+                cx.notify();
+                return;
+            }
+
+            // Immediately flip chevron so the click feels responsive while the single folder loads.
+            self.tree_rows[row_idx].expanded = true;
+            self.persist_state(cx);
+            cx.notify();
+
+            self.tree_rebuild_seq = self.tree_rebuild_seq.wrapping_add(1);
+            let seq = self.tree_rebuild_seq;
+            let runtime = self.runtime.clone();
+            let dir_for_scan = dir.clone();
+
+            cx.spawn(async move |this, cx| {
+                let children = runtime
+                    .spawn_blocking(move || {
+                        aio_code::flatten_dir_subtree(
+                            &dir_for_scan,
+                            parent_depth + 1,
+                            &expanded_snapshot,
+                            show_hidden,
+                            compact_packages,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                let _ = this.update(cx, |view, cx| {
+                    if view.tree_rebuild_seq != seq
+                        || view.store.active_workspace_id.as_deref() != Some(ws_id.as_str())
+                    {
+                        return;
+                    }
+                    let still_expanded = view
+                        .expanded_dirs
+                        .get(&ws_id)
+                        .is_some_and(|s| s.contains(&dir));
+                    if !still_expanded {
+                        return;
+                    }
+                    if let Some(idx) = view.tree_rows.iter().position(|r| r.path == dir) {
+                        let depth = view.tree_rows[idx].depth;
+                        view.tree_rows[idx].expanded = true;
+                        let mut end = idx + 1;
+                        while end < view.tree_rows.len() && view.tree_rows[end].depth > depth {
+                            end += 1;
+                        }
+                        view.tree_rows.splice(idx + 1..end, children);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
         }
+
         self.rebuild_tree(None, cx);
         self.persist_state(cx);
         cx.notify();
