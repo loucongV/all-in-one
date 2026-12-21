@@ -5,7 +5,7 @@
 # Dependencies & build artifacts
 node_modules/
 dist/
-build/
+/build/
 *.log
 
 # Local configs & env

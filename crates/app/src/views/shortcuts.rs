@@ -107,8 +107,14 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     ShortcutEntry {
         category: ShortcutCategory::Agent,
         title: "发送消息",
-        description: "在提示词输入框中发送当前消息给智能体",
+        description: "在提示词输入框中发送当前消息给智能体（执行中按 Enter 加入队列）",
         keys: &["Enter"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Agent,
+        title: "运行中立即插话",
+        description: "智能体执行期间立即插入补充指令，无需等待当前轮次结束",
+        keys: &["Alt+M"],
     },
     ShortcutEntry {
         category: ShortcutCategory::Agent,
@@ -224,6 +230,18 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
         title: "切换底部 Git 提交日志",
         description: "展开或收起底部 Git Log 历史与单次提交 Diff 面板（IDEA 默认）",
         keys: &["Alt+9"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "打开右侧 Maven / 构建工具窗",
+        description: "查看多模块 Maven Lifecycle / Profiles、Node 脚本及构建配置",
+        keys: &["Alt+8"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "跳转到接口 / 父类声明",
+        description: "从实现类或 @Override 方法向上跳转到对应接口/父类声明（IDEA 默认）",
+        keys: &["Ctrl+U"],
     },
     // 终端
     ShortcutEntry {

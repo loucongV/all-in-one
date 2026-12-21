@@ -4,6 +4,7 @@
 //! indexing, searching, syntax analysis, and LSP lifecycle behind AIO's workspace and
 //! subproject resource governance layer.
 
+pub mod build;
 pub mod endpoints;
 pub mod git;
 pub mod highlight;
@@ -14,6 +15,11 @@ pub mod state;
 pub mod subproject;
 pub mod tree;
 
+pub use build::{
+    BuildCommandSpec, BuildConfigStore, BuildErrorLoc, BuildKind, BuildProject, BuildTaskItem,
+    MavenModuleInfo, NodePackageManager, WorkspaceBuildConfig, build_command_spec,
+    default_maven_lifecycles, discover_build_projects, parse_build_error_location,
+};
 pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
 pub use git::{
     DiffLineKind, GitBranchItem, GitBranchSummary, GitChangeEntry, GitCommitEntry, GitCommitFile,

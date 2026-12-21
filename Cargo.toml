@@ -56,3 +56,8 @@ ide-lsp = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49
 ide-tools = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-db = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
 ide-ssh = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+
+# Optimize third-party crates (GPUI, Taffy layout, D3D11 renderer, tree-sitter) in Debug builds
+# so `All-in-One · DEV` runs at near-Release responsiveness while workspace crates stay fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

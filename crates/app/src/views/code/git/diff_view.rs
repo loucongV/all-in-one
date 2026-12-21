@@ -1,6 +1,6 @@
 //! Editor-stage Diff viewer supporting IDEA-style Side-by-Side (default) and Unified views.
 
-use aio_code::{DiffLineKind, SideBySideCell, SideBySideRow, UnifiedDiffRow};
+use aio_code::{DiffLineKind, GitFileKind, SideBySideCell, SideBySideRow, UnifiedDiffRow};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -38,13 +38,18 @@ impl CodeWorkbenchView {
         } else {
             active.rel_path.clone()
         };
-        let is_working_tree = matches!(active.source, DiffSource::WorkingTree { .. });
+        let is_deleted = matches!(
+            active.source,
+            DiffSource::WorkingTree {
+                kind: GitFileKind::Deleted
+            }
+        );
         let open_path = self
             .git
             .repo_by_root(&active.repo_root)
             .map(|r| r.host_file_path(&active.rel_path))
             .unwrap_or_else(|| active.repo_root.join(&active.rel_path));
-        let rollback_entry = is_working_tree
+        let rollback_entry = matches!(active.source, DiffSource::WorkingTree { .. })
             .then(|| self.git.find_change(&active.repo_root, &active.rel_path).cloned())
             .flatten();
         let rollback_repo = active.repo_root.clone();
@@ -154,7 +159,7 @@ impl CodeWorkbenchView {
                                         cx,
                                     )),
                             )
-                            .when(open_path.is_file(), |d| {
+                            .when(!is_deleted, |d| {
                                 d.child(
                                     div()
                                         .id("code-diff-open-source")

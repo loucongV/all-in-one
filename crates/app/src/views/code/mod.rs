@@ -4,6 +4,7 @@
 //! Keeps workspace state completely separate from Agent projects, persisted in AIO's
 //! SQLite `app_kv` (`code.workbench.v1`), never writing into opened project directories.
 
+pub mod build;
 pub mod git;
 mod lsp;
 mod render;
@@ -165,6 +166,7 @@ pub enum CodeOverlay {
     RecentFiles,
     GoToLine,
     GitBranches,
+    BuildSettings,
     Locations {
         title: String,
         items: Vec<NavCandidate>,
@@ -264,6 +266,7 @@ pub struct CodeWorkbenchView {
     pub(super) notice: Option<(String, bool)>,
     pub(super) notice_seq: u64,
     pub(super) git: git::GitState,
+    pub(super) build: build::BuildState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -367,6 +370,7 @@ impl CodeWorkbenchView {
         );
 
         let git = git::GitState::new(window, cx);
+        let build = build::BuildState::new(&db, window, cx);
         let sub_git_branch_filter = cx.subscribe_in(
             &git.branch_filter_input,
             window,
@@ -460,6 +464,7 @@ impl CodeWorkbenchView {
             notice: None,
             notice_seq: 0,
             git,
+            build,
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -667,6 +672,8 @@ impl CodeWorkbenchView {
         self.rebuild_tree(None, cx);
         self.git.clear_for_workspace();
         self.refresh_git(cx);
+        self.build.clear_for_workspace();
+        self.refresh_build_projects(cx);
 
         for raw in &ws.open_files {
             let path = PathBuf::from(raw);
@@ -809,6 +816,7 @@ impl CodeWorkbenchView {
                 self.active_split = None;
                 self.tree_rows.clear();
                 self.git.clear_for_workspace();
+                self.build.clear_for_workspace();
                 if let Ok(mut guard) = self.endpoint_index.write() {
                     *guard = None;
                 }
@@ -1083,8 +1091,6 @@ impl CodeWorkbenchView {
             set.insert(dir);
         }
         self.rebuild_tree(None, cx);
-        self.git.clear_for_workspace();
-        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1110,8 +1116,6 @@ impl CodeWorkbenchView {
             set.insert(dir);
         }
         self.rebuild_tree(None, cx);
-        self.git.clear_for_workspace();
-        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1125,8 +1129,6 @@ impl CodeWorkbenchView {
             set.clear();
         }
         self.rebuild_tree(None, cx);
-        self.git.clear_for_workspace();
-        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -2512,6 +2514,10 @@ impl CodeWorkbenchView {
         }
         if alt && !ctrl && !shift && key == "9" {
             self.toggle_git_log_panel(cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if alt && !ctrl && !shift && key == "8" {
+            self.toggle_build_panel(cx);
             return CodeKeyOutcome::Handled;
         }
 

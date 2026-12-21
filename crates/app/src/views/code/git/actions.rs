@@ -929,6 +929,7 @@ impl CodeWorkbenchView {
     pub fn toggle_git_log_panel(&mut self, cx: &mut Context<Self>) {
         self.git.log_open = !self.git.log_open;
         if self.git.log_open {
+            self.build.output_open = false;
             if self.git.repos.is_empty() {
                 self.refresh_git(cx);
             } else {

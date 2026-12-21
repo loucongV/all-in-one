@@ -16,6 +16,7 @@ use gpui_component::input::Editor;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::text::TextView;
 
+use super::build::CODE_RIGHT_RAIL_WIDTH;
 use super::git::CodeSideTool;
 use super::{
     CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, MarkdownViewMode, NavCandidate,
@@ -117,13 +118,143 @@ impl CodeWorkbenchView {
                                     })
                                     .into_any_element()
                             })
-                            .when(self.git.log_open, |d| d.child(self.render_git_log_panel(cx))),
-                    ),
+                            .when(self.git.log_open, |d| d.child(self.render_git_log_panel(cx)))
+                            .when(self.build.output_open, |d| {
+                                d.child(self.render_build_output_panel(cx))
+                            }),
+                    )
+                    .when(self.build.panel_open, |d| {
+                        d.child(self.render_build_tool_window(cx))
+                    })
+                    .child(self.render_code_right_tool_rail(cx)),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
             })
+    }
+
+    fn render_code_right_tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let build_open = self.build.panel_open;
+        let output_open = self.build.output_open;
+        let running = self.build.is_running();
+
+        div()
+            .w(px(CODE_RIGHT_RAIL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_l_1()
+            .border_color(c(BORDER_SUBTLE))
+            .py_2()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("code-right-rail-build")
+                            .relative()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(if build_open {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if build_open {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("Maven / 构建工具窗 (Alt+8)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_build_panel(cx);
+                            }))
+                            .child(icon(IconName::Package, 17.0).text_color(if build_open {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            }))
+                            .when(running, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(5.0))
+                                        .right(px(5.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(c(ACCENT_GREEN)),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .id("code-right-rail-build-output")
+                            .relative()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(if output_open {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if output_open {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("切换底部构建输出面板"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_build_output_panel(cx);
+                            }))
+                            .child(icon(IconName::Hammer, 16.5).text_color(if output_open {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            }))
+                            .when(running, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(5.0))
+                                        .right(px(5.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(c(ACCENT_GREEN)),
+                                )
+                            }),
+                    ),
+            )
     }
 
     fn render_code_tool_rail(
@@ -1235,7 +1366,10 @@ impl CodeWorkbenchView {
                     .w_full()
                     .max_w(px(880.0))
                     .child(
-                        TextView::markdown(md_id, content)
+                        TextView::markdown(
+                            md_id,
+                            crate::views::markdown::normalize_cjk_markdown_emphasis(&content),
+                        )
                             .selectable(true)
                             .on_link_click(move |href, _ev, window, cx| {
                                 let target = href.to_string();
@@ -1761,6 +1895,7 @@ impl CodeWorkbenchView {
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
             CodeOverlay::GitBranches => self.render_git_branches_modal(cx).into_any_element(),
+            CodeOverlay::BuildSettings => self.render_build_settings_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
                 .into_any_element(),

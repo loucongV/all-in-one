@@ -168,26 +168,30 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
         return true;
     }
 
-    let ws_canon = fs::canonicalize(workspace_root)
-        .map(|p| normalize_for_prefix(&p))
-        .unwrap_or_else(|_| logical_ws.clone());
-    let file_canon = fs::canonicalize(file_path)
-        .map(|p| normalize_for_prefix(&p))
-        .unwrap_or_else(|_| logical_file.clone());
-    if is_dep_cache(&file_canon) {
-        return true;
-    }
-
     let inside_logical = logical_file == logical_ws
         || logical_file
             .strip_prefix(&logical_ws)
             .is_some_and(|rest| rest.starts_with('/'));
+    if inside_logical {
+        return false;
+    }
+
+    let ws_canon = fs::canonicalize(workspace_root)
+        .map(|p| normalize_for_prefix(&p))
+        .unwrap_or_else(|_| logical_ws);
+    let file_canon = fs::canonicalize(file_path)
+        .map(|p| normalize_for_prefix(&p))
+        .unwrap_or_else(|_| logical_file);
+    if is_dep_cache(&file_canon) {
+        return true;
+    }
+
     let inside_canon = file_canon == ws_canon
         || file_canon
             .strip_prefix(&ws_canon)
             .is_some_and(|rest| rest.starts_with('/'));
 
-    !(inside_logical || inside_canon)
+    !inside_canon
 }
 
 #[derive(Debug, Clone)]
