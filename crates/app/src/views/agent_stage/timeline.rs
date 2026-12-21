@@ -360,16 +360,28 @@ fn strip_recommended_tag(raw: &str) -> (String, bool) {
     (trimmed.to_owned(), false)
 }
 
+/// Shared context passed while rendering a virtualized timeline block so click handlers
+/// can re-measure only the affected block without resetting the list's scroll anchor.
+#[derive(Clone, Copy)]
+pub(super) struct TimelineBlockContext<'a> {
+    pub block_ix: usize,
+    pub session_id: &'a str,
+    pub cwd: &'a str,
+    pub status: SessionStatus,
+}
+
 impl AioApp {
     fn render_timeline_item(
         &self,
-        session_id: &str,
+        rctx: TimelineBlockContext<'_>,
         idx: usize,
         item: &TimelineItem,
-        cwd: &str,
         allow_interactive_choices: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let block_ix = rctx.block_ix;
+        let session_id = rctx.session_id;
+        let cwd = rctx.cwd;
         match item {
             TimelineItem::UserMessage {
                 text,
@@ -503,7 +515,9 @@ impl AioApp {
                                 if !this.expanded_thoughts.remove(&toggle_key) {
                                     this.expanded_thoughts.insert(toggle_key.clone());
                                 }
-                                this.timeline_list_state.remeasure();
+                                this.timeline_list_state.pause_following_tail();
+                                this.timeline_list_state
+                                    .remeasure_items(block_ix..block_ix + 1);
                                 cx.notify();
                             }))
                             .child(
@@ -1274,7 +1288,8 @@ impl AioApp {
             }
 
             TimelineItem::ToolCall(tc) => {
-                self.render_tool_card(idx, tc, cwd, cx).into_any_element()
+                self.render_tool_card(block_ix, idx, tc, cwd, cx)
+                    .into_any_element()
             }
 
             TimelineItem::Permission {
@@ -1473,10 +1488,8 @@ impl AioApp {
     /// into a single expandable summary row, while keeping any currently running step visible.
     pub(super) fn render_timeline_block(
         &self,
-        session_id: &str,
+        rctx: TimelineBlockContext<'_>,
         timeline: &[TimelineItem],
-        cwd: &str,
-        status: SessionStatus,
         block: &TimelineBlock,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1491,10 +1504,9 @@ impl AioApp {
                 if *collapsed_len >= 2 {
                     rows.push(
                         self.render_activity_group(
-                            session_id,
+                            rctx,
                             *block_start,
                             &slice[..*collapsed_len],
-                            cwd,
                             cx,
                         )
                         .into_any_element(),
@@ -1508,10 +1520,9 @@ impl AioApp {
                 for (offset, item) in timeline[tail_start..*block_end].iter().enumerate() {
                     rows.push(
                         self.render_timeline_item(
-                            session_id,
+                            rctx,
                             tail_start + offset,
                             item,
-                            cwd,
                             false,
                             cx,
                         )
@@ -1531,10 +1542,9 @@ impl AioApp {
                 allow_interactive_choices,
             } => self
                 .render_timeline_item(
-                    session_id,
+                    rctx,
                     *idx,
                     &timeline[*idx],
-                    cwd,
                     *allow_interactive_choices,
                     cx,
                 )
@@ -1561,7 +1571,7 @@ impl AioApp {
                                 .w(px(6.0))
                                 .h(px(6.0))
                                 .rounded_full()
-                                .bg(status_color(status)),
+                                .bg(status_color(rctx.status)),
                         )
                         .child(
                             div()
@@ -1578,13 +1588,13 @@ impl AioApp {
 
     fn render_activity_group(
         &self,
-        session_id: &str,
+        rctx: TimelineBlockContext<'_>,
         start_idx: usize,
         items: &[TimelineItem],
-        cwd: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let group_key = format!("activity-grp-{session_id}-{start_idx}");
+        let block_ix = rctx.block_ix;
+        let group_key = format!("activity-grp-{}-{start_idx}", rctx.session_id);
         let expanded = self.expanded_tool_groups.contains(&group_key);
         let toggle_key = group_key.clone();
         let (heading, summary, has_failure) = summarize_activity_group(items);
@@ -1611,7 +1621,9 @@ impl AioApp {
                         if !this.expanded_tool_groups.remove(&toggle_key) {
                             this.expanded_tool_groups.insert(toggle_key.clone());
                         }
-                        this.timeline_list_state.remeasure();
+                        this.timeline_list_state.pause_following_tail();
+                        this.timeline_list_state
+                            .remeasure_items(block_ix..block_ix + 1);
                         cx.notify();
                     }))
                     .child(
@@ -1685,10 +1697,9 @@ impl AioApp {
                         .gap_0p5()
                         .children(items.iter().enumerate().map(|(offset, item)| {
                             self.render_timeline_item(
-                                session_id,
+                                rctx,
                                 start_idx + offset,
                                 item,
-                                cwd,
                                 false,
                                 cx,
                             )

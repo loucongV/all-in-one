@@ -926,9 +926,14 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
-        let show_scroll_to_bottom = match self.timeline_list_state.is_scrolled_to_end() {
-            Some(at_end) => !at_end,
-            None => self.timeline_show_scroll_to_bottom,
+        let is_scrollable = self.timeline_list_state.max_offset_for_scrollbar().y > px(1.0);
+        let show_scroll_to_bottom = if !is_scrollable {
+            false
+        } else {
+            match self.timeline_list_state.is_scrolled_to_end() {
+                Some(at_end) => !at_end,
+                None => !self.timeline_list_state.is_following_tail(),
+            }
         };
 
         let running_status_text: Option<String> = if is_running {
@@ -968,56 +973,39 @@ impl AioApp {
         };
 
         // Build lightweight virtualized block descriptors (O(N) slice scan, zero GPUI elements)
-        // and sync `ListState` incrementally so scrolling & streaming only touch visible rows.
+        // and sync `ListState` incrementally so scrolling & streaming never reset scroll position.
         let blocks = Rc::new(build_timeline_blocks(
             &snap.timeline,
             is_running,
             running_status_text,
         ));
-        let tail_text_len = match snap.timeline.last() {
-            Some(TimelineItem::AssistantMessage { text, .. })
-            | Some(TimelineItem::Thought { text, .. })
-            | Some(TimelineItem::UserMessage { text, .. }) => text.len(),
-            Some(TimelineItem::ToolCall(tc)) => {
-                tc.raw_output.as_ref().map_or(0, String::len)
-                    + tc.diff_preview.as_ref().map_or(0, String::len)
-                    + tc.status.len()
-            }
-            Some(TimelineItem::Permission {
-                resolved_option, ..
-            }) => usize::from(resolved_option.is_some()),
-            Some(TimelineItem::SystemNotice { message, .. }) => message.len(),
-            None => 0,
-        };
-        let tail_fingerprint = (snap.timeline.len(), tail_text_len);
+        let block_fingerprints: Vec<u64> = blocks
+            .iter()
+            .map(|b| fingerprint_timeline_block(b, &snap.timeline))
+            .collect();
         let block_count = blocks.len();
         {
             let mut sync = self.timeline_list_sync.borrow_mut();
             if sync.session_id != snap.record.id {
-                self.timeline_list_state.reset(block_count);
+                self.timeline_list_state.reset_with_uniform_height(
+                    block_count,
+                    px(TIMELINE_ESTIMATED_BLOCK_HEIGHT),
+                );
                 self.timeline_list_state.set_follow_mode(FollowMode::Tail);
                 self.timeline_list_state.scroll_to_end();
                 sync.session_id = snap.record.id.clone();
-                sync.block_count = block_count;
-                sync.tail_fingerprint = tail_fingerprint;
-            } else if block_count != sync.block_count {
-                if block_count > sync.block_count {
-                    self.timeline_list_state
-                        .splice(sync.block_count..sync.block_count, block_count - sync.block_count);
-                    // Also re-measure the item right before the splice if its text grew.
-                    if sync.block_count > 0 {
-                        self.timeline_list_state
-                            .remeasure_items(sync.block_count - 1..sync.block_count);
-                    }
-                } else {
-                    self.timeline_list_state.reset(block_count);
+                sync.block_fingerprints = block_fingerprints;
+            } else {
+                let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
+                if let Some((range, count)) = diff.splice {
+                    self.timeline_list_state.splice(range, count);
                 }
-                sync.block_count = block_count;
-                sync.tail_fingerprint = tail_fingerprint;
-            } else if tail_fingerprint != sync.tail_fingerprint && block_count > 0 {
-                self.timeline_list_state
-                    .remeasure_items(block_count - 1..block_count);
-                sync.tail_fingerprint = tail_fingerprint;
+                if let Some(range) = diff.remeasure {
+                    self.timeline_list_state.remeasure_items(range);
+                }
+                if sync.block_fingerprints != block_fingerprints {
+                    sync.block_fingerprints = block_fingerprints;
+                }
             }
         }
 
@@ -1193,10 +1181,13 @@ impl AioApp {
                             let snap_ref = &snap_for_list;
                             let content = app_entity.update(cx, |this, cx| {
                                 this.render_timeline_block(
-                                    &snap_ref.record.id,
+                                    timeline::TimelineBlockContext {
+                                        block_ix: ix,
+                                        session_id: &snap_ref.record.id,
+                                        cwd: &snap_ref.record.cwd,
+                                        status: snap_ref.record.status,
+                                    },
                                     &snap_ref.timeline,
-                                    &snap_ref.record.cwd,
-                                    snap_ref.record.status,
                                     block,
                                     cx,
                                 )
@@ -1472,4 +1463,189 @@ mod tests {
         let report = "本周主要完成了以下事项：\n\n1. 修复数据库连接超时\n2. 优化构建缓存";
         assert!(super::timeline::parse_interactive_choices(report).is_none());
     }
+
+    #[test]
+    fn diff_timeline_blocks_updates_incrementally_without_resetting() {
+        use super::{TimelineListDiff, diff_timeline_blocks};
+
+        // Identical fingerprints -> zero mutations.
+        assert_eq!(
+            diff_timeline_blocks(&[10, 20, 30], &[10, 20, 30]),
+            TimelineListDiff {
+                splice: None,
+                remeasure: None,
+            }
+        );
+
+        // Streaming update in the last block -> remeasure only that block.
+        assert_eq!(
+            diff_timeline_blocks(&[10, 20, 30], &[10, 20, 31]),
+            TimelineListDiff {
+                splice: None,
+                remeasure: Some(2..3),
+            }
+        );
+
+        // ActivityRun behind a trailing RunningStatus changed -> remeasure the ActivityRun too.
+        assert_eq!(
+            diff_timeline_blocks(&[10, 20, 99], &[10, 21, 99]),
+            TimelineListDiff {
+                splice: None,
+                remeasure: Some(1..2),
+            }
+        );
+
+        // New block appended while previous tail also changed (e.g. RunningStatus shifted right).
+        assert_eq!(
+            diff_timeline_blocks(&[10, 99], &[10, 20, 99]),
+            TimelineListDiff {
+                splice: Some((2..2, 1)),
+                remeasure: Some(1..2),
+            }
+        );
+
+        // Trailing RunningStatus removed (e.g. Connecting -> Idle or Running -> Idle):
+        // must splice away only the removed tail index so upward scroll position is preserved.
+        assert_eq!(
+            diff_timeline_blocks(&[10, 20, 30, 99], &[10, 20, 30]),
+            TimelineListDiff {
+                splice: Some((3..4, 0)),
+                remeasure: None,
+            }
+        );
+
+        // Trailing RunningStatus removed AND previous block updated (e.g. interactive choices unlocked).
+        assert_eq!(
+            diff_timeline_blocks(&[10, 20, 30, 99], &[10, 20, 31]),
+            TimelineListDiff {
+                splice: Some((3..4, 0)),
+                remeasure: Some(2..3),
+            }
+        );
+    }
+}
+
+const TIMELINE_ESTIMATED_BLOCK_HEIGHT: f32 = 76.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimelineListDiff {
+    splice: Option<(std::ops::Range<usize>, usize)>,
+    remeasure: Option<std::ops::Range<usize>>,
+}
+
+fn diff_timeline_blocks(old: &[u64], new: &[u64]) -> TimelineListDiff {
+    let common_prefix = old.iter().zip(new.iter()).take_while(|(a, b)| a == b).count();
+    if old.len() == new.len() {
+        if common_prefix == new.len() {
+            return TimelineListDiff {
+                splice: None,
+                remeasure: None,
+            };
+        }
+        let last_diff = (common_prefix..new.len())
+            .rev()
+            .find(|&i| old[i] != new[i])
+            .unwrap_or(common_prefix);
+        TimelineListDiff {
+            splice: None,
+            remeasure: Some(common_prefix..last_diff + 1),
+        }
+    } else if new.len() > old.len() {
+        TimelineListDiff {
+            splice: Some((old.len()..old.len(), new.len() - old.len())),
+            remeasure: (common_prefix < old.len()).then_some(common_prefix..old.len()),
+        }
+    } else {
+        TimelineListDiff {
+            splice: Some((new.len()..old.len(), 0)),
+            remeasure: (common_prefix < new.len()).then_some(common_prefix..new.len()),
+        }
+    }
+}
+
+fn fingerprint_timeline_item(item: &TimelineItem, hasher: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash as _;
+    match item {
+        TimelineItem::UserMessage {
+            text,
+            image_paths,
+            vault_refs,
+            ..
+        } => {
+            1u8.hash(hasher);
+            text.len().hash(hasher);
+            image_paths.len().hash(hasher);
+            vault_refs.len().hash(hasher);
+        }
+        TimelineItem::AssistantMessage { text, .. } => {
+            2u8.hash(hasher);
+            text.len().hash(hasher);
+        }
+        TimelineItem::Thought { id, text } => {
+            3u8.hash(hasher);
+            id.hash(hasher);
+            text.len().hash(hasher);
+        }
+        TimelineItem::ToolCall(tc) => {
+            4u8.hash(hasher);
+            tc.tool_call_id.hash(hasher);
+            tc.status.hash(hasher);
+            tc.title.as_ref().map(String::len).hash(hasher);
+            tc.raw_output.as_ref().map(String::len).hash(hasher);
+            tc.diff_preview.as_ref().map(String::len).hash(hasher);
+            tc.locations.len().hash(hasher);
+        }
+        TimelineItem::Permission {
+            request,
+            resolved_option,
+        } => {
+            5u8.hash(hasher);
+            request.request_id.hash(hasher);
+            resolved_option.hash(hasher);
+        }
+        TimelineItem::SystemNotice { level, message, .. } => {
+            6u8.hash(hasher);
+            std::mem::discriminant(level).hash(hasher);
+            message.len().hash(hasher);
+        }
+    }
+}
+
+fn fingerprint_timeline_block(
+    block: &timeline::TimelineBlock,
+    timeline: &[TimelineItem],
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    match block {
+        timeline::TimelineBlock::ActivityRun {
+            block_start,
+            block_end,
+            collapsed_len,
+        } => {
+            1u8.hash(&mut hasher);
+            block_start.hash(&mut hasher);
+            block_end.hash(&mut hasher);
+            collapsed_len.hash(&mut hasher);
+            for item in &timeline[*block_start..*block_end] {
+                fingerprint_timeline_item(item, &mut hasher);
+            }
+        }
+        timeline::TimelineBlock::SingleItem {
+            idx,
+            allow_interactive_choices,
+        } => {
+            2u8.hash(&mut hasher);
+            idx.hash(&mut hasher);
+            allow_interactive_choices.hash(&mut hasher);
+            if let Some(item) = timeline.get(*idx) {
+                fingerprint_timeline_item(item, &mut hasher);
+            }
+        }
+        timeline::TimelineBlock::RunningStatus(text) => {
+            3u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }

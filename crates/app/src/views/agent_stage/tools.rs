@@ -16,6 +16,7 @@ use crate::theme::{
 impl AioApp {
     pub(super) fn render_tool_card(
         &self,
+        block_ix: usize,
         idx: usize,
         tc: &ToolCallState,
         cwd: &str,
@@ -79,7 +80,9 @@ impl AioApp {
                         if !this.expanded_tools.remove(&toggle_key) {
                             this.expanded_tools.insert(toggle_key.clone());
                         }
-                        this.timeline_list_state.remeasure();
+                        this.timeline_list_state.pause_following_tail();
+                        this.timeline_list_state
+                            .remeasure_items(block_ix..block_ix + 1);
                         cx.notify();
                     }))
                     .child(

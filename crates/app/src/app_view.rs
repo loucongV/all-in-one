@@ -53,12 +53,11 @@ pub struct CachedReplyMeta {
 }
 
 /// Tracks the last synced virtualized timeline shape so `ListState` only splices newly
-/// appended blocks or re-measures the single streaming tail block instead of resetting all heights.
+/// added/removed blocks or re-measures the exact changed rows instead of resetting scroll state.
 #[derive(Default)]
 pub struct TimelineListSync {
     pub session_id: String,
-    pub block_count: usize,
-    pub tail_fingerprint: (usize, usize),
+    pub block_fingerprints: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -831,13 +830,17 @@ impl AioApp {
             pending_choice_selections: HashMap::new(),
             slash_selection: ListSelection::new(),
             timeline_list_state: {
-                let state = ListState::new(0, ListAlignment::Bottom, px(480.0));
+                // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
+                // short conversations start naturally at the top, long conversations follow the tail
+                // until the user scrolls up, and shrinking/collapsing tail items never clears
+                // `scroll_anchor` back to bottom.
+                let state = ListState::new(0, ListAlignment::Top, px(960.0));
                 state.set_follow_mode(FollowMode::Tail);
                 let weak_app = cx.entity().downgrade();
                 state.set_scroll_handler(move |ev, _window, cx| {
                     // Never borrow `app.timeline_list_state` inside `scroll_handler` — GPUI
                     // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
-                    let show = ev.is_scrolled;
+                    let show = !ev.is_following_tail;
                     let _ = weak_app.update(cx, |app, cx| {
                         if app.timeline_show_scroll_to_bottom != show {
                             app.timeline_show_scroll_to_bottom = show;
@@ -2017,7 +2020,8 @@ impl AioApp {
     }
 
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
-        if self.selected_session_id.as_ref() != Some(&sid) {
+        let changed = self.selected_session_id.as_ref() != Some(&sid);
+        if changed {
             self.dock_open = false;
         }
         self.selected_session_id = Some(sid.clone());
@@ -2025,7 +2029,9 @@ impl AioApp {
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
         }
-        self.scroll_timeline_to_bottom(cx);
+        if changed {
+            self.scroll_timeline_to_bottom(cx);
+        }
         self.save_ui_prefs();
         self.refresh_current_agent(false);
         self.connect_session(sid, cx);
