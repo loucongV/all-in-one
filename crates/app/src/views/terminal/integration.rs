@@ -145,6 +145,15 @@ impl AioApp {
                 self.terminal_prefs = self.terminal.read(cx).settings.clone();
                 self.save_ui_prefs();
             }
+            TerminalEvent::OpenVaultPicker => {
+                self.open_vault_picker(window, cx);
+            }
+            TerminalEvent::FillVaultSecret {
+                entry_id,
+                submit_enter,
+            } => {
+                self.fill_vault_secret_to_terminal(entry_id, *submit_enter, window, cx);
+            }
         }
         cx.notify();
     }

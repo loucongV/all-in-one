@@ -6,11 +6,13 @@ use rusqlite::params;
 use std::collections::BTreeSet;
 
 use crate::models::{ProjectRecord, SessionRecord, SessionStatus, TimelineItem, UiPrefs};
+use crate::vault::VaultEntry;
 
 const SETTINGS_KEY: &str = "workbench.agents";
 const SSH_GROUPS_KEY: &str = "workbench.ssh_groups";
 const SSH_HOSTS_KEY: &str = "workbench.ssh_hosts";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
+const VAULT_ENTRIES_KEY: &str = "workbench.vault_entries";
 
 pub struct WorkbenchRepo {
     db: Database,
@@ -372,6 +374,19 @@ impl WorkbenchRepo {
     pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
         let json = serde_json::to_string(prefs)?;
         self.db.set_kv(UI_PREFS_KEY, &json)
+    }
+
+    pub fn load_vault_entries(&self) -> Result<Vec<VaultEntry>> {
+        let Some(json) = self.db.get_kv(VAULT_ENTRIES_KEY)? else {
+            return Ok(Vec::new());
+        };
+        let entries: Vec<VaultEntry> = serde_json::from_str(&json)?;
+        Ok(entries)
+    }
+
+    pub fn save_vault_entries(&self, entries: &[VaultEntry]) -> Result<()> {
+        let json = serde_json::to_string(entries)?;
+        self.db.set_kv(VAULT_ENTRIES_KEY, &json)
     }
 }
 

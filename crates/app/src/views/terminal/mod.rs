@@ -62,6 +62,7 @@ pub struct TerminalView {
     tab_scroll: ScrollHandle,
     latency: HashMap<uuid::Uuid, Duration>,
     connections: Vec<PaneId>,
+    dismissed_pw_prompt: Option<(PaneId, String)>,
     _inputs: Vec<Subscription>,
 }
 
@@ -78,6 +79,11 @@ pub enum TerminalEvent {
     Expand,
     Hide,
     Preferences,
+    OpenVaultPicker,
+    FillVaultSecret {
+        entry_id: String,
+        submit_enter: bool,
+    },
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -99,6 +105,206 @@ struct SplitDrag {
 impl TerminalView {
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
+    }
+
+    pub fn has_active_terminal(&self) -> bool {
+        self.workspace.terminal().is_some()
+    }
+
+    pub fn active_terminal_context(&self) -> aio_workbench::VaultTerminalContext {
+        match self.workspace.pane().map(|p| &p.launch.target) {
+            Some(Target::Ssh(host)) => aio_workbench::VaultTerminalContext::SshHost {
+                host_id: host.id.to_string(),
+            },
+            Some(Target::Shell(Shell::Wsl(distro))) => aio_workbench::VaultTerminalContext::Wsl {
+                distro: Some(distro.clone()),
+            },
+            _ => aio_workbench::VaultTerminalContext::Local,
+        }
+    }
+
+    pub fn send_secret_to_active(
+        &mut self,
+        secret: &str,
+        submit_enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(pane_id) = self.workspace.active_id() else {
+            return Err("当前没有活动终端".to_owned());
+        };
+        let Some(term) = self.workspace.terminal() else {
+            return Err("当前终端不可用".to_owned());
+        };
+        term.send_secret(secret, submit_enter)
+            .map_err(|e| e.to_string())?;
+        if let Some(prompt) = term.detect_password_prompt() {
+            self.dismissed_pw_prompt = Some((pane_id, prompt));
+        }
+        self.focus_grid(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn send_command_to_active(
+        &mut self,
+        command: &str,
+        execute: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(term) = self.workspace.terminal() else {
+            return Err("当前没有活动终端".to_owned());
+        };
+        term.send_command_snippet(command, execute)
+            .map_err(|e| e.to_string())?;
+        self.focus_grid(window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn active_password_prompt(&self) -> Option<(PaneId, String)> {
+        let pane_id = self.workspace.active_id()?;
+        let prompt = self.workspace.terminal()?.detect_password_prompt()?;
+        if self
+            .dismissed_pw_prompt
+            .as_ref()
+            .is_some_and(|(id, p)| *id == pane_id && *p == prompt)
+        {
+            return None;
+        }
+        Some((pane_id, prompt))
+    }
+
+    fn render_password_prompt_bar(
+        &self,
+        pane_id: PaneId,
+        prompt_text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entries = self.service.list_vault_entries();
+        let ctx = self.active_terminal_context();
+        let candidates = aio_workbench::rank_terminal_secret_candidates(&entries, &ctx);
+        let dismiss_prompt = prompt_text.clone();
+
+        div()
+            .id("terminal-password-prompt-bar")
+            .px_3()
+            .py_1p5()
+            .flex_shrink_0()
+            .bg(c(BG_PANEL))
+            .border_t_1()
+            .border_color(c(ACCENT_BLUE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon(IconName::Lock, 13.0).text_color(c(ACCENT_BLUE)))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(fs(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("检测到密码输入"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(prompt_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .children(candidates.into_iter().take(2).enumerate().map(|(i, entry)| {
+                        let entry_id = entry.id.clone();
+                        let label = format!("填入 {} ↵", entry.title);
+                        let is_primary = i == 0;
+                        div()
+                            .id(SharedString::from(format!("tty-pw-fill-{i}")))
+                            .px_2p5()
+                            .py(px(3.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if is_primary {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CARD)
+                            })
+                            .border_1()
+                            .border_color(if is_primary {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .text_size(fs(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if is_primary {
+                                c(0x97C4FF)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .tooltip(tip("直接写入终端 PTY 并回车（不经过系统剪贴板）"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(TerminalEvent::FillVaultSecret {
+                                    entry_id: entry_id.clone(),
+                                    submit_enter: true,
+                                });
+                            }))
+                            .child(label)
+                    }))
+                    .child(
+                        div()
+                            .id("tty-pw-pick-other")
+                            .px_2()
+                            .py(px(3.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(TerminalEvent::OpenVaultPicker);
+                            }))
+                            .child("选择凭证..."),
+                    )
+                    .child(
+                        div()
+                            .id("tty-pw-dismiss")
+                            .px_1p5()
+                            .py(px(3.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismissed_pw_prompt =
+                                    Some((pane_id, dismiss_prompt.clone()));
+                                cx.notify();
+                            }))
+                            .child("忽略"),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub fn new(
@@ -169,6 +375,7 @@ impl TerminalView {
             tab_scroll: ScrollHandle::new(),
             latency: HashMap::new(),
             connections: Vec::new(),
+            dismissed_pw_prompt: None,
             _inputs: vec![search_input, rename_input, host_filter_input],
         }
     }
@@ -813,7 +1020,11 @@ impl Render for TerminalView {
         } else {
             content = content.child(self.render_empty_stage(cx));
         }
+        let pw_prompt = self.active_password_prompt();
         root.child(content.when_some(panel, |d, panel| d.child(panel)))
+            .when_some(pw_prompt, |d, (pane_id, prompt)| {
+                d.child(self.render_password_prompt_bar(pane_id, prompt, cx))
+            })
             .when_some(self.notice.clone(), |d, message| {
                 d.child(
                     div()

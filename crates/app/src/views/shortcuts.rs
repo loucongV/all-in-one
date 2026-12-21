@@ -75,6 +75,12 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Global,
+        title: "知识库快捷调用",
+        description: "随时秒搜密码、常用命令、笔记与链接，直输终端或脱敏引用给 AI",
+        keys: &["Ctrl+Shift+K"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Global,
         title: "键盘快捷键",
         description: "打开或关闭全局键盘快捷键预览窗口",
         keys: &["Ctrl+/"],

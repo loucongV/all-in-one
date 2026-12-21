@@ -318,6 +318,14 @@ impl AioApp {
                 "数据库工作台",
                 false,
             ),
+            (
+                DomainTab::Vault,
+                "vault",
+                IconName::BookOpen,
+                "知识库",
+                "知识库与凭据百宝箱 (Ctrl+Shift+K)",
+                false,
+            ),
         ];
 
         div()

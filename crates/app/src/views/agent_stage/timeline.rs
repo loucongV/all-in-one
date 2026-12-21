@@ -261,7 +261,10 @@ impl AioApp {
     ) -> impl IntoElement {
         match item {
             TimelineItem::UserMessage {
-                text, image_paths, ..
+                text,
+                image_paths,
+                vault_refs,
+                ..
             } => div()
                 .w_full()
                 .flex()
@@ -279,6 +282,34 @@ impl AioApp {
                         .flex()
                         .flex_col()
                         .gap_2()
+                        .when(!vault_refs.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .children(vault_refs.iter().map(|badge| {
+                                        div()
+                                            .px_2()
+                                            .py(px(2.0))
+                                            .rounded_md()
+                                            .bg(c(crate::theme::ACCENT_AMBER_BG))
+                                            .border_1()
+                                            .border_color(c(0x4A3A18))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(c(ACCENT_AMBER))
+                                            .child(
+                                                icon(IconName::Lock, 11.0)
+                                                    .text_color(c(ACCENT_AMBER)),
+                                            )
+                                            .child(format!("已引用凭证 · {badge}"))
+                                    })),
+                            )
+                        })
                         .when(!text.is_empty(), |d| {
                             d.child(
                                 div()

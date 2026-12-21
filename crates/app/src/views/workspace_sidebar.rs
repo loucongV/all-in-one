@@ -17,6 +17,7 @@ pub(crate) struct Sidebars {
     pub ssh_open: bool,
     pub code_open: bool,
     pub sql_open: bool,
+    pub vault_open: bool,
     pub width: f32,
     hovered: bool,
 }
@@ -29,6 +30,7 @@ impl Sidebars {
             ssh_open: prefs.ssh_sidebar_open.unwrap_or(true),
             code_open: prefs.code_sidebar_open.unwrap_or(true),
             sql_open: prefs.sql_sidebar_open.unwrap_or(true),
+            vault_open: prefs.vault_sidebar_open.unwrap_or(true),
             width: prefs
                 .sidebar_width
                 .unwrap_or(SIDEBAR_WIDTH)
@@ -44,6 +46,7 @@ impl Sidebars {
             DomainTab::Ssh => &mut self.ssh_open,
             DomainTab::Code => &mut self.code_open,
             DomainTab::Sql => &mut self.sql_open,
+            DomainTab::Vault => &mut self.vault_open,
             DomainTab::Terminal => return,
         };
         *open = !*open;
@@ -66,6 +69,7 @@ impl Sidebars {
             DomainTab::Ssh => self.ssh_open,
             DomainTab::Code => self.code_open,
             DomainTab::Sql => self.sql_open,
+            DomainTab::Vault => self.vault_open,
             DomainTab::Terminal => false,
         };
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
@@ -164,7 +168,7 @@ impl AioApp {
     pub fn can_toggle_sidebar(&self, cx: &App) -> bool {
         self.active_modal.is_none()
             && match self.domain {
-                DomainTab::Agent | DomainTab::Settings => true,
+                DomainTab::Agent | DomainTab::Settings | DomainTab::Vault => true,
                 DomainTab::Code => !self.code.read(cx).has_overlay(),
                 DomainTab::Sql => !self.sql.read(cx).has_overlay(),
                 DomainTab::Ssh => self.hosts.read(cx).sidebar_available(),

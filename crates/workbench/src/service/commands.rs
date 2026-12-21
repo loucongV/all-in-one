@@ -227,6 +227,7 @@ mod tests {
                 id: "2".into(),
                 text: "question".into(),
                 image_paths: vec!["/private/a.png".into()],
+                vault_refs: Vec::new(),
             },
             TimelineItem::AssistantMessage {
                 id: "3".into(),

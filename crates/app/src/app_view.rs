@@ -9,7 +9,8 @@ use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
     PreviewContent, PromptDelivery, PromptDispatchOutcome, SessionStatus, SessionViewSnapshot,
-    UiPrefs, WorkbenchEvent, WorkbenchService, list_workspace_files,
+    UiPrefs, VaultEntry, VaultEntryKind, WorkbenchEvent, WorkbenchService,
+    format_vault_entry_for_agent, format_vault_ref_badge, list_workspace_files,
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, FollowMode,
@@ -32,10 +33,12 @@ use crate::views::code::{
 };
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
+use crate::views::modals::vault_picker::VaultPickerContext;
 use crate::views::modals::ListSelection;
 use crate::views::shortcuts::ShortcutCategory;
 use crate::views::sql::{SqlKeyOutcome, SqlWorkbenchView};
 use crate::views::terminal::{TerminalEvent, TerminalView};
+use crate::views::vault::{VaultEvent, VaultView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
 /// Cached derived metadata for a rendered `AssistantMessage` so streaming updates
@@ -65,6 +68,7 @@ pub enum DomainTab {
     Terminal,
     Ssh,
     Sql,
+    Vault,
     Settings,
 }
 
@@ -115,6 +119,14 @@ pub enum ActiveModal {
     ConfirmDeleteSession {
         session_id: String,
         has_worktree: bool,
+    },
+    VaultPicker,
+    VaultCommandVars {
+        entry: VaultEntry,
+        execute: bool,
+    },
+    ConfirmProdVaultForAgent {
+        entry: VaultEntry,
     },
 }
 
@@ -241,6 +253,7 @@ pub struct AioApp {
     pub domain: DomainTab,
     pub code: Entity<CodeWorkbenchView>,
     pub sql: Entity<SqlWorkbenchView>,
+    pub vault: Entity<VaultView>,
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
@@ -289,6 +302,12 @@ pub struct AioApp {
 
     pub pending_images: Vec<String>,
     pub pending_code_refs: Vec<CodeSnippetRef>,
+    pub pending_vault_refs: Vec<VaultEntry>,
+    pub vault_picker_input: Entity<InputState>,
+    pub vault_picker_kind: Option<VaultEntryKind>,
+    pub vault_picker_ctx: VaultPickerContext,
+    pub vault_picker_selection: ListSelection,
+    pub vault_var_inputs: Vec<(String, Entity<InputState>)>,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
     pub code_agent_split_width: f32,
@@ -415,6 +434,46 @@ impl AioApp {
                 cx.notify();
             }
         });
+        let vault = cx.new(|cx| VaultView::new(service.clone(), window, cx));
+        let observe_vault = cx.observe(&vault, |this, _, cx| {
+            if this.domain == DomainTab::Vault {
+                cx.notify();
+            }
+        });
+        let sub_vault = cx.subscribe_in(
+            &vault,
+            window,
+            |this, _, ev: &VaultEvent, window, cx| match ev {
+                VaultEvent::FillSecretToTerminal {
+                    entry_id,
+                    submit_enter,
+                } => {
+                    this.fill_vault_secret_to_terminal(entry_id, *submit_enter, window, cx);
+                }
+                VaultEvent::SendCommandToTerminal { entry, execute } => {
+                    this.send_vault_command_to_terminal(entry.clone(), *execute, window, cx);
+                }
+                VaultEvent::AttachEntryToAgent { entry } => {
+                    this.attach_vault_entry_to_agent(entry.clone(), window, cx);
+                }
+                VaultEvent::OpenUrl(url) => {
+                    this.open_external_url(url, cx);
+                }
+                VaultEvent::Toast(msg) => {
+                    this.show_toast(msg.clone(), cx);
+                }
+            },
+        );
+        let vault_picker_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索密码、命令、笔记、链接或标签...")
+        });
+        let sub_vault_picker_input =
+            cx.subscribe_in(&vault_picker_input, window, |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.vault_picker_selection.reset();
+                    cx.notify();
+                }
+            });
         let observe_hosts = cx.observe(&hosts, |this, _, cx| {
             if this.domain == DomainTab::Ssh {
                 cx.notify();
@@ -614,14 +673,21 @@ impl AioApp {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let mut saw_any = false;
+                let mut vault_changed = false;
                 let mut updated_sessions: HashSet<String> = HashSet::new();
                 let mut closed = false;
                 loop {
                     match rx.try_recv() {
                         Ok(ev) => {
                             saw_any = true;
-                            if let WorkbenchEvent::SessionUpdated { session_id } = ev {
-                                updated_sessions.insert(session_id);
+                            match ev {
+                                WorkbenchEvent::SessionUpdated { session_id } => {
+                                    updated_sessions.insert(session_id);
+                                }
+                                WorkbenchEvent::VaultChanged => {
+                                    vault_changed = true;
+                                }
+                                _ => {}
                             }
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
@@ -636,6 +702,9 @@ impl AioApp {
                 }
                 if saw_any {
                     let _ = this.update_in(cx, |app, window, cx| {
+                        if vault_changed {
+                            app.vault.update(cx, |v, cx| v.reload(cx));
+                        }
                         let active_updated = app
                             .selected_session_id
                             .as_deref()
@@ -677,6 +746,7 @@ impl AioApp {
             domain: DomainTab::Agent,
             code,
             sql,
+            vault,
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
@@ -705,6 +775,9 @@ impl AioApp {
                 observe_code,
                 sub_code_events,
                 observe_sql,
+                observe_vault,
+                sub_vault,
+                sub_vault_picker_input,
                 observe_hosts,
                 sub_hosts,
                 sub_credentials,
@@ -734,6 +807,12 @@ impl AioApp {
             native_loading: false,
             pending_images: Vec::new(),
             pending_code_refs: Vec::new(),
+            pending_vault_refs: Vec::new(),
+            vault_picker_input,
+            vault_picker_kind: None,
+            vault_picker_ctx: VaultPickerContext::General,
+            vault_picker_selection: ListSelection::new(),
+            vault_var_inputs: Vec::new(),
             code_agent_split_open: false,
             code_split_awaiting_session: false,
             code_agent_split_width: saved_code_agent_split_width,
@@ -1194,6 +1273,20 @@ impl AioApp {
     pub fn clear_pending_code_refs(&mut self, cx: &mut Context<Self>) {
         if !self.pending_code_refs.is_empty() {
             self.pending_code_refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn remove_pending_vault_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.pending_vault_refs.len() {
+            self.pending_vault_refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_pending_vault_refs(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_vault_refs.is_empty() {
+            self.pending_vault_refs.clear();
             cx.notify();
         }
     }
@@ -1863,6 +1956,7 @@ impl AioApp {
             ssh_sidebar_open: Some(self.sidebars.ssh_open),
             code_sidebar_open: Some(self.sidebars.code_open),
             sql_sidebar_open: Some(self.sidebars.sql_open),
+            vault_sidebar_open: Some(self.sidebars.vault_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             code_agent_split_width: Some(self.code_agent_split_width),
@@ -1974,7 +2068,11 @@ impl AioApp {
     /// composer is empty) directly into the running turn without waiting for completion.
     pub fn submit_steer_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.pending_images.is_empty() && self.pending_code_refs.is_empty() {
+        if text.is_empty()
+            && self.pending_images.is_empty()
+            && self.pending_code_refs.is_empty()
+            && self.pending_vault_refs.is_empty()
+        {
             let Some(sid) = self.selected_session_id.clone() else {
                 return;
             };
@@ -1994,11 +2092,18 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.pending_images.is_empty() && self.pending_code_refs.is_empty() {
+        if text.is_empty()
+            && self.pending_images.is_empty()
+            && self.pending_code_refs.is_empty()
+            && self.pending_vault_refs.is_empty()
+        {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
-        if self.pending_code_refs.is_empty() && self.try_run_meta_command(&text, window, cx) {
+        if self.pending_code_refs.is_empty()
+            && self.pending_vault_refs.is_empty()
+            && self.try_run_meta_command(&text, window, cx)
+        {
             return;
         }
         let Some(sid) = self.selected_session_id.clone() else {
@@ -2017,14 +2122,40 @@ impl AioApp {
         }
         let images = std::mem::take(&mut self.pending_images);
         let code_refs = std::mem::take(&mut self.pending_code_refs);
-        let prompt_text = compose_prompt_with_code_refs(&code_refs, &text, !images.is_empty());
+        let vault_refs = std::mem::take(&mut self.pending_vault_refs);
+        let display_text = compose_prompt_with_code_refs(
+            &code_refs,
+            &text,
+            !images.is_empty() || !vault_refs.is_empty(),
+        );
+        let mut vault_badges = Vec::with_capacity(vault_refs.len());
+        let mut wire_blocks = Vec::with_capacity(vault_refs.len() + 1);
+        for entry in &vault_refs {
+            let secret = self.service.load_vault_secret(&entry.id).ok().flatten();
+            wire_blocks.push(format_vault_entry_for_agent(entry, secret.as_ref()));
+            vault_badges.push(format_vault_ref_badge(entry));
+            self.service.record_vault_use(&entry.id);
+        }
+        if !display_text.is_empty() {
+            wire_blocks.push(display_text.clone());
+        }
+        let wire_text = if vault_refs.is_empty() {
+            display_text.clone()
+        } else {
+            wire_blocks.join("\n\n")
+        };
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
         self.banner_message = None;
-        let outcome =
-            self.service
-                .spawn_send_prompt_with_delivery(sid, prompt_text, images, delivery);
+        let outcome = self.service.spawn_send_prompt_masked(
+            sid,
+            display_text,
+            wire_text,
+            vault_badges,
+            images,
+            delivery,
+        );
         self.notify_prompt_dispatch_outcome(outcome, cx);
         self.scroll_timeline_to_bottom(cx);
     }
@@ -2354,6 +2485,44 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Global Ctrl+Shift+K opens/toggles the Quick Vault Picker from ANY domain (including focused terminals).
+        if (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && keystroke.key.eq_ignore_ascii_case("k")
+        {
+            if matches!(self.active_modal, Some(ActiveModal::VaultPicker)) {
+                self.close_modal(cx);
+            } else {
+                self.open_vault_picker(window, cx);
+            }
+            return true;
+        }
+        if matches!(
+            self.active_modal,
+            Some(
+                ActiveModal::VaultPicker
+                    | ActiveModal::VaultCommandVars { .. }
+                    | ActiveModal::ConfirmProdVaultForAgent { .. }
+            )
+        ) {
+            if keystroke.key == "escape" {
+                self.close_modal(cx);
+                return true;
+            }
+            if matches!(self.active_modal, Some(ActiveModal::VaultPicker)) {
+                let len = self.filtered_vault_picker_entries(cx).len();
+                if self.vault_picker_selection.handle_arrow_key(&keystroke.key, len) {
+                    cx.notify();
+                    return true;
+                }
+                if keystroke.key == "enter" {
+                    self.confirm_vault_picker_selection(window, cx);
+                    return true;
+                }
+            }
+            return false;
+        }
         // Global Ctrl+/ toggles the Keyboard Shortcuts preview modal from any domain,
         // except when a Code editor has focus (where Ctrl+/ toggles line comments like IDEA).
         let code_editor_wants_comment = self.domain == DomainTab::Code
@@ -3019,6 +3188,10 @@ impl Render for AioApp {
                                             view.render_workbench(sidebar, window, cx)
                                                 .into_any_element()
                                         }),
+                                        DomainTab::Vault => self.vault.update(cx, |view, cx| {
+                                            view.render_workspace(sidebar, window, cx)
+                                                .into_any_element()
+                                        }),
                                         DomainTab::Settings => {
                                             self.render_settings_view(sidebar, cx).into_any_element()
                                         }
@@ -3103,7 +3276,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code | DomainTab::Sql), |d| d.child(self.render_status_bar(window, cx)))
+            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code | DomainTab::Sql | DomainTab::Vault), |d| d.child(self.render_status_bar(window, cx)))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

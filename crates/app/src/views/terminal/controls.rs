@@ -217,6 +217,16 @@ impl TerminalView {
             .when(self.workspace.tab().is_some(), |d| {
                 d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_STRONG)))
                     .child(
+                        tool(
+                            "tty-vault",
+                            IconName::Lock,
+                            "知识库快捷填密 / 命令 · Ctrl+Shift+K",
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(TerminalEvent::OpenVaultPicker);
+                        })),
+                    )
+                    .child(
                         tool("tty-search", IconName::Search, "搜索 · Ctrl+Shift+F")
                             .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
                     )

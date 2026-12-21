@@ -3,6 +3,7 @@ mod image_preview;
 mod palette;
 mod project;
 mod session;
+pub mod vault_picker;
 
 use gpui::{
     BoxShadow, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -65,6 +66,13 @@ impl AioApp {
                 has_worktree,
             } => self
                 .render_confirm_delete_session_modal(&session_id, has_worktree, cx)
+                .into_any_element(),
+            ActiveModal::VaultPicker => self.render_vault_picker_modal(cx).into_any_element(),
+            ActiveModal::VaultCommandVars { entry, execute } => self
+                .render_vault_command_vars_modal(entry, execute, cx)
+                .into_any_element(),
+            ActiveModal::ConfirmProdVaultForAgent { entry } => self
+                .render_confirm_prod_vault_modal(entry, cx)
                 .into_any_element(),
         };
 

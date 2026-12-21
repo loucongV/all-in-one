@@ -11,8 +11,8 @@ use aio_agent::{
     NativeSessionSummary, PromptInput, RpcId, SessionConfigState, Target,
 };
 use aio_platform::worktree::{self, ChangedFile, RepoKind};
-use aio_platform::{Database, ExecutionEnv};
-use anyhow::{Context, Result, anyhow, bail};
+use aio_platform::{Database, ExecutionEnv, OsSecretStore};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::Engine;
 use tokio::sync::broadcast;
 
@@ -21,6 +21,7 @@ use crate::models::{
     SessionViewSnapshot, TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
+use crate::vault::{VaultEntry, VaultEntryDraft, VaultEntryKind, VaultSecretPayload};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptDelivery {
@@ -57,6 +58,8 @@ pub struct WorkbenchService {
     pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
+    vault_entries: RwLock<Vec<VaultEntry>>,
+    vault_secrets: OsSecretStore,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
 }
@@ -67,6 +70,17 @@ impl WorkbenchService {
         runtime: tokio::runtime::Handle,
         registry: AgentRegistry,
     ) -> Result<Arc<Self>> {
+        let vault_secrets = if db.path() == Path::new(":memory:") {
+            OsSecretStore::in_memory()
+        } else {
+            let dir = db
+                .path()
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(aio_platform::profile::app_data_dir);
+            OsSecretStore::new("vault", &dir)
+        };
         let repo = WorkbenchRepo::new(db);
         let recovered = repo.recover_stale_running_sessions()?;
         if recovered > 0 {
@@ -77,6 +91,7 @@ impl WorkbenchService {
         }
 
         let projects = repo.list_projects()?;
+        let vault_entries = repo.load_vault_entries().unwrap_or_default();
         let mut sessions_map = HashMap::new();
         for rec in repo.list_sessions(None)? {
             let timeline = repo.load_timeline(&rec.id).unwrap_or_default();
@@ -112,6 +127,8 @@ impl WorkbenchService {
             sessions: RwLock::new(sessions_map),
             live: RwLock::new(HashMap::new()),
             agents,
+            vault_entries: RwLock::new(vault_entries),
+            vault_secrets,
             connecting: Default::default(),
             in_flight_turns: Default::default(),
         }))
@@ -157,6 +174,161 @@ impl WorkbenchService {
         groups: &BTreeSet<String>,
     ) -> Result<()> {
         self.repo.save_host_library(hosts, groups)
+    }
+
+    pub fn list_vault_entries(&self) -> Vec<VaultEntry> {
+        let mut items = self
+            .vault_entries
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        items.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.use_count.cmp(&a.use_count))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        items
+    }
+
+    pub fn get_vault_entry(&self, id: &str) -> Option<VaultEntry> {
+        self.vault_entries
+            .read()
+            .ok()?
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+    }
+
+    pub fn load_vault_secret(&self, entry_id: &str) -> Result<Option<VaultSecretPayload>> {
+        let Some(raw) = self.vault_secrets.load(entry_id)? else {
+            return Ok(None);
+        };
+        let payload: VaultSecretPayload =
+            serde_json::from_str(raw.as_str()).context("解析加密凭证内容失败")?;
+        Ok(Some(payload))
+    }
+
+    pub fn upsert_vault_entry(&self, draft: VaultEntryDraft) -> Result<VaultEntry> {
+        let title = draft.title.trim().to_owned();
+        ensure!(!title.is_empty(), "标题不能为空");
+        let now = chrono::Utc::now().to_rfc3339();
+        let entry_id = draft
+            .id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+        let existing = self.get_vault_entry(&entry_id);
+        let (has_secret, extra_secret_labels) = if draft.kind != VaultEntryKind::Secret {
+            let _ = self.vault_secrets.forget(&entry_id);
+            (false, Vec::new())
+        } else if let Some(payload) = draft.secret_update {
+            if payload.is_empty() {
+                self.vault_secrets.forget(&entry_id)?;
+                (false, Vec::new())
+            } else {
+                let json = serde_json::to_string(&payload)?;
+                self.vault_secrets.save(&entry_id, &json)?;
+                let labels = payload
+                    .extras
+                    .iter()
+                    .filter(|f| !f.label.trim().is_empty() && !f.value.is_empty())
+                    .map(|f| f.label.trim().to_owned())
+                    .collect();
+                (!payload.primary.is_empty(), labels)
+            }
+        } else if let Some(prev) = &existing {
+            (prev.has_secret, prev.extra_secret_labels.clone())
+        } else {
+            (false, Vec::new())
+        };
+
+        let record = VaultEntry {
+            id: entry_id.clone(),
+            kind: draft.kind,
+            title,
+            env: draft.env,
+            tags: draft.tags,
+            pinned: draft.pinned,
+            username: draft.username.trim().to_owned(),
+            target: draft.target.trim().to_owned(),
+            content: draft.content,
+            notes: draft.notes,
+            has_secret,
+            extra_secret_labels,
+            terminal_binding: if draft.kind == VaultEntryKind::Secret {
+                draft.terminal_binding
+            } else {
+                None
+            },
+            use_count: existing.as_ref().map_or(0, |e| e.use_count),
+            last_used_at: existing.as_ref().and_then(|e| e.last_used_at.clone()),
+            created_at: existing
+                .as_ref()
+                .map_or_else(|| now.clone(), |e| e.created_at.clone()),
+            updated_at: now,
+        };
+
+        {
+            let mut guard = self
+                .vault_entries
+                .write()
+                .map_err(|_| anyhow!("vault lock poisoned"))?;
+            if let Some(slot) = guard.iter_mut().find(|e| e.id == entry_id) {
+                *slot = record.clone();
+            } else {
+                guard.push(record.clone());
+            }
+            self.repo.save_vault_entries(&guard)?;
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::VaultChanged);
+        Ok(record)
+    }
+
+    pub fn delete_vault_entry(&self, entry_id: &str) -> Result<()> {
+        self.vault_secrets.forget(entry_id)?;
+        {
+            let mut guard = self
+                .vault_entries
+                .write()
+                .map_err(|_| anyhow!("vault lock poisoned"))?;
+            guard.retain(|e| e.id != entry_id);
+            self.repo.save_vault_entries(&guard)?;
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::VaultChanged);
+        Ok(())
+    }
+
+    pub fn toggle_vault_pin(&self, entry_id: &str) -> Result<bool> {
+        let pinned = {
+            let mut guard = self
+                .vault_entries
+                .write()
+                .map_err(|_| anyhow!("vault lock poisoned"))?;
+            let Some(entry) = guard.iter_mut().find(|e| e.id == entry_id) else {
+                bail!("知识库条目不存在");
+            };
+            entry.pinned = !entry.pinned;
+            entry.updated_at = chrono::Utc::now().to_rfc3339();
+            let pinned = entry.pinned;
+            self.repo.save_vault_entries(&guard)?;
+            pinned
+        };
+        let _ = self.events_tx.send(WorkbenchEvent::VaultChanged);
+        Ok(pinned)
+    }
+
+    pub fn record_vault_use(&self, entry_id: &str) {
+        let Ok(mut guard) = self.vault_entries.write() else {
+            return;
+        };
+        if let Some(entry) = guard.iter_mut().find(|e| e.id == entry_id) {
+            entry.use_count = entry.use_count.saturating_add(1);
+            entry.last_used_at = Some(chrono::Utc::now().to_rfc3339());
+            let _ = self.repo.save_vault_entries(&guard);
+            drop(guard);
+            let _ = self.events_tx.send(WorkbenchEvent::VaultChanged);
+        }
     }
 
     pub fn list_projects(&self) -> Vec<ProjectRecord> {
@@ -839,7 +1011,15 @@ impl WorkbenchService {
                     this.persist_session(&sid);
                 }
                 if let Some(queued) = next_queued {
-                    this.spawn_send_prompt(sid.clone(), queued.text, queued.image_paths);
+                    let wire = queued.wire_text.unwrap_or_else(|| queued.text.clone());
+                    this.spawn_send_prompt_masked(
+                        sid.clone(),
+                        queued.text,
+                        wire,
+                        queued.vault_refs,
+                        queued.image_paths,
+                        PromptDelivery::QueueIfBusy,
+                    );
                 }
                 if exited {
                     break;
@@ -877,6 +1057,28 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
+        self.spawn_send_prompt_masked(
+            session_id,
+            text.clone(),
+            text,
+            Vec::new(),
+            image_paths,
+            delivery,
+        )
+    }
+
+    /// Sends a prompt where `display_text` + `vault_refs` are shown in the chat timeline and
+    /// persisted to SQLite, while `wire_text` (e.g. containing resolved Vault secrets) is sent
+    /// strictly in-memory to the Agent CLI and never persisted to chat history.
+    pub fn spawn_send_prompt_masked(
+        self: &Arc<Self>,
+        session_id: String,
+        display_text: String,
+        wire_text: String,
+        vault_refs: Vec<String>,
+        image_paths: Vec<String>,
+        delivery: PromptDelivery,
+    ) -> PromptDispatchOutcome {
         let supports_steer = self
             .session_snapshot(&session_id)
             .is_some_and(|s| self.provider(s.record.agent_kind).supports_live_steer());
@@ -906,12 +1108,15 @@ impl WorkbenchService {
             }
         };
 
+        let wire_opt = (wire_text != display_text).then_some(wire_text.clone());
         match outcome {
             PromptDispatchOutcome::Queued => {
                 self.mutate_session(&session_id, |s| {
                     s.queued_prompts.push(QueuedPrompt {
                         id: uuid::Uuid::new_v4().to_string(),
-                        text,
+                        text: display_text,
+                        wire_text: wire_opt,
+                        vault_refs,
                         image_paths,
                     });
                 });
@@ -923,7 +1128,9 @@ impl WorkbenchService {
                         0,
                         QueuedPrompt {
                             id: uuid::Uuid::new_v4().to_string(),
-                            text,
+                            text: display_text,
+                            wire_text: wire_opt,
+                            vault_refs,
                             image_paths,
                         },
                     );
@@ -940,7 +1147,10 @@ impl WorkbenchService {
                 this.decrement_in_flight(&session_id);
                 return;
             }
-            if let Err(err) = this.send_prompt_inner(&session_id, text, image_paths).await {
+            if let Err(err) = this
+                .send_prompt_inner(&session_id, display_text, wire_text, vault_refs, image_paths)
+                .await
+            {
                 let remaining = this.decrement_in_flight(&session_id);
                 if remaining == 0 {
                     this.record_session_error(&session_id, err.to_string());
@@ -963,9 +1173,12 @@ impl WorkbenchService {
         session_id: &str,
     ) -> Option<PromptDispatchOutcome> {
         let next = self.pop_next_queued_prompt(session_id)?;
-        Some(self.spawn_send_prompt_with_delivery(
+        let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
+        Some(self.spawn_send_prompt_masked(
             session_id.to_string(),
             next.text,
+            wire,
+            next.vault_refs,
             next.image_paths,
             PromptDelivery::SteerImmediate,
         ))
@@ -994,7 +1207,15 @@ impl WorkbenchService {
 
     pub fn flush_next_queued_prompt(self: &Arc<Self>, session_id: &str) {
         if let Some(next) = self.pop_next_queued_prompt(session_id) {
-            self.spawn_send_prompt(session_id.to_string(), next.text, next.image_paths);
+            let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
+            self.spawn_send_prompt_masked(
+                session_id.to_string(),
+                next.text,
+                wire,
+                next.vault_refs,
+                next.image_paths,
+                PromptDelivery::QueueIfBusy,
+            );
         }
     }
 
@@ -1011,7 +1232,9 @@ impl WorkbenchService {
     async fn send_prompt_inner(
         self: &Arc<Self>,
         session_id: &str,
-        text: String,
+        display_text: String,
+        wire_text: String,
+        vault_refs: Vec<String>,
         image_paths: Vec<String>,
     ) -> Result<()> {
         let project = {
@@ -1051,8 +1274,9 @@ impl WorkbenchService {
             s.record.last_error = None;
             s.timeline.push(TimelineItem::UserMessage {
                 id: uuid::Uuid::new_v4().to_string(),
-                text: text.clone(),
+                text: display_text,
                 image_paths: image_paths.clone(),
+                vault_refs,
             });
         });
         self.persist_session(session_id);
@@ -1066,7 +1290,13 @@ impl WorkbenchService {
         };
 
         client
-            .prompt(&native_id, PromptInput { text, images })
+            .prompt(
+                &native_id,
+                PromptInput {
+                    text: wire_text,
+                    images,
+                },
+            )
             .await?;
         self.persist_session(session_id);
         Ok(())
@@ -1943,5 +2173,72 @@ mod tests {
         let (out, jpeg_mime) = normalize_image_payload(fake_jpeg.clone(), "misnamed.png").unwrap();
         assert_eq!(jpeg_mime, "image/jpeg");
         assert_eq!(out, fake_jpeg);
+    }
+
+    #[test]
+    fn vault_keeps_secrets_out_of_sqlite_and_preserves_secret_on_metadata_edit() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let svc = WorkbenchService::new(db.clone(), rt.handle().clone(), registry()).unwrap();
+
+        let created = svc
+            .upsert_vault_entry(VaultEntryDraft {
+                id: None,
+                kind: VaultEntryKind::Secret,
+                title: "WSL sudo".into(),
+                env: Some(crate::VaultEnv::Local),
+                tags: vec!["sudo".into()],
+                pinned: true,
+                username: "liqin".into(),
+                target: "wsl".into(),
+                content: String::new(),
+                notes: "本机密码".into(),
+                terminal_binding: Some(crate::VaultTerminalBinding::Wsl {
+                    distro: "Ubuntu".into(),
+                }),
+                secret_update: Some(VaultSecretPayload {
+                    primary: "TopSecretSudo#99".into(),
+                    extras: vec![crate::VaultSecretField {
+                        label: "Token".into(),
+                        value: "tok-xyz".into(),
+                    }],
+                }),
+            })
+            .unwrap();
+        assert!(created.has_secret);
+        assert_eq!(created.extra_secret_labels, vec!["Token"]);
+
+        // SQLite KV must never contain plaintext secret values.
+        let raw_kv = db.get_kv("workbench.vault_entries").unwrap().unwrap();
+        assert!(!raw_kv.contains("TopSecretSudo#99"));
+        assert!(!raw_kv.contains("tok-xyz"));
+
+        // Editing title with `secret_update: None` keeps the stored secret intact.
+        let updated = svc
+            .upsert_vault_entry(VaultEntryDraft {
+                id: Some(created.id.clone()),
+                kind: VaultEntryKind::Secret,
+                title: "WSL Ubuntu sudo".into(),
+                env: Some(crate::VaultEnv::Local),
+                tags: vec!["sudo".into(), "wsl".into()],
+                pinned: true,
+                username: "liqin".into(),
+                target: "wsl".into(),
+                content: String::new(),
+                notes: "更新备注".into(),
+                terminal_binding: Some(crate::VaultTerminalBinding::Wsl {
+                    distro: "Ubuntu".into(),
+                }),
+                secret_update: None,
+            })
+            .unwrap();
+        assert!(updated.has_secret);
+        let secret = svc.load_vault_secret(&updated.id).unwrap().unwrap();
+        assert_eq!(secret.primary, "TopSecretSudo#99");
+        assert_eq!(secret.extras[0].value, "tok-xyz");
+
+        svc.delete_vault_entry(&updated.id).unwrap();
+        assert!(svc.list_vault_entries().is_empty());
+        assert!(svc.load_vault_secret(&updated.id).unwrap().is_none());
     }
 }

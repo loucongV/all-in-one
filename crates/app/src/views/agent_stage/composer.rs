@@ -72,7 +72,8 @@ impl AioApp {
         let draft = self.composer.read(cx).value().to_string();
         let has_draft = !draft.trim().is_empty()
             || !self.pending_images.is_empty()
-            || !self.pending_code_refs.is_empty();
+            || !self.pending_code_refs.is_empty()
+            || !self.pending_vault_refs.is_empty();
 
         let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
@@ -524,6 +525,100 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .when(!self.pending_vault_refs.is_empty(), |d| {
+                                let show_clear_all = self.pending_vault_refs.len() > 1;
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .children(self.pending_vault_refs.iter().enumerate().map(
+                                            |(idx, entry)| {
+                                                let label =
+                                                    aio_workbench::format_vault_ref_badge(entry);
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pending-vault-ref-{idx}"
+                                                    )))
+                                                    .h(px(26.0))
+                                                    .pl_2()
+                                                    .pr_1()
+                                                    .rounded_md()
+                                                    .bg(c(crate::theme::ACCENT_AMBER_BG))
+                                                    .border_1()
+                                                    .border_color(c(0x4A3A18))
+                                                    .hover(|s| s.border_color(c(ACCENT_AMBER)))
+                                                    .tooltip(tip(
+                                                        "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
+                                                    ))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        icon(IconName::Lock, 12.0)
+                                                            .text_color(c(ACCENT_AMBER)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(220.0))
+                                                            .truncate()
+                                                            .text_size(crate::theme::fs(11.0))
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rm-pending-vault-ref-{idx}"
+                                                            )))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_pending_vault_ref(
+                                                                        idx, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::X, 10.5)
+                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                            ),
+                                                    )
+                                            },
+                                        ))
+                                        .when(show_clear_all, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("clear-all-pending-vault-refs")
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .text_size(crate::theme::fs(10.5))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_pending_vault_refs(cx);
+                                                    }))
+                                                    .child("清空"),
+                                            )
+                                        }),
+                                )
+                            })
                             .when(!self.pending_code_refs.is_empty(), |d| {
                                 let show_clear_all = self.pending_code_refs.len() > 1;
                                 d.child(
@@ -755,6 +850,8 @@ impl AioApp {
                                                         let app_paste = app.clone();
                                                         let pop_at = pop.clone();
                                                         let app_at = app.clone();
+                                                        let pop_vault = pop.clone();
+                                                        let app_vault = app.clone();
                                                         let pop_slash = pop;
                                                         let app_slash = app;
                                                         div()
@@ -901,6 +998,48 @@ impl AioApp {
                                                                             .text_size(crate::theme::fs(10.0))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("@"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-vault-ref")
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_vault.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_vault.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.open_vault_picker(window, cx);
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::Lock, 13.0)
+                                                                                    .text_color(c(ACCENT_AMBER)),
+                                                                            )
+                                                                            .child("引用知识库 / 凭证"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(crate::theme::fs(10.0))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("Ctrl+Shift+K"),
                                                                     ),
                                                             )
                                                             .child(

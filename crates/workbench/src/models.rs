@@ -104,6 +104,8 @@ pub struct UiPrefs {
     pub ssh_sidebar_open: Option<bool>,
     pub code_sidebar_open: Option<bool>,
     pub sql_sidebar_open: Option<bool>,
+    #[serde(default)]
+    pub vault_sidebar_open: Option<bool>,
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
     #[serde(default)]
@@ -129,6 +131,8 @@ pub enum TimelineItem {
         id: String,
         text: String,
         image_paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        vault_refs: Vec<String>,
     },
     Thought {
         id: String,
@@ -153,6 +157,10 @@ pub enum TimelineItem {
 pub struct QueuedPrompt {
     pub id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vault_refs: Vec<String>,
     pub image_paths: Vec<String>,
 }
 
@@ -190,6 +198,7 @@ pub enum WorkbenchEvent {
     SessionsChanged,
     SessionUpdated { session_id: String },
     CliHealthUpdated,
+    VaultChanged,
 }
 
 /// Applies an incoming `AgentEvent` onto the in-memory `SessionViewSnapshot`.
@@ -259,6 +268,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
                     id: uuid::Uuid::new_v4().to_string(),
                     text: text.clone(),
                     image_paths: Vec::new(),
+                    vault_refs: Vec::new(),
                 });
             }
         }

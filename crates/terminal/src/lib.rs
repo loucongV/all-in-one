@@ -334,6 +334,70 @@ impl Terminal {
         }
     }
 
+    /// Writes a secret directly to the PTY without touching the OS clipboard or bracketed paste
+    /// escapes (which `sudo` / `ssh` / `read -s` would otherwise treat as part of the password).
+    pub fn send_secret(&self, secret: &str, submit_enter: bool) -> Result<()> {
+        let clean: String = secret
+            .chars()
+            .filter(|ch| !matches!(ch, '\r' | '\n' | '\0' | '\x1b'))
+            .collect();
+        ensure!(!clean.is_empty(), "密码内容为空");
+        let mut payload = clean.into_bytes();
+        if submit_enter {
+            payload.push(b'\r');
+        }
+        self.send(payload)
+    }
+
+    /// Sends a vault command snippet to the terminal, optionally pressing Enter to execute.
+    pub fn send_command_snippet(&self, command: &str, execute: bool) -> Result<()> {
+        let trimmed = command.trim_end_matches(['\r', '\n']);
+        ensure!(!trimmed.is_empty(), "命令内容为空");
+        self.paste(trimmed)?;
+        if execute {
+            self.send(b"\r".as_slice())?;
+        }
+        Ok(())
+    }
+
+    /// Inspects the active cursor line (and the line immediately above if the cursor is at column 0)
+    /// to detect interactive `sudo` / SSH / passphrase prompts waiting for password input.
+    pub fn detect_password_prompt(&self) -> Option<String> {
+        if self.exit.is_some() {
+            return None;
+        }
+        let screen = self.grid();
+        if screen.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let grid = screen.grid();
+        let cursor_line = grid.cursor.point.line;
+        let cols = grid.columns();
+        let extract_line = |line: Line| -> String {
+            let mut s = String::with_capacity(cols.min(160));
+            for col in 0..cols {
+                let cell = &grid[Point::new(line, Column(col))];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                s.push(cell.c);
+            }
+            s.trim().to_owned()
+        };
+
+        let current = extract_line(cursor_line);
+        if let Some(matched) = match_password_prompt_line(&current) {
+            return Some(matched);
+        }
+        if current.is_empty() && cursor_line.0 > 0 {
+            let above = extract_line(Line(cursor_line.0 - 1));
+            if let Some(matched) = match_password_prompt_line(&above) {
+                return Some(matched);
+            }
+        }
+        None
+    }
+
     pub fn awaiting_prompt(&self) -> bool {
         let screen = self.grid();
         self.exit.is_none()
@@ -815,4 +879,51 @@ PROMPT_COMMAND=starship_precmd
         assert_eq!(command.get_argv()[5], "--exec");
         assert_eq!(shell.quote_path("/tmp/a'b"), "'/tmp/a'\\''b'");
     }
+
+    #[test]
+    fn matches_interactive_password_prompts_and_ignores_code_lines() {
+        assert!(match_password_prompt_line("[sudo] password for liqin:").is_some());
+        assert!(match_password_prompt_line("root@10.0.0.1's password:").is_some());
+        assert!(match_password_prompt_line("Enter passphrase for key '/home/a/.ssh/id_ed25519':").is_some());
+        assert!(match_password_prompt_line("Password:").is_some());
+        assert!(match_password_prompt_line("请输入密码：").is_some());
+
+        // Negative cases: normal code / JSON / shell output
+        assert!(match_password_prompt_line("\"password\": \"secret\"").is_none());
+        assert!(match_password_prompt_line("let password = get_password();").is_none());
+        assert!(match_password_prompt_line("echo password done").is_none());
+        assert!(match_password_prompt_line("// TODO: check password:").is_none());
+    }
+}
+
+/// Pure matcher for interactive terminal password / passphrase prompts.
+/// Rejects code assignments, JSON snippets, and long log lines to avoid false positives.
+pub fn match_password_prompt_line(raw: &str) -> Option<String> {
+    let line = raw.trim();
+    if line.is_empty() || line.len() > 140 {
+        return None;
+    }
+    if !(line.ends_with(':') || line.ends_with('：') || line.ends_with('?')) {
+        return None;
+    }
+    if line.contains(['=', '{', '}', '"', ';']) || line.contains("//") {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    let is_prompt = lower.starts_with("[sudo]")
+        || lower.starts_with("password")
+        || lower.starts_with("passphrase")
+        || lower.starts_with("enter password")
+        || lower.starts_with("enter passphrase")
+        || lower.starts_with("sudo password")
+        || lower.ends_with("password:")
+        || lower.ends_with("password for:")
+        || lower.ends_with("passphrase:")
+        || (lower.contains("password for ") && lower.ends_with(':'))
+        || (lower.contains("passphrase for ") && lower.ends_with(':'))
+        || line.contains("请输入密码")
+        || line.contains("输入密码")
+        || line.ends_with("密码:")
+        || line.ends_with("密码：");
+    is_prompt.then(|| line.to_owned())
 }
