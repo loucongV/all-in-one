@@ -1272,6 +1272,7 @@ impl VaultView {
                             )
                             .when(self.form_show_more, |d| {
                                 let env_trigger = Button::new("vm-env-dropdown")
+                                    .outline()
                                     .w_full()
                                     .h(px(34.0))
                                     .px_3()
@@ -1279,7 +1280,6 @@ impl VaultView {
                                     .bg(c(BG_CANVAS))
                                     .border_1()
                                     .border_color(c(0x2A2E37))
-                                    .hover(|s| s.bg(c(BG_INPUT)).border_color(c(BORDER_STRONG)))
                                     .child(
                                         div()
                                             .w_full()
@@ -1335,6 +1335,7 @@ impl VaultView {
                                 );
 
                                 let bind_trigger = Button::new("vm-bind-dropdown")
+                                    .outline()
                                     .w_full()
                                     .h(px(34.0))
                                     .px_3()
@@ -1342,7 +1343,6 @@ impl VaultView {
                                     .bg(c(BG_CANVAS))
                                     .border_1()
                                     .border_color(c(0x2A2E37))
-                                    .hover(|s| s.bg(c(BG_INPUT)).border_color(c(BORDER_STRONG)))
                                     .child(
                                         div()
                                             .w_full()
