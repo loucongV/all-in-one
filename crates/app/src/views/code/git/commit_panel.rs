@@ -39,9 +39,24 @@ impl CodeWorkbenchView {
             .bg(c(TREE_BG))
             .overflow_hidden()
             .child(
-                // IDEA New UI Commit tool window header: [Commit] [Stash] + actions
+                // Unified 32px left sidebar switcher (`[ 项目 | 提交• ]`) matching Project Tree & Editor Tab Bar
                 div()
-                    .h(px(36.0))
+                    .h(px(32.0))
+                    .px_2()
+                    .flex_shrink_0()
+                    .bg(c(TREE_BG))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(self.render_left_side_tool_tabs(cx)),
+            )
+            .child(
+                // Commit / Stash sub-tabs + actions
+                div()
+                    .h(px(32.0))
                     .px_2p5()
                     .flex_shrink_0()
                     .bg(c(TREE_BG))

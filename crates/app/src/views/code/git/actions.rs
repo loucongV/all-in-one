@@ -15,6 +15,18 @@ use super::{
 use crate::views::code::{CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView};
 
 impl CodeWorkbenchView {
+    /// Switches the left sidebar tab (`Project` / `Commit`) without collapsing when already active.
+    pub fn switch_side_tool(&mut self, tool: CodeSideTool, cx: &mut Context<Self>) {
+        if self.git.side_tool == tool {
+            return;
+        }
+        self.git.side_tool = tool;
+        if tool == CodeSideTool::Commit {
+            self.refresh_git(cx);
+        }
+        cx.notify();
+    }
+
     pub fn select_side_tool(
         &mut self,
         tool: CodeSideTool,

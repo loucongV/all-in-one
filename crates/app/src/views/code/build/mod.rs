@@ -21,7 +21,6 @@ use crate::theme::{
     TEXT_SECONDARY,
 };
 
-pub const CODE_RIGHT_RAIL_WIDTH: f32 = 40.0;
 pub const MAX_BUILD_OUTPUT_LINES: usize = 4_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

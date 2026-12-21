@@ -2859,12 +2859,7 @@ impl Render for AioApp {
                             .clamp(162., (height - 290.).max(162.));
                     }
                     ResizeTarget::Sidebar => {
-                        let code_rail = if this.domain == DomainTab::Code {
-                            crate::theme::CODE_TOOL_RAIL_WIDTH
-                        } else {
-                            0.0
-                        };
-                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH - code_rail)
+                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH)
                             .round()
                             .clamp(SIDEBAR_MIN_WIDTH, Sidebars::max_width(workspace_width));
                     }
@@ -2877,10 +2872,7 @@ impl Render for AioApp {
                     }
                     ResizeTarget::CodeAgentSplit => {
                         let (min_w, max_w) = code_agent_split_bounds(workspace_width);
-                        this.code_agent_split_width = (win_w
-                            - right_pad
-                            - crate::views::code::build::CODE_RIGHT_RAIL_WIDTH
-                            - mx)
+                        this.code_agent_split_width = (win_w - right_pad - mx)
                             .round()
                             .clamp(min_w, max_w);
                     }
@@ -3135,8 +3127,7 @@ pub(crate) fn resolve_attachment_host_path_for_env(
 }
 
 fn code_agent_split_bounds(workspace_width: f32) -> (f32, f32) {
-    let available =
-        (workspace_width - crate::views::code::build::CODE_RIGHT_RAIL_WIDTH).max(580.0);
+    let available = workspace_width.max(580.0);
     let min_code_width = 320.0;
     let max_w = (available - min_code_width)
         .min((available * 0.62).max(280.0))
