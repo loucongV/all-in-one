@@ -70,23 +70,31 @@ case "${SHELL##*/}" in
 esac
 exec "$SHELL" -i"#;
 
+fn posix_script(script: &str, mode: &str) -> String {
+    // Strip Windows CRLF line endings (e.g. from `git checkout` on Windows CI) so POSIX shells
+    // inside WSL/Linux never fail with `syntax error near unexpected token $'{\r''`.
+    script.replace("\r\n", "\n").replace("@STYLE@", mode)
+}
+
 pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell, style: PromptStyle) {
     let mode = match style {
         PromptStyle::Shell => "shell",
         PromptStyle::Minimal => "minimal",
     };
     let init = |script: &str| script.replace("@STYLE@", mode);
-    let bash = || init(include_str!("prompt.bash"));
-    let zsh = || init(include_str!("prompt.zsh"));
-    let fish = || init(FISH_INIT);
+    let wsl_init = posix_script(WSL_INIT, mode);
+    let bash_init = posix_script(BASH_INIT, mode);
+    let bash = || posix_script(include_str!("prompt.bash"), mode);
+    let zsh = || posix_script(include_str!("prompt.zsh"), mode);
+    let fish = || posix_script(FISH_INIT, mode);
     let Shell::Local(path) = shell else {
         command.args([
             "--exec",
             "/bin/sh",
             "-c",
-            WSL_INIT,
+            &wsl_init,
             "aio",
-            BASH_INIT,
+            &bash_init,
             &bash(),
             &zsh(),
             &fish(),
@@ -99,7 +107,7 @@ pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell, style: Prom
         return;
     };
     match path.file_stem().and_then(|name| name.to_str()) {
-        Some("bash") => command.args(["-c", BASH_INIT, "aio", &bash()]),
+        Some("bash") => command.args(["-c", &bash_init, "aio", &bash()]),
         Some("zsh") => {
             command.args(["-dfc", &zsh(), "aio"]);
             command.arg(path);
@@ -113,5 +121,28 @@ pub(super) fn configure(command: &mut CommandBuilder, shell: &Shell, style: Prom
             command.args(["/k", "prompt", "$E[34m$P$S$E[32m$G$E[0m$S"])
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_prompt_scripts_strip_crlf_for_wsl_bash() {
+        let crlf_sample = "__aio_minimal() {\r\n  echo @STYLE@\r\n}\r\n";
+        let normalized = posix_script(crlf_sample, "minimal");
+        assert!(!normalized.contains('\r'));
+        assert_eq!(normalized, "__aio_minimal() {\n  echo minimal\n}\n");
+
+        for script in [
+            WSL_INIT,
+            BASH_INIT,
+            include_str!("prompt.bash"),
+            include_str!("prompt.zsh"),
+            FISH_INIT,
+        ] {
+            assert!(!posix_script(script, "shell").contains('\r'));
+        }
     }
 }

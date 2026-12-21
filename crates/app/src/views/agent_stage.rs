@@ -289,12 +289,16 @@ impl AioApp {
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
         let is_streaming_follow = is_running && self.timeline_auto_follow;
-        if is_streaming_follow {
+        let pin_to_bottom = is_streaming_follow
+            || self
+                .timeline_pin_until
+                .is_some_and(|until| std::time::Instant::now() < until);
+        if pin_to_bottom {
             self.timeline_scroll_handle.scroll_to_bottom();
         }
         let timeline_max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
         let timeline_cur_y = f32::from(self.timeline_scroll_handle.offset().y);
-        let show_scroll_to_bottom = !is_streaming_follow
+        let show_scroll_to_bottom = !pin_to_bottom
             && timeline_max_y > 24.0
             && (timeline_max_y + timeline_cur_y) > 48.0;
 
@@ -557,9 +561,9 @@ impl AioApp {
                                             ),
                                         )
                                     })
-                                    .when(is_streaming_follow, |d| {
+                                    .when(pin_to_bottom, |d| {
                                         // Follow async TextView height growth on the same cycle
-                                        // instead of waiting for the next event tick to jump.
+                                        // (both while streaming and right after mounting a session).
                                         let scroll_handle = self.timeline_scroll_handle.clone();
                                         d.child(
                                             canvas(

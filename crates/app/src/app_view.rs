@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aio_agent::{AgentKind, AgentReport, ConfigKey, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::worktree::RepoKind;
@@ -165,6 +165,9 @@ pub struct AioApp {
     pub slash_selection: ListSelection,
     pub timeline_scroll_handle: ScrollHandle,
     pub timeline_auto_follow: bool,
+    /// Keeps snapping to bottom briefly after entering a session or returning to the Agent tab
+    /// while async `TextView` blocks finish laying out their final heights.
+    pub timeline_pin_until: Option<Instant>,
 
     pub inspector_open: bool,
     pub inspector_width: f32,
@@ -539,6 +542,7 @@ impl AioApp {
             slash_selection: ListSelection::new(),
             timeline_scroll_handle: ScrollHandle::new(),
             timeline_auto_follow: true,
+            timeline_pin_until: Some(Instant::now() + Duration::from_millis(700)),
             inspector_open: false,
             inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
@@ -1410,6 +1414,7 @@ impl AioApp {
 
     pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.timeline_auto_follow = true;
+        self.timeline_pin_until = Some(Instant::now() + Duration::from_millis(700));
         let max_y = self.timeline_scroll_handle.max_offset().y;
         if max_y > px(0.0) {
             self.timeline_scroll_handle
@@ -1429,6 +1434,7 @@ impl AioApp {
         let will_show = max_y > 24.0 && (max_y + next_y) > 48.0;
         if dy > 0.0 {
             self.timeline_auto_follow = false;
+            self.timeline_pin_until = None;
         } else if dy < 0.0 && (max_y + next_y) <= 48.0 {
             self.timeline_auto_follow = true;
         }
@@ -1445,8 +1451,7 @@ impl AioApp {
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
         }
-        self.timeline_auto_follow = true;
-        self.timeline_scroll_handle.scroll_to_bottom();
+        self.scroll_timeline_to_bottom(cx);
         self.save_ui_prefs();
         self.refresh_current_agent(false);
         self.connect_session(sid, cx);

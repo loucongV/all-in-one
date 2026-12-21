@@ -29,8 +29,11 @@ impl AioApp {
             self.code.update(cx, |view, cx| view.persist_state(cx));
         }
         self.domain = domain;
-        if domain == DomainTab::Agent && self.dock_open {
-            self.open_terminal_dock(window, cx);
+        if domain == DomainTab::Agent {
+            self.scroll_timeline_to_bottom(cx);
+            if self.dock_open {
+                self.open_terminal_dock(window, cx);
+            }
         } else if domain == DomainTab::Terminal {
             self.terminal.update(cx, |view, cx| {
                 view.dock_launch = None;
