@@ -8,14 +8,14 @@ use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use gpui_component::input::{Editor, Input};
+use gpui_component::input::{Input, Textarea};
 
 use super::{CommitPanelTab, DiffSource, git_kind_color};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE,
     IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG,
-    TREE_ROW_SELECTED_BG, TREE_TEXT_MODULE, c, fs, icon, tip,
+    TREE_ROW_SELECTED_BG, c, fs, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -35,9 +35,9 @@ impl CodeWorkbenchView {
             .bg(c(TREE_BG))
             .overflow_hidden()
             .child(
-                // IDEA-style Commit tool window header: `Commit` | [Commit] [Stash] + actions
+                // IDEA New UI Commit tool window header: [Commit] [Stash] + actions
                 div()
-                    .h(px(34.0))
+                    .h(px(36.0))
                     .px_2p5()
                     .flex_shrink_0()
                     .bg(c(TREE_BG))
@@ -53,14 +53,6 @@ impl CodeWorkbenchView {
                             .items_center()
                             .gap_1p5()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(fs(12.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TREE_TEXT_MODULE))
-                                    .flex_shrink_0()
-                                    .child("提交"),
-                            )
                             .child(self.render_commit_header_tab(
                                 "code-git-tab-commit",
                                 "Commit",
@@ -82,15 +74,15 @@ impl CodeWorkbenchView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_0p5()
+                            .gap_1()
                             .flex_shrink_0()
                             .when(active_tab == CommitPanelTab::Commit, |d| {
                                 d.child(
                                     div()
                                         .id("code-git-rollback-checked")
-                                        .w(px(22.0))
-                                        .h(px(22.0))
-                                        .rounded_sm()
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .rounded_md()
                                         .cursor_pointer()
                                         .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
                                         .tooltip(tip("回滚当前仓库已勾选的文件"))
@@ -101,7 +93,7 @@ impl CodeWorkbenchView {
                                             this.git_rollback_checked(window, cx);
                                         }))
                                         .child(
-                                            icon(IconName::Undo2, 12.5)
+                                            icon(IconName::Undo2, 13.5)
                                                 .text_color(c(TEXT_SECONDARY)),
                                         ),
                                 )
@@ -109,9 +101,9 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .id("code-git-refresh")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
                                     .tooltip(tip("刷新 Git 状态"))
@@ -122,7 +114,7 @@ impl CodeWorkbenchView {
                                         this.refresh_git(cx);
                                     }))
                                     .child(
-                                        icon(IconName::RefreshCw, 12.5)
+                                        icon(IconName::RefreshCw, 13.5)
                                             .text_color(if self.git.loading {
                                                 c(ACCENT_BLUE)
                                             } else {
@@ -567,41 +559,26 @@ impl CodeWorkbenchView {
                         ),
                 )
             })
-            // Bottom IDEA-style commit message editor + Amend + Commit / Commit & Push buttons
+            // Bottom IDEA-style commit message area (Amend bar -> Textarea -> Commit buttons)
             .child(
                 div()
                     .flex_shrink_0()
                     .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .border_color(c(BORDER_STRONG))
                     .bg(c(BG_CHROME))
-                    .p_2()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    // IDEA Commit mini-toolbar above message box: Amend + selected count + height toggle
                     .child(
                         div()
-                            .h(px(86.0))
-                            .w_full()
-                            .rounded_md()
-                            .bg(c(BG_INPUT))
-                            .border_1()
-                            .border_color(c(BORDER_STRONG))
-                            .px_2()
-                            .py_1p5()
-                            .overflow_hidden()
-                            .child(
-                                Editor::new(&self.git.commit_msg_input)
-                                    .h(gpui::relative(1.0))
-                                    .size_full()
-                                    .appearance(false)
-                                    .bordered(false),
-                            ),
-                    )
-                    .child(
-                        div()
+                            .h(px(30.0))
+                            .px_2p5()
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .id("code-git-amend-toggle")
@@ -623,28 +600,83 @@ impl CodeWorkbenchView {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(fs(11.5))
+                                            .text_size(fs(12.0))
                                             .text_color(c(TEXT_SECONDARY))
-                                            .child("修正上次提交 (Amend)"),
+                                            .child("Amend"),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(10.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("已选 {checked_count}")),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .text_size(fs(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("已选 {checked_count} 个文件")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("code-git-msg-height-toggle")
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .tooltip(tip("切换提交说明输入框高度"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.git.commit_box_height =
+                                                    if this.git.commit_box_height < 210.0 {
+                                                        248.0
+                                                    } else {
+                                                        156.0
+                                                    };
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                icon(IconName::ChevronsUpDown, 12.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            ),
+                                    ),
                             ),
                     )
+                    // Full-width flush IDEA commit message Textarea (zero weird left margin)
                     .child(
                         div()
+                            .h(px(self.git.commit_box_height))
+                            .w_full()
+                            .bg(c(BG_INPUT))
+                            .px_2p5()
+                            .py_2()
+                            .overflow_hidden()
+                            .text_size(fs(12.5))
+                            .child(
+                                Textarea::new(&self.git.commit_msg_input)
+                                    .h(gpui::relative(1.0))
+                                    .w_full()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    )
+                    // IDEA bottom Commit / Commit and Push action bar
+                    .child(
+                        div()
+                            .px_2p5()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
                                 div()
                                     .id("code-git-commit-btn")
                                     .flex_1()
-                                    .h(px(28.0))
+                                    .h(px(30.0))
                                     .rounded_md()
                                     .bg(if can_commit {
                                         c(ACCENT_BLUE)
@@ -661,8 +693,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .gap_1()
-                                    .text_size(fs(12.0))
+                                    .text_size(fs(12.5))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(if can_commit {
                                         c(0xFFFFFF)
@@ -675,7 +706,7 @@ impl CodeWorkbenchView {
                                 div()
                                     .id("code-git-commit-push-btn")
                                     .flex_1()
-                                    .h(px(28.0))
+                                    .h(px(30.0))
                                     .rounded_md()
                                     .bg(c(BG_CARD))
                                     .border_1()
@@ -690,14 +721,13 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .gap_1()
-                                    .text_size(fs(12.0))
+                                    .text_size(fs(12.5))
                                     .text_color(if can_commit {
                                         c(TEXT_PRIMARY)
                                     } else {
                                         c(TEXT_MUTED)
                                     })
-                                    .child("提交并推送"),
+                                    .child("提交并推送..."),
                             ),
                     ),
             )

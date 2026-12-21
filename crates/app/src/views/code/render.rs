@@ -143,7 +143,7 @@ impl CodeWorkbenchView {
             .bg(c(BG_CHROME))
             .border_r_1()
             .border_color(c(BORDER_SUBTLE))
-            .py_1p5()
+            .py_2()
             .flex()
             .flex_col()
             .items_center()
@@ -153,13 +153,13 @@ impl CodeWorkbenchView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
                         div()
                             .id("code-rail-project")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded_md()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
                             .cursor_pointer()
                             .bg(if project_active {
                                 c(ACCENT_BLUE_BG)
@@ -180,7 +180,7 @@ impl CodeWorkbenchView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_side_tool(CodeSideTool::Project, sidebar_visible, cx);
                             }))
-                            .child(icon(IconName::Folder, 14.0).text_color(if project_active {
+                            .child(icon(IconName::Folder, 17.0).text_color(if project_active {
                                 c(ACCENT_BLUE)
                             } else {
                                 c(TEXT_SECONDARY)
@@ -190,9 +190,9 @@ impl CodeWorkbenchView {
                         div()
                             .id("code-rail-commit")
                             .relative()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded_md()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
                             .cursor_pointer()
                             .bg(if commit_active {
                                 c(ACCENT_BLUE_BG)
@@ -206,14 +206,14 @@ impl CodeWorkbenchView {
                                     c(BG_HOVER)
                                 })
                             })
-                            .tooltip(tip("提交与暂存 Commit / Stash (Alt+0)"))
+                            .tooltip(tip("Commit / Stash (Alt+0)"))
                             .flex()
                             .items_center()
                             .justify_center()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_side_tool(CodeSideTool::Commit, sidebar_visible, cx);
                             }))
-                            .child(icon(IconName::GitCommitHorizontal, 14.5).text_color(
+                            .child(icon(IconName::GitCommitHorizontal, 18.0).text_color(
                                 if commit_active {
                                     c(ACCENT_BLUE)
                                 } else {
@@ -224,24 +224,12 @@ impl CodeWorkbenchView {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(px(1.0))
-                                        .right(px(1.0))
-                                        .min_w(px(12.0))
-                                        .h(px(12.0))
-                                        .px(px(2.5))
+                                        .top(px(5.0))
+                                        .right(px(5.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
                                         .rounded_full()
-                                        .bg(c(ACCENT_BLUE))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(8.5))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(c(0xFFFFFF))
-                                        .child(if change_count > 99 {
-                                            "99+".to_owned()
-                                        } else {
-                                            change_count.to_string()
-                                        }),
+                                        .bg(c(ACCENT_BLUE)),
                                 )
                             }),
                     ),
@@ -251,13 +239,13 @@ impl CodeWorkbenchView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
                         div()
                             .id("code-rail-git-log")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded_md()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
                             .cursor_pointer()
                             .bg(if log_active {
                                 c(ACCENT_BLUE_BG)
@@ -278,7 +266,7 @@ impl CodeWorkbenchView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_git_log_panel(cx);
                             }))
-                            .child(icon(IconName::GitBranch, 14.0).text_color(if log_active {
+                            .child(icon(IconName::GitBranch, 17.0).text_color(if log_active {
                                 c(ACCENT_BLUE)
                             } else {
                                 c(TEXT_SECONDARY)

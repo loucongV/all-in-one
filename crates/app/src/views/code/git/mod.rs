@@ -20,7 +20,7 @@ use aio_code::{
     GitRepoSnapshot, ParsedDiff,
 };
 use gpui::{App, AppContext as _, Entity, Window};
-use gpui_component::input::{EditorState, InputState};
+use gpui_component::input::{InputState, TextareaState};
 
 use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, TEXT_SECONDARY};
 
@@ -89,7 +89,8 @@ pub struct GitState {
     /// Whether the `Unversioned Files` group is collapsed.
     pub unversioned_collapsed: bool,
 
-    pub commit_msg_input: Entity<EditorState>,
+    pub commit_msg_input: Entity<TextareaState>,
+    pub commit_box_height: f32,
     pub amend: bool,
     pub stash_msg_input: Entity<InputState>,
     pub stash_include_untracked: bool,
@@ -134,10 +135,8 @@ pub struct GitState {
 impl GitState {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         let commit_msg_input = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .line_number(false)
-                .soft_wrap(true)
-                .placeholder("输入提交信息（Ctrl+Enter 提交）...")
+            TextareaState::new(window, cx)
+                .placeholder("提交说明 (Ctrl+Enter 提交)")
         });
         let stash_msg_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入暂存说明（可选）...")
@@ -164,6 +163,7 @@ impl GitState {
             collapsed_repos: HashSet::new(),
             unversioned_collapsed: false,
             commit_msg_input,
+            commit_box_height: 156.0,
             amend: false,
             stash_msg_input,
             stash_include_untracked: true,
