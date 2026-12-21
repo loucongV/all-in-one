@@ -5,6 +5,7 @@
 //! SQLite `app_kv` (`code.workbench.v1`), never writing into opened project directories.
 
 pub mod build;
+mod editing;
 pub mod git;
 mod icons;
 mod lsp;
@@ -668,6 +669,75 @@ impl CodeWorkbenchView {
         self.buffers
             .values()
             .any(|b| b.editor.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Handles IDEA-style smart editing keystrokes (Smart Backspace, Smart Enter,
+    /// `Ctrl+D`, `Ctrl+Y`, `Ctrl+/`, `Shift+Enter`, `Ctrl+Alt+Enter`, `Alt+Shift+Up/Down`)
+    /// when a writable code editor holds focus and no completion menu is open.
+    pub(super) fn apply_smart_editor_keystroke(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use gpui::Focusable as _;
+        let Some(active_path) = self.active_file().cloned() else {
+            return false;
+        };
+        let Some(buf) = self.buffers.get(&active_path) else {
+            return false;
+        };
+        if buf.readonly {
+            return false;
+        }
+        let ed_read = buf.editor.read(cx);
+        if !ed_read.focus_handle(cx).is_focused(window) || ed_read.completion_menu_state().open {
+            return false;
+        }
+
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        let shift = keystroke.modifiers.shift;
+        let key = keystroke.key.as_str();
+        let tab = editing::tab_size_for_language(&buf.language);
+        let lang = buf.language.clone();
+        let text = ed_read.value().to_string();
+        let sel = ed_read.selected_range();
+
+        let edit = if !ctrl && !alt && !shift && key == "backspace" {
+            editing::compute_smart_backspace(&text, sel, tab)
+        } else if !ctrl && !alt && !shift && key == "enter" {
+            editing::compute_smart_enter(&text, sel, &lang, tab)
+        } else if !ctrl && !alt && shift && key == "enter" {
+            Some(editing::compute_start_new_line_below(
+                &text, sel.end, &lang, tab,
+            ))
+        } else if ctrl && alt && !shift && key == "enter" {
+            Some(editing::compute_start_new_line_above(&text, sel.start))
+        } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("d") {
+            Some(editing::compute_duplicate(&text, sel))
+        } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("y") {
+            editing::compute_delete_line(&text, sel)
+        } else if ctrl && !alt && !shift && key == "/" {
+            editing::compute_toggle_line_comment(&text, sel, &lang)
+        } else if !ctrl && alt && shift && key == "up" {
+            editing::compute_move_lines(&text, sel, true)
+        } else if !ctrl && alt && shift && key == "down" {
+            editing::compute_move_lines(&text, sel, false)
+        } else {
+            None
+        };
+
+        let Some(edit) = edit else {
+            return false;
+        };
+        let editor = buf.editor.clone();
+        editor.update(cx, |st, cx| {
+            st.set_selected_range(edit.range, cx);
+            st.replace(edit.replacement, window, cx);
+            st.set_selected_range(edit.new_selection, cx);
+        });
+        true
     }
 
     pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1385,6 +1455,7 @@ impl CodeWorkbenchView {
         });
         let show_document = build_show_document_handler(cx.entity().downgrade(), Arc::clone(&lsp_doc));
 
+        let editor_tab_size = editing::tab_size_for_language(&language);
         let editor = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .line_number(true)
@@ -1392,6 +1463,7 @@ impl CodeWorkbenchView {
                 .searchable(true)
                 .soft_wrap(false)
                 .indent_guides(true)
+                .tab_size(editor_tab_size)
                 .context_menu(false)
                 .gutter_order([
                     GutterColumn::FoldIcons,
@@ -1559,6 +1631,7 @@ impl CodeWorkbenchView {
             let show_document =
                 build_show_document_handler(cx.entity().downgrade(), Arc::clone(&lsp_doc));
 
+            let vdoc_tab_size = editing::tab_size_for_language(&vdoc.language_id);
             let editor = cx.new(|cx| {
                 let mut st = EditorState::new(window, cx)
                     .line_number(true)
@@ -1566,6 +1639,7 @@ impl CodeWorkbenchView {
                     .searchable(true)
                     .soft_wrap(false)
                     .indent_guides(true)
+                    .tab_size(vdoc_tab_size)
                     .context_menu(false)
                     .gutter_order([
                         GutterColumn::FoldIcons,

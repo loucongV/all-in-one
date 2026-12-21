@@ -215,6 +215,42 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,
+        title: "智能退格 / 智能回车",
+        description: "空缩进行一次退格直回上一行末尾；行首缩进按缩进位回退；括号内回车自动展开并对齐缩进",
+        keys: &["Backspace", "Enter"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "复制当前行 / 选区",
+        description: "向下复制当前整行或选中文本（IDEA 默认）",
+        keys: &["Ctrl+D"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "删除整行",
+        description: "删除当前行或选区覆盖的全部行（IDEA 默认）",
+        keys: &["Ctrl+Y"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "切换行注释",
+        description: "按当前语言语法注释或取消注释当前行 / 选中块（IDEA 默认）",
+        keys: &["Ctrl+/"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "在下方 / 上方开启新行",
+        description: "在行内任意位置直接开启带自动缩进的新行，不截断当前语句（IDEA 默认）",
+        keys: &["Shift+Enter", "Ctrl+Alt+Enter"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "上下移动当前行 / 选区",
+        description: "整行或整块上下移动代码（IDEA 默认）",
+        keys: &["Alt+Shift+↑", "Alt+Shift+↓"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
         title: "保存当前文件",
         description: "将当前编辑器的修改写入磁盘",
         keys: &["Ctrl+S"],

@@ -688,6 +688,12 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
+        // IDEA smart editing ergonomics (Smart Backspace, Smart Enter, Ctrl+D/Y//,
+        // Shift+Enter, Ctrl+Alt+Enter, Alt+Shift+Up/Down) when a writable editor has focus.
+        if self.apply_smart_editor_keystroke(keystroke, window, cx) {
+            return CodeKeyOutcome::Handled;
+        }
+
         CodeKeyOutcome::Ignored
     }
 }

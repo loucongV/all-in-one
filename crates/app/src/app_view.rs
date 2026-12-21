@@ -2353,11 +2353,16 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // Global Ctrl+/ toggles the Keyboard Shortcuts preview modal from any domain.
+        // Global Ctrl+/ toggles the Keyboard Shortcuts preview modal from any domain,
+        // except when a Code editor has focus (where Ctrl+/ toggles line comments like IDEA).
+        let code_editor_wants_comment = self.domain == DomainTab::Code
+            && self.active_modal.is_none()
+            && self.code.read(cx).has_editor_focus(window, cx);
         if (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.alt
             && !keystroke.modifiers.shift
             && keystroke.key == "/"
+            && !code_editor_wants_comment
         {
             self.open_shortcuts_modal(window, cx);
             return true;
