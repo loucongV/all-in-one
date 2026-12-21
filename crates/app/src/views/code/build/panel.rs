@@ -6,12 +6,13 @@ use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use gpui_component::input::Input;
 
 use super::build_kind_color;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, BG_CARD, BG_CHROME,
-    BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, c, fs, icon, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_RED_BG, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, c, fs, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 
@@ -20,6 +21,8 @@ impl CodeWorkbenchView {
         let skip_tests = self.build.active_config.maven_skip_tests;
         let offline = self.build.active_config.maven_offline;
         let has_maven = self.build.has_maven();
+        let running = self.build.is_running();
+        let has_last_spec = self.build.last_spec.is_some();
         let has_custom_settings = !self.build.active_config.maven_settings_xml.is_empty()
             || !self.build.active_config.java_home.is_empty()
             || !self.build.active_config.maven_local_repo.is_empty();
@@ -32,10 +35,10 @@ impl CodeWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // IDEA-style right tool window header
+            // IDEA-style right tool window header (`Maven` + close)
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(px(32.0))
                     .px_2p5()
                     .flex_shrink_0()
                     .bg(c(TREE_BG))
@@ -50,98 +53,211 @@ impl CodeWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(icon(IconName::Package, 13.5).text_color(c(ACCENT_AMBER)))
+                            .child(
+                                div()
+                                    .italic()
+                                    .text_size(fs(14.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(c(ACCENT_AMBER))
+                                    .child("m"),
+                            )
                             .child(
                                 div()
                                     .text_size(fs(12.5))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(if has_maven { "Maven / 构建" } else { "构建工具" }),
+                                    .child(if has_maven { "Maven" } else { "构建工具" }),
                             ),
                     )
                     .child(
                         div()
+                            .id("code-build-close-panel")
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                            .tooltip(tip("收起构建面板 (Alt+8)"))
                             .flex()
                             .items_center()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .id("code-build-refresh")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                    .tooltip(tip("重新扫描构建项目与 pom.xml"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_build_projects(cx);
-                                    }))
-                                    .child(icon(IconName::RefreshCw, 13.0).text_color(
-                                        if self.build.loading {
-                                            c(ACCENT_BLUE)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("code-build-settings-btn")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if has_custom_settings {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(TREE_BG)
-                                    })
-                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                    .tooltip(tip("Maven 与构建工具配置（settings.xml / JDK / 本地仓库）"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_build_settings_modal(window, cx);
-                                    }))
-                                    .child(icon(IconName::Settings, 13.5).text_color(
-                                        if has_custom_settings {
-                                            c(ACCENT_BLUE)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("code-build-close-panel")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                    .tooltip(tip("收起构建面板 (Alt+8)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.build.panel_open = false;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Minus, 13.0).text_color(c(TEXT_SECONDARY))),
-                            ),
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.build.panel_open = false;
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::Minus, 12.5).text_color(c(TEXT_SECONDARY))),
                     ),
             )
-            // IDEA Maven quick toggles strip: Skip Tests (-DskipTests) & Offline (-o)
-            .when(has_maven, |d| {
+            // IDEA Maven icon action toolbar (Reload | Generate Sources | Download Deps |
+            // Run/Stop | Execute Goal | Offline -o | Skip Tests | Expand | Collapse | Settings)
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px_1p5()
+                    .flex_shrink_0()
+                    .bg(c(BG_CHROME))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(render_maven_toolbar_btn(
+                        "code-build-refresh",
+                        IconName::RefreshCw,
+                        if self.build.loading {
+                            ACCENT_BLUE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                        false,
+                        "重新加载所有 Maven / 构建项目",
+                        cx.listener(|this, _, _, cx| {
+                            this.refresh_build_projects(cx);
+                        }),
+                    ))
+                    .when(has_maven, |bar| {
+                        bar.child(render_maven_toolbar_btn(
+                            "code-mvn-gen-sources",
+                            IconName::FolderSync,
+                            ACCENT_BLUE,
+                            false,
+                            "生成源码 (mvn generate-sources)",
+                            cx.listener(|this, _, _, cx| {
+                                this.run_maven_quick_goal("generate-sources", cx);
+                            }),
+                        ))
+                        .child(render_maven_toolbar_btn(
+                            "code-mvn-download-deps",
+                            IconName::Download,
+                            TEXT_SECONDARY,
+                            false,
+                            "解析并下载依赖 (mvn dependency:resolve)",
+                            cx.listener(|this, _, _, cx| {
+                                this.run_maven_quick_goal("dependency:resolve", cx);
+                            }),
+                        ))
+                    })
+                    .child(render_toolbar_sep())
+                    .child(if running {
+                        render_maven_toolbar_btn(
+                            "code-mvn-stop-run",
+                            IconName::Square,
+                            ACCENT_RED,
+                            true,
+                            "停止当前构建",
+                            cx.listener(|this, _, _, cx| {
+                                this.stop_running_build(cx);
+                            }),
+                        )
+                    } else {
+                        render_maven_toolbar_btn(
+                            "code-mvn-rerun",
+                            IconName::Play,
+                            if has_last_spec {
+                                ACCENT_GREEN
+                            } else {
+                                TEXT_MUTED
+                            },
+                            false,
+                            if has_last_spec {
+                                "重新运行上次构建目标"
+                            } else {
+                                "点击下方任务开始构建"
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                this.rerun_last_build(cx);
+                            }),
+                        )
+                    })
+                    .when(has_maven, |bar| {
+                        bar.child(render_maven_toolbar_btn(
+                            "code-mvn-exec-goal",
+                            IconName::Terminal,
+                            if self.build.show_custom_goal_bar {
+                                ACCENT_BLUE
+                            } else {
+                                TEXT_SECONDARY
+                            },
+                            self.build.show_custom_goal_bar,
+                            "执行自定义 Maven 目标 (Execute Maven Goal...)",
+                            cx.listener(|this, _, window, cx| {
+                                this.build.show_custom_goal_bar = !this.build.show_custom_goal_bar;
+                                if this.build.show_custom_goal_bar {
+                                    this.build.custom_goal_input.update(cx, |st, cx| {
+                                        st.focus(window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_maven_toolbar_btn(
+                            "code-maven-offline",
+                            IconName::CloudOff,
+                            if offline { ACCENT_BLUE } else { TEXT_SECONDARY },
+                            offline,
+                            "切换离线模式 (Maven -o)",
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_maven_offline(cx);
+                            }),
+                        ))
+                        .child(render_maven_toolbar_btn(
+                            "code-maven-skip-tests",
+                            IconName::Ban,
+                            if skip_tests {
+                                ACCENT_AMBER
+                            } else {
+                                TEXT_SECONDARY
+                            },
+                            skip_tests,
+                            "切换跳过测试模式 (Maven -DskipTests)",
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_maven_skip_tests(cx);
+                            }),
+                        ))
+                    })
+                    .child(render_toolbar_sep())
+                    .child(render_maven_toolbar_btn(
+                        "code-build-expand-all",
+                        IconName::ChevronsUpDown,
+                        TEXT_SECONDARY,
+                        false,
+                        "全部展开",
+                        cx.listener(|this, _, _, cx| {
+                            this.expand_all_build_tree(cx);
+                        }),
+                    ))
+                    .child(render_maven_toolbar_btn(
+                        "code-build-collapse-all",
+                        IconName::ChevronsDownUp,
+                        TEXT_SECONDARY,
+                        false,
+                        "全部折叠",
+                        cx.listener(|this, _, _, cx| {
+                            this.collapse_all_build_tree(cx);
+                        }),
+                    ))
+                    .child(render_toolbar_sep())
+                    .child(render_maven_toolbar_btn(
+                        "code-build-settings-btn",
+                        IconName::Settings,
+                        if has_custom_settings {
+                            ACCENT_BLUE
+                        } else {
+                            TEXT_SECONDARY
+                        },
+                        has_custom_settings,
+                        "Maven 与 JDK 构建工具配置",
+                        cx.listener(|this, _, window, cx| {
+                            this.open_build_settings_modal(window, cx);
+                        }),
+                    )),
+            )
+            // Inline `Execute Maven Goal...` bar when toggled
+            .when(self.build.show_custom_goal_bar, |d| {
                 d.child(
                     div()
-                        .h(px(30.0))
-                        .px_2p5()
-                        .flex_shrink_0()
+                        .px_2()
+                        .py_1p5()
                         .bg(c(BG_CHROME))
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
@@ -150,71 +266,39 @@ impl CodeWorkbenchView {
                         .gap_1p5()
                         .child(
                             div()
-                                .id("code-maven-skip-tests")
-                                .h(px(22.0))
-                                .px_2()
+                                .flex_1()
+                                .h(px(26.0))
                                 .rounded_sm()
-                                .cursor_pointer()
-                                .bg(if skip_tests {
-                                    c(ACCENT_AMBER_BG)
-                                } else {
-                                    c(BG_CARD)
-                                })
+                                .bg(c(BG_INPUT))
                                 .border_1()
-                                .border_color(if skip_tests {
-                                    c(ACCENT_AMBER)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                })
-                                .hover(|s| s.border_color(c(BORDER_STRONG)))
-                                .tooltip(tip("切换 Maven -DskipTests 跳过测试"))
+                                .border_color(c(ACCENT_BLUE))
+                                .px_1p5()
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .text_size(fs(11.0))
-                                .text_color(if skip_tests {
-                                    c(ACCENT_AMBER)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_maven_skip_tests(cx);
-                                }))
-                                .child("跳过测试"),
+                                .child(
+                                    Input::new(&self.build.custom_goal_input)
+                                        .w_full()
+                                        .appearance(false)
+                                        .bordered(false),
+                                ),
                         )
                         .child(
                             div()
-                                .id("code-maven-offline")
-                                .h(px(22.0))
+                                .id("code-mvn-exec-goal-run")
+                                .h(px(26.0))
                                 .px_2()
                                 .rounded_sm()
+                                .bg(c(ACCENT_BLUE))
                                 .cursor_pointer()
-                                .bg(if offline {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_CARD)
-                                })
-                                .border_1()
-                                .border_color(if offline {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                })
-                                .hover(|s| s.border_color(c(BORDER_STRONG)))
-                                .tooltip(tip("切换 Maven -o 离线模式"))
+                                .hover(|s| s.opacity(0.9))
                                 .flex()
                                 .items_center()
-                                .gap_1()
                                 .text_size(fs(11.0))
-                                .text_color(if offline {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_maven_offline(cx);
+                                .text_color(c(0xFFFFFF))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.run_custom_maven_goal(window, cx);
                                 }))
-                                .child("离线 -o"),
+                                .child("运行"),
                         ),
                 )
             })
@@ -677,6 +761,53 @@ impl CodeWorkbenchView {
                 )
             })
     }
+}
+
+fn render_maven_toolbar_btn(
+    id: &'static str,
+    symbol: IconName,
+    fg: u32,
+    active: bool,
+    tooltip_text: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let active_bg = if fg == ACCENT_AMBER {
+        ACCENT_AMBER_BG
+    } else if fg == ACCENT_RED {
+        ACCENT_RED_BG
+    } else {
+        ACCENT_BLUE_BG
+    };
+    div()
+        .id(id)
+        .w(px(22.0))
+        .h(px(22.0))
+        .rounded_sm()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .bg(if active { c(active_bg) } else { c(BG_CHROME) })
+        .hover(|s| {
+            s.bg(if active {
+                c(active_bg)
+            } else {
+                c(TREE_ROW_HOVER_BG)
+            })
+        })
+        .tooltip(tip(tooltip_text))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(icon(symbol, 13.0).text_color(c(fg)))
+}
+
+fn render_toolbar_sep() -> impl IntoElement {
+    div()
+        .w(px(1.0))
+        .h(px(13.0))
+        .mx_0p5()
+        .flex_shrink_0()
+        .bg(c(BORDER_SUBTLE))
 }
 
 fn render_build_empty(msg: &'static str) -> impl IntoElement {

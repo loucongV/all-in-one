@@ -11,7 +11,6 @@ pub mod highlight;
 pub mod history;
 pub mod implementations;
 pub mod kernel;
-pub mod run_config;
 pub mod state;
 pub mod subproject;
 pub mod tree;
@@ -22,11 +21,6 @@ pub use build::{
     WorkspaceToolchainProbe, build_command_spec, default_maven_lifecycles, discover_build_projects,
     extract_maven_local_repository, parse_build_error_location, parse_toolchain_probe_output,
     probe_workspace_toolchains,
-};
-pub use run_config::{
-    CURRENT_FILE_CONFIG_ID, RunConfigKind, RunConfigStore, RunConfiguration, WorkspaceRunConfigs,
-    build_current_file_run_config, build_run_command_spec, discover_run_configurations,
-    merge_run_configurations,
 };
 pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
 pub use git::{

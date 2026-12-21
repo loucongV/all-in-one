@@ -18,9 +18,8 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::text::TextView;
 
 use super::build::CODE_RIGHT_RAIL_WIDTH;
-use super::build::run_widget::{CODE_RUN_WIDGET_WIDTH, render_run_kind_badge};
 use super::git::CodeSideTool;
-use super::git::branches_modal::CODE_BRANCH_SWITCHER_WIDTH;
+use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
     CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchView, CopyPathKind,
     EditorPane, MarkdownViewMode, NavCandidate, SearchEverywhereTab, SearchResultKind,
@@ -42,7 +41,7 @@ use crate::theme::{
     fs, icon, tip,
 };
 
-const CODE_PROJECT_SWITCHER_WIDTH: f32 = 240.0;
+const CODE_PROJECT_SWITCHER_WIDTH: f32 = 320.0;
 
 impl CodeWorkbenchView {
     pub fn render_workbench(
@@ -179,7 +178,7 @@ impl CodeWorkbenchView {
             })
     }
 
-    fn render_panel_resize_handle(
+    pub(super) fn render_panel_resize_handle(
         &self,
         id: &'static str,
         target: CodePanelResizeTarget,
@@ -608,7 +607,7 @@ impl CodeWorkbenchView {
                         row.child(
                             div()
                                 .id("code-vcs-branch-pill")
-                                .w(px(CODE_BRANCH_SWITCHER_WIDTH))
+                                .w(px(CODE_BRANCH_TRIGGER_WIDTH))
                                 .h(px(26.0))
                                 .px_2()
                                 .rounded_md()
@@ -689,175 +688,65 @@ impl CodeWorkbenchView {
                         )
                     }),
             )
-            // Right: IDEA New UI Run Widget (`[S FinanceLivenessApplication ⌄] ▶ ⋮`) + VCS + Search + Settings
+            // Right: Quick VCS (Pull / Push) + Search Everywhere + Build Tools Settings
             .child({
                 let git_busy = self.git.in_flight_op.is_some();
                 let has_git = !self.git.repos.is_empty();
-                let build_running = self.build.is_running();
-                let run_dropdown_open =
-                    matches!(self.overlay, Some(CodeOverlay::RunConfigurations));
-                let active_run = self.build.active_run_config().cloned();
-                let run_label = match &active_run {
-                    Some(cfg) => cfg.name.clone(),
-                    None if self.build.is_current_file_selected() => "Current File".to_owned(),
-                    None => "运行配置".to_owned(),
-                };
-                let has_workspace = self.active_workspace().is_some();
 
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
-                    .when(has_workspace, |bar| {
+                    .when(has_git, |bar| {
                         bar.child(
                             div()
-                                .id("code-top-run-widget-pill")
-                                .w(px(CODE_RUN_WIDGET_WIDTH))
-                                .h(px(26.0))
-                                .px_2()
+                                .id("code-vcs-pull-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
                                 .rounded_md()
-                                .bg(if run_dropdown_open {
-                                    c(BG_ACTIVE)
-                                } else {
-                                    c(BG_CARD)
+                                .when(!git_busy, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.git_remote_op("pull", cx);
+                                        }))
                                 })
-                                .border_1()
-                                .border_color(if run_dropdown_open {
+                                .tooltip(tip("更新项目 (Git Pull)"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(IconName::ArrowDown, 13.0).text_color(if git_busy {
+                                    c(TEXT_MUTED)
+                                } else {
                                     c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                                .tooltip(tip("选择或编辑运行配置 (Run Configurations)"))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_1p5()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if matches!(this.overlay, Some(CodeOverlay::RunConfigurations))
-                                    {
-                                        this.close_overlay(window, cx);
-                                    } else {
-                                        this.overlay_error = None;
-                                        this.overlay = Some(CodeOverlay::RunConfigurations);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .when_some(active_run.as_ref(), |p, cfg| {
-                                            p.child(render_run_kind_badge(cfg.kind))
-                                        })
-                                        .when(active_run.is_none(), |p| {
-                                            p.child(
-                                                icon(IconName::FileCode, 12.5)
-                                                    .text_color(c(TEXT_SECONDARY)),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(fs(11.5))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(c(TEXT_PRIMARY))
-                                                .child(run_label),
-                                        ),
-                                )
-                                .child(icon(IconName::ChevronDown, 10.5).text_color(c(TEXT_MUTED))),
+                                })),
                         )
-                        .child(if build_running {
+                        .child(
                             div()
-                                .id("code-top-build-stop")
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .id("code-vcs-push-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
                                 .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                .tooltip(tip("停止当前运行 / 构建"))
+                                .when(!git_busy, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.git_remote_op("push", cx);
+                                        }))
+                                })
+                                .tooltip(tip("推送到远程 (Git Push)"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_running_build(cx);
-                                }))
-                                .child(icon(IconName::Square, 11.5).text_color(c(ACCENT_RED)))
-                        } else {
-                            div()
-                                .id("code-top-build-run")
-                                .w(px(26.0))
-                                .h(px(26.0))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .tooltip(tip("运行当前选中的启动配置"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.run_selected_configuration(cx);
-                                }))
-                                .child(icon(IconName::Play, 13.0).text_color(c(ACCENT_GREEN)))
-                        })
+                                .child(icon(IconName::ArrowUp, 13.0).text_color(if git_busy {
+                                    c(TEXT_MUTED)
+                                } else {
+                                    c(ACCENT_GREEN)
+                                })),
+                        )
+                        .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                     })
-                    .when(has_git, |bar| {
-                        bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
-                            .child(
-                                div()
-                                    .id("code-vcs-pull-btn")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .when(!git_busy, |b| {
-                                        b.cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.git_remote_op("pull", cx);
-                                            }))
-                                    })
-                                    .tooltip(tip("更新项目 (Git Pull)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(IconName::ArrowDown, 13.0).text_color(if git_busy {
-                                        c(TEXT_MUTED)
-                                    } else {
-                                        c(ACCENT_BLUE)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("code-vcs-push-btn")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .when(!git_busy, |b| {
-                                        b.cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.git_remote_op("push", cx);
-                                            }))
-                                    })
-                                    .tooltip(tip("推送到远程 (Git Push)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(IconName::ArrowUp, 13.0).text_color(if git_busy {
-                                        c(TEXT_MUTED)
-                                    } else {
-                                        c(ACCENT_GREEN)
-                                    })),
-                            )
-                    })
-                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                     .child(
                         div()
                             .id("code-top-search-everywhere")
@@ -2230,41 +2119,8 @@ impl CodeWorkbenchView {
                 .into_any_element();
         }
 
-        // IDEA New UI Run Configurations dropdown anchored directly beneath the Run Widget pill
-        // with exact 1:1 width alignment.
-        if matches!(overlay, CodeOverlay::RunConfigurations) {
-            let run_pr = if !self.git.repos.is_empty() {
-                170.0
-            } else {
-                105.0
-            };
-            return div()
-                .id("code-run-configs-backdrop")
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_start()
-                .justify_end()
-                .pt(px(38.0))
-                .pr(px(run_pr))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.close_overlay(window, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.render_run_configurations_popover(cx)),
-                )
-                .into_any_element();
-        }
-
         let dialog = match overlay {
-            CodeOverlay::WorkspaceSwitcher
-            | CodeOverlay::GitBranches
-            | CodeOverlay::RunConfigurations => unreachable!(),
+            CodeOverlay::WorkspaceSwitcher | CodeOverlay::GitBranches => unreachable!(),
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
             CodeOverlay::SearchEverywhere => {
                 self.render_search_everywhere_modal(cx).into_any_element()
@@ -2272,7 +2128,6 @@ impl CodeWorkbenchView {
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
             CodeOverlay::BuildSettings => self.render_build_settings_modal(cx).into_any_element(),
-            CodeOverlay::EditRunConfig => self.render_edit_run_config_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
                 .into_any_element(),
@@ -3629,14 +3484,42 @@ fn project_badge_style(name: &str) -> (String, u32) {
     (first, PALETTE[hash % PALETTE.len()])
 }
 
-/// Formats a stored workspace root path cleanly for display, turning Windows WSL UNC paths
-/// (`\\?\UNC\wsl.localhost\Ubuntu-24.04\home\...`) into readable `Ubuntu-24.04 · /home/...`.
+/// Formats a stored workspace root path concisely for display:
+/// - Converts WSL UNC paths into compact `WSL · ~/project/finance` (shortening `/home/<user>/`
+///   to `~/` and compacting deep middle segments so the actual project directory stays readable).
 fn format_workspace_display_path(raw: &str) -> String {
     match aio_platform::env::detect_wsl_env_from_host_path(Path::new(raw)) {
         ExecutionEnv::Wsl { distro } => {
             let posix = aio_platform::env::map_host_to_wsl_path(&distro, raw);
-            format!("{distro} · {posix}")
+            let compact = compact_posix_path(&posix);
+            format!("WSL · {compact}")
         }
-        ExecutionEnv::Local => raw.strip_prefix(r"\\?\").unwrap_or(raw).to_owned(),
+        ExecutionEnv::Local => {
+            let clean = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+            compact_posix_path(clean)
+        }
+    }
+}
+
+fn compact_posix_path(path: &str) -> String {
+    let shortened = if let Some(rest) = path.strip_prefix("/home/") {
+        match rest.split_once('/') {
+            Some((_, tail)) => format!("~/{tail}"),
+            None => "~".to_owned(),
+        }
+    } else {
+        path.to_owned()
+    };
+    let parts: Vec<&str> = shortened.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() > 4 {
+        let head = parts[0];
+        let tail = parts[parts.len() - 2..].join("/");
+        if shortened.starts_with("~/") {
+            format!("~/…/{tail}")
+        } else {
+            format!("/{head}/…/{tail}")
+        }
+    } else {
+        shortened
     }
 }

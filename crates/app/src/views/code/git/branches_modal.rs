@@ -40,7 +40,8 @@ fn repo_swatch_color(index: usize) -> u32 {
     REPO_SWATCH_PALETTE[index % REPO_SWATCH_PALETTE.len()]
 }
 
-pub(crate) const CODE_BRANCH_SWITCHER_WIDTH: f32 = 340.0;
+pub(crate) const CODE_BRANCH_TRIGGER_WIDTH: f32 = 280.0;
+pub(crate) const CODE_BRANCH_POPOVER_WIDTH: f32 = 490.0;
 
 #[derive(Debug, Clone)]
 pub(super) enum BranchTreeNode {
@@ -190,7 +191,7 @@ impl CodeWorkbenchView {
         let show_all_local = query.is_empty() && local_branches.len() > recent_branches.len();
 
         div()
-            .w(px(CODE_BRANCH_SWITCHER_WIDTH))
+            .w(px(CODE_BRANCH_POPOVER_WIDTH))
             .max_h(px(580.0))
             .rounded_xl()
             .bg(c(BG_PANEL))
@@ -573,8 +574,8 @@ impl CodeWorkbenchView {
                                     }))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
+                                            .flex_shrink_0()
+                                            .max_w(px(245.0))
                                             .flex()
                                             .items_center()
                                             .gap_2()
@@ -601,13 +602,15 @@ impl CodeWorkbenchView {
                                     )
                                     .child(
                                         div()
-                                            .flex_shrink_0()
-                                            .max_w(px(185.0))
+                                            .flex_1()
+                                            .min_w_0()
                                             .flex()
                                             .items_center()
+                                            .justify_end()
                                             .gap_1()
                                             .child(
                                                 div()
+                                                    .min_w_0()
                                                     .truncate()
                                                     .text_size(fs(11.5))
                                                     .text_color(if is_active {
@@ -620,6 +623,7 @@ impl CodeWorkbenchView {
                                             .when(ahead > 0, |b| {
                                                 b.child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .text_size(fs(10.0))
                                                         .text_color(c(ACCENT_GREEN))
                                                         .child(format!("↑{ahead}")),
@@ -628,6 +632,7 @@ impl CodeWorkbenchView {
                                             .when(behind > 0, |b| {
                                                 b.child(
                                                     div()
+                                                        .flex_shrink_0()
                                                         .text_size(fs(10.0))
                                                         .text_color(c(ACCENT_BLUE))
                                                         .child(format!("↓{behind}")),
@@ -908,8 +913,8 @@ impl CodeWorkbenchView {
                     }))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .flex_shrink_0()
+                            .max_w(px(250.0))
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -964,14 +969,16 @@ impl CodeWorkbenchView {
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .max_w(px(165.0))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap_1()
                             .when_some(upstream, |r, up| {
                                 r.child(
                                     div()
+                                        .min_w_0()
                                         .truncate()
                                         .text_size(fs(10.5))
                                         .text_color(c(TEXT_MUTED))

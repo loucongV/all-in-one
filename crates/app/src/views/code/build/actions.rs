@@ -4,10 +4,8 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use aio_code::{
-    BuildCommandSpec, BuildProject, BuildTaskItem, CURRENT_FILE_CONFIG_ID, RunConfigKind,
-    RunConfiguration, WorkspaceRunConfigs, build_command_spec, build_current_file_run_config,
-    build_run_command_spec, discover_build_projects, discover_run_configurations,
-    merge_run_configurations, parse_build_error_location, probe_workspace_toolchains,
+    BuildCommandSpec, BuildKind, BuildProject, BuildTaskItem, build_command_spec,
+    discover_build_projects, parse_build_error_location, probe_workspace_toolchains,
 };
 use aio_platform::ExecutionEnv;
 use gpui::{Context, Window};
@@ -44,19 +42,14 @@ impl CodeWorkbenchView {
         let ws_id = ws.id.clone();
         let ws_root = ws.root();
         self.build.active_config = self.build.config_store.get(&ws_id);
-        let saved_runs = self.build.run_store.get(&ws_id);
         self.build.discover_seq = self.build.discover_seq.wrapping_add(1);
         let seq = self.build.discover_seq;
         self.build.loading = true;
         let runtime = self.runtime.clone();
 
         cx.spawn(async move |this, cx| {
-            let (projects, discovered_runs) = runtime
-                .spawn_blocking(move || {
-                    let projects = discover_build_projects(&ws_root);
-                    let runs = discover_run_configurations(&ws_root);
-                    (projects, runs)
-                })
+            let projects = runtime
+                .spawn_blocking(move || discover_build_projects(&ws_root))
                 .await
                 .unwrap_or_default();
 
@@ -66,16 +59,6 @@ impl CodeWorkbenchView {
                 }
                 this.build.loading = false;
                 this.build.projects = projects;
-                let merged = merge_run_configurations(&saved_runs.configs, discovered_runs);
-                let next_sel = saved_runs
-                    .selected_id
-                    .filter(|id| {
-                        id == CURRENT_FILE_CONFIG_ID || merged.iter().any(|c| &c.id == id)
-                    })
-                    .or_else(|| merged.first().map(|c| c.id.clone()))
-                    .or_else(|| Some(CURRENT_FILE_CONFIG_ID.to_owned()));
-                this.build.run_configs = merged;
-                this.build.selected_run_id = next_sel;
                 cx.notify();
             });
         })
@@ -288,227 +271,75 @@ impl CodeWorkbenchView {
         self.execute_build_spec(spec, cx);
     }
 
-    fn persist_active_run_configs(&mut self) {
-        let Some(ws_id) = self.store.active_workspace_id.clone() else {
-            return;
-        };
-        self.build.run_store.set(
-            ws_id,
-            WorkspaceRunConfigs {
-                selected_id: self.build.selected_run_id.clone(),
-                configs: self.build.run_configs.clone(),
-            },
-        );
-        let _ = self.build.run_store.save(&self.db);
-    }
-
-    pub fn select_run_configuration(&mut self, id: String, cx: &mut Context<Self>) {
-        self.build.selected_run_id = Some(id);
-        self.persist_active_run_configs();
-        cx.notify();
-    }
-
-    pub fn run_selected_configuration(&mut self, cx: &mut Context<Self>) {
-        let Some(sel) = self.build.selected_run_id.clone() else {
-            self.run_current_file(cx);
-            return;
-        };
-        if sel == CURRENT_FILE_CONFIG_ID {
-            self.run_current_file(cx);
-        } else {
-            self.run_configuration_by_id(sel, cx);
-        }
-    }
-
-    pub fn run_configuration_by_id(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(ws) = self.active_workspace() else {
-            return;
-        };
-        let ws_root = ws.root();
-        let Some(cfg) = self.build.run_configs.iter().find(|c| c.id == id).cloned() else {
-            return;
-        };
-        self.build.selected_run_id = Some(id);
-        self.persist_active_run_configs();
-        let spec = build_run_command_spec(&cfg, &ws_root, &self.build.active_config);
-        self.execute_build_spec(spec, cx);
-    }
-
-    pub fn run_current_file(&mut self, cx: &mut Context<Self>) {
-        let Some(ws) = self.active_workspace() else {
-            return;
-        };
-        let ws_root = ws.root();
-        let Some(active_file) = self.active_file().cloned() else {
-            self.set_transient_notice("请先在编辑器中打开一个可运行文件", 3, cx);
-            return;
-        };
-        let Some(cfg) = build_current_file_run_config(&ws_root, &active_file) else {
-            self.set_transient_notice("当前文件类型不支持直接运行", 3, cx);
-            return;
-        };
-        let spec = build_run_command_spec(&cfg, &ws_root, &self.build.active_config);
-        self.execute_build_spec(spec, cx);
-    }
-
-    pub fn open_edit_run_configs_modal(
-        &mut self,
-        preferred_id: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.overlay_error = None;
-        let target_id = preferred_id
-            .filter(|id| id != CURRENT_FILE_CONFIG_ID)
-            .or_else(|| {
-                self.build
-                    .selected_run_id
-                    .clone()
-                    .filter(|id| id != CURRENT_FILE_CONFIG_ID)
-            })
-            .or_else(|| self.build.run_configs.first().map(|c| c.id.clone()));
-
-        if let Some(id) = target_id {
-            self.load_run_config_into_editor(&id, window, cx);
-        } else {
-            self.create_custom_run_config(window, cx);
-        }
-        self.overlay = Some(CodeOverlay::EditRunConfig);
-        cx.notify();
-    }
-
-    pub fn load_run_config_into_editor(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(cfg) = self.build.run_configs.iter().find(|c| c.id == id).cloned() else {
-            return;
-        };
-        self.build.editing_run_id = Some(cfg.id.clone());
-        self.build.editing_run_kind = cfg.kind;
-        self.build
-            .run_name_input
-            .update(cx, |st, cx| st.set_value(cfg.name, window, cx));
-        self.build
-            .run_target_input
-            .update(cx, |st, cx| st.set_value(cfg.target, window, cx));
-        self.build
-            .run_wd_input
-            .update(cx, |st, cx| st.set_value(cfg.working_dir_rel, window, cx));
-        self.build
-            .run_profiles_input
-            .update(cx, |st, cx| st.set_value(cfg.active_profiles, window, cx));
-        self.build
-            .run_vm_input
-            .update(cx, |st, cx| st.set_value(cfg.vm_options, window, cx));
-        self.build
-            .run_args_input
-            .update(cx, |st, cx| st.set_value(cfg.program_args, window, cx));
-        self.build
-            .run_env_input
-            .update(cx, |st, cx| st.set_value(cfg.env_vars_text, window, cx));
-        cx.notify();
-    }
-
-    pub fn create_custom_run_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = format!("custom:{}", uuid::Uuid::new_v4());
-        let cfg = RunConfiguration {
-            id: id.clone(),
-            name: "自定义启动配置".to_owned(),
-            kind: RunConfigKind::ShellCustom,
-            working_dir_rel: String::new(),
-            maven_root_rel: None,
-            maven_module_rel: None,
-            target: String::new(),
-            source_file_rel: None,
-            active_profiles: String::new(),
-            vm_options: String::new(),
-            program_args: String::new(),
-            env_vars_text: String::new(),
-            auto_discovered: false,
-        };
-        self.build.run_configs.push(cfg);
-        self.load_run_config_into_editor(&id, window, cx);
-        self.build.run_name_input.update(cx, |st, cx| {
-            st.focus(window, cx);
-        });
-    }
-
-    pub fn delete_run_config(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.build.run_configs.retain(|c| c.id != id);
-        if self.build.selected_run_id.as_deref() == Some(id.as_str()) {
-            self.build.selected_run_id = self
-                .build
-                .run_configs
-                .first()
-                .map(|c| c.id.clone())
-                .or_else(|| Some(CURRENT_FILE_CONFIG_ID.to_owned()));
-        }
-        if self.build.editing_run_id.as_deref() == Some(id.as_str()) {
-            if let Some(first_id) = self.build.run_configs.first().map(|c| c.id.clone()) {
-                self.load_run_config_into_editor(&first_id, window, cx);
-            } else {
-                self.build.editing_run_id = None;
-            }
-        }
-        self.persist_active_run_configs();
-        cx.notify();
-    }
-
-    pub fn save_edit_run_config(
-        &mut self,
-        and_run: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(edit_id) = self.build.editing_run_id.clone() else {
-            self.close_overlay(window, cx);
-            return;
-        };
-        let name = self.build.run_name_input.read(cx).value().trim().to_owned();
-        let target = self
+    /// Runs a quick Maven goal (`generate-sources`, `dependency:resolve`, etc.) on the first
+    /// Maven project in the workspace.
+    pub fn run_maven_quick_goal(&mut self, goal: &'static str, cx: &mut Context<Self>) {
+        let Some(proj) = self
             .build
-            .run_target_input
+            .projects
+            .iter()
+            .find(|p| p.kind == BuildKind::Maven)
+            .cloned()
+        else {
+            self.set_transient_notice("当前工作空间未检测到 Maven 项目", 3, cx);
+            return;
+        };
+        let task = BuildTaskItem {
+            label: goal.to_owned(),
+            goals: vec![goal.to_owned()],
+            detail: None,
+        };
+        self.run_build_task(proj, None, task, cx);
+    }
+
+    /// Executes a user-typed Maven goal string from the inline `Execute Maven Goal...` bar.
+    pub fn run_custom_maven_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .build
+            .custom_goal_input
             .read(cx)
             .value()
             .trim()
             .to_owned();
-        if name.is_empty() {
-            self.overlay_error = Some("配置名称不能为空".to_owned());
-            cx.notify();
+        if raw.is_empty() {
             return;
         }
-        if target.is_empty() && self.build.editing_run_kind != RunConfigKind::CargoBin {
-            self.overlay_error = Some("启动类 / 脚本 / 命令不能为空".to_owned());
-            cx.notify();
+        let cleaned = raw.strip_prefix("mvn ").unwrap_or(&raw).trim();
+        let goals: Vec<String> = cleaned.split_whitespace().map(ToOwned::to_owned).collect();
+        if goals.is_empty() {
             return;
         }
-        if let Some(cfg) = self.build.run_configs.iter_mut().find(|c| c.id == edit_id) {
-            cfg.name = name;
-            cfg.kind = self.build.editing_run_kind;
-            cfg.target = target;
-            cfg.working_dir_rel = self.build.run_wd_input.read(cx).value().trim().to_owned();
-            cfg.active_profiles = self
-                .build
-                .run_profiles_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_owned();
-            cfg.vm_options = self.build.run_vm_input.read(cx).value().trim().to_owned();
-            cfg.program_args = self.build.run_args_input.read(cx).value().trim().to_owned();
-            cfg.env_vars_text = self.build.run_env_input.read(cx).value().trim().to_owned();
-            cfg.auto_discovered = false;
-        }
-        self.build.selected_run_id = Some(edit_id.clone());
-        self.persist_active_run_configs();
-        self.close_overlay(window, cx);
-        if and_run {
-            self.run_configuration_by_id(edit_id, cx);
-        } else {
-            self.set_transient_notice("已保存运行配置", 3, cx);
+        let Some(proj) = self
+            .build
+            .projects
+            .iter()
+            .find(|p| p.kind == BuildKind::Maven)
+            .cloned()
+        else {
+            self.set_transient_notice("当前工作空间未检测到 Maven 项目", 3, cx);
+            return;
+        };
+        let task = BuildTaskItem {
+            label: cleaned.to_owned(),
+            goals,
+            detail: None,
+        };
+        self.build.show_custom_goal_bar = false;
+        self.build.custom_goal_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.run_build_task(proj, None, task, cx);
+    }
+
+    pub fn expand_all_build_tree(&mut self, cx: &mut Context<Self>) {
+        self.build.collapsed_projects.clear();
+        self.build.collapsed_sections.clear();
+        cx.notify();
+    }
+
+    pub fn collapse_all_build_tree(&mut self, cx: &mut Context<Self>) {
+        for proj in &self.build.projects {
+            self.build.collapsed_projects.insert(proj.id.clone());
         }
         cx.notify();
     }
