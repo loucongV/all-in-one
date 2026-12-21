@@ -307,11 +307,12 @@ impl AioApp {
                         TimelineItem::ToolCall(tc)
                             if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
                         {
-                            let title = tc
+                            let raw_title = tc
                                 .title
                                 .as_deref()
-                                .filter(|s| !s.is_empty())
+                                .filter(|s| !s.trim().is_empty())
                                 .unwrap_or(&tc.name);
+                            let title = single_line_preview(raw_title, 80);
                             Some(format!("执行 · {title}"))
                         }
                         _ => None,
@@ -527,6 +528,7 @@ impl AioApp {
                                             div().flex().items_center().child(
                                                 div()
                                                     .max_w(px(360.0))
+                                                    .overflow_hidden()
                                                     .px_2p5()
                                                     .py_1()
                                                     .rounded_full()
@@ -1812,7 +1814,12 @@ impl AioApp {
                 let key = format!("{idx}-{id}");
                 let expanded = self.expanded_thoughts.contains(&key);
                 let toggle_key = key.clone();
-                let preview: String = text.lines().next().unwrap_or("").chars().take(88).collect();
+                let preview = single_line_preview(
+                    text.lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or(""),
+                    88,
+                );
 
                 div()
                     .w_full()
@@ -2354,11 +2361,12 @@ impl AioApp {
             };
             (loc.path.clone(), label)
         });
-        let header_title = tc
+        let raw_title = tc
             .title
-            .clone()
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| tc.name.clone());
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&tc.name);
+        let header_title = single_line_preview(raw_title, 160);
 
         div()
             .w_full()
@@ -2369,6 +2377,7 @@ impl AioApp {
                 div()
                     .id(SharedString::from(format!("tool-hdr-{key}")))
                     .h(px(26.0))
+                    .overflow_hidden()
                     .px_1p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -2856,4 +2865,54 @@ fn popover_shadow() -> Vec<BoxShadow> {
         spread_radius: px(0.0),
         inset: false,
     }]
+}
+
+/// Collapses newlines and consecutive whitespace into single spaces so fixed-height
+/// single-line rows (tool headers, running pills, thought summaries) never overflow vertically.
+fn single_line_preview(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    let mut count = 0usize;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                if count >= max_chars {
+                    out.push('…');
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+                prev_space = true;
+            }
+        } else {
+            if count >= max_chars {
+                out.push('…');
+                break;
+            }
+            out.push(ch);
+            count += 1;
+            prev_space = false;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_line_preview;
+
+    #[test]
+    fn flattens_multiline_tool_commands_without_vertical_overflow() {
+        let cmd = "KUBECONFIG=/home/user/.kube/cfg bash -c '\nPOD=demo-pod\n  echo \"=== Pod status ===\"'";
+        let flat = single_line_preview(cmd, 160);
+        assert!(!flat.contains('\n'));
+        assert!(!flat.contains('\r'));
+        assert_eq!(
+            flat,
+            "KUBECONFIG=/home/user/.kube/cfg bash -c ' POD=demo-pod echo \"=== Pod status ===\"'"
+        );
+
+        let short = single_line_preview("第一行内容\n第二行内容", 6);
+        assert_eq!(short, "第一行内容 …");
+    }
 }
