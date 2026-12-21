@@ -1428,25 +1428,11 @@ impl CodeWorkbenchView {
         let readonly = loaded.readonly;
         let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
         let path_owned = path.to_path_buf();
-        let workspace_root = self
-            .active_workspace()
-            .map(CodeWorkspaceState::root)
-            .unwrap_or_else(|| {
-                path_owned
-                    .parent()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("/"))
-            });
         let gutter_nav_markers: SharedGutterNavMarkers = Arc::new(RwLock::new(
             scan_gutter_nav_markers(&language, &loaded.text),
         ));
 
         let def_provider = Rc::new(CodeDefinitionProvider {
-            kernel: Arc::clone(&self.kernel),
-            runtime: self.runtime.clone(),
-            doc: Arc::clone(&lsp_doc),
-            index: Arc::clone(&self.workspace_index),
-            workspace_root,
             file_path: path_owned.clone(),
             language: language.clone(),
         });
@@ -1608,20 +1594,11 @@ impl CodeWorkbenchView {
             let factory = self.highlighter_factory.clone();
             let lang_str = vdoc.language_id.as_str().to_owned();
             let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
-            let workspace_root = self
-                .active_workspace()
-                .map(CodeWorkspaceState::root)
-                .unwrap_or_else(|| PathBuf::from("/"));
             let gutter_nav_markers: SharedGutterNavMarkers = Arc::new(RwLock::new(
                 scan_gutter_nav_markers(&vdoc.language_id, &vdoc.text),
             ));
 
             let def_provider = Rc::new(CodeDefinitionProvider {
-                kernel: Arc::clone(&self.kernel),
-                runtime: self.runtime.clone(),
-                doc: Arc::clone(&lsp_doc),
-                index: Arc::clone(&self.workspace_index),
-                workspace_root,
                 file_path: key.clone(),
                 language: vdoc.language_id.clone(),
             });

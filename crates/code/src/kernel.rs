@@ -1004,15 +1004,59 @@ impl CodeKernel {
         let mut ranked: Vec<(u8, UsageMatch)> = Vec::new();
         let mut seen: std::collections::HashSet<(String, u32)> = std::collections::HashSet::new();
 
+        // Scan the live in-memory buffer for `current_file` so unsaved callers (e.g. a newly
+        // added `private` method call in the same file) are found with exact current line numbers.
+        let current_uri = ide_lsp::path_to_uri_string(current_file);
+        for (idx, raw_line) in text.split('\n').enumerate() {
+            let ln = idx as u32;
+            if ln == line {
+                continue;
+            }
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("import ")
+                || trimmed.starts_with("package ")
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+                || trimmed.starts_with('#')
+            {
+                continue;
+            }
+            if let Some(byte_pos) = find_whole_word(raw_line, &ident) {
+                let start_col = raw_line[..byte_pos].encode_utf16().count() as u32;
+                if utf16_col_in_comment_or_string(raw_line, start_col as usize) {
+                    continue;
+                }
+                if !seen.insert((current_norm.clone(), ln)) {
+                    continue;
+                }
+                let end_col = start_col + ident.encode_utf16().count() as u32;
+                let rank = usage_line_rank(trimmed, &ident);
+                let loc = Location {
+                    path: ide_core::IpcPath::from(current_file.to_path_buf()),
+                    uri: Some(current_uri.clone()),
+                    range: Range::new(Pos::new(ln, start_col), Pos::new(ln, end_col)),
+                };
+                ranked.push((
+                    rank,
+                    UsageMatch {
+                        location: loc,
+                        preview: Some(trimmed.to_owned()),
+                    },
+                ));
+            }
+        }
+
         for fm in results.into_inner().expect("results lock") {
             let file_path = PathBuf::from(fm.path.as_os_str());
             let file_norm = crate::paths::normalize_comparable_path(&file_path);
-            let same_file = file_norm == current_norm;
+            if file_norm == current_norm {
+                // Already scanned from live in-memory `text` above.
+                continue;
+            }
             let uri = ide_lsp::path_to_uri_string(&file_path);
             for lm in fm.matches {
-                if same_file && lm.line == line {
-                    continue;
-                }
                 if !seen.insert((file_norm.clone(), lm.line)) {
                     continue;
                 }
@@ -1080,6 +1124,237 @@ impl CodeKernel {
         let clamped = text.floor_char_boundary(byte_offset.min(text.len()));
         let utf16_offset: u32 = text[..clamped].encode_utf16().count() as u32;
         self.syntax.selection_ranges(language, text, utf16_offset)
+    }
+}
+
+/// Extracts the `(start_char_col, end_char_col)` span (0-based Unicode scalar indices,
+/// matching `gpui-base` `RopeExt`) of a navigable identifier at `char_col` on a single source
+/// line, returning `None` for comments, string literals, numeric literals, or language keywords.
+/// Used for instant `0ms` `Ctrl+Hover` underline highlighting without blocking on LSP.
+pub fn navigable_identifier_on_line(
+    line_text: &str,
+    char_col: u32,
+    language: &LanguageId,
+) -> Option<(u32, u32)> {
+    let trimmed = line_text.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with('#')
+    {
+        return None;
+    }
+
+    let chars: Vec<(usize, char)> = line_text.char_indices().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = (char_col as usize).min(chars.len().saturating_sub(1));
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+
+    let probe = if is_ident(chars[idx].1) {
+        idx
+    } else if idx > 0 && is_ident(chars[idx - 1].1) {
+        idx - 1
+    } else {
+        return None;
+    };
+
+    let mut start = probe;
+    while start > 0 && is_ident(chars[start - 1].1) {
+        start -= 1;
+    }
+    let mut end = probe + 1;
+    while end < chars.len() && is_ident(chars[end].1) {
+        end += 1;
+    }
+
+    let start_byte = chars[start].0;
+    let end_byte = if end < chars.len() {
+        chars[end].0
+    } else {
+        line_text.len()
+    };
+    let ident = &line_text[start_byte..end_byte];
+    if ident.is_empty() || ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+
+    let start_utf16 = line_text[..start_byte].encode_utf16().count();
+    if utf16_col_in_comment_or_string(line_text, start_utf16) {
+        return None;
+    }
+
+    if is_language_keyword(language, ident) {
+        return None;
+    }
+
+    Some((start as u32, end as u32))
+}
+
+fn is_language_keyword(language: &LanguageId, ident: &str) -> bool {
+    let common = matches!(
+        ident,
+        "if" | "else"
+            | "for"
+            | "while"
+            | "do"
+            | "switch"
+            | "case"
+            | "default"
+            | "break"
+            | "continue"
+            | "return"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "new"
+            | "true"
+            | "false"
+            | "null"
+            | "void"
+            | "class"
+            | "interface"
+            | "enum"
+            | "extends"
+            | "implements"
+            | "import"
+            | "package"
+            | "public"
+            | "private"
+            | "protected"
+            | "static"
+            | "final"
+            | "abstract"
+            | "const"
+            | "var"
+            | "let"
+            | "this"
+            | "super"
+    );
+    if common {
+        return true;
+    }
+    match language.as_str() {
+        "java" | "kotlin" => matches!(
+            ident,
+            "boolean"
+                | "byte"
+                | "char"
+                | "short"
+                | "int"
+                | "long"
+                | "float"
+                | "double"
+                | "throws"
+                | "synchronized"
+                | "volatile"
+                | "transient"
+                | "native"
+                | "strictfp"
+                | "instanceof"
+                | "assert"
+                | "record"
+                | "sealed"
+                | "permits"
+                | "val"
+                | "fun"
+                | "object"
+                | "override"
+                | "open"
+                | "data"
+                | "when"
+                | "is"
+                | "in"
+                | "as"
+        ),
+        "rust" => matches!(
+            ident,
+            "fn" | "mut"
+                | "pub"
+                | "struct"
+                | "trait"
+                | "impl"
+                | "use"
+                | "mod"
+                | "match"
+                | "loop"
+                | "move"
+                | "ref"
+                | "where"
+                | "type"
+                | "async"
+                | "await"
+                | "unsafe"
+                | "extern"
+                | "crate"
+                | "self"
+                | "Self"
+                | "as"
+                | "in"
+                | "dyn"
+        ),
+        "go" => matches!(
+            ident,
+            "func"
+                | "struct"
+                | "type"
+                | "map"
+                | "chan"
+                | "go"
+                | "defer"
+                | "select"
+                | "range"
+                | "fallthrough"
+                | "goto"
+                | "nil"
+        ),
+        "typescript" | "tsx" | "javascript" | "jsx" => matches!(
+            ident,
+            "function"
+                | "export"
+                | "from"
+                | "async"
+                | "await"
+                | "type"
+                | "readonly"
+                | "typeof"
+                | "instanceof"
+                | "in"
+                | "of"
+                | "as"
+                | "undefined"
+                | "delete"
+                | "yield"
+        ),
+        "python" => matches!(
+            ident,
+            "def"
+                | "elif"
+                | "pass"
+                | "from"
+                | "as"
+                | "with"
+                | "lambda"
+                | "yield"
+                | "and"
+                | "or"
+                | "not"
+                | "in"
+                | "is"
+                | "None"
+                | "True"
+                | "False"
+                | "async"
+                | "await"
+                | "raise"
+                | "except"
+                | "global"
+                | "nonlocal"
+        ),
+        _ => false,
     }
 }
 
@@ -2192,6 +2467,31 @@ public class AppPackageService {
             defs[0].range.start.line, 12,
             "expected live line 12 (2-param overload), got line {}",
             defs[0].range.start.line
+        );
+    }
+
+    #[test]
+    fn hover_highlights_private_method_and_types_but_not_keywords_or_strings() {
+        let java = LanguageId::new("java");
+        let line = "    private String buildDefaultInstallSnippet(DevopsAppPackageVersion entity) {";
+        // `private` keyword -> not navigable
+        assert_eq!(navigable_identifier_on_line(line, 6, &java), None);
+        // `String` return type -> navigable
+        assert_eq!(navigable_identifier_on_line(line, 14, &java), Some((12, 18)));
+        // `buildDefaultInstallSnippet` private method -> navigable
+        assert_eq!(navigable_identifier_on_line(line, 25, &java), Some((19, 45)));
+        // `DevopsAppPackageVersion` parameter type -> navigable
+        assert_eq!(navigable_identifier_on_line(line, 52, &java), Some((46, 69)));
+        // `entity` parameter -> navigable
+        assert_eq!(navigable_identifier_on_line(line, 72, &java), Some((70, 76)));
+        // Comment & string literal -> not navigable
+        assert_eq!(
+            navigable_identifier_on_line("    // buildDefaultInstallSnippet", 10, &java),
+            None
+        );
+        assert_eq!(
+            navigable_identifier_on_line("    String s = \"buildDefaultInstallSnippet\";", 20, &java),
+            None
         );
     }
 }

@@ -39,7 +39,8 @@ pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_high
 pub use history::{NavHistory, NavLocation};
 pub use kernel::{
     ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc,
-    UsageMatch, identifier_at_pos, is_declaration_at_pos, read_location_line_preview,
+    UsageMatch, identifier_at_pos, is_declaration_at_pos, navigable_identifier_on_line,
+    read_location_line_preview,
 };
 pub use paths::{
     compact_posix_path, format_clean_host_path, format_workspace_display_path,

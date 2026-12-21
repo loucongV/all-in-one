@@ -14,7 +14,8 @@ use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
     find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    is_declaration_at_pos, read_location_line_preview, scan_gutter_nav_markers,
+    is_declaration_at_pos, navigable_identifier_on_line, read_location_line_preview,
+    scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -82,13 +83,11 @@ impl LineDecorationProvider for GutterNavDecorationProvider {
     }
 }
 
-/// `gpui-base` `DefinitionProvider` powering `Ctrl+Hover` underline and `Ctrl+Click` navigation.
+/// `gpui-base` `DefinitionProvider` powering instant `0ms` `Ctrl+Hover` blue underline and
+/// pointer cursor. Actual `Ctrl+Click` navigation is intercepted in capture phase by
+/// `CodeWorkbenchView::trigger_code_navigation_at`, so hover never blocks on LSP timeouts or gets
+/// cancelled by mouse movement jitter.
 pub(super) struct CodeDefinitionProvider {
-    pub kernel: Arc<CodeKernel>,
-    pub runtime: tokio::runtime::Handle,
-    pub doc: SharedOpenedDoc,
-    pub index: SharedProjectIndex,
-    pub workspace_root: PathBuf,
     pub file_path: PathBuf,
     pub language: LanguageId,
 }
@@ -99,160 +98,40 @@ impl DefinitionProvider for CodeDefinitionProvider {
         text: &Rope,
         offset: usize,
         _window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
         let pos = text.offset_to_position(offset);
-        let full_text = text.to_string();
-        let origin_range = identifier_at_pos(&full_text, pos.line, pos.character)
-            .map(|(_, r)| to_lsp_range(r));
+        let line_text = text.slice_line(pos.line as usize).to_string();
+        let Some((start_col, end_col)) =
+            navigable_identifier_on_line(&line_text, pos.character, &self.language)
+        else {
+            return Task::ready(Ok(Vec::new()));
+        };
 
-        let kernel = Arc::clone(&self.kernel);
-        let runtime = self.runtime.clone();
-        let opened = self.doc.lock().expect("doc lock").clone();
-        let index = self.index.read().expect("index lock").clone();
-        let workspace_root = self.workspace_root.clone();
-        let file_path = self.file_path.clone();
-        let language = self.language.clone();
+        let origin_range = lsp_types::Range {
+            start: lsp_types::Position {
+                line: pos.line,
+                character: start_col,
+            },
+            end: lsp_types::Position {
+                line: pos.line,
+                character: end_col,
+            },
+        };
+        let uri_str = path_to_uri_string(&self.file_path);
+        let Ok(target_uri) = uri_str
+            .parse::<lsp_types::Uri>()
+            .or_else(|_| "file:///hover".parse::<lsp_types::Uri>())
+        else {
+            return Task::ready(Ok(Vec::new()));
+        };
 
-        cx.background_executor().spawn(async move {
-            let lsp_pos = Pos::new(pos.line, pos.character);
-            let scope_root = opened
-                .as_ref()
-                .map(|d| d.subproject.root.clone())
-                .unwrap_or_else(|| workspace_root.clone());
-            let is_impl_decl = is_impl_declaration_at_pos(&language, &full_text, pos.line, pos.character);
-
-            let mut locations = Vec::new();
-            if let Some(ref doc) = opened {
-                let k = Arc::clone(&kernel);
-                let doc_def = doc.clone();
-                if let Ok(lsp_locs) = runtime
-                    .spawn(async move {
-                        k.lsp_pool()
-                            .goto_definition_fast(&doc_def, lsp_pos, Duration::from_millis(800))
-                            .await
-                    })
-                    .await
-                {
-                    locations = lsp_locs;
-                }
-            }
-
-            // Instant in-memory ProjectIndex lookup (with live disk verification on blocking pool)
-            // BEFORE any implementation search when cursor is not directly on an interface decl.
-            if locations.is_empty()
-                && !is_impl_decl
-                && let Some(ref idx) = index
-            {
-                let k_c = Arc::clone(&kernel);
-                let idx_c = Arc::clone(idx);
-                let text_c = full_text.clone();
-                let fp_c = file_path.clone();
-                let scope_c = scope_root.clone();
-                if let Ok(found) = runtime
-                    .spawn_blocking(move || {
-                        k_c.index_fallback_definitions(
-                            &idx_c,
-                            &text_c,
-                            pos.line,
-                            pos.character,
-                            &fp_c,
-                            Some(&scope_c),
-                        )
-                    })
-                    .await
-                {
-                    locations = found;
-                }
-            }
-
-            // If definition lands on the exact same line (e.g. Ctrl+Clicking an interface method
-            // declaration or a concrete method declaration), pivot to implementations or usages
-            // so `Ctrl+Hover` always displays the clickable blue underline link.
-            let only_self_line = !locations.is_empty()
-                && locations.iter().all(|loc| {
-                    is_same_location_line(loc, &file_path, pos.line)
-                });
-
-            if only_self_line || (locations.is_empty() && is_impl_decl) {
-                let mut impl_locs = Vec::new();
-                if let Some(ref doc) = opened {
-                    let k = Arc::clone(&kernel);
-                    let d = doc.clone();
-                    if let Ok(lsp_impls) = runtime
-                        .spawn(async move {
-                            k.lsp_pool()
-                                .goto_implementation_fast(&d, lsp_pos, Duration::from_millis(800))
-                                .await
-                        })
-                        .await
-                    {
-                        impl_locs = lsp_impls;
-                    }
-                }
-                if impl_locs.is_empty() {
-                    impl_locs = find_implementations_indexed(
-                        index.as_deref(),
-                        &scope_root,
-                        &file_path,
-                        &language,
-                        &full_text,
-                        pos.line,
-                        pos.character,
-                    );
-                }
-                if !impl_locs.is_empty() {
-                    locations = impl_locs;
-                } else if only_self_line {
-                    // Keep the self link on `Ctrl+Hover` so `Ctrl+Click` shows a blue underline
-                    // and invokes `trigger_code_navigation_at` to open the full Usages/Callers list.
-                }
-            }
-
-            if locations.is_empty()
-                && let Some(ref idx) = index
-            {
-                let k_c = Arc::clone(&kernel);
-                let idx_c = Arc::clone(idx);
-                let text_c = full_text.clone();
-                let fp_c = file_path.clone();
-                let scope_c = scope_root.clone();
-                if let Ok(found) = runtime
-                    .spawn_blocking(move || {
-                        k_c.index_fallback_definitions(
-                            &idx_c,
-                            &text_c,
-                            pos.line,
-                            pos.character,
-                            &fp_c,
-                            Some(&scope_c),
-                        )
-                    })
-                    .await
-                {
-                    locations = found;
-                }
-            }
-
-            // If still empty on a valid identifier (e.g. cold LSP on a concrete method decl),
-            // expose a synthetic hover link so `Ctrl+Hover` shows underline and `Ctrl+Click`
-            // triggers Find Usages cleanly.
-            if locations.is_empty()
-                && let Some((_, r)) = identifier_at_pos(&full_text, pos.line, pos.character)
-            {
-                locations.push(Location {
-                    path: aio_code::ide_core::IpcPath::from(file_path.clone()),
-                    uri: Some(path_to_uri_string(&file_path)),
-                    range: r,
-                });
-            }
-
-            let links = locations
-                .into_iter()
-                .filter_map(|loc| location_to_link(&loc, origin_range))
-                .collect();
-            Ok(links)
-        })
+        Task::ready(Ok(vec![lsp_types::LocationLink {
+            origin_selection_range: Some(origin_range),
+            target_uri,
+            target_range: origin_range,
+            target_selection_range: origin_range,
+        }]))
     }
 }
 
@@ -418,24 +297,6 @@ fn to_lsp_range(r: aio_code::ide_core::Range) -> lsp_types::Range {
             character: r.end.col,
         },
     }
-}
-
-fn location_to_link(
-    loc: &Location,
-    origin_selection_range: Option<lsp_types::Range>,
-) -> Option<lsp_types::LocationLink> {
-    let uri_str = match &loc.uri {
-        Some(u) => u.clone(),
-        None => path_to_uri_string(std::path::Path::new(loc.path.as_os_str())),
-    };
-    let target_uri: lsp_types::Uri = uri_str.parse().ok()?;
-    let target_range = to_lsp_range(loc.range);
-    Some(lsp_types::LocationLink {
-        origin_selection_range,
-        target_uri,
-        target_range,
-        target_selection_range: target_range,
-    })
 }
 
 impl CodeWorkbenchView {
@@ -811,48 +672,55 @@ impl CodeWorkbenchView {
                 }
                 CodeNavMode::DeclarationOrUsages => {
                     let is_impl_decl = is_impl_declaration_at_pos(&lang, &text, line, character);
+                    let is_decl_pos =
+                        is_impl_decl || is_declaration_at_pos(&text, line, character, &lang);
 
                     let mut locations = Vec::new();
-                    if let Some(ref doc) = opened {
-                        let k = Arc::clone(&kernel);
-                        let d = doc.clone();
-                        if let Ok(locs) = runtime
-                            .spawn(async move {
-                                k.lsp_pool()
-                                    .goto_definition_fast(&d, lsp_pos, Duration::from_millis(1500))
-                                    .await
-                            })
-                            .await
-                        {
-                            locations = locs;
+                    if !is_decl_pos {
+                        if let Some(ref doc) = opened {
+                            let k = Arc::clone(&kernel);
+                            let d = doc.clone();
+                            if let Ok(locs) = runtime
+                                .spawn(async move {
+                                    k.lsp_pool()
+                                        .goto_definition_fast(
+                                            &d,
+                                            lsp_pos,
+                                            Duration::from_millis(1500),
+                                        )
+                                        .await
+                                })
+                                .await
+                            {
+                                locations = locs;
+                            }
                         }
-                    }
 
-                    // Instant in-memory ProjectIndex lookup (with live disk verification on blocking
-                    // pool) before any implementation/usage search when not on an interface decl.
-                    if locations.is_empty()
-                        && !is_impl_decl
-                        && let Some(ref idx) = index
-                    {
-                        let k_c = Arc::clone(&kernel);
-                        let idx_c = Arc::clone(idx);
-                        let text_c = text.clone();
-                        let fp_c = active_path.clone();
-                        let scope_c = scope_root.clone();
-                        if let Ok(found) = runtime
-                            .spawn_blocking(move || {
-                                k_c.index_fallback_definitions(
-                                    &idx_c,
-                                    &text_c,
-                                    line,
-                                    character,
-                                    &fp_c,
-                                    Some(&scope_c),
-                                )
-                            })
-                            .await
+                        // Instant in-memory ProjectIndex lookup (with live disk verification on
+                        // blocking pool) before any declaration search.
+                        if locations.is_empty()
+                            && let Some(ref idx) = index
                         {
-                            locations = found;
+                            let k_c = Arc::clone(&kernel);
+                            let idx_c = Arc::clone(idx);
+                            let text_c = text.clone();
+                            let fp_c = active_path.clone();
+                            let scope_c = scope_root.clone();
+                            if let Ok(found) = runtime
+                                .spawn_blocking(move || {
+                                    k_c.index_fallback_definitions(
+                                        &idx_c,
+                                        &text_c,
+                                        line,
+                                        character,
+                                        &fp_c,
+                                        Some(&scope_c),
+                                    )
+                                })
+                                .await
+                            {
+                                locations = found;
+                            }
                         }
                     }
 
@@ -864,8 +732,7 @@ impl CodeWorkbenchView {
                         && locations
                             .iter()
                             .all(|loc| is_same_location_line(loc, &active_path, line));
-                    let on_decl_line =
-                        only_self_line || is_impl_decl || is_declaration_at_pos(&text, line, character, &lang);
+                    let on_decl_line = only_self_line || is_decl_pos;
 
                     if !on_decl_line && locations.is_empty() {
                         // Fast declaration-only search fallback (catches newly created files not yet
