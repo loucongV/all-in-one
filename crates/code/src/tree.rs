@@ -181,16 +181,14 @@ fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
     let mut out = Vec::new();
     for item in read_dir.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
-        let raw_path = item.path();
+        let path = item.path();
         let ft = item.file_type().ok();
         let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
-        let (path, is_dir) = if is_symlink {
-            let resolved = aio_platform::env::resolve_wsl_symlink_host_path(&raw_path);
-            let dir_flag = fs::metadata(&resolved).map(|m| m.is_dir()).unwrap_or(false);
-            (resolved, dir_flag)
+        let is_dir = if is_symlink {
+            let resolved = aio_platform::env::resolve_wsl_symlink_host_path(&path);
+            fs::metadata(&resolved).map(|m| m.is_dir()).unwrap_or(false)
         } else {
-            let dir_flag = ft.as_ref().is_some_and(|t| t.is_dir());
-            (raw_path, dir_flag)
+            ft.as_ref().is_some_and(|t| t.is_dir())
         };
         let is_dotfile = name.starts_with('.');
 

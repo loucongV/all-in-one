@@ -136,19 +136,58 @@ impl CodeWorkbenchStoreState {
     }
 }
 
+fn normalize_for_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    stripped.replace('\\', "/").trim_end_matches('/').to_owned()
+}
+
 /// Returns `true` for external library/dependency sources that should automatically open read-only.
+///
+/// Symlinks that live logically inside `workspace_root` (e.g. shared docs/configs in multi-repo
+/// worktrees) remain editable as long as neither the logical path nor target lies inside a
+/// dependency cache (`node_modules`, `.m2`, `.cargo/registry`, `.venv`, `site-packages`).
 pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
-    let ws = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let file = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-    if !file.starts_with(&ws) {
+    let is_dep_cache = |norm: &str| {
+        norm.contains("/node_modules/")
+            || norm.contains("/.m2/")
+            || norm.contains("/.cargo/registry/")
+            || norm.contains("/.venv/")
+            || norm.contains("/site-packages/")
+    };
+
+    let logical_ws = normalize_for_prefix(workspace_root);
+    let logical_file = normalize_for_prefix(file_path);
+    if is_dep_cache(&logical_file) {
         return true;
     }
-    let norm = file.to_string_lossy().replace('\\', "/");
-    norm.contains("/node_modules/")
-        || norm.contains("/.m2/")
-        || norm.contains("/.cargo/registry/")
-        || norm.contains("/.venv/")
-        || norm.contains("/site-packages/")
+
+    let ws_canon = fs::canonicalize(workspace_root)
+        .map(|p| normalize_for_prefix(&p))
+        .unwrap_or_else(|_| logical_ws.clone());
+    let file_canon = fs::canonicalize(file_path)
+        .map(|p| normalize_for_prefix(&p))
+        .unwrap_or_else(|_| logical_file.clone());
+    if is_dep_cache(&file_canon) {
+        return true;
+    }
+
+    let inside_logical = logical_file == logical_ws
+        || logical_file
+            .strip_prefix(&logical_ws)
+            .is_some_and(|rest| rest.starts_with('/'));
+    let inside_canon = file_canon == ws_canon
+        || file_canon
+            .strip_prefix(&ws_canon)
+            .is_some_and(|rest| rest.starts_with('/'));
+
+    !(inside_logical || inside_canon)
 }
 
 #[derive(Debug, Clone)]
@@ -184,7 +223,7 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
     } else {
         raw.into_owned()
     };
-    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, &effective);
+    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, path);
     Ok(LoadedFile {
         text,
         mtime_ms: ide_vfs::mtime_ms(&meta),
@@ -254,5 +293,12 @@ mod tests {
         assert!(!is_external_readonly(ws.path(), &inside));
         assert!(is_external_readonly(ws.path(), &dep));
         assert!(is_external_readonly(ws.path(), &outside));
+
+        #[cfg(unix)]
+        {
+            let linked = ws.path().join("ROADMAP.md");
+            std::os::unix::fs::symlink(&outside, &linked).unwrap();
+            assert!(!is_external_readonly(ws.path(), &linked));
+        }
     }
 }
