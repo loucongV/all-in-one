@@ -1616,9 +1616,12 @@ impl CodeWorkbenchView {
             })
             .unwrap_or_else(|| {
                 self.active_workspace()
-                    .and_then(|ws| path.strip_prefix(ws.root()).ok())
-                    .map(|p| p.to_string_lossy().replace('\\', " › "))
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+                    .and_then(|ws| super::strip_workspace_prefix(path, &ws.root()))
+                    .map(|rel| rel.replace('/', " › "))
+                    .unwrap_or_else(|| {
+                        let clean = super::format_clean_host_path(path);
+                        clean.replace(['\\', '/'], " › ")
+                    })
             });
         let subproject = self.subproject_label_for(path);
         let dirty = buf.is_some_and(|b| b.dirty);
@@ -1937,11 +1940,9 @@ impl CodeWorkbenchView {
         let breadcrumbs: Vec<String> = match (active_ws, self.active_file()) {
             (Some(ws), Some(path)) => {
                 let mut crumbs = vec![ws.name.clone()];
-                if let Ok(rel) = path.strip_prefix(ws.root()) {
-                    for comp in rel.components() {
-                        if let std::path::Component::Normal(seg) = comp {
-                            crumbs.push(seg.to_string_lossy().into_owned());
-                        }
+                if let Some(rel) = super::strip_workspace_prefix(path, &ws.root()) {
+                    for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                        crumbs.push(seg.to_owned());
                     }
                 } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                     crumbs.push(name.to_owned());
@@ -3070,9 +3071,8 @@ impl CodeWorkbenchView {
                         let name = file_name_of(&path);
                         let rel = ws_root
                             .as_ref()
-                            .and_then(|r| path.strip_prefix(r).ok())
-                            .and_then(|p| p.parent())
-                            .map(|p| p.to_string_lossy().into_owned())
+                            .and_then(|r| super::strip_workspace_prefix(&path, r))
+                            .and_then(|rel| rel.rsplit_once('/').map(|(parent, _)| parent.to_owned()))
                             .unwrap_or_default();
                         let click_path = path.clone();
 
@@ -3230,17 +3230,19 @@ impl CodeWorkbenchView {
                             .and_then(|u| u.rsplit('/').next())
                             .map(ToOwned::to_owned)
                             .unwrap_or_else(|| file_name_of(&path_buf));
-                        let rel = cand
+                        let rel = if cand
                             .location
                             .uri
-                            .clone()
-                            .unwrap_or_else(|| {
-                                ws_root
-                                    .as_ref()
-                                    .and_then(|r| path_buf.strip_prefix(r).ok())
-                                    .map(|p| p.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| path_buf.to_string_lossy().into_owned())
-                            });
+                            .as_deref()
+                            .is_some_and(aio_code::ide_core::is_virtual_uri)
+                        {
+                            cand.location.uri.clone().unwrap_or_default()
+                        } else {
+                            ws_root
+                                .as_ref()
+                                .and_then(|r| super::strip_workspace_prefix(&path_buf, r))
+                                .unwrap_or_else(|| super::format_clean_host_path(&path_buf))
+                        };
 
                         div()
                             .id(SharedString::from(format!("code-nav-loc-{ix}")))
@@ -3506,9 +3508,8 @@ fn disambiguate_tab_names(tabs: &[PathBuf], ws_root: Option<PathBuf>) -> HashMap
         let label = if counts.get(&base).copied().unwrap_or(0) > 1 {
             let ctx = ws_root
                 .as_ref()
-                .and_then(|root| p.strip_prefix(root).ok())
-                .and_then(|rel| rel.components().next())
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .and_then(|root| super::strip_workspace_prefix(p, root))
+                .and_then(|rel| rel.split('/').next().map(ToOwned::to_owned))
                 .or_else(|| {
                     p.parent()
                         .and_then(|d| d.file_name())

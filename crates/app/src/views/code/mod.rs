@@ -1599,6 +1599,10 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Canonicalize WSL UNC / `\\?\UNC\` variants back onto the active workspace root
+        // so jumping from LSP/ProjectIndex never opens a duplicate tab or breaks breadcrumbs.
+        let path = self.normalize_workspace_file_path(path);
+
         // Record previous cursor position in NavHistory before jumping away.
         if record_history {
             self.push_current_to_history(cx);
@@ -1655,6 +1659,26 @@ impl CodeWorkbenchView {
         self.notice = None;
         self.persist_state(cx);
         cx.notify();
+    }
+
+    /// Re-anchors equivalent Windows/WSL UNC path variants (e.g. `\\wsl.localhost\...` vs
+    /// `\\?\UNC\wsl.localhost\...` vs `\\wsl$\...`) onto the active workspace root so buffer keys,
+    /// tabs, and breadcrumbs stay deduplicated and clean.
+    fn normalize_workspace_file_path(&self, path: PathBuf) -> PathBuf {
+        let Some(ws_root) = self.active_workspace().map(|w| w.root()) else {
+            return path;
+        };
+        if path.starts_with(&ws_root) {
+            return path;
+        }
+        if let Some(rel) = strip_workspace_prefix(&path, &ws_root) {
+            let mut anchored = ws_root;
+            for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                anchored.push(seg);
+            }
+            return anchored;
+        }
+        path
     }
 
     pub fn split_open(
@@ -2129,11 +2153,8 @@ impl CodeWorkbenchView {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| p.to_string_lossy().into_owned());
-                    let rel = p
-                        .strip_prefix(&ws_root)
-                        .unwrap_or(&p)
-                        .to_string_lossy()
-                        .into_owned();
+                    let rel = strip_workspace_prefix(&p, &ws_root)
+                        .unwrap_or_else(|| format_clean_host_path(&p));
                     SearchEverywhereItem {
                         kind: SearchResultKind::File,
                         title,
@@ -2398,10 +2419,8 @@ impl CodeWorkbenchView {
                 if query.is_empty() {
                     return true;
                 }
-                let rel = p
-                    .strip_prefix(&ws_root)
-                    .unwrap_or(p)
-                    .to_string_lossy()
+                let rel = strip_workspace_prefix(p, &ws_root)
+                    .unwrap_or_else(|| format_clean_host_path(p))
                     .to_lowercase();
                 rel.contains(&query)
             })
@@ -2752,6 +2771,76 @@ fn pos_to_byte(text: &str, line: u32, col_utf16: u32) -> usize {
     text.len()
 }
 
+/// Normalizes Windows `\\?\UNC\`, `\\wsl$\`, `\\wsl.localhost\`, and backslash differences
+/// into a canonical `/`-separated form for reliable prefix comparison across Local and WSL paths.
+fn normalize_comparable_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    let slash = stripped.replace('\\', "/");
+    let lower = slash.to_ascii_lowercase();
+    let unified = if let Some(rest_idx) = lower
+        .strip_prefix("//wsl$/")
+        .map(|_| "//wsl$/".len())
+        .or_else(|| lower.strip_prefix("//wsl.localhost/").map(|_| "//wsl.localhost/".len()))
+    {
+        format!("//wsl.localhost/{}", &slash[rest_idx..])
+    } else {
+        slash
+    };
+    unified.trim_end_matches('/').to_owned()
+}
+
+/// Strips `ws_root` from `path` even when one uses `\\?\UNC\wsl.localhost\...` and the other uses
+/// `\\wsl.localhost\...` or `\\wsl$\...`, returning a `/`-separated relative path.
+pub(super) fn strip_workspace_prefix(path: &Path, ws_root: &Path) -> Option<String> {
+    if let Ok(rel) = path.strip_prefix(ws_root) {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let norm_path = normalize_comparable_path(path);
+    let norm_root = normalize_comparable_path(ws_root);
+    if norm_root.is_empty() {
+        return None;
+    }
+    if let Some(rest) = norm_path.strip_prefix(&norm_root)
+        && let Some(rel) = rest.strip_prefix('/')
+        && !rel.is_empty()
+    {
+        return Some(rel.to_owned());
+    }
+    let lower_path = norm_path.to_ascii_lowercase();
+    let lower_root = norm_root.to_ascii_lowercase();
+    if lower_path.starts_with(&lower_root)
+        && norm_path.len() > norm_root.len()
+        && norm_path.as_bytes().get(norm_root.len()) == Some(&b'/')
+    {
+        return Some(norm_path[norm_root.len() + 1..].to_owned());
+    }
+    None
+}
+
+/// Formats an absolute host path cleanly for UI display, converting raw Windows WSL UNC paths
+/// (`\\wsl.localhost\Ubuntu-24.04\home\...`) into clean POSIX paths (`/home/...`).
+pub(super) fn format_clean_host_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    match aio_platform::env::detect_wsl_env_from_host_path(path) {
+        ExecutionEnv::Wsl { distro } => aio_platform::env::map_host_to_wsl_path(&distro, &raw),
+        ExecutionEnv::Local => raw
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| raw.strip_prefix(r"\\?\").map(ToOwned::to_owned))
+            .unwrap_or_else(|| raw.into_owned()),
+    }
+}
+
 fn format_copy_path(
     path: &Path,
     ws_root: Option<&Path>,
@@ -2759,11 +2848,10 @@ fn format_copy_path(
     kind: CopyPathKind,
 ) -> String {
     let rel = ws_root
-        .and_then(|root| path.strip_prefix(root).ok())
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        .and_then(|root| strip_workspace_prefix(path, root))
+        .unwrap_or_else(|| format_clean_host_path(path));
     match kind {
-        CopyPathKind::Absolute => path.to_string_lossy().into_owned(),
+        CopyPathKind::Absolute => format_clean_host_path(path),
         CopyPathKind::Relative => rel,
         CopyPathKind::FileName => path
             .file_name()
@@ -2803,6 +2891,28 @@ mod tests {
         assert_eq!(
             format_copy_path(file, Some(root), Some(42), CopyPathKind::PathWithLine),
             "workhub-admin/src/App.java:42"
+        );
+    }
+
+    #[test]
+    fn strips_wsl_unc_and_extended_prefix_variants_cleanly() {
+        let ws_extended = Path::new(r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\dev\finance");
+        let file_unc = Path::new(
+            r"\\wsl.localhost\Ubuntu-24.04\home\dev\finance\finance-backend\src\App.java",
+        );
+        let file_wsl_dollar =
+            Path::new(r"\\wsl$\ubuntu-24.04\home\dev\finance\finance-backend\src\App.java");
+        assert_eq!(
+            strip_workspace_prefix(file_unc, ws_extended).as_deref(),
+            Some("finance-backend/src/App.java")
+        );
+        assert_eq!(
+            strip_workspace_prefix(file_wsl_dollar, ws_extended).as_deref(),
+            Some("finance-backend/src/App.java")
+        );
+        assert_eq!(
+            format_clean_host_path(file_unc),
+            "/home/dev/finance/finance-backend/src/App.java"
         );
     }
 
