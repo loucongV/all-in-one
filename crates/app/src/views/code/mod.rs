@@ -6,6 +6,7 @@
 
 pub mod build;
 mod editing;
+mod editor_chrome;
 pub mod git;
 mod icons;
 mod lsp;

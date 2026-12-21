@@ -1,0 +1,425 @@
+//! Editor chrome helpers for `CodeWorkbenchView`: context menus (tabs, source editor,
+//! Markdown preview), floating selection toolbar positioning, and zero-copy rope helpers.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, Entity, ParentElement, Styled, WeakEntity, Window, div, px};
+use gpui_base::input::RopeExt;
+use gpui_component::input::EditorState;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+
+use crate::theme::{IconName, TEXT_MUTED, c};
+
+use super::{CodeWorkbenchView, CopyPathKind, EditorPane, SplitDirection};
+
+/// Shared `"复制路径 / 引用"` submenu attached to both tab and editor/preview context menus.
+pub(super) fn append_copy_path_submenu(
+    menu: PopupMenu,
+    path: PathBuf,
+    view: WeakEntity<CodeWorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    menu.submenu("复制路径 / 引用", window, cx, move |sub, _, _| {
+        let p_abs = path.clone();
+        let p_rel = path.clone();
+        let p_name = path.clone();
+        let p_line = path.clone();
+        let v_abs = view.clone();
+        let v_rel = view.clone();
+        let v_name = view.clone();
+        let v_line = view.clone();
+
+        sub.item(PopupMenuItem::new("绝对路径").on_click(move |_, _, cx| {
+            let _ = v_abs.update(cx, |this, cx| {
+                this.copy_tab_path(&p_abs, CopyPathKind::Absolute, cx);
+            });
+        }))
+        .item(PopupMenuItem::new("相对路径").on_click(move |_, _, cx| {
+            let _ = v_rel.update(cx, |this, cx| {
+                this.copy_tab_path(&p_rel, CopyPathKind::Relative, cx);
+            });
+        }))
+        .item(PopupMenuItem::new("文件名").on_click(move |_, _, cx| {
+            let _ = v_name.update(cx, |this, cx| {
+                this.copy_tab_path(&p_name, CopyPathKind::FileName, cx);
+            });
+        }))
+        .item(PopupMenuItem::new("路径与行号").on_click(move |_, _, cx| {
+            let _ = v_line.update(cx, |this, cx| {
+                this.copy_tab_path(&p_line, CopyPathKind::PathWithLine, cx);
+            });
+        }))
+        .min_w(px(150.0))
+    })
+}
+
+/// Builds the right-click context menu for an open editor tab.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_tab_context_menu(
+    menu: PopupMenu,
+    path: PathBuf,
+    pane: EditorPane,
+    has_others: bool,
+    has_left: bool,
+    has_right: bool,
+    view: WeakEntity<CodeWorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let p_close = path.clone();
+    let p_other = path.clone();
+    let p_left = path.clone();
+    let p_right = path.clone();
+    let p_copy = path.clone();
+    let p_quote = path.clone();
+    let p_split_right = path.clone();
+    let p_move_right = path.clone();
+    let p_split_down = path.clone();
+    let p_move_down = path;
+
+    let v_close = view.clone();
+    let v_other = view.clone();
+    let v_all = view.clone();
+    let v_left = view.clone();
+    let v_right = view.clone();
+    let v_copy = view.clone();
+    let v_quote = view.clone();
+    let v_split_right = view.clone();
+    let v_move_right = view.clone();
+    let v_split_down = view.clone();
+    let v_move_down = view;
+
+    let menu = menu
+        .item(
+            PopupMenuItem::element(|_, _| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_6()
+                    .child("关闭")
+                    .child(
+                        div()
+                            .text_size(crate::theme::fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child("Ctrl+F4"),
+                    )
+            })
+            .on_click(move |_, w, cx| {
+                let _ = v_close.update(cx, |this, cx| {
+                    this.close_tab(&p_close, pane, w, cx);
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new("关闭其他标签")
+                .disabled(!has_others)
+                .on_click(move |_, w, cx| {
+                    let _ = v_other.update(cx, |this, cx| {
+                        this.close_other_tabs(&p_other, pane, w, cx);
+                    });
+                }),
+        )
+        .item(PopupMenuItem::new("关闭全部标签").on_click(move |_, w, cx| {
+            let _ = v_all.update(cx, |this, cx| {
+                this.close_all_tabs(pane, w, cx);
+            });
+        }))
+        .item(
+            PopupMenuItem::new("关闭左侧标签")
+                .disabled(!has_left)
+                .on_click(move |_, w, cx| {
+                    let _ = v_left.update(cx, |this, cx| {
+                        this.close_tabs_to_left(&p_left, pane, w, cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("关闭右侧标签")
+                .disabled(!has_right)
+                .on_click(move |_, w, cx| {
+                    let _ = v_right.update(cx, |this, cx| {
+                        this.close_tabs_to_right(&p_right, pane, w, cx);
+                    });
+                }),
+        )
+        .separator();
+
+    append_copy_path_submenu(menu, p_copy, v_copy, window, cx)
+        .item(
+            PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
+                .icon(IconName::Sparkles)
+                .on_click(move |_, _, cx| {
+                    let _ = v_quote.update(cx, |this, cx| {
+                        this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("向右分屏")
+                .icon(IconName::Columns2)
+                .on_click(move |_, w, cx| {
+                    let _ = v_split_right.update(cx, |this, cx| {
+                        this.split_open(
+                            p_split_right.clone(),
+                            pane,
+                            SplitDirection::Right,
+                            false,
+                            w,
+                            cx,
+                        );
+                    });
+                }),
+        )
+        .item(PopupMenuItem::new("向右分屏并移动").on_click(move |_, w, cx| {
+            let _ = v_move_right.update(cx, |this, cx| {
+                this.split_open(
+                    p_move_right.clone(),
+                    pane,
+                    SplitDirection::Right,
+                    true,
+                    w,
+                    cx,
+                );
+            });
+        }))
+        .item(
+            PopupMenuItem::new("向下分屏")
+                .icon(IconName::Rows2)
+                .on_click(move |_, w, cx| {
+                    let _ = v_split_down.update(cx, |this, cx| {
+                        this.split_open(
+                            p_split_down.clone(),
+                            pane,
+                            SplitDirection::Down,
+                            false,
+                            w,
+                            cx,
+                        );
+                    });
+                }),
+        )
+        .item(PopupMenuItem::new("向下分屏并移动").on_click(move |_, w, cx| {
+            let _ = v_move_down.update(cx, |this, cx| {
+                this.split_open(
+                    p_move_down.clone(),
+                    pane,
+                    SplitDirection::Down,
+                    true,
+                    w,
+                    cx,
+                );
+            });
+        }))
+        .min_w(px(195.0))
+}
+
+/// Builds the GPUI `PopupMenu` for source editor and Markdown preview right-clicks.
+/// Uses `PopupMenu` (via `ContextMenuExt`) instead of Win32 `NativeMenu` so right-clicking works
+/// consistently across source, split, and preview modes regardless of editor focus.
+pub(super) fn build_code_area_context_menu(
+    menu: PopupMenu,
+    path: PathBuf,
+    editor: Option<Entity<EditorState>>,
+    readonly: bool,
+    view: WeakEntity<CodeWorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let p_quote = path.clone();
+    let p_reload = path.clone();
+    let v_quote = view.clone();
+    let v_reload = view.clone();
+
+    let menu = menu
+        .item(
+            PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
+                .icon(IconName::Sparkles)
+                .on_click(move |_, _, cx| {
+                    let _ = v_quote.update(cx, |this, cx| {
+                        this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("从磁盘重新加载")
+                .icon(IconName::RefreshCw)
+                .on_click(move |_, window, cx| {
+                    let _ = v_reload.update(cx, |this, cx| {
+                        this.force_reload_buffer_from_disk(p_reload.clone(), window, cx);
+                    });
+                }),
+        );
+
+    let mut menu = append_copy_path_submenu(menu, path, view.clone(), window, cx);
+
+    if let Some(ed) = editor {
+        let v_def = view.clone();
+        let v_impl = view.clone();
+        let v_usages = view;
+        let ed_copy = ed.clone();
+        let ed_cut = ed.clone();
+        let ed_paste = ed.clone();
+        let ed_all = ed.clone();
+        let has_selection = !ed.read(cx).selected_range().is_empty();
+
+        menu = menu
+            .separator()
+            .item(PopupMenuItem::new("跳转到定义 / 调用处 (Ctrl+B)").on_click(
+                move |_, w, cx| {
+                    let _ = v_def.update(cx, |this, cx| {
+                        this.trigger_code_navigation(false, w, cx);
+                    });
+                },
+            ))
+            .item(PopupMenuItem::new("跳转到实现 (Ctrl+Alt+B)").on_click(move |_, w, cx| {
+                let _ = v_impl.update(cx, |this, cx| {
+                    this.trigger_code_navigation(true, w, cx);
+                });
+            }))
+            .item(PopupMenuItem::new("查找用法 / 调用处 (Alt+F7)").on_click(
+                move |_, w, cx| {
+                    let _ = v_usages.update(cx, |this, cx| {
+                        this.trigger_find_usages(w, cx);
+                    });
+                },
+            ))
+            .separator()
+            .item(
+                PopupMenuItem::new("复制")
+                    .icon(IconName::Copy)
+                    .disabled(!has_selection)
+                    .on_click(move |_, w, cx| {
+                        ed_copy.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Copy), cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("剪切")
+                    .disabled(readonly || !has_selection)
+                    .on_click(move |_, w, cx| {
+                        ed_cut.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Cut), cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("粘贴")
+                    .icon(IconName::ClipboardPaste)
+                    .disabled(readonly)
+                    .on_click(move |_, w, cx| {
+                        ed_paste.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+                    }),
+            )
+            .item(PopupMenuItem::new("全选").on_click(move |_, w, cx| {
+                ed_all.update(cx, |st, cx| st.focus(w, cx));
+                w.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
+            }));
+    }
+
+    menu.min_w(px(210.0))
+}
+
+/// Converts a UTF-8 byte offset in `text` to a 0-based `(line, utf16_col)` pair.
+pub(super) fn byte_offset_to_utf16_line_col(text: &str, offset: usize) -> (u32, u32) {
+    let mut clamped = offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+    let col = prefix[line_start..].encode_utf16().count() as u32;
+    (line, col)
+}
+
+/// Computes `(left_px, top_px)` relative to the editor wrapper for the floating selection
+/// quote button using zero-copy Rope slicing (never cloning the full file buffer per frame).
+pub(super) fn selection_toolbar_position(editor: &EditorState) -> Option<(f32, f32)> {
+    let sel = editor.selected_range();
+    if sel.is_empty() {
+        return None;
+    }
+    let rope = editor.text();
+    let total_bytes = rope.len();
+    let start = sel.start.min(total_bytes);
+    let end = sel.end.min(total_bytes);
+    if start >= end {
+        return None;
+    }
+    let has_non_ws = rope.slice(start..end).chars().any(|ch| !ch.is_whitespace());
+    if !has_non_ws {
+        return None;
+    }
+
+    let input_bounds = editor.input_bounds();
+    let input_w = f32::from(input_bounds.size.width);
+    let input_h = f32::from(input_bounds.size.height);
+    if input_w <= 40.0 || input_h <= 40.0 {
+        return None;
+    }
+
+    let sel_bounds = editor.range_to_bounds(&sel).or_else(|| {
+        let pos = editor.cursor_position();
+        editor.row_bounds(pos.line as usize)
+    })?;
+
+    let rel_x = f32::from(sel_bounds.origin.x - input_bounds.origin.x);
+    let rel_top = f32::from(sel_bounds.origin.y - input_bounds.origin.y);
+    let rel_bottom = rel_top + f32::from(sel_bounds.size.height);
+    if rel_bottom < 0.0 || rel_top > input_h {
+        return None;
+    }
+
+    const PILL_W: f32 = 132.0;
+    const PILL_H: f32 = 28.0;
+    const GAP: f32 = 6.0;
+
+    let y = if rel_top >= PILL_H + GAP + 2.0 {
+        rel_top - PILL_H - GAP
+    } else {
+        (rel_bottom + GAP).clamp(4.0, (input_h - PILL_H - 6.0).max(4.0))
+    };
+    let gutter_w = f32::from(editor.line_number_width());
+    let min_x = gutter_w + 10.0;
+    let max_x = (input_w - PILL_W - 10.0).max(min_x);
+    let x = rel_x.clamp(min_x, max_x);
+    Some((x, y))
+}
+
+/// Computes the compact `"File.java:12-20"` label for the floating selection quote button
+/// in O(log N) directly from the Rope without cloning the file or snippet text per frame.
+pub(super) fn selection_chip_label_fast(editor: &EditorState, path: &Path) -> Option<String> {
+    let sel = editor.selected_range();
+    if sel.is_empty() {
+        return None;
+    }
+    let rope = editor.text();
+    let total_bytes = rope.len();
+    let start = sel.start.min(total_bytes);
+    let mut end = sel.end.min(total_bytes);
+    if start >= end {
+        return None;
+    }
+    // Trim a single trailing line break so whole-line selections report the last selected line.
+    if end > start && rope.slice(end - 1..end).chars().next() == Some('\n') {
+        end -= 1;
+        if end > start && rope.slice(end - 1..end).chars().next() == Some('\r') {
+            end -= 1;
+        }
+    }
+    let start_line = rope.offset_to_position(start).line + 1;
+    let end_line = rope.offset_to_position(end.max(start)).line + 1;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    if start_line == end_line {
+        Some(format!("{file_name}:{start_line}"))
+    } else {
+        Some(format!("{file_name}:{start_line}-{end_line}"))
+    }
+}

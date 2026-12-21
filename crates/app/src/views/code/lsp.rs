@@ -14,7 +14,7 @@ use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
     find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    is_declaration_at_pos, navigable_identifier_on_line, read_location_line_preview,
+    is_declaration_at_pos, navigable_identifier_on_line, read_location_line_preview_cached,
     scan_gutter_nav_markers,
 };
 use anyhow::Result;
@@ -251,6 +251,123 @@ fn is_same_location_line(loc: &Location, file_path: &std::path::Path, line: u32)
             == aio_code::normalize_comparable_path(file_path)
 }
 
+/// Shared immutable context for a single asynchronous code navigation lookup.
+struct NavQueryContext {
+    kernel: Arc<CodeKernel>,
+    runtime: tokio::runtime::Handle,
+    opened: Option<OpenedDoc>,
+    index: Option<Arc<ProjectIndex>>,
+    scope_root: PathBuf,
+    active_path: PathBuf,
+    language: LanguageId,
+    text: String,
+    line: u32,
+    character: u32,
+}
+
+impl NavQueryContext {
+    fn lsp_pos(&self) -> Pos {
+        Pos::new(self.line, self.character)
+    }
+}
+
+async fn resolve_usages(ctx: &NavQueryContext) -> Vec<UsageMatch> {
+    let mut lsp_refs = Vec::new();
+    if let Some(opened_doc) = ctx.opened.clone() {
+        let kernel = Arc::clone(&ctx.kernel);
+        let lsp_pos = ctx.lsp_pos();
+        if let Ok(locs) = ctx
+            .runtime
+            .spawn(async move {
+                kernel
+                    .lsp_pool()
+                    .find_references_fast(&opened_doc, lsp_pos, Duration::from_millis(1800))
+                    .await
+            })
+            .await
+        {
+            lsp_refs = locs
+                .into_iter()
+                .filter(|loc| !is_same_location_line(loc, &ctx.active_path, ctx.line))
+                .collect();
+        }
+    }
+    if !lsp_refs.is_empty() {
+        return enrich_locations_with_previews(lsp_refs, &ctx.runtime).await;
+    }
+
+    // Parallel ripgrep fallback via OpenIDEA `ide-search`
+    // (`ExceptCommentsAndStringLiterals`, language masks, call sites ranked first).
+    let kernel = Arc::clone(&ctx.kernel);
+    let scope_root = ctx.scope_root.clone();
+    let active_path = ctx.active_path.clone();
+    let language = ctx.language.clone();
+    let text = ctx.text.clone();
+    let line = ctx.line;
+    let character = ctx.character;
+    ctx.runtime
+        .spawn_blocking(move || {
+            kernel.find_usages_fallback(
+                &scope_root,
+                &active_path,
+                &language,
+                &text,
+                line,
+                character,
+                120,
+            )
+        })
+        .await
+        .unwrap_or_default()
+}
+
+async fn resolve_implementations(ctx: &NavQueryContext) -> Vec<Location> {
+    let mut impl_locs = Vec::new();
+    if let Some(opened_doc) = ctx.opened.clone() {
+        let kernel = Arc::clone(&ctx.kernel);
+        let lsp_pos = ctx.lsp_pos();
+        if let Ok(locs) = ctx
+            .runtime
+            .spawn(async move {
+                kernel
+                    .lsp_pool()
+                    .goto_implementation_fast(&opened_doc, lsp_pos, Duration::from_millis(1500))
+                    .await
+            })
+            .await
+        {
+            impl_locs = locs;
+        }
+    }
+    if impl_locs.is_empty() {
+        let scope_root = ctx.scope_root.clone();
+        let active_path = ctx.active_path.clone();
+        let language = ctx.language.clone();
+        let text = ctx.text.clone();
+        let project_index = ctx.index.clone();
+        let line = ctx.line;
+        let character = ctx.character;
+        if let Ok(found) = ctx
+            .runtime
+            .spawn_blocking(move || {
+                find_implementations_indexed(
+                    project_index.as_deref(),
+                    &scope_root,
+                    &active_path,
+                    &language,
+                    &text,
+                    line,
+                    character,
+                )
+            })
+            .await
+        {
+            impl_locs = found;
+        }
+    }
+    impl_locs
+}
+
 async fn enrich_locations_with_previews(
     locations: Vec<Location>,
     runtime: &tokio::runtime::Handle,
@@ -266,6 +383,7 @@ async fn enrich_locations_with_previews(
     }
     runtime
         .spawn_blocking(move || {
+            let mut file_text_cache = std::collections::HashMap::new();
             locations
                 .into_iter()
                 .take(120)
@@ -273,9 +391,10 @@ async fn enrich_locations_with_previews(
                     let preview = if location.uri.as_deref().is_some_and(is_virtual_uri) {
                         None
                     } else {
-                        read_location_line_preview(
+                        read_location_line_preview_cached(
                             std::path::Path::new(location.path.as_os_str()),
                             location.range.start.line,
+                            &mut file_text_cache,
                         )
                     };
                     UsageMatch { location, preview }
@@ -514,109 +633,40 @@ impl CodeWorkbenchView {
                 .as_ref()
                 .map(|d| d.subproject.root.clone())
                 .unwrap_or_else(|| ws_root.clone());
-            let mut subproject = opened.as_ref().map(|d| d.subproject.clone());
+            let mut subproject = opened.as_ref().map(|doc| doc.subproject.clone());
             let mut effective_mode = mode;
             let mut results: Vec<UsageMatch> = Vec::new();
-
-            let resolve_usages = |opened_opt: Option<OpenedDoc>,
-                                  kernel: Arc<CodeKernel>,
-                                  runtime: tokio::runtime::Handle,
-                                  scope_root: PathBuf,
-                                  active_path: PathBuf,
-                                  lang: LanguageId,
-                                  text: String| async move {
-                let mut lsp_refs = Vec::new();
-                if let Some(doc) = opened_opt {
-                    let k = Arc::clone(&kernel);
-                    if let Ok(locs) = runtime
-                        .spawn(async move {
-                            k.lsp_pool()
-                                .find_references_fast(&doc, lsp_pos, Duration::from_millis(1800))
-                                .await
-                        })
-                        .await
-                    {
-                        lsp_refs = locs
-                            .into_iter()
-                            .filter(|loc| !is_same_location_line(loc, &active_path, line))
-                            .collect();
-                    }
-                }
-                if !lsp_refs.is_empty() {
-                    let enriched = runtime
-                        .spawn_blocking(move || {
-                            lsp_refs
-                                .into_iter()
-                                .take(120)
-                                .map(|loc| {
-                                    let preview = if loc
-                                        .uri
-                                        .as_deref()
-                                        .is_some_and(is_virtual_uri)
-                                    {
-                                        None
-                                    } else {
-                                        read_location_line_preview(
-                                            std::path::Path::new(loc.path.as_os_str()),
-                                            loc.range.start.line,
-                                        )
-                                    };
-                                    UsageMatch {
-                                        location: loc,
-                                        preview,
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .await
-                        .unwrap_or_default();
-                    return enriched;
-                }
-                // Instant parallel ripgrep fallback via OpenIDEA `ide-search`
-                // (`ExceptCommentsAndStringLiterals`, language masks, call sites ranked first).
-                runtime
-                    .spawn_blocking(move || {
-                        kernel.find_usages_fallback(
-                            &scope_root,
-                            &active_path,
-                            &lang,
-                            &text,
-                            line,
-                            character,
-                            120,
-                        )
-                    })
-                    .await
-                    .unwrap_or_default()
+            let nav_ctx = NavQueryContext {
+                kernel: Arc::clone(&kernel),
+                runtime: runtime.clone(),
+                opened: opened.clone(),
+                index: index.clone(),
+                scope_root: scope_root.clone(),
+                active_path: active_path.clone(),
+                language: lang.clone(),
+                text: text.clone(),
+                line,
+                character,
             };
 
             match mode {
                 CodeNavMode::Usages => {
-                    results = resolve_usages(
-                        opened.clone(),
-                        Arc::clone(&kernel),
-                        runtime.clone(),
-                        scope_root.clone(),
-                        active_path.clone(),
-                        lang.clone(),
-                        text.clone(),
-                    )
-                    .await;
+                    results = resolve_usages(&nav_ctx).await;
                 }
                 CodeNavMode::Super => {
-                    let scope = scope_root.clone();
-                    let fp = active_path.clone();
-                    let l = lang.clone();
-                    let t = text.clone();
-                    let idx_c = index.clone();
+                    let scope = nav_ctx.scope_root.clone();
+                    let file_path = nav_ctx.active_path.clone();
+                    let language = nav_ctx.language.clone();
+                    let buffer_text = nav_ctx.text.clone();
+                    let project_index = nav_ctx.index.clone();
                     if let Ok(found) = runtime
                         .spawn_blocking(move || {
                             find_super_declarations_indexed(
-                                idx_c.as_deref(),
+                                project_index.as_deref(),
                                 &scope,
-                                &fp,
-                                &l,
-                                &t,
+                                &file_path,
+                                &language,
+                                &buffer_text,
                                 line,
                                 character,
                             )
@@ -627,47 +677,7 @@ impl CodeWorkbenchView {
                     }
                 }
                 CodeNavMode::Implementations => {
-                    let mut impl_locs = Vec::new();
-                    if let Some(doc) = opened {
-                        let k = Arc::clone(&kernel);
-                        if let Ok(locs) = runtime
-                            .spawn(async move {
-                                k.lsp_pool()
-                                    .goto_implementation_fast(
-                                        &doc,
-                                        lsp_pos,
-                                        Duration::from_millis(1500),
-                                    )
-                                    .await
-                            })
-                            .await
-                        {
-                            impl_locs = locs;
-                        }
-                    }
-                    if impl_locs.is_empty() {
-                        let scope = scope_root.clone();
-                        let fp = active_path.clone();
-                        let l = lang.clone();
-                        let t = text.clone();
-                        let idx_c = index.clone();
-                        if let Ok(found) = runtime
-                            .spawn_blocking(move || {
-                                find_implementations_indexed(
-                                    idx_c.as_deref(),
-                                    &scope,
-                                    &fp,
-                                    &l,
-                                    &t,
-                                    line,
-                                    character,
-                                )
-                            })
-                            .await
-                        {
-                            impl_locs = found;
-                        }
-                    }
+                    let impl_locs = resolve_implementations(&nav_ctx).await;
                     results = enrich_locations_with_previews(impl_locs, &runtime).await;
                 }
                 CodeNavMode::DeclarationOrUsages => {
@@ -677,14 +687,14 @@ impl CodeWorkbenchView {
 
                     let mut locations = Vec::new();
                     if !is_decl_pos {
-                        if let Some(ref doc) = opened {
-                            let k = Arc::clone(&kernel);
-                            let d = doc.clone();
+                        if let Some(opened_doc) = nav_ctx.opened.clone() {
+                            let kernel_ref = Arc::clone(&kernel);
                             if let Ok(locs) = runtime
                                 .spawn(async move {
-                                    k.lsp_pool()
+                                    kernel_ref
+                                        .lsp_pool()
                                         .goto_definition_fast(
-                                            &d,
+                                            &opened_doc,
                                             lsp_pos,
                                             Duration::from_millis(1500),
                                         )
@@ -699,22 +709,21 @@ impl CodeWorkbenchView {
                         // Instant in-memory ProjectIndex lookup (with live disk verification on
                         // blocking pool) before any declaration search.
                         if locations.is_empty()
-                            && let Some(ref idx) = index
+                            && let Some(project_index) = nav_ctx.index.clone()
                         {
-                            let k_c = Arc::clone(&kernel);
-                            let idx_c = Arc::clone(idx);
-                            let text_c = text.clone();
-                            let fp_c = active_path.clone();
-                            let scope_c = scope_root.clone();
+                            let kernel_ref = Arc::clone(&kernel);
+                            let buffer_text = nav_ctx.text.clone();
+                            let file_path = nav_ctx.active_path.clone();
+                            let scope = nav_ctx.scope_root.clone();
                             if let Ok(found) = runtime
                                 .spawn_blocking(move || {
-                                    k_c.index_fallback_definitions(
-                                        &idx_c,
-                                        &text_c,
+                                    kernel_ref.index_fallback_definitions(
+                                        &project_index,
+                                        &buffer_text,
                                         line,
                                         character,
-                                        &fp_c,
-                                        Some(&scope_c),
+                                        &file_path,
+                                        Some(&scope),
                                     )
                                 })
                                 .await
@@ -737,14 +746,21 @@ impl CodeWorkbenchView {
                     if !on_decl_line && locations.is_empty() {
                         // Fast declaration-only search fallback (catches newly created files not yet
                         // hydrated into `ProjectIndex`, e.g. `AppPackageQueryDTO.java`).
-                        let k = Arc::clone(&kernel);
-                        let scope = scope_root.clone();
-                        let fp = active_path.clone();
-                        let l = lang.clone();
-                        let t = text.clone();
+                        let kernel_ref = Arc::clone(&kernel);
+                        let scope = nav_ctx.scope_root.clone();
+                        let file_path = nav_ctx.active_path.clone();
+                        let language = nav_ctx.language.clone();
+                        let buffer_text = nav_ctx.text.clone();
                         if let Ok(found) = runtime
                             .spawn_blocking(move || {
-                                k.find_definition_by_search(&scope, &fp, &l, &t, line, character)
+                                kernel_ref.find_definition_by_search(
+                                    &scope,
+                                    &file_path,
+                                    &language,
+                                    &buffer_text,
+                                    line,
+                                    character,
+                                )
                             })
                             .await
                         {
@@ -754,48 +770,7 @@ impl CodeWorkbenchView {
 
                     if on_decl_line {
                         if is_impl_decl {
-                            let mut impl_locs = Vec::new();
-                            if let Some(ref doc) = opened {
-                                let k = Arc::clone(&kernel);
-                                let d = doc.clone();
-                                if let Ok(locs) = runtime
-                                    .spawn(async move {
-                                        k.lsp_pool()
-                                            .goto_implementation_fast(
-                                                &d,
-                                                lsp_pos,
-                                                Duration::from_millis(1500),
-                                            )
-                                            .await
-                                    })
-                                    .await
-                                {
-                                    impl_locs = locs;
-                                }
-                            }
-                            if impl_locs.is_empty() {
-                                let scope = scope_root.clone();
-                                let fp = active_path.clone();
-                                let l = lang.clone();
-                                let t = text.clone();
-                                let idx_c = index.clone();
-                                if let Ok(found) = runtime
-                                    .spawn_blocking(move || {
-                                        find_implementations_indexed(
-                                            idx_c.as_deref(),
-                                            &scope,
-                                            &fp,
-                                            &l,
-                                            &t,
-                                            line,
-                                            character,
-                                        )
-                                    })
-                                    .await
-                                {
-                                    impl_locs = found;
-                                }
-                            }
+                            let impl_locs = resolve_implementations(&nav_ctx).await;
                             if !impl_locs.is_empty() {
                                 results = enrich_locations_with_previews(impl_locs, &runtime).await;
                                 effective_mode = CodeNavMode::Implementations;
@@ -803,16 +778,7 @@ impl CodeWorkbenchView {
                         }
 
                         if results.is_empty() {
-                            let usages = resolve_usages(
-                                opened.clone(),
-                                Arc::clone(&kernel),
-                                runtime.clone(),
-                                scope_root.clone(),
-                                active_path.clone(),
-                                lang.clone(),
-                                text.clone(),
-                            )
-                            .await;
+                            let usages = resolve_usages(&nav_ctx).await;
                             if !usages.is_empty() {
                                 results = usages;
                                 effective_mode = CodeNavMode::Usages;
@@ -825,10 +791,10 @@ impl CodeWorkbenchView {
             }
 
             let missing_tool = if results.is_empty() {
-                let k = Arc::clone(&kernel);
-                let l = lang.clone();
+                let kernel_ref = Arc::clone(&kernel);
+                let language = lang.clone();
                 runtime
-                    .spawn_blocking(move || k.missing_installable_server(&l))
+                    .spawn_blocking(move || kernel_ref.missing_installable_server(&language))
                     .await
                     .ok()
                     .flatten()

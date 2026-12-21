@@ -14,7 +14,7 @@ use ide_core::{IpcPath, LanguageId, Location, Pos, Range};
 use ide_index::ProjectIndex;
 use ide_lsp::path_to_uri_string;
 
-use crate::kernel::identifier_at_pos;
+use crate::symbols::identifier_at_pos;
 
 const MAX_SCAN_FILES: usize = 4_000;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
