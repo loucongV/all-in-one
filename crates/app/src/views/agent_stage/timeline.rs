@@ -441,21 +441,67 @@ impl AioApp {
             }
 
             TimelineItem::SystemNotice { level, message } => {
-                let border = match level {
-                    NoticeLevel::Info => c(ACCENT_BLUE),
-                    NoticeLevel::Warning => c(ACCENT_AMBER),
-                    NoticeLevel::Error => c(ACCENT_RED),
+                let (bg, border, icon_name, icon_color, text_color) = match level {
+                    NoticeLevel::Info => (
+                        c(BG_PANEL),
+                        c(BORDER_SUBTLE),
+                        IconName::Info,
+                        c(ACCENT_BLUE),
+                        c(TEXT_SECONDARY),
+                    ),
+                    NoticeLevel::Warning => (
+                        c(BG_PANEL),
+                        c(0x3D321B),
+                        IconName::TriangleAlert,
+                        c(ACCENT_AMBER),
+                        c(TEXT_SECONDARY),
+                    ),
+                    NoticeLevel::Error => (
+                        c(crate::theme::ACCENT_RED_BG),
+                        c(0x52252A),
+                        IconName::CircleAlert,
+                        c(ACCENT_RED),
+                        c(TEXT_PRIMARY),
+                    ),
                 };
                 div()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(border)
-                    .text_xs()
-                    .text_color(c(TEXT_PRIMARY))
-                    .child(message.clone())
+                    .w_full()
+                    .flex()
+                    .justify_start()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .min_w_0()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                icon(icon_name, 13.0)
+                                    .flex_shrink_0()
+                                    .text_color(icon_color),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(text_color)
+                                    .child(
+                                        TextView::html(
+                                            SharedString::from(format!(
+                                                "notice-{session_id}-{idx}"
+                                            )),
+                                            plain_text_to_html(message),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            ),
+                    )
                     .into_any_element()
             }
         }
