@@ -23,8 +23,9 @@ use super::icons::{
 };
 use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
-    CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchView, CopyPathKind,
-    EditorPane, MarkdownViewMode, SearchEverywhereTab, SplitDirection,
+    CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView,
+    CopyPathKind, EditorPane, MarkdownViewMode, QuoteSelectionToAgent, SearchEverywhereTab,
+    SplitDirection,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -42,6 +43,8 @@ impl CodeWorkbenchView {
     pub fn render_workbench(
         &mut self,
         sidebar: Option<SidebarLayout>,
+        agent_split_open: bool,
+        agent_running: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -165,7 +168,7 @@ impl CodeWorkbenchView {
                         ))
                         .child(self.render_build_tool_window(cx))
                     })
-                    .child(self.render_code_right_tool_rail(cx)),
+                    .child(self.render_code_right_tool_rail(agent_split_open, agent_running, cx)),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.overlay.clone(), |d, overlay| {
@@ -208,7 +211,12 @@ impl CodeWorkbenchView {
             )
     }
 
-    fn render_code_right_tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_code_right_tool_rail(
+        &self,
+        agent_split_open: bool,
+        agent_running: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let build_open = self.build.panel_open;
         let output_open = self.build.output_open;
         let running = self.build.is_running();
@@ -231,6 +239,53 @@ impl CodeWorkbenchView {
                     .flex_col()
                     .items_center()
                     .gap_1p5()
+                    .child(
+                        div()
+                            .id("code-right-rail-agent")
+                            .relative()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(if agent_split_open {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if agent_split_open {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("AI Agent 对话分屏 (Alt+7 / Ctrl+L 引用代码)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
+                            }))
+                            .child(icon(IconName::Sparkles, 16.5).text_color(
+                                if agent_split_open {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
+                            .when(agent_running, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(5.0))
+                                        .right(px(5.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(c(ACCENT_GREEN)),
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .id("code-right-rail-build")
@@ -1181,6 +1236,7 @@ impl CodeWorkbenchView {
                                     let p_left = menu_path.clone();
                                     let p_right = menu_path.clone();
                                     let p_copy = menu_path.clone();
+                                    let p_quote = menu_path.clone();
                                     let p_sr = menu_path.clone();
                                     let p_smr = menu_path.clone();
                                     let p_sd = menu_path.clone();
@@ -1192,6 +1248,7 @@ impl CodeWorkbenchView {
                                     let v4 = tab_view.clone();
                                     let v5 = tab_view.clone();
                                     let v_copy = tab_view.clone();
+                                    let v_quote = tab_view.clone();
                                     let v6 = tab_view.clone();
                                     let v7 = tab_view.clone();
                                     let v8 = tab_view.clone();
@@ -1309,6 +1366,18 @@ impl CodeWorkbenchView {
                                         ))
                                         .min_w(px(150.0))
                                     })
+                                    .item(
+                                        PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
+                                            .icon(IconName::Sparkles)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = v_quote.update(cx, |this, cx| {
+                                                    this.quote_file_to_agent(
+                                                        Some(p_quote.clone()),
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
                                     .separator()
                                     .item(
                                         PopupMenuItem::new("向右分屏")
@@ -1392,6 +1461,8 @@ impl CodeWorkbenchView {
                         let make_editor = || {
                             let click_path = editor_path.clone();
                             let move_path = editor_path.clone();
+                            let action_path = editor_path.clone();
+                            let editor_for_menu = buf.editor.clone();
                             div()
                                 .relative()
                                 .flex_1()
@@ -1399,6 +1470,11 @@ impl CodeWorkbenchView {
                                 .min_w_0()
                                 .h_full()
                                 .bg(c(EDITOR_BG))
+                                .on_action(cx.listener(
+                                    move |this, _: &QuoteSelectionToAgent, _window, cx| {
+                                        this.quote_file_to_agent(Some(action_path.clone()), cx);
+                                    },
+                                ))
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
                                         let hit = this
@@ -1482,7 +1558,21 @@ impl CodeWorkbenchView {
                                         .size_full()
                                         .appearance(false)
                                         .bordered(false)
-                                        .readonly(buf.readonly),
+                                        .readonly(buf.readonly)
+                                        .context_menu(move |menu, _window, cx| {
+                                            let capabilities =
+                                                editor_for_menu.read(cx).context_menu_capabilities();
+                                            let menu = menu
+                                                .menu(
+                                                    "引用到 Agent 对话 (Ctrl+L)",
+                                                    Box::new(QuoteSelectionToAgent),
+                                                )
+                                                .separator();
+                                            gpui_component::input::default_context_menu(
+                                                menu,
+                                                capabilities,
+                                            )
+                                        }),
                                 )
                                 // Paint a non-blocking pointing-hand cursor over clickable gutter nav icons
                                 // (`I↓` / `I↑`) after `Editor` so it overrides the default gutter arrow.
@@ -1628,6 +1718,7 @@ impl CodeWorkbenchView {
             None
         };
         let md_path = path.to_path_buf();
+        let quote_path = path.to_path_buf();
 
         div()
             .h(px(26.0))
@@ -1704,6 +1795,32 @@ impl CodeWorkbenchView {
                                 ),
                         )
                     })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("code-breadcrumb-quote-{pane:?}")))
+                            .h(px(20.0))
+                            .px_1p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .hover(|s| {
+                                s.bg(c(ACCENT_BLUE_BG))
+                                    .border_color(c(ACCENT_BLUE))
+                            })
+                            .tooltip(tip("引用当前选中代码或光标所在行到 Agent 对话 (Ctrl+L)"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(crate::theme::fs(10.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.quote_file_to_agent(Some(quote_path.clone()), cx);
+                            }))
+                            .child(icon(IconName::Sparkles, 11.0).text_color(c(ACCENT_BLUE)))
+                            .child("引用到对话"),
+                    )
                     .when_some(subproject, |d, (lang, name)| {
                         d.child(
                             div()

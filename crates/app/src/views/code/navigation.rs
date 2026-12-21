@@ -579,6 +579,16 @@ impl CodeWorkbenchView {
             self.toggle_build_panel(cx);
             return CodeKeyOutcome::Handled;
         }
+        if alt && !ctrl && !shift && key == "7" {
+            cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+L: Quote active selection (or current line) into right-side AI Agent conversation.
+        if ctrl && !alt && !shift && key.eq_ignore_ascii_case("l") {
+            self.quote_file_to_agent(None, cx);
+            return CodeKeyOutcome::Handled;
+        }
 
         // Ctrl+B: Go to Definition; Ctrl+Alt+B: Go to Implementation; Ctrl+U: Go to Super.
         if ctrl && !alt && !shift && key == "b" {

@@ -11,7 +11,12 @@ mod lsp;
 mod navigation;
 mod overlays;
 mod render;
+pub mod snippet;
 mod workspace_browser;
+
+pub use snippet::{CodeSnippetRef, compose_prompt_with_code_refs};
+
+gpui::actions!(code_editor, [QuoteSelectionToAgent]);
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -177,11 +182,13 @@ pub enum CodeOverlay {
     },
 }
 
-/// Events emitted from `CodeWorkbenchView` up to `AioApp` (sidebar toggle/ensure).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Events emitted from `CodeWorkbenchView` up to `AioApp` (sidebar toggle/ensure, Agent split & code quoting).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeWorkbenchEvent {
     ToggleSidebar,
     EnsureSidebarOpen,
+    ToggleAgentSplit,
+    QuoteCodeToAgent(CodeSnippetRef),
 }
 
 /// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.
@@ -612,6 +619,74 @@ impl CodeWorkbenchView {
     pub fn active_workspace(&self) -> Option<&CodeWorkspaceState> {
         let id = self.store.active_workspace_id.as_deref()?;
         self.store.workspaces.iter().find(|w| w.id == id)
+    }
+
+    pub fn active_workspace_root(&self) -> Option<PathBuf> {
+        self.active_workspace().map(|ws| ws.root())
+    }
+
+    pub fn has_editor_focus(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable as _;
+        self.buffers
+            .values()
+            .any(|b| b.editor.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    pub fn focus_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.active_file().cloned()
+            && let Some(buf) = self.buffers.get(&path)
+        {
+            buf.editor.update(cx, |st, cx| st.focus(window, cx));
+        }
+    }
+
+    pub fn extract_code_snippet_for_path(&self, path: &Path, cx: &App) -> Option<CodeSnippetRef> {
+        let buf = self.buffers.get(path)?;
+        let editor = buf.editor.read(cx);
+        let text = editor.value();
+        let selected_range = editor.selected_range();
+        let cursor_line = editor.cursor_position().line;
+        let (start_line, end_line, content, truncated) =
+            snippet::extract_snippet_from_text(text.as_ref(), selected_range, cursor_line)?;
+
+        let file_path = buf
+            .virtual_uri
+            .clone()
+            .or_else(|| {
+                self.active_workspace()
+                    .and_then(|ws| strip_workspace_prefix(path, &ws.root()))
+            })
+            .unwrap_or_else(|| format_clean_host_path(path));
+        let file_name = buf
+            .display_title
+            .clone()
+            .or_else(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| file_path.clone());
+        let language = buf.language.as_str().to_owned();
+
+        Some(CodeSnippetRef {
+            file_path,
+            file_name,
+            language,
+            start_line,
+            end_line,
+            content,
+            truncated,
+        })
+    }
+
+    pub fn quote_file_to_agent(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let target = path.or_else(|| self.active_file().cloned());
+        if let Some(target_path) = target
+            && let Some(snippet) = self.extract_code_snippet_for_path(&target_path, cx)
+        {
+            cx.emit(CodeWorkbenchEvent::QuoteCodeToAgent(snippet));
+            return;
+        }
+        cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
     }
 
     fn active_workspace_mut(&mut self) -> Option<&mut CodeWorkspaceState> {

@@ -13,8 +13,8 @@ use gpui_component::{Disableable as _, Sizable as _};
 use super::{popover_shadow, single_line_preview};
 use crate::app_view::{AioApp, is_ui_meta_command};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 
 impl AioApp {
@@ -22,6 +22,7 @@ impl AioApp {
         &self,
         snap: &SessionViewSnapshot,
         is_running: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let provider = self.service.provider(snap.record.agent_kind);
@@ -69,7 +70,9 @@ impl AioApp {
         let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
 
         let draft = self.composer.read(cx).value().to_string();
-        let has_draft = !draft.trim().is_empty() || !self.pending_images.is_empty();
+        let has_draft = !draft.trim().is_empty()
+            || !self.pending_images.is_empty()
+            || !self.pending_code_refs.is_empty();
 
         let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
@@ -91,9 +94,8 @@ impl AioApp {
                 // Floating Codex-style rounded composer card + slash command popup above it
                 div()
                     .w_full()
-                    .px_5()
-                    .pt_2()
-                    .pb_4()
+                    .when(compact, |d| d.px_3().pt_1p5().pb_3())
+                    .when(!compact, |d| d.px_5().pt_2().pb_4())
                     .flex()
                     .flex_col()
                     .items_center()
@@ -522,6 +524,103 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .when(!self.pending_code_refs.is_empty(), |d| {
+                                let show_clear_all = self.pending_code_refs.len() > 1;
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .children(self.pending_code_refs.iter().enumerate().map(
+                                            |(idx, snippet)| {
+                                                let label = snippet.chip_label();
+                                                let preview = snippet.tooltip_preview();
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pending-code-ref-{idx}"
+                                                    )))
+                                                    .h(px(26.0))
+                                                    .pl_2()
+                                                    .pr_1()
+                                                    .rounded_md()
+                                                    .bg(c(ACCENT_BLUE_BG))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_STRONG))
+                                                    .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                                    .tooltip(move |window, cx| {
+                                                        gpui_component::tooltip::Tooltip::new(
+                                                            preview.clone(),
+                                                        )
+                                                        .build(window, cx)
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        icon(IconName::FileCode, 12.0)
+                                                            .text_color(c(ACCENT_BLUE)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(200.0))
+                                                            .truncate()
+                                                            .text_size(crate::theme::fs(11.0))
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rm-pending-code-ref-{idx}"
+                                                            )))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_pending_code_ref(
+                                                                        idx, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::X, 10.5)
+                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                            ),
+                                                    )
+                                            },
+                                        ))
+                                        .when(show_clear_all, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("clear-all-pending-code-refs")
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .text_size(crate::theme::fs(10.5))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_pending_code_refs(cx);
+                                                    }))
+                                                    .child("清空"),
+                                            )
+                                        }),
+                                )
+                            })
                             .when(!self.pending_images.is_empty(), |d| {
                                 d.child(
                                     div()

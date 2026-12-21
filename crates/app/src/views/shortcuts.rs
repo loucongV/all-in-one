@@ -233,6 +233,18 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,
+        title: "引用代码到 Agent 对话",
+        description: "将当前选中代码（无选区时取光标所在行）附加为引用标签并打开右侧对话分屏",
+        keys: &["Ctrl+L"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "切换右侧 AI Agent 对话分屏",
+        description: "展开或收起代码工作台右侧的 AI Agent 并排对话分屏",
+        keys: &["Alt+7"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
         title: "打开右侧 Maven / 构建工具窗",
         description: "查看多模块 Maven Lifecycle / Profiles、Node 脚本及构建配置",
         keys: &["Alt+8"],
@@ -633,7 +645,8 @@ mod tests {
         assert_eq!(by_key[0].1[0].title, "搜索 HTTP 接口");
 
         let by_title = filter_shortcuts(ShortcutCategory::All, "分屏");
-        assert_eq!(by_title.len(), 1);
-        assert_eq!(by_title[0].0, ShortcutCategory::Terminal);
+        let cats: Vec<ShortcutCategory> = by_title.iter().map(|(c, _)| *c).collect();
+        assert!(cats.contains(&ShortcutCategory::Code));
+        assert!(cats.contains(&ShortcutCategory::Terminal));
     }
 }

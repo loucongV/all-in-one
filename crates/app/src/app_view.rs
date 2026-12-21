@@ -22,11 +22,14 @@ use gpui_component::input::{EditorState, InputEvent, InputState, Position, Texta
 use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
-    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, INSPECTOR_MAX_WIDTH,
-    INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH,
-    TEXT_PRIMARY, c, icon, tip,
+    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE,
+    CODE_AGENT_SPLIT_MIN_WIDTH, CODE_AGENT_SPLIT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH,
+    INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
-use crate::views::code::{CodeKeyOutcome, CodeWorkbenchView};
+use crate::views::code::{
+    CodeKeyOutcome, CodeSnippetRef, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
+    compose_prompt_with_code_refs,
+};
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
 use crate::views::modals::ListSelection;
@@ -85,6 +88,7 @@ pub enum ResizeTarget {
     Sidebar,
     Inspector,
     Terminal,
+    CodeAgentSplit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +287,9 @@ pub struct AioApp {
     pub creating_session: bool,
 
     pub pending_images: Vec<String>,
+    pub pending_code_refs: Vec<CodeSnippetRef>,
+    pub code_agent_split_open: bool,
+    pub code_agent_split_width: f32,
     pub image_browse_dir: String,
     pub image_browse_entries: Vec<(String, String, bool)>,
     image_browse_seq: u64,
@@ -344,20 +351,28 @@ impl AioApp {
                 cx.notify();
             }
         });
-        let sub_code_events = cx.subscribe(&code, |this, _, ev: &crate::views::code::CodeWorkbenchEvent, cx| {
-            match ev {
-                crate::views::code::CodeWorkbenchEvent::ToggleSidebar => {
+        let sub_code_events = cx.subscribe_in(
+            &code,
+            window,
+            |this, _, ev: &CodeWorkbenchEvent, window, cx| match ev {
+                CodeWorkbenchEvent::ToggleSidebar => {
                     this.toggle_sidebar(cx);
                 }
-                crate::views::code::CodeWorkbenchEvent::EnsureSidebarOpen => {
+                CodeWorkbenchEvent::EnsureSidebarOpen => {
                     if !this.sidebars.code_open {
                         this.sidebars.code_open = true;
                         this.save_ui_prefs();
                         cx.notify();
                     }
                 }
-            }
-        });
+                CodeWorkbenchEvent::ToggleAgentSplit => {
+                    this.toggle_code_agent_split(window, cx);
+                }
+                CodeWorkbenchEvent::QuoteCodeToAgent(snippet) => {
+                    this.quote_code_to_agent(snippet.clone(), window, cx);
+                }
+            },
+        );
         let preview_factory = code.read(cx).preview_highlighter_factory();
         let preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>> =
             Arc::new(std::sync::RwLock::new(None));
@@ -438,6 +453,10 @@ impl AioApp {
             .inspector_width
             .map(|w| w.clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH))
             .unwrap_or(INSPECTOR_WIDTH);
+        let saved_code_agent_split_width = prefs
+            .code_agent_split_width
+            .map(|w| w.clamp(CODE_AGENT_SPLIT_MIN_WIDTH, 960.0))
+            .unwrap_or(CODE_AGENT_SPLIT_WIDTH);
 
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -698,6 +717,9 @@ impl AioApp {
             native_sessions: Vec::new(),
             native_loading: false,
             pending_images: Vec::new(),
+            pending_code_refs: Vec::new(),
+            code_agent_split_open: false,
+            code_agent_split_width: saved_code_agent_split_width,
             image_browse_dir: dirs::home_dir()
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "/".to_string()),
@@ -713,12 +735,11 @@ impl AioApp {
                 let state = ListState::new(0, ListAlignment::Bottom, px(480.0));
                 state.set_follow_mode(FollowMode::Tail);
                 let weak_app = cx.entity().downgrade();
-                state.set_scroll_handler(move |_ev, _window, cx| {
+                state.set_scroll_handler(move |ev, _window, cx| {
+                    // Never borrow `app.timeline_list_state` inside `scroll_handler` — GPUI
+                    // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
+                    let show = ev.is_scrolled;
                     let _ = weak_app.update(cx, |app, cx| {
-                        let show = !app
-                            .timeline_list_state
-                            .is_scrolled_to_end()
-                            .unwrap_or(true);
                         if app.timeline_show_scroll_to_bottom != show {
                             app.timeline_show_scroll_to_bottom = show;
                             cx.notify();
@@ -1146,6 +1167,167 @@ impl AioApp {
         }
     }
 
+    pub fn remove_pending_code_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.pending_code_refs.len() {
+            self.pending_code_refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_pending_code_refs(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_code_refs.is_empty() {
+            self.pending_code_refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn is_active_session_running(&self) -> bool {
+        self.current_snapshot().is_some_and(|s| {
+            matches!(
+                s.record.status,
+                SessionStatus::Running
+                    | SessionStatus::Connecting
+                    | SessionStatus::WaitingPermission
+            )
+        })
+    }
+
+    pub fn matching_project_id_for_code_workspace(&self, cx: &gpui::App) -> Option<String> {
+        let ws_root = self.code.read(cx).active_workspace_root()?;
+        let ws_norm = normalize_path_for_match(&ws_root);
+        let projects = self.service.list_projects();
+        // Prefer exact match first, then parent/child containment.
+        let mut best: Option<(u8, String)> = None;
+        for proj in projects {
+            let host = proj.env.to_host_path(&proj.root_path);
+            let proj_norm = normalize_path_for_match(&host);
+            let rank = if proj_norm == ws_norm {
+                Some(0)
+            } else if ws_norm.starts_with(&format!("{proj_norm}/"))
+                || proj_norm.starts_with(&format!("{ws_norm}/"))
+            {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(r) = rank
+                && best.as_ref().is_none_or(|(br, _)| r < *br)
+            {
+                best = Some((r, proj.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn ensure_session_selected_for_code_split(&mut self, cx: &mut Context<Self>) {
+        let has_valid = self.selected_session_id.as_deref().is_some_and(|sid| {
+            self.service
+                .session_snapshot(sid)
+                .is_some_and(|s| !s.record.archived)
+        });
+        if has_valid {
+            return;
+        }
+        let matching_pid = self.matching_project_id_for_code_workspace(cx);
+        let picked = matching_pid
+            .as_deref()
+            .and_then(|pid| {
+                self.service
+                    .list_sessions(Some(pid))
+                    .into_iter()
+                    .find(|s| !s.archived)
+            })
+            .or_else(|| {
+                self.service
+                    .list_sessions(None)
+                    .into_iter()
+                    .find(|s| !s.archived)
+            });
+        if let Some(rec) = picked {
+            self.select_session(rec.id, cx);
+        } else if let Some(pid) = matching_pid {
+            self.selected_project_id = Some(pid);
+        }
+    }
+
+    pub fn toggle_code_agent_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_agent_split_open = !self.code_agent_split_open;
+        if self.code_agent_split_open {
+            self.ensure_session_selected_for_code_split(cx);
+            self.scroll_timeline_to_bottom(cx);
+            self.focus_composer(window, cx);
+        } else {
+            self.code.update(cx, |view, cx| {
+                view.focus_active_editor(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn quote_code_to_agent(
+        &mut self,
+        snippet: CodeSnippetRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = snippet.chip_label();
+        if let Some(existing) = self
+            .pending_code_refs
+            .iter_mut()
+            .find(|r| r.same_range(&snippet))
+        {
+            *existing = snippet;
+        } else {
+            self.pending_code_refs.push(snippet);
+        }
+        self.code_agent_split_open = true;
+        self.ensure_session_selected_for_code_split(cx);
+        self.scroll_timeline_to_bottom(cx);
+        self.focus_composer(window, cx);
+        self.show_toast(format!("已引用 {label} 到对话"), cx);
+    }
+
+    pub fn open_new_session_modal_for_code_split(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = self
+            .matching_project_id_for_code_workspace(cx)
+            .or_else(|| self.selected_project_id.clone())
+        {
+            self.open_new_session_modal(pid, window, cx);
+        } else {
+            self.open_add_project_modal(window, cx);
+        }
+    }
+
+    fn render_code_agent_split_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.resizing == Some(ResizeTarget::CodeAgentSplit);
+        div()
+            .id("code-agent-split-handle")
+            .w(px(4.0))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .bg(if active {
+                c(ACCENT_BLUE)
+            } else {
+                c(BG_CHROME)
+            })
+            .border_l_1()
+            .border_color(c(BORDER_SUBTLE))
+            .hover(|s| s.bg(c(ACCENT_BLUE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.resizing = Some(ResizeTarget::CodeAgentSplit);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
     pub fn paste_clipboard_image(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
@@ -1516,7 +1698,9 @@ impl AioApp {
                     let _ = this.update(cx, |app, cx| {
                         app.active_modal = None;
                         app.modal_error = None;
-                        app.domain = DomainTab::Agent;
+                        if !(app.domain == DomainTab::Code && app.code_agent_split_open) {
+                            app.domain = DomainTab::Agent;
+                        }
                         app.selected_project_id = Some(project_id);
                         app.dock_open = false;
                         app.selected_session_id = Some(rec.id);
@@ -1562,7 +1746,9 @@ impl AioApp {
             Ok(rec) => {
                 self.active_modal = None;
                 self.modal_error = None;
-                self.domain = DomainTab::Agent;
+                if !(self.domain == DomainTab::Code && self.code_agent_split_open) {
+                    self.domain = DomainTab::Agent;
+                }
                 self.selected_project_id = Some(project_id.to_string());
                 self.expanded_projects.insert(project_id.to_string());
                 self.select_session(rec.id, cx);
@@ -1611,6 +1797,7 @@ impl AioApp {
             sql_sidebar_open: Some(self.sidebars.sql_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
+            code_agent_split_width: Some(self.code_agent_split_width),
             ui_font_size: self.ui_font_size,
             selected_project_id: self.selected_project_id.clone(),
             selected_session_id: self.selected_session_id.clone(),
@@ -1714,7 +1901,7 @@ impl AioApp {
     /// composer is empty) directly into the running turn without waiting for completion.
     pub fn submit_steer_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.pending_images.is_empty() {
+        if text.is_empty() && self.pending_images.is_empty() && self.pending_code_refs.is_empty() {
             let Some(sid) = self.selected_session_id.clone() else {
                 return;
             };
@@ -1734,11 +1921,11 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.pending_images.is_empty() {
+        if text.is_empty() && self.pending_images.is_empty() && self.pending_code_refs.is_empty() {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
-        if self.try_run_meta_command(&text, window, cx) {
+        if self.pending_code_refs.is_empty() && self.try_run_meta_command(&text, window, cx) {
             return;
         }
         let Some(sid) = self.selected_session_id.clone() else {
@@ -1756,11 +1943,8 @@ impl AioApp {
             return;
         }
         let images = std::mem::take(&mut self.pending_images);
-        let prompt_text = if text.is_empty() {
-            "请查看附带的图片。".to_string()
-        } else {
-            text
-        };
+        let code_refs = std::mem::take(&mut self.pending_code_refs);
+        let prompt_text = compose_prompt_with_code_refs(&code_refs, &text, !images.is_empty());
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -2137,21 +2321,51 @@ impl AioApp {
             return false;
         }
         if self.domain == DomainTab::Code && self.active_modal.is_none() {
-            let outcome = self
-                .code
-                .update(cx, |view, cx| view.handle_keystroke(keystroke, window, cx));
-            match outcome {
-                CodeKeyOutcome::ToggleSidebar => {
-                    if self.resizing.is_none() && self.can_toggle_sidebar(cx) {
-                        self.toggle_sidebar(cx);
+            let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+            let alt = keystroke.modifiers.alt;
+            let shift = keystroke.modifiers.shift;
+            if alt && !ctrl && !shift && keystroke.key == "7" {
+                self.toggle_code_agent_split(window, cx);
+                return true;
+            }
+            let agent_composer_focused = self.code_agent_split_open
+                && self.composer.read(cx).focus_handle(cx).is_focused(window);
+            if !agent_composer_focused {
+                // Allow copying dragged text inside the right-side Agent timeline when the Code editor
+                // does not hold focus.
+                if self.code_agent_split_open
+                    && ctrl
+                    && !alt
+                    && !shift
+                    && keystroke.key == "c"
+                    && !self.code.read(cx).has_editor_focus(window, cx)
+                    && gpui_base::TextSelection::has_selection(window, cx)
+                {
+                    let text = gpui_base::TextSelection::selected_text(window, cx)
+                        .trim()
+                        .to_string();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.show_toast("已复制选中内容".to_string(), cx);
+                        return true;
                     }
-                    return true;
                 }
-                CodeKeyOutcome::Handled => return true,
-                CodeKeyOutcome::Ignored => {
-                    // Never hijack Ctrl+B in Code domain (reserved for IDEA Go to Definition).
-                    return false;
-                }
+                let outcome = self
+                    .code
+                    .update(cx, |view, cx| view.handle_keystroke(keystroke, window, cx));
+                return match outcome {
+                    CodeKeyOutcome::ToggleSidebar => {
+                        if self.resizing.is_none() && self.can_toggle_sidebar(cx) {
+                            self.toggle_sidebar(cx);
+                        }
+                        true
+                    }
+                    CodeKeyOutcome::Handled => true,
+                    CodeKeyOutcome::Ignored => {
+                        // Never hijack Ctrl+B in Code domain (reserved for IDEA Go to Definition).
+                        false
+                    }
+                };
             }
         }
         if self.domain == DomainTab::Sql && self.active_modal.is_none() {
@@ -2205,9 +2419,11 @@ impl AioApp {
                 _ => {}
             }
         }
+        let agent_composer_domain = self.domain == DomainTab::Agent
+            || (self.domain == DomainTab::Code && self.code_agent_split_open);
         // 输入框聚焦但没有框选文本时，Ctrl+C 仍会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在对话区划选的文本无法复制；仅在非弹窗且输入框自身无选区时优先复制窗口文本选区。
-        let composer_has_selection = self.domain == DomainTab::Agent
+        let composer_has_selection = agent_composer_domain
             && self.composer.read(cx).focus_handle(cx).is_focused(window)
             && !self.composer.read(cx).selected_range().is_empty();
         if self.active_modal.is_none()
@@ -2226,7 +2442,7 @@ impl AioApp {
                 return true;
             }
         }
-        if self.active_modal.is_some() || self.domain != DomainTab::Agent {
+        if self.active_modal.is_some() || !agent_composer_domain {
             return false;
         }
         if keystroke.modifiers.alt
@@ -2350,6 +2566,30 @@ impl AioApp {
             return;
         };
         let (clean, target_range) = parse_preview_target(&raw_path);
+        // In Code + Agent side-by-side split mode, clicking a file/line link in an Agent reply
+        // opens and jumps directly inside the left Code editor instead of opening the Inspector.
+        if self.domain == DomainTab::Code && self.code_agent_split_open && !is_diff {
+            let env = self.current_project_env();
+            let resolved_str = if is_absolute_any_os_path(&clean) {
+                clean.clone()
+            } else if let Some(cwd) = self.current_snapshot().map(|s| s.record.cwd) {
+                join_env_path(&cwd, &clean)
+            } else if let Some(ws_root) = self.code.read(cx).active_workspace_root() {
+                ws_root.join(&clean).to_string_lossy().into_owned()
+            } else {
+                clean.clone()
+            };
+            if is_image_path_ext(&resolved_str) {
+                self.open_image_preview(resolved_str, cx);
+                return;
+            }
+            let host_path = resolve_attachment_host_path_for_env(&env, &resolved_str);
+            let target_pos = target_range.map(|(start_line, _)| (start_line.saturating_sub(1), 0));
+            self.code.update(cx, |view, cx| {
+                view.open_file(host_path, EditorPane::Primary, target_pos, true, window, cx);
+            });
+            return;
+        }
         self.preview_load_seq = self.preview_load_seq.wrapping_add(1);
         let seq = self.preview_load_seq;
 
@@ -2539,6 +2779,12 @@ impl Render for AioApp {
                         this.inspector_width =
                             (win_w - right_pad - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
                     }
+                    ResizeTarget::CodeAgentSplit => {
+                        let max_w = (workspace_width * 0.65).max(420.0);
+                        this.code_agent_split_width = (win_w - right_pad - mx)
+                            .round()
+                            .clamp(CODE_AGENT_SPLIT_MIN_WIDTH, max_w);
+                    }
                 }
                 cx.notify();
             }))
@@ -2629,10 +2875,48 @@ impl Render for AioApp {
                                                 d.child(self.render_inspector(inspector, cx))
                                             })
                                             .into_any_element(),
-                                        DomainTab::Code => self.code.update(cx, |view, cx| {
-                                            view.render_workbench(sidebar, window, cx)
+                                        DomainTab::Code => {
+                                            let agent_split_open = self.code_agent_split_open;
+                                            let agent_running = self.is_active_session_running();
+                                            let split_max = (workspace_width * 0.65).max(420.0);
+                                            let split_w = self
+                                                .code_agent_split_width
+                                                .clamp(CODE_AGENT_SPLIT_MIN_WIDTH, split_max);
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h_full()
+                                                .flex()
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .h_full()
+                                                        .flex()
+                                                        .overflow_hidden()
+                                                        .child(self.code.update(cx, |view, cx| {
+                                                            view.render_workbench(
+                                                                sidebar,
+                                                                agent_split_open,
+                                                                agent_running,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                            .into_any_element()
+                                                        })),
+                                                )
+                                                .when(agent_split_open, |d| {
+                                                    d.child(self.render_code_agent_split_handle(cx))
+                                                        .child(
+                                                            self.render_code_agent_split_pane(
+                                                                split_w, cx,
+                                                            ),
+                                                        )
+                                                })
                                                 .into_any_element()
-                                        }),
+                                        }
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
                                             view.render_library(sidebar, inspector, workspace_width, window, cx)
@@ -2747,6 +3031,50 @@ pub(crate) fn resolve_attachment_host_path_for_env(
         return PathBuf::from(raw_path);
     }
     env.to_host_path(raw_path)
+}
+
+fn normalize_path_for_match(path: &Path) -> String {
+    let clean = aio_code::format_clean_host_path(path);
+    let trimmed = clean.trim().replace('\\', "/");
+    let stripped = trimmed.trim_end_matches('/');
+    if cfg!(windows) {
+        stripped.to_ascii_lowercase()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn is_absolute_any_os_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with('\\')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'))
+}
+
+fn join_env_path(base: &str, rel: &str) -> String {
+    let clean_rel = rel.trim_start_matches("./").trim_start_matches(".\\");
+    if base.contains('\\') && !base.starts_with('/') {
+        let b = base.trim_end_matches(['\\', '/']);
+        format!("{b}\\{}", clean_rel.replace('/', "\\"))
+    } else {
+        let b = base.trim_end_matches('/');
+        format!("{b}/{}", clean_rel.replace('\\', "/"))
+    }
+}
+
+fn is_image_path_ext(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+            )
+        })
 }
 
 pub fn is_ui_meta_command(name: &str) -> bool {

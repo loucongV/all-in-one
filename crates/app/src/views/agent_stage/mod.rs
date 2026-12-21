@@ -6,18 +6,20 @@ use std::rc::Rc;
 
 use aio_workbench::{SessionStatus, SessionViewSnapshot, TimelineItem};
 use gpui::{
-    BoxShadow, Context, FollowMode, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, hsla, list, point, prelude::FluentBuilder as _, px,
+    Anchor, BoxShadow, Context, FollowMode, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla, list, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::Sizable as _;
 
-use crate::app_view::AioApp;
+use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD,
-    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
+    BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color, tip,
 };
 use timeline::build_timeline_blocks;
 pub use tools::render_diff_block;
@@ -25,12 +27,454 @@ use tools::shorten_path;
 
 impl AioApp {
     pub fn render_agent_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_agent_stage_inner(false, cx)
+    }
+
+    pub fn render_code_agent_split_pane(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let snap = self.current_snapshot();
+        let active_sid = self.selected_session_id.clone();
+        let matching_pid = self.matching_project_id_for_code_workspace(cx);
+        let projects = self.service.list_projects();
+        let project_names: std::collections::HashMap<String, String> = projects
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+
+        let all_sessions: Vec<_> = self
+            .service
+            .list_sessions(None)
+            .into_iter()
+            .filter(|s| !s.archived)
+            .collect();
+        let (matching_sessions, other_sessions): (Vec<_>, Vec<_>) = all_sessions
+            .into_iter()
+            .partition(|s| matching_pid.as_deref() == Some(s.project_id.as_str()));
+
+        let header_title = snap
+            .as_ref()
+            .map(|s| s.record.title.clone())
+            .unwrap_or_else(|| "选择或新建会话".to_string());
+        let header_status = snap.as_ref().map(|s| s.record.status);
+        let header_agent = snap.as_ref().map(|s| s.record.agent_kind.name());
+        let needs_reconnect = snap.as_ref().is_some_and(|s| {
+            !s.connected
+                || matches!(
+                    s.record.status,
+                    SessionStatus::Interrupted | SessionStatus::Error
+                )
+        });
+        let enabled = snap.as_ref().is_none_or(|s| {
+            self.service.agent_settings().agents[&s.record.agent_kind].enabled
+        });
+        let sid_reconnect = snap.as_ref().map(|s| s.record.id.clone());
+
+        let weak_app = cx.entity().downgrade();
+        let trigger_width = (width - 134.0).clamp(150.0, 320.0);
+        let popover_width = trigger_width.max(280.0);
+
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(c(BG_CANVAS))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(SUBBAR_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .bg(c(BG_PANEL))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        Popover::new("code-agent-session-popover")
+                            .anchor(Anchor::TopLeft)
+                            .appearance(false)
+                            .trigger(
+                                Button::new("code-agent-session-trigger")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .w(px(trigger_width))
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(match header_status {
+                                                Some(st) => div()
+                                                    .flex_shrink_0()
+                                                    .w(px(7.0))
+                                                    .h(px(7.0))
+                                                    .rounded_full()
+                                                    .bg(status_color(st))
+                                                    .into_any_element(),
+                                                None => icon(IconName::Sparkles, 12.0)
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .into_any_element(),
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(header_title),
+                                            )
+                                            .when_some(header_agent, |d, agent_name| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .bg(c(BG_PANEL))
+                                                        .text_size(crate::theme::fs(9.5))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(agent_name),
+                                                )
+                                            })
+                                            .child(
+                                                icon(IconName::ChevronDown, 12.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            ),
+                                    ),
+                            )
+                            .content(move |_, _, cx| {
+                                let pop = cx.entity();
+                                let render_group =
+                                    |group_label: &'static str,
+                                     sessions: &[aio_workbench::SessionRecord]| {
+                                        let items: Vec<_> = sessions
+                                            .iter()
+                                            .map(|rec| {
+                                                let is_active =
+                                                    active_sid.as_deref() == Some(rec.id.as_str());
+                                                let sid = rec.id.clone();
+                                                let title = rec.title.clone();
+                                                let agent_name = rec.agent_kind.name();
+                                                let proj_label = project_names
+                                                    .get(&rec.project_id)
+                                                    .cloned()
+                                                    .unwrap_or_default();
+                                                let status = rec.status;
+                                                let pop_item = pop.clone();
+                                                let app_item = weak_app.clone();
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "code-split-sess-{}",
+                                                        rec.id
+                                                    )))
+                                                    .w_full()
+                                                    .px_2p5()
+                                                    .py_1p5()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .bg(if is_active {
+                                                        c(BG_ACTIVE)
+                                                    } else {
+                                                        c(BG_CARD)
+                                                    })
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_item.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = app_item.update(cx, |app, cx| {
+                                                            app.select_session(sid.clone(), cx);
+                                                            app.focus_composer(window, cx);
+                                                        });
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .w(px(7.0))
+                                                                    .h(px(7.0))
+                                                                    .rounded_full()
+                                                                    .bg(status_color(status)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_xs()
+                                                                            .font_weight(
+                                                                                if is_active {
+                                                                                    gpui::FontWeight::SEMIBOLD
+                                                                                } else {
+                                                                                    gpui::FontWeight::NORMAL
+                                                                                },
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .child(title),
+                                                                    )
+                                                                    .when(
+                                                                        !proj_label.is_empty(),
+                                                                        |d| {
+                                                                            d.child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_size(crate::theme::fs(10.0))
+                                                                                    .text_color(c(TEXT_MUTED))
+                                                                                    .child(format!(
+                                                                                        "{proj_label} · {agent_name}"
+                                                                                    )),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .when(is_active, |d| {
+                                                        d.child(
+                                                            icon(IconName::Check, 12.5)
+                                                                .text_color(c(ACCENT_BLUE)),
+                                                        )
+                                                    })
+                                            })
+                                            .collect();
+
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .pt_1()
+                                                    .pb_0p5()
+                                                    .text_size(crate::theme::fs(10.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(group_label),
+                                            )
+                                            .children(items)
+                                    };
+
+                                let pop_new = pop.clone();
+                                let app_new = weak_app.clone();
+                                let empty =
+                                    matching_sessions.is_empty() && other_sessions.is_empty();
+
+                                div()
+                                    .w(px(popover_width))
+                                    .rounded_xl()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_STRONG))
+                                    .shadow(popover_shadow())
+                                    .p_1p5()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("code-agent-session-list")
+                                            .max_h(px(320.0))
+                                            .overflow_y_scroll()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .when(!matching_sessions.is_empty(), |d| {
+                                                d.child(render_group(
+                                                    "当前代码工作区会话",
+                                                    &matching_sessions,
+                                                ))
+                                            })
+                                            .when(!other_sessions.is_empty(), |d| {
+                                                d.child(render_group(
+                                                    if matching_sessions.is_empty() {
+                                                        "全部会话"
+                                                    } else {
+                                                        "其他工作区会话"
+                                                    },
+                                                    &other_sessions,
+                                                ))
+                                            })
+                                            .when(empty, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px_3()
+                                                        .py_4()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child("暂无活跃会话，请点击下方新建"),
+                                                )
+                                            }),
+                                    )
+                                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                                    .child(
+                                        div()
+                                            .id("code-split-new-session")
+                                            .w_full()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(c(ACCENT_BLUE))
+                                            .on_click(move |_, window, cx| {
+                                                pop_new.update(cx, |st, cx| {
+                                                    st.dismiss(window, cx);
+                                                });
+                                                let _ = app_new.update(cx, |app, cx| {
+                                                    app.open_new_session_modal_for_code_split(
+                                                        window, cx,
+                                                    );
+                                                });
+                                            })
+                                            .child(
+                                                icon(IconName::Plus, 13.0)
+                                                    .text_color(c(ACCENT_BLUE)),
+                                            )
+                                            .child("新建会话"),
+                                    )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(
+                                needs_reconnect.then_some(sid_reconnect).flatten(),
+                                |d, sid| {
+                                    d.child(
+                                        Button::new("code-split-reconnect")
+                                            .xsmall()
+                                            .primary()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if enabled {
+                                                    this.connect_session(sid.clone(), cx);
+                                                } else {
+                                                    this.open_settings(window, cx);
+                                                }
+                                            }))
+                                            .label(if enabled { "重连" } else { "设置" }),
+                                    )
+                                },
+                            )
+                            .child(
+                                div()
+                                    .id("code-split-header-new")
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("新建会话"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_session_modal_for_code_split(window, cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::MessageSquarePlus, 13.5)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("code-split-header-expand")
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("切换到完整智能体视图"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.domain = DomainTab::Agent;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(IconName::Maximize2, 13.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("code-split-header-close")
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("收起对话分屏 (Alt+7)"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_code_agent_split(window, cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::Minus, 13.5).text_color(c(TEXT_SECONDARY)),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(self.render_agent_stage_inner(true, cx))
+    }
+
+    fn render_agent_stage_inner(
+        &self,
+        embedded_in_code: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let snap = self.current_snapshot();
         let banner = self.banner_message.clone();
 
         div()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .overflow_hidden()
             .bg(c(BG_CANVAS))
@@ -64,7 +508,9 @@ impl AioApp {
                 )
             })
             .child(match snap {
-                Some(snap) => self.render_active_session(snap, cx).into_any_element(),
+                Some(snap) => self
+                    .render_active_session(snap, embedded_in_code, cx)
+                    .into_any_element(),
                 None => self.render_empty_stage(cx).into_any_element(),
             })
     }
@@ -207,6 +653,7 @@ impl AioApp {
     fn render_active_session(
         &self,
         snap: SessionViewSnapshot,
+        embedded_in_code: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_running = matches!(
@@ -234,7 +681,10 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
-        let show_scroll_to_bottom = self.timeline_show_scroll_to_bottom;
+        let show_scroll_to_bottom = match self.timeline_list_state.is_scrolled_to_end() {
+            Some(at_end) => !at_end,
+            None => self.timeline_show_scroll_to_bottom,
+        };
 
         let running_status_text: Option<String> = if is_running {
             match snap.record.status {
@@ -334,148 +784,155 @@ impl AioApp {
         div()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .h_full()
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(
-                // iShell Pro style sub-toolbar: dot + title + env pill + cwd pill + right controls
-                div()
-                    .h(px(SUBBAR_HEIGHT))
-                    .w_full()
-                    .px_3()
-                    .bg(c(BG_PANEL))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(status_color(snap.record.status)),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(200.0))
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(snap.record.title.clone()),
-                            )
-                            .when(self.side_parents.contains_key(&snap.record.id), |d| {
-                                let child = snap.record.id.clone();
-                                d.child(
-                                    Button::new("return-to-main")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("返回原会话")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.return_to_parent(&child, cx)
-                                        })),
+            .when(!embedded_in_code, |outer| {
+                outer.child(
+                    // iShell Pro style sub-toolbar: dot + title + env pill + cwd pill + right controls
+                    div()
+                        .h(px(SUBBAR_HEIGHT))
+                        .w_full()
+                        .px_3()
+                        .bg(c(BG_PANEL))
+                        .border_b_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded_full()
+                                        .bg(status_color(snap.record.status)),
                                 )
-                            })
-                            .when(snap.config.fast_mode == Some(true), |d| {
-                                d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
-                            })
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(if is_wt {
-                                        c(ACCENT_AMBER_BG)
-                                    } else {
-                                        c(BG_CARD)
-                                    })
-                                    .text_size(crate::theme::fs(10.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(if is_wt {
-                                        c(ACCENT_AMBER)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .child(env_tag),
-                            )
-                            .child(
-                                div()
-                                    .id("subbar-cwd-copy")
-                                    .min_w_0()
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(c(BG_CARD))
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .cursor_pointer()
-                                    .tooltip(tip("点击复制当前工作目录路径"))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_text_with_feedback(
-                                            "subbar-cwd",
-                                            full_cwd.clone(),
-                                            Some("已复制工作目录路径"),
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(crate::theme::fs(11.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(short_cwd),
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(px(200.0))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(snap.record.title.clone()),
+                                )
+                                .when(self.side_parents.contains_key(&snap.record.id), |d| {
+                                    let child = snap.record.id.clone();
+                                    d.child(
+                                        Button::new("return-to-main")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("返回原会话")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.return_to_parent(&child, cx)
+                                            })),
                                     )
-                                    .child(
-                                        icon(
-                                            if cwd_copied {
-                                                IconName::Check
-                                            } else {
-                                                IconName::Copy
-                                            },
-                                            11.0,
-                                        )
-                                        .text_color(if cwd_copied {
-                                            c(ACCENT_GREEN)
+                                })
+                                .when(snap.config.fast_mode == Some(true), |d| {
+                                    d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(if is_wt {
+                                            c(ACCENT_AMBER_BG)
                                         } else {
-                                            c(TEXT_MUTED)
-                                        }),
-                                    ),
-                            ),
-                    )
-                    .when(needs_reconnect, |d| {
-                        d.child(
-                            Button::new("reconnect-session-btn")
-                                .xsmall()
-                                .primary()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if enabled {
-                                        this.connect_session(sid_reconnect.clone(), cx);
-                                    } else {
-                                        this.open_settings(window, cx);
-                                    }
-                                }))
-                                .label(if enabled { "连接 / 原会话续接" } else { "已停用 · 前往设置" }),
+                                            c(BG_CARD)
+                                        })
+                                        .text_size(crate::theme::fs(10.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(if is_wt {
+                                            c(ACCENT_AMBER)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .child(env_tag),
+                                )
+                                .child(
+                                    div()
+                                        .id("subbar-cwd-copy")
+                                        .min_w_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(c(BG_CARD))
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .cursor_pointer()
+                                        .tooltip(tip("点击复制当前工作目录路径"))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text_with_feedback(
+                                                "subbar-cwd",
+                                                full_cwd.clone(),
+                                                Some("已复制工作目录路径"),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(crate::theme::fs(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(short_cwd),
+                                        )
+                                        .child(
+                                            icon(
+                                                if cwd_copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                },
+                                                11.0,
+                                            )
+                                            .text_color(if cwd_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            }),
+                                        ),
+                                ),
                         )
-                    }),
-            )
+                        .when(needs_reconnect, |d| {
+                            d.child(
+                                Button::new("reconnect-session-btn")
+                                    .xsmall()
+                                    .primary()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if enabled {
+                                            this.connect_session(sid_reconnect.clone(), cx);
+                                        } else {
+                                            this.open_settings(window, cx);
+                                        }
+                                    }))
+                                    .label(if enabled {
+                                        "连接 / 原会话续接"
+                                    } else {
+                                        "已停用 · 前往设置"
+                                    }),
+                            )
+                        }),
+                )
+            })
             .child(
                 // Virtualized conversation canvas (`gpui::list`) + native vertical scrollbar + floating scroll-to-bottom button
                 div()
@@ -501,9 +958,10 @@ impl AioApp {
                             });
                             div()
                                 .w_full()
-                                .px_5()
-                                .pt(if ix == 0 { px(20.0) } else { px(0.0) })
-                                .pb(if ix + 1 == total { px(32.0) } else { px(20.0) })
+                                .when(embedded_in_code, |d| d.px_3())
+                                .when(!embedded_in_code, |d| d.px_5())
+                                .pt(if ix == 0 { px(16.0) } else { px(0.0) })
+                                .pb(if ix + 1 == total { px(28.0) } else { px(18.0) })
                                 .flex()
                                 .justify_center()
                                 .child(
@@ -527,7 +985,8 @@ impl AioApp {
                                 .bottom(px(12.0))
                                 .left_0()
                                 .right_0()
-                                .px_5()
+                                .when(embedded_in_code, |d| d.px_3())
+                                .when(!embedded_in_code, |d| d.px_5())
                                 .flex()
                                 .justify_center()
                                 .child(
@@ -569,7 +1028,7 @@ impl AioApp {
                         )
                     }),
             )
-            .child(self.render_composer_area(&snap, is_running, cx))
+            .child(self.render_composer_area(&snap, is_running, embedded_in_code, cx))
     }
 }
 
