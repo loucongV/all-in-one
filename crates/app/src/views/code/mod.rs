@@ -161,6 +161,7 @@ impl DoubleShiftDetector {
 
 #[derive(Debug, Clone)]
 pub enum CodeOverlay {
+    WorkspaceSwitcher,
     AddWorkspace,
     SearchEverywhere,
     RecentFiles,

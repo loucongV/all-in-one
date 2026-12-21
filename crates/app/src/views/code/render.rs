@@ -491,110 +491,100 @@ impl CodeWorkbenchView {
 
     fn render_workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let labels = self.store.disambiguated_workspace_labels();
-        let active_id = self.store.active_workspace_id.clone();
+        let active_ws = self.active_workspace();
+        let active_label = active_ws
+            .map(|ws| {
+                labels
+                    .get(&ws.id)
+                    .cloned()
+                    .unwrap_or_else(|| ws.name.clone())
+            })
+            .unwrap_or_else(|| "打开工作空间".to_owned());
+        let switcher_open = matches!(self.overlay, Some(CodeOverlay::WorkspaceSwitcher));
+        let (ws_initial, ws_badge_bg) = project_badge_style(&active_label);
 
         div()
-            .h(px(34.0))
+            .h(px(36.0))
             .w_full()
             .flex_shrink_0()
             .bg(c(BG_CHROME))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
-            .px_2()
+            .px_2p5()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
             .child(
-                // Left: Lithe-style top workspace tabs + '+' button
+                // Left: IDEA New UI Project Switcher (`[F] finance ⌄`) + Git Branch Widget (`🌿 branch ⌄`)
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .id("code-workspace-tabs-scroll")
-                    .overflow_x_scroll()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .children(self.store.workspaces.iter().map(|ws| {
-                        let ws_id = ws.id.clone();
-                        let ws_id_close = ws.id.clone();
-                        let label = labels
-                            .get(&ws.id)
-                            .cloned()
-                            .unwrap_or_else(|| ws.name.clone());
-                        let is_active = active_id.as_deref() == Some(ws.id.as_str());
+                    .gap_2()
+                    .min_w_0()
+                    .child(
                         div()
-                            .id(SharedString::from(format!("code-ws-tab-{}", ws.id)))
+                            .id("code-project-switcher-pill")
                             .h(px(26.0))
                             .px_2()
                             .rounded_md()
                             .flex_shrink_0()
                             .cursor_pointer()
-                            .bg(if is_active { c(BG_ACTIVE) } else { c(BG_CHROME) })
+                            .bg(if switcher_open {
+                                c(BG_ACTIVE)
+                            } else {
+                                c(BG_CHROME)
+                            })
                             .border_1()
-                            .border_color(if is_active {
-                                c(BORDER_STRONG)
+                            .border_color(if switcher_open {
+                                c(ACCENT_BLUE)
                             } else {
                                 c(BG_CHROME)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("切换或打开代码工作空间"))
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_xs()
-                            .text_color(if is_active {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_workspace(ws_id.clone(), window, cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.store.workspaces.is_empty() {
+                                    this.open_add_workspace_modal(window, cx);
+                                } else if matches!(
+                                    this.overlay,
+                                    Some(CodeOverlay::WorkspaceSwitcher)
+                                ) {
+                                    this.close_overlay(window, cx);
+                                } else {
+                                    this.overlay_error = None;
+                                    this.overlay = Some(CodeOverlay::WorkspaceSwitcher);
+                                    cx.notify();
+                                }
                             }))
-                            .child(icon(IconName::Folder, 12.0).text_color(if is_active {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_MUTED)
-                            }))
-                            .child(label)
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("code-ws-close-{}", ws.id)))
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded_sm()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(4.0))
+                                    .flex_shrink_0()
+                                    .bg(c(ws_badge_bg))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .hover(|s| s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED)))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.close_workspace(&ws_id_close, window, cx);
-                                    }))
-                                    .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
+                                    .text_size(fs(11.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(c(0x1E1F22))
+                                    .child(ws_initial),
                             )
-                    }))
-                    .child(
-                        div()
-                            .id("code-add-workspace-btn")
-                            .h(px(26.0))
-                            .px_2()
-                            .rounded_md()
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("打开代码工作空间"))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_workspace_modal(window, cx);
-                            }))
-                            .child(icon(IconName::Plus, 12.0).text_color(c(ACCENT_BLUE)))
-                            .child("工作空间"),
+                            .child(
+                                div()
+                                    .max_w(px(180.0))
+                                    .truncate()
+                                    .text_size(fs(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(active_label),
+                            )
+                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
                     )
                     // IDEA New UI: Git Branch Widget pill right beside the project switcher
                     .when_some(self.git.active_snapshot().cloned(), |row, snap| {
@@ -604,23 +594,22 @@ impl CodeWorkbenchView {
                             div()
                                 .id("code-vcs-branch-pill")
                                 .h(px(26.0))
-                                .ml_1()
-                                .px_2p5()
+                                .px_2()
                                 .rounded_md()
                                 .flex_shrink_0()
                                 .bg(if branches_open {
                                     c(BG_ACTIVE)
                                 } else {
-                                    c(BG_CARD)
+                                    c(BG_CHROME)
                                 })
                                 .border_1()
                                 .border_color(if branches_open {
                                     c(ACCENT_BLUE)
                                 } else {
-                                    c(BORDER_SUBTLE)
+                                    c(BG_CHROME)
                                 })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .hover(|s| s.bg(c(BG_HOVER)))
                                 .tooltip(tip("Git 分支与多仓库管理"))
                                 .flex()
                                 .items_center()
@@ -2118,6 +2107,31 @@ impl CodeWorkbenchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // IDEA New UI Project Switcher anchored right beneath `[F] project ⌄`
+        if matches!(overlay, CodeOverlay::WorkspaceSwitcher) {
+            return div()
+                .id("code-ws-switcher-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_start()
+                .pt(px(38.0))
+                .pl(px(10.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_workspace_switcher_popover(cx)),
+                )
+                .into_any_element();
+        }
+
         // IDEA New UI Git Branches widget opens anchored right below the top branch pill
         // instead of centered behind a dark backdrop.
         if matches!(overlay, CodeOverlay::GitBranches) {
@@ -2128,8 +2142,8 @@ impl CodeWorkbenchView {
                 .flex()
                 .items_start()
                 .justify_start()
-                .pt(px(36.0))
-                .pl(px(52.0))
+                .pt(px(38.0))
+                .pl(px(136.0))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -2145,13 +2159,13 @@ impl CodeWorkbenchView {
         }
 
         let dialog = match overlay {
+            CodeOverlay::WorkspaceSwitcher | CodeOverlay::GitBranches => unreachable!(),
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
             CodeOverlay::SearchEverywhere => {
                 self.render_search_everywhere_modal(cx).into_any_element()
             }
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
-            CodeOverlay::GitBranches => unreachable!(),
             CodeOverlay::BuildSettings => self.render_build_settings_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
@@ -2171,6 +2185,175 @@ impl CodeWorkbenchView {
                     .child(dialog),
             )
             .into_any_element()
+    }
+
+    fn render_workspace_switcher_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let labels = self.store.disambiguated_workspace_labels();
+        let active_id = self.store.active_workspace_id.clone();
+
+        div()
+            .w(px(320.0))
+            .max_h(px(420.0))
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .py_1p5()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_size(fs(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(c(TEXT_MUTED))
+                    .child("已打开的工作空间"),
+            )
+            .child(
+                div()
+                    .id("code-ws-switcher-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_1()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(self.store.workspaces.iter().map(|ws| {
+                        let ws_id = ws.id.clone();
+                        let ws_id_close = ws.id.clone();
+                        let label = labels
+                            .get(&ws.id)
+                            .cloned()
+                            .unwrap_or_else(|| ws.name.clone());
+                        let is_active = active_id.as_deref() == Some(ws.id.as_str());
+                        let (initial, badge_bg) = project_badge_style(&label);
+                        div()
+                            .id(SharedString::from(format!("code-ws-item-{}", ws.id)))
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if is_active { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                                this.select_workspace(ws_id.clone(), window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded(px(4.0))
+                                            .flex_shrink_0()
+                                            .bg(c(badge_bg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(fs(11.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(c(0x1E1F22))
+                                            .child(initial),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(fs(12.0))
+                                                    .font_weight(if is_active {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::NORMAL
+                                                    })
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(fs(10.5))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(ws.root_path.clone()),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(is_active, |r| {
+                                        r.child(
+                                            icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE)),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "code-ws-close-{}",
+                                                ws.id
+                                            )))
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .rounded_sm()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|s| {
+                                                s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED))
+                                            })
+                                            .tooltip(tip("关闭该工作空间"))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.close_workspace(&ws_id_close, window, cx);
+                                            }))
+                                            .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                                    ),
+                            )
+                    })),
+            )
+            .child(div().h(px(1.0)).w_full().my_1().bg(c(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .id("code-add-workspace-btn")
+                    .mx_1()
+                    .px_2p5()
+                    .h(px(30.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(fs(12.0))
+                    .text_color(c(TEXT_PRIMARY))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_add_workspace_modal(window, cx);
+                    }))
+                    .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE)))
+                    .child("打开工作空间..."),
+            )
     }
 
     fn render_add_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3315,4 +3498,25 @@ fn disambiguate_tab_names(tabs: &[PathBuf], ws_root: Option<PathBuf>) -> HashMap
         out.insert(p.clone(), label);
     }
     out
+}
+
+/// IDEA New UI project monogram badge: uppercase first letter + deterministic muted color.
+fn project_badge_style(name: &str) -> (String, u32) {
+    const PALETTE: &[u32] = &[
+        0xD4A847, // IDEA warm amber
+        0x5B93E8, // blue
+        0x6AB078, // sage green
+        0x9B7AE0, // lavender
+        0x4EB0B8, // teal
+        0xD9786C, // coral
+    ];
+    let first = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "P".to_owned());
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    (first, PALETTE[hash % PALETTE.len()])
 }
