@@ -533,13 +533,8 @@ impl AioApp {
                                         .children(self.pending_images.iter().enumerate().map(
                                             |(idx, path)| {
                                                 let click_p = path.clone();
-                                                let mapped =
-                                                    self.current_project_env().to_host_path(path);
-                                                let host_path = if mapped.exists() {
-                                                    mapped
-                                                } else {
-                                                    std::path::PathBuf::from(path)
-                                                };
+                                                let host_path =
+                                                    self.resolve_attachment_host_path(path);
                                                 let fname = host_path
                                                     .file_name()
                                                     .and_then(|n| n.to_str())

@@ -1,4 +1,4 @@
-use aio_workbench::{NoticeLevel, TimelineItem, is_image_path};
+use aio_workbench::{NoticeLevel, SessionStatus, TimelineItem, is_image_path};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
@@ -12,8 +12,67 @@ use crate::app_view::{AioApp, CachedReplyMeta};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, tip,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, status_color, tip,
 };
+
+/// Lightweight descriptor for one virtualized row inside `gpui::list`.
+/// Building the full `Vec<TimelineBlock>` takes microseconds without constructing off-screen
+/// `TextView` or GPUI elements.
+#[derive(Debug, Clone)]
+pub(super) enum TimelineBlock {
+    ActivityRun {
+        block_start: usize,
+        block_end: usize,
+        collapsed_len: usize,
+    },
+    SingleItem {
+        idx: usize,
+        allow_interactive_choices: bool,
+    },
+    RunningStatus(String),
+}
+
+pub(super) fn build_timeline_blocks(
+    timeline: &[TimelineItem],
+    is_running: bool,
+    running_status_text: Option<String>,
+) -> Vec<TimelineBlock> {
+    let last_idx = timeline.len().checked_sub(1);
+    let mut blocks = Vec::with_capacity(timeline.len() + 1);
+    let mut i = 0;
+    while i < timeline.len() {
+        if matches!(
+            timeline[i],
+            TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+        ) {
+            let block_start = i;
+            while i < timeline.len()
+                && matches!(
+                    timeline[i],
+                    TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
+                )
+            {
+                i += 1;
+            }
+            let collapsed_len = collapsible_activity_prefix_len(&timeline[block_start..i]);
+            blocks.push(TimelineBlock::ActivityRun {
+                block_start,
+                block_end: i,
+                collapsed_len,
+            });
+        } else {
+            blocks.push(TimelineBlock::SingleItem {
+                idx: i,
+                allow_interactive_choices: !is_running && last_idx == Some(i),
+            });
+            i += 1;
+        }
+    }
+    if let Some(status_text) = running_status_text {
+        blocks.push(TimelineBlock::RunningStatus(status_text));
+    }
+    blocks
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ChoiceOption {
@@ -238,7 +297,6 @@ impl AioApp {
                             )
                         })
                         .when(!image_paths.is_empty(), |d| {
-                            let env = self.current_project_env();
                             d.child(
                                 div()
                                     .flex()
@@ -246,12 +304,7 @@ impl AioApp {
                                     .gap_2()
                                     .children(image_paths.iter().enumerate().map(|(img_i, p)| {
                                         let click_p = p.clone();
-                                        let host_path = env.to_host_path(p);
-                                        let img_src = if host_path.exists() {
-                                            host_path
-                                        } else {
-                                            std::path::PathBuf::from(p)
-                                        };
+                                        let img_src = self.resolve_attachment_host_path(p);
                                         div()
                                             .id(SharedString::from(format!(
                                                 "user-msg-img-{idx}-{img_i}"
@@ -308,6 +361,7 @@ impl AioApp {
                                 if !this.expanded_thoughts.remove(&toggle_key) {
                                     this.expanded_thoughts.insert(toggle_key.clone());
                                 }
+                                this.timeline_list_state.remeasure();
                                 cx.notify();
                             }))
                             .child(
@@ -364,12 +418,16 @@ impl AioApp {
 
             TimelineItem::AssistantMessage { id, text } => {
                 let env = self.current_project_env();
-                let (inline_images, shell_blocks) = {
+                let (inline_images, shell_blocks, cached_markdown) = {
                     let mut cache = self.assistant_reply_cache.borrow_mut();
                     if let Some(hit) = cache.get(id)
                         && hit.text_len == text.len()
                     {
-                        (hit.inline_images.clone(), hit.shell_blocks.clone())
+                        (
+                            hit.inline_images.clone(),
+                            hit.shell_blocks.clone(),
+                            hit.normalized_markdown.clone(),
+                        )
                     } else {
                         if cache.len() >= 512 {
                             cache.clear();
@@ -381,15 +439,18 @@ impl AioApp {
                             &self.inline_image_exists,
                         );
                         let shells = crate::views::terminal::shell_blocks(text);
+                        let normalized =
+                            crate::views::markdown::normalize_cjk_markdown_emphasis(text.as_str());
                         cache.insert(
                             id.clone(),
                             CachedReplyMeta {
                                 text_len: text.len(),
                                 inline_images: imgs.clone(),
                                 shell_blocks: shells.clone(),
+                                normalized_markdown: normalized.clone(),
                             },
                         );
-                        (imgs, shells)
+                        (imgs, shells, normalized)
                     }
                 };
                 let weak_app = cx.entity().downgrade();
@@ -400,12 +461,12 @@ impl AioApp {
                 let interactive_prompt = allow_interactive_choices
                     .then(|| parse_interactive_choices(text))
                     .flatten();
-                let markdown_body = crate::views::markdown::normalize_cjk_markdown_emphasis(
-                    interactive_prompt
-                        .as_ref()
-                        .map(|p| p.preamble.as_str())
-                        .unwrap_or(text.as_str()),
-                );
+                let markdown_body = match interactive_prompt.as_ref() {
+                    Some(prompt) => {
+                        crate::views::markdown::normalize_cjk_markdown_emphasis(&prompt.preamble)
+                    }
+                    None => cached_markdown,
+                };
 
                 // Clean borderless editorial column directly on canvas
                 div()
@@ -582,12 +643,7 @@ impl AioApp {
                                 .pt_1()
                                 .children(inline_images.into_iter().enumerate().map(|(i, p)| {
                                     let click_p = p.clone();
-                                    let host_path = env.to_host_path(&p);
-                                    let img_src = if host_path.exists() {
-                                        host_path
-                                    } else {
-                                        std::path::PathBuf::from(&p)
-                                    };
+                                    let img_src = self.resolve_attachment_host_path(&p);
                                     div()
                                         .id(SharedString::from(format!("inline-img-{idx}-{i}")))
                                         .cursor_pointer()
@@ -857,52 +913,41 @@ impl AioApp {
     /// Groups consecutive thought/tool activity items and auto-collapses any completed
     /// multi-step activity prefix (`>= 2` items, including alternating thought + tool calls)
     /// into a single expandable summary row, while keeping any currently running step visible.
-    pub(super) fn render_timeline_blocks(
+    pub(super) fn render_timeline_block(
         &self,
         session_id: &str,
         timeline: &[TimelineItem],
         cwd: &str,
-        is_running: bool,
+        status: SessionStatus,
+        block: &TimelineBlock,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let last_idx = timeline.len().checked_sub(1);
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < timeline.len() {
-            if matches!(
-                timeline[i],
-                TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
-            ) {
-                let block_start = i;
-                while i < timeline.len()
-                    && matches!(
-                        timeline[i],
-                        TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
-                    )
-                {
-                    i += 1;
-                }
-                let block = &timeline[block_start..i];
-                let collapsed_len = collapsible_activity_prefix_len(block);
+    ) -> AnyElement {
+        match block {
+            TimelineBlock::ActivityRun {
+                block_start,
+                block_end,
+                collapsed_len,
+            } => {
+                let slice = &timeline[*block_start..*block_end];
                 let mut rows: Vec<AnyElement> = Vec::new();
-                if collapsed_len >= 2 {
+                if *collapsed_len >= 2 {
                     rows.push(
                         self.render_activity_group(
                             session_id,
-                            block_start,
-                            &block[..collapsed_len],
+                            *block_start,
+                            &slice[..*collapsed_len],
                             cwd,
                             cx,
                         )
                         .into_any_element(),
                     );
                 }
-                let tail_start = if collapsed_len >= 2 {
-                    block_start + collapsed_len
+                let tail_start = if *collapsed_len >= 2 {
+                    *block_start + *collapsed_len
                 } else {
-                    block_start
+                    *block_start
                 };
-                for (offset, item) in timeline[tail_start..i].iter().enumerate() {
+                for (offset, item) in timeline[tail_start..*block_end].iter().enumerate() {
                     rows.push(
                         self.render_timeline_item(
                             session_id,
@@ -915,32 +960,62 @@ impl AioApp {
                         .into_any_element(),
                     );
                 }
-                out.push(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .children(rows)
-                        .into_any_element(),
-                );
-            } else {
-                let allow_choices = !is_running && last_idx == Some(i);
-                out.push(
-                    self.render_timeline_item(
-                        session_id,
-                        i,
-                        &timeline[i],
-                        cwd,
-                        allow_choices,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-                i += 1;
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(rows)
+                    .into_any_element()
             }
+            TimelineBlock::SingleItem {
+                idx,
+                allow_interactive_choices,
+            } => self
+                .render_timeline_item(
+                    session_id,
+                    *idx,
+                    &timeline[*idx],
+                    cwd,
+                    *allow_interactive_choices,
+                    cx,
+                )
+                .into_any_element(),
+            TimelineBlock::RunningStatus(status_text) => div()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .max_w(px(360.0))
+                        .overflow_hidden()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_full()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(status_color(status)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(crate::theme::fs(11.0))
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(status_text.clone()),
+                        ),
+                )
+                .into_any_element(),
         }
-        out
     }
 
     fn render_activity_group(
@@ -978,6 +1053,7 @@ impl AioApp {
                         if !this.expanded_tool_groups.remove(&toggle_key) {
                             this.expanded_tool_groups.insert(toggle_key.clone());
                         }
+                        this.timeline_list_state.remeasure();
                         cx.notify();
                     }))
                     .child(

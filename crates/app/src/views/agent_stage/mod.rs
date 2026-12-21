@@ -2,10 +2,12 @@ mod composer;
 mod timeline;
 mod tools;
 
+use std::rc::Rc;
+
 use aio_workbench::{SessionStatus, SessionViewSnapshot, TimelineItem};
 use gpui::{
-    BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, canvas, div, hsla, point, prelude::FluentBuilder as _, px,
+    BoxShadow, Context, FollowMode, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    StatefulInteractiveElement, Styled, div, hsla, list, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
@@ -17,6 +19,7 @@ use crate::theme::{
     BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color, tip,
 };
+use timeline::build_timeline_blocks;
 pub use tools::render_diff_block;
 use tools::shorten_path;
 
@@ -231,19 +234,7 @@ impl AioApp {
 
         let full_cwd = snap.record.cwd.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
-        let is_streaming_follow = is_running && self.timeline_auto_follow;
-        let pin_to_bottom = is_streaming_follow
-            || self
-                .timeline_pin_until
-                .is_some_and(|until| std::time::Instant::now() < until);
-        if pin_to_bottom {
-            self.timeline_scroll_handle.scroll_to_bottom();
-        }
-        let timeline_max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
-        let timeline_cur_y = f32::from(self.timeline_scroll_handle.offset().y);
-        let show_scroll_to_bottom = !pin_to_bottom
-            && timeline_max_y > 24.0
-            && (timeline_max_y + timeline_cur_y) > 48.0;
+        let show_scroll_to_bottom = self.timeline_show_scroll_to_bottom;
 
         let running_status_text: Option<String> = if is_running {
             match snap.record.status {
@@ -280,6 +271,65 @@ impl AioApp {
         } else {
             None
         };
+
+        // Build lightweight virtualized block descriptors (O(N) slice scan, zero GPUI elements)
+        // and sync `ListState` incrementally so scrolling & streaming only touch visible rows.
+        let blocks = Rc::new(build_timeline_blocks(
+            &snap.timeline,
+            is_running,
+            running_status_text,
+        ));
+        let tail_text_len = match snap.timeline.last() {
+            Some(TimelineItem::AssistantMessage { text, .. })
+            | Some(TimelineItem::Thought { text, .. })
+            | Some(TimelineItem::UserMessage { text, .. }) => text.len(),
+            Some(TimelineItem::ToolCall(tc)) => {
+                tc.raw_output.as_ref().map_or(0, String::len)
+                    + tc.diff_preview.as_ref().map_or(0, String::len)
+                    + tc.status.len()
+            }
+            Some(TimelineItem::Permission {
+                resolved_option, ..
+            }) => usize::from(resolved_option.is_some()),
+            Some(TimelineItem::SystemNotice { message, .. }) => message.len(),
+            None => 0,
+        };
+        let tail_fingerprint = (snap.timeline.len(), tail_text_len);
+        let block_count = blocks.len();
+        {
+            let mut sync = self.timeline_list_sync.borrow_mut();
+            if sync.session_id != snap.record.id {
+                self.timeline_list_state.reset(block_count);
+                self.timeline_list_state.set_follow_mode(FollowMode::Tail);
+                self.timeline_list_state.scroll_to_end();
+                sync.session_id = snap.record.id.clone();
+                sync.block_count = block_count;
+                sync.tail_fingerprint = tail_fingerprint;
+            } else if block_count != sync.block_count {
+                if block_count > sync.block_count {
+                    self.timeline_list_state
+                        .splice(sync.block_count..sync.block_count, block_count - sync.block_count);
+                    // Also re-measure the item right before the splice if its text grew.
+                    if sync.block_count > 0 {
+                        self.timeline_list_state
+                            .remeasure_items(sync.block_count - 1..sync.block_count);
+                    }
+                } else {
+                    self.timeline_list_state.reset(block_count);
+                }
+                sync.block_count = block_count;
+                sync.tail_fingerprint = tail_fingerprint;
+            } else if tail_fingerprint != sync.tail_fingerprint && block_count > 0 {
+                self.timeline_list_state
+                    .remeasure_items(block_count - 1..block_count);
+                sync.tail_fingerprint = tail_fingerprint;
+            }
+        }
+
+        let snap_rc = Rc::new(snap.clone());
+        let app_entity = cx.entity();
+        let blocks_for_list = Rc::clone(&blocks);
+        let snap_for_list = Rc::clone(&snap_rc);
 
         div()
             .flex_1()
@@ -427,105 +477,48 @@ impl AioApp {
                     }),
             )
             .child(
-                // Scrollable rich conversation canvas + vertical scrollbar + floating scroll-to-bottom button
+                // Virtualized conversation canvas (`gpui::list`) + native vertical scrollbar + floating scroll-to-bottom button
                 div()
                     .flex_1()
                     .min_h_0()
                     .relative()
                     .child(
-                        div()
-                            .id("timeline-scroll")
-                            .size_full()
-                            .track_scroll(&self.timeline_scroll_handle)
-                            .overflow_y_scroll()
-                            .on_scroll(cx.listener(|this, ev, _, cx| {
-                                this.handle_timeline_scroll(ev, cx);
-                            }))
-                            .px_5()
-                            .pt_5()
-                            .pb_2()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(gpui::rems(56.0))
-                                    .flex_none()
-                                    .pb_8()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_5()
-                                    .children(self.render_timeline_blocks(
-                                        &snap.record.id,
-                                        &snap.timeline,
-                                        &snap.record.cwd,
-                                        is_running,
-                                        cx,
-                                    ))
-                                    .when_some(running_status_text, |d, status_text| {
-                                        d.child(
-                                            div().flex().items_center().child(
-                                                div()
-                                                    .max_w(px(360.0))
-                                                    .overflow_hidden()
-                                                    .px_2p5()
-                                                    .py_1()
-                                                    .rounded_full()
-                                                    .bg(c(BG_PANEL))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .w(px(6.0))
-                                                            .h(px(6.0))
-                                                            .rounded_full()
-                                                            .bg(status_color(snap.record.status)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_size(crate::theme::fs(11.0))
-                                                            .text_color(c(TEXT_SECONDARY))
-                                                            .child(status_text),
-                                                    ),
-                                            ),
-                                        )
-                                    })
-                                    .when(pin_to_bottom, |d| {
-                                        // Follow async TextView height growth on the same cycle
-                                        // (both while streaming and right after mounting a session).
-                                        let scroll_handle = self.timeline_scroll_handle.clone();
-                                        d.child(
-                                            canvas(
-                                                |_, _, _| (),
-                                                move |_, _, window, _| {
-                                                    let max_y =
-                                                        f32::from(scroll_handle.max_offset().y);
-                                                    let cur_y = f32::from(scroll_handle.offset().y);
-                                                    if max_y > 0.0 && (max_y + cur_y) > 1.5 {
-                                                        scroll_handle.set_offset(point(
-                                                            px(0.0),
-                                                            px(-max_y),
-                                                        ));
-                                                        scroll_handle.scroll_to_bottom();
-                                                        window.refresh();
-                                                    }
-                                                },
-                                            )
-                                            .w_full()
-                                            .h(px(0.0)),
-                                        )
-                                    }),
-                            ),
+                        list(self.timeline_list_state.clone(), move |ix, _window, cx| {
+                            let Some(block) = blocks_for_list.get(ix) else {
+                                return div().into_any_element();
+                            };
+                            let total = blocks_for_list.len();
+                            let snap_ref = &snap_for_list;
+                            let content = app_entity.update(cx, |this, cx| {
+                                this.render_timeline_block(
+                                    &snap_ref.record.id,
+                                    &snap_ref.timeline,
+                                    &snap_ref.record.cwd,
+                                    snap_ref.record.status,
+                                    block,
+                                    cx,
+                                )
+                            });
+                            div()
+                                .w_full()
+                                .px_5()
+                                .pt(if ix == 0 { px(20.0) } else { px(0.0) })
+                                .pb(if ix + 1 == total { px(32.0) } else { px(20.0) })
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .max_w(gpui::rems(56.0))
+                                        .flex_none()
+                                        .child(content),
+                                )
+                                .into_any_element()
+                        })
+                        .size_full(),
                     )
-                    // Mount scrollbar AFTER scroll viewport so the overlay paints & receives drags on top
-                    .vertical_scrollbar(&self.timeline_scroll_handle)
+                    // Mount scrollbar AFTER list viewport so overlay paints & receives drags on top
+                    .vertical_scrollbar(&self.timeline_list_state)
                     .when(show_scroll_to_bottom && slash_suggestions_empty, |d| {
                         // Align right-flush with the 860px content column & composer card
                         d.child(

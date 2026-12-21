@@ -614,7 +614,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("aio");
         std::fs::copy("/bin/cat", &binary).unwrap();
-        let mut app = Command::new(&binary).stdin(Stdio::piped()).spawn().unwrap();
+        // Sibling test threads may concurrently fork while `copy`'s write fd is briefly open,
+        // causing transient Linux `ETXTBSY`; retry briefly until the child execs.
+        let mut app = {
+            let mut spawned = None;
+            for _ in 0..20 {
+                match Command::new(&binary).stdin(Stdio::piped()).spawn() {
+                    Ok(child) => {
+                        spawned = Some(child);
+                        break;
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(err) => panic!("failed to spawn temporary binary: {err}"),
+                }
+            }
+            spawned.expect("spawn temporary binary after ETXTBSY retries")
+        };
         std::fs::remove_file(&binary).unwrap();
         std::fs::copy("/bin/false", &binary).unwrap();
 

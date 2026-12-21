@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aio_agent::{AgentKind, AgentReport, ConfigKey, NativeSessionSummary, RpcId, SlashCommandInfo};
 use aio_platform::worktree::RepoKind;
@@ -13,10 +12,10 @@ use aio_workbench::{
     UiPrefs, WorkbenchEvent, WorkbenchService, list_workspace_files,
 };
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent,
-    ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, point, prelude::FluentBuilder as _, px,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, FollowMode,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ListAlignment, ListState,
+    MouseButton, MouseMoveEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::{LineDecoration, LineDecorationCollection, LineDecorationProvider};
 use gpui_component::input::{EditorState, InputEvent, InputState, Position, TextareaState};
@@ -37,12 +36,23 @@ use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
 /// Cached derived metadata for a rendered `AssistantMessage` so streaming updates
-/// do not re-parse shell code fences or scan image paths for unchanged historical messages.
+/// and scrolling never re-parse Markdown CJK emphasis, shell code fences, or image paths
+/// for unchanged historical messages.
 #[derive(Clone)]
 pub struct CachedReplyMeta {
     pub text_len: usize,
     pub inline_images: Vec<String>,
     pub shell_blocks: Vec<String>,
+    pub normalized_markdown: String,
+}
+
+/// Tracks the last synced virtualized timeline shape so `ListState` only splices newly
+/// appended blocks or re-measures the single streaming tail block instead of resetting all heights.
+#[derive(Default)]
+pub struct TimelineListSync {
+    pub session_id: String,
+    pub block_count: usize,
+    pub tail_fingerprint: (usize, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,11 +293,11 @@ pub struct AioApp {
     pub expanded_tools: HashSet<String>,
     pub expanded_tool_groups: HashSet<String>,
     pub slash_selection: ListSelection,
-    pub timeline_scroll_handle: ScrollHandle,
-    pub timeline_auto_follow: bool,
-    /// Keeps snapping to bottom briefly after entering a session or returning to the Agent tab
-    /// while async `TextView` blocks finish laying out their final heights.
-    pub timeline_pin_until: Option<Instant>,
+    /// Virtualized variable-height list for the Agent conversation timeline so long-context
+    /// sessions only lay out and paint visible viewport blocks (+ overdraw).
+    pub timeline_list_state: ListState,
+    pub timeline_list_sync: std::cell::RefCell<TimelineListSync>,
+    pub timeline_show_scroll_to_bottom: bool,
     /// Memoizes existence checks for inline image paths referenced inside Markdown replies
     /// so `render()` does not repeat `stat` syscalls on every paint frame.
     pub inline_image_exists: std::cell::RefCell<HashMap<String, bool>>,
@@ -601,15 +611,6 @@ impl AioApp {
                             .as_deref()
                             .is_some_and(|sid| updated_sessions.contains(sid));
                         if active_updated {
-                            let cur_y = f32::from(app.timeline_scroll_handle.offset().y);
-                            let max_y = f32::from(app.timeline_scroll_handle.max_offset().y);
-                            if app.timeline_auto_follow
-                                || max_y <= 1.0
-                                || (max_y + cur_y) <= 96.0
-                            {
-                                app.timeline_auto_follow = true;
-                                app.timeline_scroll_handle.scroll_to_bottom();
-                            }
                             // Only refresh `git status` when the turn settles to Idle,
                             // never on every streaming token chunk.
                             if app
@@ -708,9 +709,26 @@ impl AioApp {
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
             slash_selection: ListSelection::new(),
-            timeline_scroll_handle: ScrollHandle::new(),
-            timeline_auto_follow: true,
-            timeline_pin_until: Some(Instant::now() + Duration::from_millis(700)),
+            timeline_list_state: {
+                let state = ListState::new(0, ListAlignment::Bottom, px(480.0));
+                state.set_follow_mode(FollowMode::Tail);
+                let weak_app = cx.entity().downgrade();
+                state.set_scroll_handler(move |_ev, _window, cx| {
+                    let _ = weak_app.update(cx, |app, cx| {
+                        let show = !app
+                            .timeline_list_state
+                            .is_scrolled_to_end()
+                            .unwrap_or(true);
+                        if app.timeline_show_scroll_to_bottom != show {
+                            app.timeline_show_scroll_to_bottom = show;
+                            cx.notify();
+                        }
+                    });
+                });
+                state
+            },
+            timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
+            timeline_show_scroll_to_bottom: false,
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
             inspector_open: false,
@@ -733,7 +751,7 @@ impl AioApp {
 
         app.refresh_current_agent(false);
         if let Some(sid) = app.selected_session_id.clone() {
-            app.timeline_scroll_handle.scroll_to_bottom();
+            app.timeline_list_state.scroll_to_end();
             app.connect_session(sid, cx);
             app.refresh_changed_files(cx);
         }
@@ -853,19 +871,14 @@ impl AioApp {
         cx.notify();
     }
 
+    /// Resolves a stored image/attachment path to a host `PathBuf` without filesystem syscalls,
+    /// safe to call during every render frame.
+    pub fn resolve_attachment_host_path(&self, raw_path: &str) -> PathBuf {
+        resolve_attachment_host_path_for_env(&self.current_project_env(), raw_path)
+    }
+
     pub fn open_image_preview(&mut self, path: String, cx: &mut Context<Self>) {
-        let env = self.current_project_env();
-        let candidate = env.to_host_path(&path);
-        let host_path = if candidate.exists() {
-            candidate
-        } else {
-            let direct = PathBuf::from(&path);
-            if direct.exists() {
-                direct
-            } else {
-                candidate
-            }
-        };
+        let host_path = self.resolve_attachment_host_path(&path);
         let title = host_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1628,34 +1641,10 @@ impl AioApp {
     }
 
     pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
-        self.timeline_auto_follow = true;
-        self.timeline_pin_until = Some(Instant::now() + Duration::from_millis(700));
-        let max_y = self.timeline_scroll_handle.max_offset().y;
-        if max_y > px(0.0) {
-            self.timeline_scroll_handle
-                .set_offset(point(px(0.0), -max_y));
-        }
-        self.timeline_scroll_handle.scroll_to_bottom();
+        self.timeline_list_state.set_follow_mode(FollowMode::Tail);
+        self.timeline_list_state.scroll_to_end();
+        self.timeline_show_scroll_to_bottom = false;
         cx.notify();
-    }
-
-    pub fn handle_timeline_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let dy = f32::from(ev.delta.pixel_delta(px(20.0)).y);
-        let cur_y = f32::from(self.timeline_scroll_handle.offset().y);
-        let max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
-        let prev_follow = self.timeline_auto_follow;
-        let was_showing = max_y > 24.0 && (max_y + cur_y) > 48.0;
-        let next_y = (cur_y + dy).clamp(-max_y.max(0.0), 0.0);
-        let will_show = max_y > 24.0 && (max_y + next_y) > 48.0;
-        if dy > 0.0 {
-            self.timeline_auto_follow = false;
-            self.timeline_pin_until = None;
-        } else if dy < 0.0 && (max_y + next_y) <= 48.0 {
-            self.timeline_auto_follow = true;
-        }
-        if prev_follow != self.timeline_auto_follow || was_showing != will_show {
-            cx.notify();
-        }
     }
 
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
@@ -2729,6 +2718,22 @@ impl Render for AioApp {
                 d.child(self.render_active_modal(cx))
             })
     }
+}
+
+pub(crate) fn resolve_attachment_host_path_for_env(
+    env: &ExecutionEnv,
+    raw_path: &str,
+) -> PathBuf {
+    if aio_platform::env::is_windows_host_path(raw_path) {
+        return PathBuf::from(raw_path);
+    }
+    if env.is_wsl()
+        && !cfg!(windows)
+        && std::path::Path::new(raw_path).starts_with(aio_platform::env::clipboard_temp_dir())
+    {
+        return PathBuf::from(raw_path);
+    }
+    env.to_host_path(raw_path)
 }
 
 pub fn is_ui_meta_command(name: &str) -> bool {

@@ -79,6 +79,7 @@ impl AioApp {
                         if !this.expanded_tools.remove(&toggle_key) {
                             this.expanded_tools.insert(toggle_key.clone());
                         }
+                        this.timeline_list_state.remeasure();
                         cx.notify();
                     }))
                     .child(
