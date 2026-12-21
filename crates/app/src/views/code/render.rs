@@ -15,6 +15,7 @@ use gpui_component::input::Editor;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::text::TextView;
 
+use super::git::CodeSideTool;
 use super::{
     CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, MarkdownViewMode, NavCandidate,
     SearchEverywhereTab, SearchResultKind, SplitDirection,
@@ -24,14 +25,15 @@ use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TREE_BG, TREE_DIR_EXCLUDED, TREE_DIR_MODULE, TREE_DIR_MODULE_BADGE,
-    TREE_DIR_NORMAL, TREE_DIR_RESOURCES_BADGE, TREE_DIR_RESOURCES_ROOT, TREE_DIR_SOURCE_ROOT,
-    TREE_DIR_TEST_ROOT, TREE_FILE_DATA, TREE_FILE_GO, TREE_FILE_IMAGE, TREE_FILE_JS_TS,
-    TREE_FILE_JVM, TREE_FILE_MARKUP, TREE_FILE_MAVEN, TREE_FILE_PYTHON, TREE_FILE_RUST,
-    TREE_FILE_SPRING_CONFIG, TREE_FILE_TEXT, TREE_INDENT_GUIDE, TREE_ROW_EXCLUDED_BG,
-    TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, TREE_TEXT_DOTFILE,
-    TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, icon, tip,
+    BORDER_SUBTLE, CODE_TOOL_RAIL_WIDTH, EDITOR_BG, IconName, ModalSize, STATUSBAR_HEIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_DIR_EXCLUDED, TREE_DIR_MODULE,
+    TREE_DIR_MODULE_BADGE, TREE_DIR_NORMAL, TREE_DIR_RESOURCES_BADGE, TREE_DIR_RESOURCES_ROOT,
+    TREE_DIR_SOURCE_ROOT, TREE_DIR_TEST_ROOT, TREE_FILE_DATA, TREE_FILE_GO, TREE_FILE_IMAGE,
+    TREE_FILE_JS_TS, TREE_FILE_JVM, TREE_FILE_MARKUP, TREE_FILE_MAVEN, TREE_FILE_PYTHON,
+    TREE_FILE_RUST, TREE_FILE_SPRING_CONFIG, TREE_FILE_TEXT, TREE_INDENT_GUIDE,
+    TREE_ROW_EXCLUDED_BG, TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG,
+    TREE_TEXT_DOTFILE, TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c,
+    fs, icon, tip,
 };
 
 impl CodeWorkbenchView {
@@ -42,6 +44,8 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let has_split = !self.split_tabs.is_empty();
+        let sidebar_visible = sidebar.is_some();
+        let active_diff = self.git.active_diff.clone();
         div()
             .relative()
             .flex_1()
@@ -59,7 +63,17 @@ impl CodeWorkbenchView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when_some(sidebar, |d, layout| d.child(self.render_project_tree(layout, cx)))
+                    .child(self.render_code_tool_rail(sidebar_visible, cx))
+                    .when_some(sidebar, |d, layout| {
+                        d.child(match self.git.side_tool {
+                            CodeSideTool::Project => {
+                                self.render_project_tree(layout, cx).into_any_element()
+                            }
+                            CodeSideTool::Commit => {
+                                self.render_commit_tool_window(layout, cx).into_any_element()
+                            }
+                        })
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -67,28 +81,209 @@ impl CodeWorkbenchView {
                             .min_h_0()
                             .h_full()
                             .flex()
-                            .when(has_split && self.split_direction == SplitDirection::Down, |d| {
-                                d.flex_col()
-                            })
+                            .flex_col()
                             .overflow_hidden()
-                            .child(self.render_editor_pane(EditorPane::Primary, has_split, cx))
-                            .when(has_split, |d| {
-                                let vertical = self.split_direction == SplitDirection::Down;
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .when(vertical, |s| s.h(px(1.0)).w_full())
-                                        .when(!vertical, |s| s.w(px(1.0)).h_full())
-                                        .bg(c(BORDER_SUBTLE)),
-                                )
-                                .child(self.render_editor_pane(EditorPane::Split, true, cx))
-                            }),
+                            .child(if let Some(ref diff) = active_diff {
+                                self.render_git_diff_view(diff, cx).into_any_element()
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .flex()
+                                    .when(
+                                        has_split && self.split_direction == SplitDirection::Down,
+                                        |d| d.flex_col(),
+                                    )
+                                    .overflow_hidden()
+                                    .child(self.render_editor_pane(
+                                        EditorPane::Primary,
+                                        has_split,
+                                        cx,
+                                    ))
+                                    .when(has_split, |d| {
+                                        let vertical =
+                                            self.split_direction == SplitDirection::Down;
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .when(vertical, |s| s.h(px(1.0)).w_full())
+                                                .when(!vertical, |s| s.w(px(1.0)).h_full())
+                                                .bg(c(BORDER_SUBTLE)),
+                                        )
+                                        .child(self.render_editor_pane(EditorPane::Split, true, cx))
+                                    })
+                                    .into_any_element()
+                            })
+                            .when(self.git.log_open, |d| d.child(self.render_git_log_panel(cx))),
                     ),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
             })
+    }
+
+    fn render_code_tool_rail(
+        &self,
+        sidebar_visible: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let project_active = sidebar_visible && self.git.side_tool == CodeSideTool::Project;
+        let commit_active = sidebar_visible && self.git.side_tool == CodeSideTool::Commit;
+        let log_active = self.git.log_open;
+        let change_count = self.git.total_changes();
+
+        div()
+            .w(px(CODE_TOOL_RAIL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_r_1()
+            .border_color(c(BORDER_SUBTLE))
+            .py_1p5()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("code-rail-project")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if project_active {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if project_active {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("项目文件树 (Alt+1)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_side_tool(CodeSideTool::Project, sidebar_visible, cx);
+                            }))
+                            .child(icon(IconName::Folder, 14.0).text_color(if project_active {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("code-rail-commit")
+                            .relative()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if commit_active {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if commit_active {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("提交与暂存 Commit / Stash (Alt+0)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_side_tool(CodeSideTool::Commit, sidebar_visible, cx);
+                            }))
+                            .child(icon(IconName::GitCommitHorizontal, 14.5).text_color(
+                                if commit_active {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                },
+                            ))
+                            .when(change_count > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(1.0))
+                                        .right(px(1.0))
+                                        .min_w(px(12.0))
+                                        .h(px(12.0))
+                                        .px(px(2.5))
+                                        .rounded_full()
+                                        .bg(c(ACCENT_BLUE))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(8.5))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(c(0xFFFFFF))
+                                        .child(if change_count > 99 {
+                                            "99+".to_owned()
+                                        } else {
+                                            change_count.to_string()
+                                        }),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("code-rail-git-log")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(if log_active {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if log_active {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .tooltip(tip("Git 提交日志 (Alt+9)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_git_log_panel(cx);
+                            }))
+                            .child(icon(IconName::GitBranch, 14.0).text_color(if log_active {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })),
+                    ),
+            )
     }
 
     fn render_workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -199,6 +394,140 @@ impl CodeWorkbenchView {
                             .child("工作空间"),
                     ),
             )
+            .when_some(self.git.active_snapshot().cloned(), |d, snap| {
+                let busy = self.git.in_flight_op.is_some();
+                let multi_repo = self.git.repos.len() > 1;
+                let branch_label = if multi_repo {
+                    format!("{} · {}", snap.repo.name, snap.branch.display_name())
+                } else {
+                    snap.branch.display_name()
+                };
+                d.child(
+                    // Right: IDEA New UI VCS toolbar (Branch selector + Pull / Push / Fetch)
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .id("code-vcs-branch-pill")
+                                .h(px(24.0))
+                                .px_2()
+                                .rounded_md()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .tooltip(tip("切换 / 新建 / 合并 Git 分支"))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(fs(11.5))
+                                .text_color(c(TEXT_PRIMARY))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_git_branches_modal(window, cx);
+                                }))
+                                .child(icon(IconName::GitBranch, 12.0).text_color(c(ACCENT_BLUE)))
+                                .child(div().max_w(px(180.0)).truncate().child(branch_label))
+                                .when(snap.branch.ahead > 0, |b| {
+                                    b.child(
+                                        div()
+                                            .text_size(fs(10.5))
+                                            .text_color(c(ACCENT_GREEN))
+                                            .child(format!("↑{}", snap.branch.ahead)),
+                                    )
+                                })
+                                .when(snap.branch.behind > 0, |b| {
+                                    b.child(
+                                        div()
+                                            .text_size(fs(10.5))
+                                            .text_color(c(ACCENT_BLUE))
+                                            .child(format!("↓{}", snap.branch.behind)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("code-vcs-pull-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_md()
+                                .when(!busy, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.git_remote_op("pull", cx);
+                                        }))
+                                })
+                                .tooltip(tip("更新项目 (Git Pull)"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    icon(IconName::ArrowDown, 13.0)
+                                        .text_color(if busy {
+                                            c(TEXT_MUTED)
+                                        } else {
+                                            c(ACCENT_BLUE)
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("code-vcs-push-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_md()
+                                .when(!busy, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.git_remote_op("push", cx);
+                                        }))
+                                })
+                                .tooltip(tip("推送到远程 (Git Push)"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    icon(IconName::ArrowUp, 13.0)
+                                        .text_color(if busy {
+                                            c(TEXT_MUTED)
+                                        } else {
+                                            c(ACCENT_GREEN)
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("code-vcs-fetch-btn")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_md()
+                                .when(!busy, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.git_remote_op("fetch", cx);
+                                        }))
+                                })
+                                .tooltip(tip("获取远程更新 (Git Fetch)"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    icon(IconName::RefreshCw, 12.0)
+                                        .text_color(if busy {
+                                            c(TEXT_MUTED)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        }),
+                                ),
+                        ),
+                )
+            })
     }
 
     fn render_project_tree(
@@ -1364,6 +1693,23 @@ impl CodeWorkbenchView {
                     .child(div().text_color(c(TEXT_SECONDARY)).child(lang_label))
                     .when(active_buf.is_some(), |d| {
                         d.child(if readonly { "只读" } else { "可编辑" })
+                    })
+                    .when_some(self.git.active_snapshot(), |d, snap| {
+                        d.child(
+                            div()
+                                .id("code-status-git-branch")
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(c(TEXT_PRIMARY)))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_color(c(TEXT_SECONDARY))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_git_branches_modal(window, cx);
+                                }))
+                                .child(icon(IconName::GitBranch, 11.0).text_color(c(ACCENT_BLUE)))
+                                .child(snap.branch.display_name()),
+                        )
                     }),
             )
     }
@@ -1381,6 +1727,7 @@ impl CodeWorkbenchView {
             }
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
+            CodeOverlay::GitBranches => self.render_git_branches_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
                 .into_any_element(),

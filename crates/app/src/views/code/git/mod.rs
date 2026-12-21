@@ -1,0 +1,304 @@
+//! IDEA-style Git integration for `CodeWorkbenchView`.
+//!
+//! Splits Git state/actions (`mod.rs`, `actions.rs`) from the four focused UI surfaces:
+//! - `commit_panel.rs`: Left Commit tool window (`Commit` & `Stash` tabs)
+//! - `diff_view.rs`: Editor-stage Side-by-Side (default) & Unified Diff viewer
+//! - `log_panel.rs`: Bottom collapsible Git Log panel
+//! - `branches_modal.rs`: IDEA-style branch switcher & quick actions overlay
+
+pub mod actions;
+pub mod branches_modal;
+pub mod commit_panel;
+pub mod diff_view;
+pub mod log_panel;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use aio_code::{
+    GitBranchItem, GitChangeEntry, GitCommitEntry, GitCommitFile, GitFileKind, GitRepoInfo,
+    GitRepoSnapshot, ParsedDiff,
+};
+use gpui::{App, AppContext as _, Entity, Window};
+use gpui_component::input::{EditorState, InputState};
+
+use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, TEXT_SECONDARY};
+
+/// Left sidebar tool window active inside the Code workbench (IDEA left rail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CodeSideTool {
+    #[default]
+    Project,
+    Commit,
+}
+
+/// Top tabs inside the Commit tool window (matching IDEA: `Commit` | `Stash`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CommitPanelTab {
+    #[default]
+    Commit,
+    Stash,
+}
+
+/// Diff presentation mode inside the Code editor stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffViewMode {
+    #[default]
+    SideBySide,
+    Unified,
+}
+
+/// Provenance of the currently opened Diff view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSource {
+    WorkingTree { kind: GitFileKind },
+    Stash { stash_ref: String },
+    Commit { hash: String, short_hash: String },
+}
+
+/// Active Diff view rendered over the editor area when inspecting a Git change.
+#[derive(Debug, Clone)]
+pub struct ActiveDiffView {
+    pub repo_root: PathBuf,
+    pub repo_name: String,
+    pub rel_path: String,
+    pub source: DiffSource,
+    pub diff: ParsedDiff,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// All Git workbench state owned by `CodeWorkbenchView`.
+pub struct GitState {
+    pub side_tool: CodeSideTool,
+    pub commit_tab: CommitPanelTab,
+    pub diff_mode: DiffViewMode,
+
+    pub repos: Vec<GitRepoInfo>,
+    pub snapshots: Vec<GitRepoSnapshot>,
+    /// Selected repo root for branch / pull / push / stash / log actions (defaults to first repo
+    /// or the repo containing the active editor file).
+    pub active_repo_root: Option<PathBuf>,
+
+    /// Files checked for commit in the Commit panel: `(repo_root, rel_path)`.
+    pub checked_files: HashSet<(PathBuf, String)>,
+    /// Files explicitly unchecked by the user so background refreshes don't re-check them.
+    pub unchecked_files: HashSet<(PathBuf, String)>,
+    /// Collapsed repo groups in multi-repo Commit view.
+    pub collapsed_repos: HashSet<PathBuf>,
+    /// Whether the `Unversioned Files` group is collapsed.
+    pub unversioned_collapsed: bool,
+
+    pub commit_msg_input: Entity<EditorState>,
+    pub amend: bool,
+    pub stash_msg_input: Entity<InputState>,
+    pub stash_include_untracked: bool,
+
+    /// Expanded stash ref -> loaded file list `(repo_root, stash_ref)`.
+    pub expanded_stash: Option<(PathBuf, String)>,
+    pub stash_files_cache: HashMap<(PathBuf, String), Vec<GitCommitFile>>,
+    pub stash_files_loading: bool,
+
+    pub active_diff: Option<ActiveDiffView>,
+    pub diff_seq: u64,
+
+    /// Branch overlay state.
+    pub branch_filter_input: Entity<InputState>,
+    pub new_branch_input: Entity<InputState>,
+    pub show_new_branch_form: bool,
+    pub branches: Vec<GitBranchItem>,
+    pub branches_loading: bool,
+    pub branches_seq: u64,
+
+    /// Bottom Git Log panel state.
+    pub log_open: bool,
+    pub log_height: f32,
+    pub log_all_branches: bool,
+    pub log_search_input: Entity<InputState>,
+    pub log_commits: Vec<GitCommitEntry>,
+    pub log_loading: bool,
+    pub log_seq: u64,
+    pub selected_commit_hash: Option<String>,
+    pub selected_commit_files: Vec<GitCommitFile>,
+    pub selected_commit_files_loading: bool,
+    pub commit_files_seq: u64,
+
+    pub loading: bool,
+    pub refresh_seq: u64,
+    /// Currently executing mutating Git operation label (e.g. "正在提交...", "正在推送...").
+    pub in_flight_op: Option<String>,
+    /// Feedback banner inside the Commit/Git panel: `(message, is_error)`.
+    pub feedback: Option<(String, bool)>,
+}
+
+impl GitState {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        let commit_msg_input = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .soft_wrap(true)
+                .placeholder("输入提交信息（Ctrl+Enter 提交）...")
+        });
+        let stash_msg_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入暂存说明（可选）...")
+        });
+        let branch_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索本地或远程分支...")
+        });
+        let new_branch_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入新分支名，例如 feat/git-ui")
+        });
+        let log_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("按提交信息筛选（Enter 搜索）...")
+        });
+
+        Self {
+            side_tool: CodeSideTool::Project,
+            commit_tab: CommitPanelTab::Commit,
+            diff_mode: DiffViewMode::SideBySide,
+            repos: Vec::new(),
+            snapshots: Vec::new(),
+            active_repo_root: None,
+            checked_files: HashSet::new(),
+            unchecked_files: HashSet::new(),
+            collapsed_repos: HashSet::new(),
+            unversioned_collapsed: false,
+            commit_msg_input,
+            amend: false,
+            stash_msg_input,
+            stash_include_untracked: true,
+            expanded_stash: None,
+            stash_files_cache: HashMap::new(),
+            stash_files_loading: false,
+            active_diff: None,
+            diff_seq: 0,
+            branch_filter_input,
+            new_branch_input,
+            show_new_branch_form: false,
+            branches: Vec::new(),
+            branches_loading: false,
+            branches_seq: 0,
+            log_open: false,
+            log_height: 248.0,
+            log_all_branches: false,
+            log_search_input,
+            log_commits: Vec::new(),
+            log_loading: false,
+            log_seq: 0,
+            selected_commit_hash: None,
+            selected_commit_files: Vec::new(),
+            selected_commit_files_loading: false,
+            commit_files_seq: 0,
+            loading: false,
+            refresh_seq: 0,
+            in_flight_op: None,
+            feedback: None,
+        }
+    }
+
+    pub fn clear_for_workspace(&mut self) {
+        self.repos.clear();
+        self.snapshots.clear();
+        self.active_repo_root = None;
+        self.checked_files.clear();
+        self.unchecked_files.clear();
+        self.collapsed_repos.clear();
+        self.expanded_stash = None;
+        self.stash_files_cache.clear();
+        self.active_diff = None;
+        self.branches.clear();
+        self.log_commits.clear();
+        self.selected_commit_hash = None;
+        self.selected_commit_files.clear();
+        self.feedback = None;
+        self.in_flight_op = None;
+    }
+
+    pub fn active_snapshot(&self) -> Option<&GitRepoSnapshot> {
+        if let Some(ref root) = self.active_repo_root
+            && let Some(snap) = self.snapshots.iter().find(|s| &s.repo.host_root == root)
+        {
+            return Some(snap);
+        }
+        self.snapshots.first()
+    }
+
+    pub fn active_repo(&self) -> Option<&GitRepoInfo> {
+        self.active_snapshot()
+            .map(|s| &s.repo)
+            .or_else(|| self.repos.first())
+    }
+
+    pub fn repo_by_root(&self, root: &PathBuf) -> Option<&GitRepoInfo> {
+        self.repos.iter().find(|r| &r.host_root == root)
+    }
+
+    pub fn total_changes(&self) -> usize {
+        self.snapshots.iter().map(|s| s.changes.len()).sum()
+    }
+
+    pub fn total_stashes(&self) -> usize {
+        self.snapshots.iter().map(|s| s.stashes.len()).sum()
+    }
+
+    pub fn checked_count(&self) -> usize {
+        self.snapshots
+            .iter()
+            .flat_map(|s| s.changes.iter())
+            .filter(|c| {
+                self.checked_files
+                    .contains(&(c.repo_root.clone(), c.rel_path.clone()))
+            })
+            .count()
+    }
+
+    /// Synchronizes `checked_files` after a status refresh:
+    /// - Removes entries that are no longer changed.
+    /// - Automatically checks newly modified tracked files (IDEA default) unless the user
+    ///   explicitly unchecked them; keeps untracked files unchecked until user opts in.
+    pub fn sync_checked_with_snapshots(&mut self) {
+        let mut live_keys: HashSet<(PathBuf, String)> = HashSet::new();
+        for snap in &self.snapshots {
+            for change in &snap.changes {
+                let key = (change.repo_root.clone(), change.rel_path.clone());
+                live_keys.insert(key.clone());
+                if !change.is_untracked_only() && !self.unchecked_files.contains(&key) {
+                    self.checked_files.insert(key);
+                }
+            }
+        }
+        self.checked_files.retain(|k| live_keys.contains(k));
+        self.unchecked_files.retain(|k| live_keys.contains(k));
+    }
+
+    pub fn find_change(&self, repo_root: &PathBuf, rel_path: &str) -> Option<&GitChangeEntry> {
+        self.snapshots
+            .iter()
+            .find(|s| &s.repo.host_root == repo_root)
+            .and_then(|s| s.changes.iter().find(|c| c.rel_path == rel_path))
+    }
+}
+
+pub fn git_kind_color(kind: GitFileKind) -> u32 {
+    match kind {
+        GitFileKind::Modified => ACCENT_BLUE,
+        GitFileKind::Added => ACCENT_GREEN,
+        GitFileKind::Deleted => ACCENT_RED,
+        GitFileKind::Renamed | GitFileKind::Copied => ACCENT_BLUE,
+        GitFileKind::Untracked => ACCENT_AMBER,
+        GitFileKind::Conflicted => ACCENT_RED,
+    }
+}
+
+pub fn ref_badge_color(ref_label: &str) -> u32 {
+    if ref_label.starts_with("HEAD ->") || ref_label == "HEAD" {
+        ACCENT_GREEN
+    } else if ref_label.starts_with("tag:") {
+        ACCENT_AMBER
+    } else if ref_label.contains('/') {
+        // Remote branch like `origin/main`
+        ACCENT_BLUE
+    } else {
+        TEXT_SECONDARY
+    }
+}

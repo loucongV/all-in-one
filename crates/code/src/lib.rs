@@ -5,6 +5,7 @@
 //! subproject resource governance layer.
 
 pub mod endpoints;
+pub mod git;
 pub mod highlight;
 pub mod history;
 pub mod kernel;
@@ -13,6 +14,11 @@ pub mod subproject;
 pub mod tree;
 
 pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
+pub use git::{
+    DiffLineKind, GitBranchItem, GitBranchSummary, GitChangeEntry, GitCommitEntry, GitCommitFile,
+    GitFileKind, GitRepoInfo, GitRepoSnapshot, GitStashEntry, ParsedDiff, SideBySideCell,
+    SideBySideRow, UnifiedDiffRow, discover_git_repos, parse_unified_diff,
+};
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};
 pub use history::{NavHistory, NavLocation};

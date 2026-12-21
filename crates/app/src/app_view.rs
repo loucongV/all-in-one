@@ -218,6 +218,20 @@ impl AioApp {
                 cx.notify();
             }
         });
+        let sub_code_events = cx.subscribe(&code, |this, _, ev: &crate::views::code::CodeWorkbenchEvent, cx| {
+            match ev {
+                crate::views::code::CodeWorkbenchEvent::ToggleSidebar => {
+                    this.toggle_sidebar(cx);
+                }
+                crate::views::code::CodeWorkbenchEvent::EnsureSidebarOpen => {
+                    if !this.sidebars.code_open {
+                        this.sidebars.code_open = true;
+                        this.save_ui_prefs();
+                        cx.notify();
+                    }
+                }
+            }
+        });
         let sql_db = service.database().clone();
         let sql_rt = service.runtime().clone();
         let sql_svc = service.clone();
@@ -515,6 +529,7 @@ impl AioApp {
             side_parents: prefs.side_parents,
             _subscriptions: vec![
                 observe_code,
+                sub_code_events,
                 observe_sql,
                 observe_hosts,
                 sub_hosts,
@@ -2149,7 +2164,12 @@ impl Render for AioApp {
                             .clamp(162., (height - 290.).max(162.));
                     }
                     ResizeTarget::Sidebar => {
-                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH)
+                        let code_rail = if this.domain == DomainTab::Code {
+                            crate::theme::CODE_TOOL_RAIL_WIDTH
+                        } else {
+                            0.0
+                        };
+                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH - code_rail)
                             .round()
                             .clamp(SIDEBAR_MIN_WIDTH, Sidebars::max_width(workspace_width));
                     }

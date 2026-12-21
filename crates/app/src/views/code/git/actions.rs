@@ -1,0 +1,1034 @@
+//! Async Git operations and state transitions on `CodeWorkbenchView`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use aio_code::{
+    GitChangeEntry, GitFileKind, GitRepoInfo, ParsedDiff, discover_git_repos,
+};
+use gpui::{Context, Window};
+
+use super::{ActiveDiffView, CodeSideTool, CommitPanelTab, DiffSource, DiffViewMode};
+use crate::views::code::{CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView};
+
+impl CodeWorkbenchView {
+    pub fn select_side_tool(
+        &mut self,
+        tool: CodeSideTool,
+        sidebar_visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git.side_tool == tool && sidebar_visible {
+            cx.emit(CodeWorkbenchEvent::ToggleSidebar);
+            return;
+        }
+        self.git.side_tool = tool;
+        if !sidebar_visible {
+            cx.emit(CodeWorkbenchEvent::EnsureSidebarOpen);
+        }
+        if tool == CodeSideTool::Commit {
+            self.refresh_git(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn select_commit_panel_tab(&mut self, tab: CommitPanelTab, cx: &mut Context<Self>) {
+        self.git.commit_tab = tab;
+        self.git.feedback = None;
+        cx.notify();
+    }
+
+    pub fn set_diff_view_mode(&mut self, mode: DiffViewMode, cx: &mut Context<Self>) {
+        self.git.diff_mode = mode;
+        cx.notify();
+    }
+
+    pub fn close_diff_view(&mut self, cx: &mut Context<Self>) {
+        if self.git.active_diff.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn select_active_git_repo(&mut self, repo_root: PathBuf, cx: &mut Context<Self>) {
+        if self.git.active_repo_root.as_ref() == Some(&repo_root) {
+            return;
+        }
+        self.git.active_repo_root = Some(repo_root);
+        if self.git.log_open {
+            self.refresh_git_log(cx);
+        }
+        if matches!(self.overlay, Some(CodeOverlay::GitBranches)) {
+            self.refresh_git_branches(cx);
+        }
+        cx.notify();
+    }
+
+    /// Re-discovers Git repos in the active workspace and refreshes status + stashes asynchronously.
+    pub fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.active_workspace() else {
+            self.git.clear_for_workspace();
+            cx.notify();
+            return;
+        };
+        let ws_root = ws.root();
+        self.git.refresh_seq = self.git.refresh_seq.wrapping_add(1);
+        let seq = self.git.refresh_seq;
+        self.git.loading = true;
+        let runtime = self.runtime.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let repos = discover_git_repos(&ws_root);
+                    let mut snapshots = Vec::with_capacity(repos.len());
+                    for repo in &repos {
+                        match repo.load_snapshot().await {
+                            Ok(snap) => snapshots.push(snap),
+                            Err(err) => {
+                                tracing::warn!(repo = %repo.name, %err, "git status failed");
+                            }
+                        }
+                    }
+                    (repos, snapshots)
+                })
+                .await;
+
+            let Ok((repos, snapshots)) = result else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.git.refresh_seq != seq {
+                    return;
+                }
+                this.git.loading = false;
+                this.git.repos = repos;
+                this.git.snapshots = snapshots;
+
+                // Keep active repo if still present; otherwise match active file's repo or first repo.
+                let active_still_valid = this
+                    .git
+                    .active_repo_root
+                    .as_ref()
+                    .is_some_and(|r| this.git.repos.iter().any(|repo| &repo.host_root == r));
+                if !active_still_valid {
+                    let by_file = this.active_file().and_then(|file| {
+                        this.git
+                            .repos
+                            .iter()
+                            .find(|repo| file.starts_with(&repo.host_root))
+                            .map(|repo| repo.host_root.clone())
+                    });
+                    this.git.active_repo_root = by_file
+                        .or_else(|| this.git.repos.first().map(|r| r.host_root.clone()));
+                }
+
+                this.git.sync_checked_with_snapshots();
+
+                if this.git.log_open && this.git.log_commits.is_empty() && !this.git.repos.is_empty()
+                {
+                    this.refresh_git_log(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_git_file_checked(
+        &mut self,
+        repo_root: PathBuf,
+        rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (repo_root, rel_path);
+        if self.git.checked_files.contains(&key) {
+            self.git.checked_files.remove(&key);
+            self.git.unchecked_files.insert(key);
+        } else {
+            self.git.unchecked_files.remove(&key);
+            self.git.checked_files.insert(key);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_git_group_checked(
+        &mut self,
+        entries: Vec<(PathBuf, String)>,
+        check_all: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for key in entries {
+            if check_all {
+                self.git.unchecked_files.remove(&key);
+                self.git.checked_files.insert(key);
+            } else {
+                self.git.checked_files.remove(&key);
+                self.git.unchecked_files.insert(key);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_working_diff(
+        &mut self,
+        repo_root: PathBuf,
+        rel_path: String,
+        kind: GitFileKind,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
+        let seq = self.git.diff_seq;
+        self.git.active_diff = Some(ActiveDiffView {
+            repo_root: repo.host_root.clone(),
+            repo_name: repo.name.clone(),
+            rel_path: rel_path.clone(),
+            source: DiffSource::WorkingTree { kind },
+            diff: ParsedDiff::empty(),
+            loading: true,
+            error: None,
+        });
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.diff_working_file(&rel_path, kind).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.diff_seq != seq {
+                    return;
+                }
+                if let Some(ref mut view) = this.git.active_diff {
+                    view.loading = false;
+                    match res {
+                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Err(err)) => view.error = Some(err.to_string()),
+                        Err(err) => view.error = Some(err.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_stash_diff(
+        &mut self,
+        repo_root: PathBuf,
+        stash_ref: String,
+        rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
+        let seq = self.git.diff_seq;
+        self.git.active_diff = Some(ActiveDiffView {
+            repo_root: repo.host_root.clone(),
+            repo_name: repo.name.clone(),
+            rel_path: rel_path.clone(),
+            source: DiffSource::Stash {
+                stash_ref: stash_ref.clone(),
+            },
+            diff: ParsedDiff::empty(),
+            loading: true,
+            error: None,
+        });
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.diff_stash_file(&stash_ref, &rel_path).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.diff_seq != seq {
+                    return;
+                }
+                if let Some(ref mut view) = this.git.active_diff {
+                    view.loading = false;
+                    match res {
+                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Err(err)) => view.error = Some(err.to_string()),
+                        Err(err) => view.error = Some(err.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_commit_diff(
+        &mut self,
+        repo_root: PathBuf,
+        hash: String,
+        short_hash: String,
+        rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
+        let seq = self.git.diff_seq;
+        self.git.active_diff = Some(ActiveDiffView {
+            repo_root: repo.host_root.clone(),
+            repo_name: repo.name.clone(),
+            rel_path: rel_path.clone(),
+            source: DiffSource::Commit {
+                hash: hash.clone(),
+                short_hash,
+            },
+            diff: ParsedDiff::empty(),
+            loading: true,
+            error: None,
+        });
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.diff_commit_file(&hash, &rel_path).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.diff_seq != seq {
+                    return;
+                }
+                if let Some(ref mut view) = this.git.active_diff {
+                    view.loading = false;
+                    match res {
+                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Err(err)) => view.error = Some(err.to_string()),
+                        Err(err) => view.error = Some(err.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_commit(&mut self, push_after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.in_flight_op.is_some() {
+            return;
+        }
+        let message = self.git.commit_msg_input.read(cx).value().to_string();
+        if message.trim().is_empty() {
+            self.git.feedback = Some(("请先输入提交信息".to_owned(), true));
+            cx.notify();
+            return;
+        }
+
+        // Group checked files by repository root so multi-repo workspaces commit cleanly per repo.
+        let mut by_repo: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        for snap in &self.git.snapshots {
+            for change in &snap.changes {
+                let key = (change.repo_root.clone(), change.rel_path.clone());
+                if self.git.checked_files.contains(&key) {
+                    by_repo
+                        .entry(change.repo_root.clone())
+                        .or_default()
+                        .push(change.rel_path.clone());
+                }
+            }
+        }
+
+        let amend = self.git.amend;
+        if by_repo.is_empty() {
+            if amend {
+                if let Some(repo) = self.git.active_repo() {
+                    by_repo.insert(repo.host_root.clone(), Vec::new());
+                }
+            } else {
+                self.git.feedback = Some(("请至少勾选一个要提交的文件".to_owned(), true));
+                cx.notify();
+                return;
+            }
+        }
+
+        let tasks: Vec<(GitRepoInfo, Vec<String>)> = by_repo
+            .into_iter()
+            .filter_map(|(root, paths)| {
+                self.git
+                    .repo_by_root(&root)
+                    .cloned()
+                    .map(|repo| (repo, paths))
+            })
+            .collect();
+        if tasks.is_empty() {
+            self.git.feedback = Some(("未检测到有效的 Git 仓库".to_owned(), true));
+            cx.notify();
+            return;
+        }
+
+        self.git.feedback = None;
+        self.git.in_flight_op = Some(if push_after {
+            "正在提交并推送...".to_owned()
+        } else {
+            "正在提交...".to_owned()
+        });
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    let mut summaries = Vec::new();
+                    for (repo, paths) in tasks {
+                        let summary = repo.commit(&paths, &message, amend).await?;
+                        if push_after {
+                            repo.push().await?;
+                            summaries.push(format!("{}: 已提交并推送", repo.name));
+                        } else {
+                            summaries.push(format!("{}: {summary}", repo.name));
+                        }
+                    }
+                    Ok::<String, anyhow::Error>(summaries.join("；"))
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(summary)) => {
+                        this.git.commit_msg_input.update(cx, |st, cx| {
+                            st.set_value("", window, cx);
+                        });
+                        this.git.amend = false;
+                        this.git.active_diff = None;
+                        this.git.feedback = Some((summary.clone(), false));
+                        this.set_transient_notice(summary, 4, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_rollback_entries(
+        &mut self,
+        repo_root: PathBuf,
+        entries: Vec<GitChangeEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git.in_flight_op.is_some() || entries.is_empty() {
+            return;
+        }
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        let count = entries.len();
+        let rolled_paths: Vec<PathBuf> = entries
+            .iter()
+            .map(|e| repo.host_file_path(&e.rel_path))
+            .collect();
+        self.git.in_flight_op = Some(format!("正在回滚 {count} 个文件..."));
+        self.git.feedback = None;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.rollback_files(&entries).await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(())) => {
+                        // Reload any open editor buffers whose files were rolled back on disk.
+                        for full_path in rolled_paths {
+                            if this.buffers.contains_key(&full_path) {
+                                let ws_root = this
+                                    .active_workspace()
+                                    .map(|w| w.root())
+                                    .unwrap_or_else(|| PathBuf::from("/"));
+                                if let Ok(loaded) = aio_code::load_file_text(&ws_root, &full_path)
+                                    && let Some(buf) = this.buffers.get_mut(&full_path)
+                                {
+                                    buf.saved_text = loaded.text.clone();
+                                    buf.mtime_ms = loaded.mtime_ms;
+                                    buf.dirty = false;
+                                    buf.editor.update(cx, |st, cx| {
+                                        st.set_value(loaded.text, window, cx);
+                                    });
+                                }
+                            }
+                        }
+                        if let Some(ref active) = this.git.active_diff
+                            && active.repo_root == repo_root
+                        {
+                            this.git.active_diff = None;
+                        }
+                        let msg = format!("已回滚 {count} 个文件");
+                        this.git.feedback = Some((msg.clone(), false));
+                        this.set_transient_notice(msg, 3, cx);
+                        this.refresh_git(cx);
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_rollback_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snap) = self.git.active_snapshot() else {
+            return;
+        };
+        let repo_root = snap.repo.host_root.clone();
+        let entries: Vec<GitChangeEntry> = snap
+            .changes
+            .iter()
+            .filter(|c| {
+                self.git
+                    .checked_files
+                    .contains(&(c.repo_root.clone(), c.rel_path.clone()))
+            })
+            .cloned()
+            .collect();
+        if entries.is_empty() {
+            self.git.feedback = Some(("请先勾选要回滚的文件".to_owned(), true));
+            cx.notify();
+            return;
+        }
+        self.git_rollback_entries(repo_root, entries, window, cx);
+    }
+
+    pub fn git_stash_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.in_flight_op.is_some() {
+            return;
+        }
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        let message = self.git.stash_msg_input.read(cx).value().to_string();
+        let include_untracked = self.git.stash_include_untracked;
+        self.git.in_flight_op = Some("正在暂存到 Stash...".to_owned());
+        self.git.feedback = None;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.stash_save(&message, &[], include_untracked).await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(out)) => {
+                        this.git.stash_msg_input.update(cx, |st, cx| {
+                            st.set_value("", window, cx);
+                        });
+                        this.git.stash_files_cache.clear();
+                        this.git.expanded_stash = None;
+                        let msg = if out.is_empty() {
+                            "已暂存到 Stash".to_owned()
+                        } else {
+                            out
+                        };
+                        this.git.feedback = Some((msg.clone(), false));
+                        this.set_transient_notice(msg, 3, cx);
+                        this.refresh_git(cx);
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_stash_expand(
+        &mut self,
+        repo_root: PathBuf,
+        stash_ref: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (repo_root.clone(), stash_ref.clone());
+        if self.git.expanded_stash.as_ref() == Some(&key) {
+            self.git.expanded_stash = None;
+            cx.notify();
+            return;
+        }
+        self.git.expanded_stash = Some(key.clone());
+        if self.git.stash_files_cache.contains_key(&key) {
+            cx.notify();
+            return;
+        }
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        self.git.stash_files_loading = true;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.list_stash_files(&stash_ref).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.stash_files_loading = false;
+                if let Ok(Ok(files)) = res {
+                    this.git.stash_files_cache.insert(key, files);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_stash_action(
+        &mut self,
+        repo_root: PathBuf,
+        stash_ref: String,
+        op: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git.in_flight_op.is_some() {
+            return;
+        }
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+            return;
+        };
+        self.git.in_flight_op = Some(format!("正在执行 Stash {op}..."));
+        self.git.feedback = None;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    match op {
+                        "apply" => repo.stash_apply(&stash_ref).await,
+                        "pop" => repo.stash_pop(&stash_ref).await,
+                        "drop" => repo.stash_drop(&stash_ref).await,
+                        _ => Ok(String::new()),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(_)) => {
+                        this.git.stash_files_cache.clear();
+                        this.git.expanded_stash = None;
+                        let label = match op {
+                            "apply" => "已应用 Stash",
+                            "pop" => "已弹出 Stash",
+                            "drop" => "已删除 Stash",
+                            _ => "操作完成",
+                        };
+                        this.git.feedback = Some((label.to_owned(), false));
+                        this.set_transient_notice(label, 3, cx);
+                        this.refresh_git(cx);
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_remote_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
+        if self.git.in_flight_op.is_some() {
+            return;
+        }
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        let label = match op {
+            "fetch" => "正在 Fetch...",
+            "pull" => "正在拉取更新 (Pull)...",
+            "push" => "正在推送 (Push)...",
+            _ => "正在同步...",
+        };
+        self.git.in_flight_op = Some(label.to_owned());
+        self.git.feedback = None;
+        self.set_notice(label, false);
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    match op {
+                        "fetch" => repo.fetch().await,
+                        "pull" => repo.pull().await,
+                        "push" => repo.push().await,
+                        _ => Ok(String::new()),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(out)) => {
+                        let done = match op {
+                            "fetch" => "Fetch 完成",
+                            "pull" => "拉取更新完成",
+                            "push" => "推送成功",
+                            _ => "同步完成",
+                        };
+                        let msg = if out.is_empty() {
+                            done.to_owned()
+                        } else {
+                            format!("{done}: {}", out.lines().next().unwrap_or(done))
+                        };
+                        this.git.feedback = Some((msg.clone(), false));
+                        this.set_transient_notice(msg, 4, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                        this.set_notice(err.to_string(), true);
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                        this.set_notice(err.to_string(), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_git_branches_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.repos.is_empty() {
+            self.set_transient_notice("当前工作空间未检测到 Git 仓库", 3, cx);
+            return;
+        }
+        self.overlay_error = None;
+        self.git.show_new_branch_form = false;
+        self.overlay = Some(CodeOverlay::GitBranches);
+        self.git.branch_filter_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        self.refresh_git_branches(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_git_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            self.git.branches.clear();
+            cx.notify();
+            return;
+        };
+        self.git.branches_seq = self.git.branches_seq.wrapping_add(1);
+        let seq = self.git.branches_seq;
+        self.git.branches_loading = true;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime.spawn(async move { repo.list_branches().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.branches_seq != seq {
+                    return;
+                }
+                this.git.branches_loading = false;
+                match res {
+                    Ok(Ok(items)) => this.git.branches = items,
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_checkout_branch(
+        &mut self,
+        name: String,
+        is_remote: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在切换到 {name}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.checkout_branch(&name, is_remote).await.map(|_| name) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(branch_name)) => {
+                        this.close_overlay(window, cx);
+                        this.set_transient_notice(format!("已切换到分支 {branch_name}"), 3, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        let name = self.git.new_branch_input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.overlay_error = Some("请输入新分支名称".to_owned());
+            cx.notify();
+            return;
+        }
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在创建分支 {name}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.create_branch(&name, true).await.map(|_| name) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(branch_name)) => {
+                        this.git.new_branch_input.update(cx, |st, cx| {
+                            st.set_value("", window, cx);
+                        });
+                        this.git.show_new_branch_form = false;
+                        this.close_overlay(window, cx);
+                        this.set_transient_notice(format!("已创建并切换到 {branch_name}"), 3, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_merge_branch(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在合并 {name}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.merge_branch(&name).await.map(|_| name) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(branch_name)) => {
+                        this.close_overlay(window, cx);
+                        this.set_transient_notice(format!("已将 {branch_name} 合并到当前分支"), 4, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在删除分支 {name}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.delete_branch(&name, false).await.map(|_| name) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(branch_name)) => {
+                        this.set_transient_notice(format!("已删除分支 {branch_name}"), 3, cx);
+                        this.refresh_git_branches(cx);
+                        this.refresh_git(cx);
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_git_log_panel(&mut self, cx: &mut Context<Self>) {
+        self.git.log_open = !self.git.log_open;
+        if self.git.log_open {
+            if self.git.repos.is_empty() {
+                self.refresh_git(cx);
+            } else {
+                self.refresh_git_log(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_git_log(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            self.git.log_commits.clear();
+            self.git.selected_commit_hash = None;
+            self.git.selected_commit_files.clear();
+            cx.notify();
+            return;
+        };
+        let query = self.git.log_search_input.read(cx).value().to_string();
+        let all_branches = self.git.log_all_branches;
+        self.git.log_seq = self.git.log_seq.wrapping_add(1);
+        let seq = self.git.log_seq;
+        self.git.log_loading = true;
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.load_log(Some(&query), all_branches, Some(200)).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.log_seq != seq {
+                    return;
+                }
+                this.git.log_loading = false;
+                match res {
+                    Ok(Ok(commits)) => {
+                        let first_hash = commits.first().map(|c| c.hash.clone());
+                        this.git.log_commits = commits;
+                        let keep_selected = this
+                            .git
+                            .selected_commit_hash
+                            .as_ref()
+                            .is_some_and(|h| this.git.log_commits.iter().any(|c| &c.hash == h));
+                        if !keep_selected {
+                            this.git.selected_commit_hash = first_hash.clone();
+                            if let Some(hash) = first_hash {
+                                this.load_selected_commit_files(hash, cx);
+                            } else {
+                                this.git.selected_commit_files.clear();
+                            }
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                    Err(err) => {
+                        this.git.feedback = Some((err.to_string(), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_git_log_commit(&mut self, hash: String, cx: &mut Context<Self>) {
+        if self.git.selected_commit_hash.as_deref() == Some(hash.as_str()) {
+            return;
+        }
+        self.git.selected_commit_hash = Some(hash.clone());
+        self.load_selected_commit_files(hash, cx);
+        cx.notify();
+    }
+
+    fn load_selected_commit_files(&mut self, hash: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.git.commit_files_seq = self.git.commit_files_seq.wrapping_add(1);
+        let seq = self.git.commit_files_seq;
+        self.git.selected_commit_files_loading = true;
+        self.git.selected_commit_files.clear();
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.load_commit_files(&hash).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.commit_files_seq != seq {
+                    return;
+                }
+                this.git.selected_commit_files_loading = false;
+                if let Ok(Ok(files)) = res {
+                    this.git.selected_commit_files = files;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

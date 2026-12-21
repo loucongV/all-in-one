@@ -4,6 +4,7 @@
 //! Keeps workspace state completely separate from Agent projects, persisted in AIO's
 //! SQLite `app_kv` (`code.workbench.v1`), never writing into opened project directories.
 
+pub mod git;
 mod lsp;
 mod render;
 
@@ -24,8 +25,8 @@ use aio_code::{
 };
 use aio_platform::{Database, ExecutionEnv};
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Keystroke, ScrollStrategy, Subscription,
-    UniformListScrollHandle, Window,
+    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Keystroke,
+    ScrollStrategy, Subscription, UniformListScrollHandle, Window,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
@@ -163,10 +164,18 @@ pub enum CodeOverlay {
     SearchEverywhere,
     RecentFiles,
     GoToLine,
+    GitBranches,
     Locations {
         title: String,
         items: Vec<NavCandidate>,
     },
+}
+
+/// Events emitted from `CodeWorkbenchView` up to `AioApp` (sidebar toggle/ensure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeWorkbenchEvent {
+    ToggleSidebar,
+    EnsureSidebarOpen,
 }
 
 /// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.
@@ -252,8 +261,11 @@ pub struct CodeWorkbenchView {
     pub(super) overlay_error: Option<String>,
     pub(super) notice: Option<(String, bool)>,
     pub(super) notice_seq: u64,
+    pub(super) git: git::GitState,
     _subscriptions: Vec<Subscription>,
 }
+
+impl gpui::EventEmitter<CodeWorkbenchEvent> for CodeWorkbenchView {}
 
 impl CodeWorkbenchView {
     pub fn new(
@@ -352,6 +364,49 @@ impl CodeWorkbenchView {
             },
         );
 
+        let git = git::GitState::new(window, cx);
+        let sub_git_branch_filter = cx.subscribe_in(
+            &git.branch_filter_input,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let sub_git_new_branch = cx.subscribe_in(
+            &git.new_branch_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.overlay_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.git_create_branch(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_git_stash_msg = cx.subscribe_in(
+            &git.stash_msg_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.git_stash_save(window, cx);
+                }
+            },
+        );
+        let sub_git_log_search = cx.subscribe_in(
+            &git.log_search_input,
+            window,
+            |this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.refresh_git_log(cx);
+                }
+            },
+        );
+
         let browse_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut view = Self {
             db,
@@ -402,7 +457,17 @@ impl CodeWorkbenchView {
             overlay_error: None,
             notice: None,
             notice_seq: 0,
-            _subscriptions: vec![sub_ws, sub_search, sub_recent, sub_goto],
+            git,
+            _subscriptions: vec![
+                sub_ws,
+                sub_search,
+                sub_recent,
+                sub_goto,
+                sub_git_branch_filter,
+                sub_git_new_branch,
+                sub_git_stash_msg,
+                sub_git_log_search,
+            ],
         };
 
         // Restore active workspace tabs & tree on startup.
@@ -586,6 +651,8 @@ impl CodeWorkbenchView {
         self.spawn_endpoint_index_scan(ws.root(), window, cx);
 
         self.rebuild_tree(None, cx);
+        self.git.clear_for_workspace();
+        self.refresh_git(cx);
 
         for raw in &ws.open_files {
             let path = PathBuf::from(raw);
@@ -727,6 +794,7 @@ impl CodeWorkbenchView {
                 self.split_tabs.clear();
                 self.active_split = None;
                 self.tree_rows.clear();
+                self.git.clear_for_workspace();
                 if let Ok(mut guard) = self.endpoint_index.write() {
                     *guard = None;
                 }
@@ -1001,6 +1069,8 @@ impl CodeWorkbenchView {
             set.insert(dir);
         }
         self.rebuild_tree(None, cx);
+        self.git.clear_for_workspace();
+        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1026,6 +1096,8 @@ impl CodeWorkbenchView {
             set.insert(dir);
         }
         self.rebuild_tree(None, cx);
+        self.git.clear_for_workspace();
+        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1039,6 +1111,8 @@ impl CodeWorkbenchView {
             set.clear();
         }
         self.rebuild_tree(None, cx);
+        self.git.clear_for_workspace();
+        self.refresh_git(cx);
         self.persist_state(cx);
         cx.notify();
     }
@@ -1660,6 +1734,7 @@ impl CodeWorkbenchView {
                     });
                 }
                 self.refresh_endpoint_index_for_file(path.clone());
+                self.refresh_git(cx);
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -2332,9 +2407,44 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
 
-        // Alt+1: toggle Project sidebar (frees Ctrl+B for Go to Definition).
+        // Escape closes active Diff view when no modal overlay is open.
+        if !ctrl && !alt && !shift && key == "escape" && self.git.active_diff.is_some() {
+            self.close_diff_view(cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+Enter submits Commit when the Commit message box has focus.
+        if ctrl
+            && !alt
+            && !shift
+            && key == "enter"
+            && self.git.side_tool == git::CodeSideTool::Commit
+            && self
+                .git
+                .commit_msg_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            self.git_commit(false, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Alt+1: Project sidebar; Alt+0: Commit tool window; Alt+9: Git Log panel (IDEA defaults).
         if alt && !ctrl && !shift && key == "1" {
+            self.git.side_tool = git::CodeSideTool::Project;
             return CodeKeyOutcome::ToggleSidebar;
+        }
+        if alt && !ctrl && !shift && key == "0" {
+            self.git.side_tool = git::CodeSideTool::Commit;
+            self.refresh_git(cx);
+            cx.emit(CodeWorkbenchEvent::EnsureSidebarOpen);
+            cx.notify();
+            return CodeKeyOutcome::Handled;
+        }
+        if alt && !ctrl && !shift && key == "9" {
+            self.toggle_git_log_panel(cx);
+            return CodeKeyOutcome::Handled;
         }
 
         // Ctrl+B: Go to Definition; Ctrl+Alt+B: Go to Implementation.

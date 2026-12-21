@@ -6,9 +6,10 @@ use gpui::{
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
-    ACCENT_BLUE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_MAX_WIDTH,
-    INSPECTOR_MIN_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
-    STAGE_MIN_WIDTH, STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, CODE_TOOL_RAIL_WIDTH,
+    INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, STAGE_MIN_WIDTH, STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon,
+    tip,
 };
 
 pub(crate) struct Sidebars {
@@ -184,7 +185,12 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let expanded = sidebar.is_some();
-        let divider = RAIL_WIDTH + sidebar.map_or(0., |s| s.width);
+        let code_rail = if self.domain == DomainTab::Code {
+            CODE_TOOL_RAIL_WIDTH
+        } else {
+            0.0
+        };
+        let divider = RAIL_WIDTH + code_rail + sidebar.map_or(0., |s| s.width);
         let (label, arrow) = match (self.domain == DomainTab::Code, expanded) {
             (true, true) => ("收起文件树 (Alt+1)", IconName::ChevronLeft),
             (true, false) => ("展开文件树 (Alt+1)", IconName::ChevronRight),

@@ -213,6 +213,18 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
         description: "关闭当前聚焦的代码编辑器标签页",
         keys: &["Ctrl+F4"],
     },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "打开 Git 提交 / Stash 面板",
+        description: "切换左侧 Commit 工具窗查看工作区变更与暂存列表（IDEA 默认）",
+        keys: &["Alt+0"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "切换底部 Git 提交日志",
+        description: "展开或收起底部 Git Log 历史与单次提交 Diff 面板（IDEA 默认）",
+        keys: &["Alt+9"],
+    },
     // 终端
     ShortcutEntry {
         category: ShortcutCategory::Terminal,
