@@ -27,8 +27,8 @@ use crate::theme::{
     INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::code::{
-    CodeAgentSessionOption, CodeKeyOutcome, CodeSnippetRef, CodeWorkbenchEvent, CodeWorkbenchView,
-    EditorPane, compose_prompt_with_code_refs,
+    CodeAgentSessionOption, CodeAgentSplitProps, CodeKeyOutcome, CodeSnippetRef,
+    CodeWorkbenchEvent, CodeWorkbenchView, EditorPane, compose_prompt_with_code_refs,
 };
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
@@ -2868,8 +2868,12 @@ impl Render for AioApp {
                     }
                     ResizeTarget::CodeAgentSplit => {
                         let (min_w, max_w) = code_agent_split_bounds(workspace_width);
-                        this.code_agent_split_width =
-                            (win_w - right_pad - mx).round().clamp(min_w, max_w);
+                        this.code_agent_split_width = (win_w
+                            - right_pad
+                            - crate::views::code::build::CODE_RIGHT_RAIL_WIDTH
+                            - mx)
+                            .round()
+                            .clamp(min_w, max_w);
                     }
                 }
                 cx.notify();
@@ -2977,42 +2981,33 @@ impl Render for AioApp {
                                             let agent_running = self.is_active_session_running();
                                             let agent_sessions =
                                                 self.build_code_agent_session_options(cx);
-                                            let split_w = code_split_w;
-                                            div()
-                                                .relative()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .h_full()
-                                                .flex()
-                                                .overflow_hidden()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .h_full()
-                                                        .flex()
-                                                        .overflow_hidden()
-                                                        .child(self.code.update(cx, |view, cx| {
-                                                            view.render_workbench(
-                                                                sidebar,
-                                                                agent_split_open,
-                                                                agent_running,
-                                                                &agent_sessions,
-                                                                window,
-                                                                cx,
-                                                            )
-                                                            .into_any_element()
-                                                        })),
+                                            let split_pane = agent_split_open.then(|| {
+                                                div()
+                                                    .h_full()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .overflow_hidden()
+                                                    .child(self.render_code_agent_split_handle(cx))
+                                                    .child(self.render_code_agent_split_pane(
+                                                        code_split_w,
+                                                        cx,
+                                                    ))
+                                                    .into_any_element()
+                                            });
+                                            self.code.update(cx, |view, cx| {
+                                                view.render_workbench(
+                                                    sidebar,
+                                                    CodeAgentSplitProps {
+                                                        is_open: agent_split_open,
+                                                        is_running: agent_running,
+                                                        sessions: &agent_sessions,
+                                                        split_pane,
+                                                    },
+                                                    window,
+                                                    cx,
                                                 )
-                                                .when(agent_split_open, |d| {
-                                                    d.child(self.render_code_agent_split_handle(cx))
-                                                        .child(
-                                                            self.render_code_agent_split_pane(
-                                                                split_w, cx,
-                                                            ),
-                                                        )
-                                                })
                                                 .into_any_element()
+                                            })
                                         }
                                         DomainTab::Terminal => self.terminal.clone().into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
@@ -3131,9 +3126,11 @@ pub(crate) fn resolve_attachment_host_path_for_env(
 }
 
 fn code_agent_split_bounds(workspace_width: f32) -> (f32, f32) {
+    let available =
+        (workspace_width - crate::views::code::build::CODE_RIGHT_RAIL_WIDTH).max(580.0);
     let min_code_width = 320.0;
-    let max_w = (workspace_width - min_code_width)
-        .min((workspace_width * 0.62).max(280.0))
+    let max_w = (available - min_code_width)
+        .min((available * 0.62).max(280.0))
         .max(260.0);
     let min_w = CODE_AGENT_SPLIT_MIN_WIDTH.min(max_w);
     (min_w, max_w)

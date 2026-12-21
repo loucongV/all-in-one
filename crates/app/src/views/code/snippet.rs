@@ -22,6 +22,15 @@ pub struct CodeAgentSessionOption {
     pub is_active: bool,
 }
 
+/// Props passed from `AioApp` into `CodeWorkbenchView::render_workbench` so the
+/// AI Agent split pane docks cleanly to the left of the far-right Code tool rail (IDEA style).
+pub struct CodeAgentSplitProps<'a> {
+    pub is_open: bool,
+    pub is_running: bool,
+    pub sessions: &'a [CodeAgentSessionOption],
+    pub split_pane: Option<gpui::AnyElement>,
+}
+
 /// A code snippet selected (or cursor-line quoted) from the Code editor and attached to the
 /// Agent composer as a compact reference chip.
 #[derive(Debug, Clone, PartialEq, Eq)]

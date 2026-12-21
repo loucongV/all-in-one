@@ -15,7 +15,7 @@ pub mod snippet;
 mod workspace_browser;
 
 pub use snippet::{
-    CodeAgentSessionOption, CodeSnippetRef, compose_prompt_with_code_refs,
+    CodeAgentSessionOption, CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
 
 gpui::actions!(

@@ -25,10 +25,10 @@ use super::icons::{
 };
 use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
-    CodeAgentSessionOption, CodeOverlay, CodePanelResize, CodePanelResizeTarget,
-    CodeWorkbenchEvent, CodeWorkbenchView, CopyEditorAbsolutePath, CopyEditorFileName,
-    CopyEditorPathWithLine, CopyEditorRelativePath, CopyPathKind, EditorPane, MarkdownViewMode,
-    QuoteSelectionToAgent, SearchEverywhereTab, SplitDirection,
+    CodeAgentSessionOption, CodeAgentSplitProps, CodeOverlay, CodePanelResize,
+    CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, CopyEditorAbsolutePath,
+    CopyEditorFileName, CopyEditorPathWithLine, CopyEditorRelativePath, CopyPathKind, EditorPane,
+    MarkdownViewMode, QuoteSelectionToAgent, SearchEverywhereTab, SplitDirection,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -47,12 +47,16 @@ impl CodeWorkbenchView {
     pub fn render_workbench(
         &mut self,
         sidebar: Option<SidebarLayout>,
-        agent_split_open: bool,
-        agent_running: bool,
-        agent_sessions: &[CodeAgentSessionOption],
+        agent_split: CodeAgentSplitProps<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let CodeAgentSplitProps {
+            is_open: agent_split_open,
+            is_running: agent_running,
+            sessions: agent_sessions,
+            split_pane: agent_split_pane,
+        } = agent_split;
         let has_split = !self.split_tabs.is_empty();
         let sidebar_visible = sidebar.is_some();
         let active_diff = self.git.active_diff.clone();
@@ -179,6 +183,7 @@ impl CodeWorkbenchView {
                         ))
                         .child(self.render_build_tool_window(cx))
                     })
+                    .when_some(agent_split_pane, |d, split_el| d.child(split_el))
                     .child(self.render_code_right_tool_rail(agent_split_open, agent_running, cx)),
             )
             .child(self.render_status_bar(cx))
