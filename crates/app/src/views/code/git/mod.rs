@@ -103,10 +103,17 @@ pub struct GitState {
     pub active_diff: Option<ActiveDiffView>,
     pub diff_seq: u64,
 
-    /// Branch overlay state.
+    /// Branch overlay state (IDEA New UI Git Branches & Multi-Repo widget).
     pub branch_filter_input: Entity<InputState>,
     pub new_branch_input: Entity<InputState>,
+    pub checkout_rev_input: Entity<InputState>,
     pub show_new_branch_form: bool,
+    pub show_checkout_rev_form: bool,
+    pub new_branch_from: Option<String>,
+    pub expanded_branch_menu: Option<String>,
+    pub collapsed_branch_dirs: HashSet<String>,
+    pub collapsed_branch_sections: HashSet<&'static str>,
+    pub favorite_branches: HashSet<String>,
     pub branches: Vec<GitBranchItem>,
     pub branches_loading: bool,
     pub branches_seq: u64,
@@ -142,10 +149,13 @@ impl GitState {
             InputState::new(window, cx).placeholder("输入暂存说明（可选）...")
         });
         let branch_filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索本地或远程分支...")
+            InputState::new(window, cx).placeholder("搜索分支、操作或仓库...")
         });
         let new_branch_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入新分支名，例如 feat/git-ui")
+        });
+        let checkout_rev_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入标签名、分支名或提交哈希...")
         });
         let log_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("按提交信息筛选（Enter 搜索）...")
@@ -174,7 +184,14 @@ impl GitState {
             diff_seq: 0,
             branch_filter_input,
             new_branch_input,
+            checkout_rev_input,
             show_new_branch_form: false,
+            show_checkout_rev_form: false,
+            new_branch_from: None,
+            expanded_branch_menu: None,
+            collapsed_branch_dirs: HashSet::new(),
+            collapsed_branch_sections: HashSet::from(["remote"]),
+            favorite_branches: HashSet::from(["main".to_owned(), "master".to_owned()]),
             branches: Vec::new(),
             branches_loading: false,
             branches_seq: 0,

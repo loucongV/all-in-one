@@ -409,6 +409,20 @@ impl CodeWorkbenchView {
                 _ => {}
             },
         );
+        let sub_git_checkout_rev = cx.subscribe_in(
+            &git.checkout_rev_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.overlay_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.git_checkout_revision(window, cx);
+                }
+                _ => {}
+            },
+        );
         let sub_git_stash_msg = cx.subscribe_in(
             &git.stash_msg_input,
             window,
@@ -488,6 +502,7 @@ impl CodeWorkbenchView {
                 sub_goto,
                 sub_git_branch_filter,
                 sub_git_new_branch,
+                sub_git_checkout_rev,
                 sub_git_stash_msg,
                 sub_git_log_search,
             ],

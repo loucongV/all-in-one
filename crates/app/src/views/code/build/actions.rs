@@ -5,14 +5,14 @@ use std::time::Instant;
 
 use aio_code::{
     BuildCommandSpec, BuildProject, BuildTaskItem, build_command_spec, discover_build_projects,
-    parse_build_error_location,
+    parse_build_error_location, probe_workspace_toolchains,
 };
 use aio_platform::ExecutionEnv;
 use gpui::{Context, Window};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use super::{BuildOutputLine, BuildRunStatus, MAX_BUILD_OUTPUT_LINES};
+use super::{BuildOutputLine, BuildRunStatus, BuildSettingsField, MAX_BUILD_OUTPUT_LINES};
 use crate::views::code::{CodeOverlay, CodeWorkbenchView};
 
 impl CodeWorkbenchView {
@@ -104,6 +104,8 @@ impl CodeWorkbenchView {
         self.build.draft_node_pm = cfg.node_package_manager;
         self.build.draft_skip_tests = cfg.maven_skip_tests;
         self.build.draft_offline = cfg.maven_offline;
+        self.build.open_settings_dropdown = None;
+        self.build.custom_input_fields.clear();
 
         self.build
             .maven_exec_input
@@ -131,6 +133,67 @@ impl CodeWorkbenchView {
             .update(cx, |st, cx| st.set_value(cfg.cargo_executable, window, cx));
 
         self.overlay = Some(CodeOverlay::BuildSettings);
+        if self.build.toolchain_probe.is_none() && !self.build.toolchain_probing {
+            self.refresh_toolchain_probe(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_toolchain_probe(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.active_workspace() else {
+            return;
+        };
+        let ws_root = ws.root();
+        self.build.toolchain_probe_seq = self.build.toolchain_probe_seq.wrapping_add(1);
+        let seq = self.build.toolchain_probe_seq;
+        self.build.toolchain_probing = true;
+        let runtime = self.runtime.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let probe = runtime
+                .spawn(async move { probe_workspace_toolchains(&ws_root).await })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |this, cx| {
+                if this.build.toolchain_probe_seq != seq {
+                    return;
+                }
+                this.build.toolchain_probing = false;
+                this.build.toolchain_probe = Some(probe);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_build_settings_value(
+        &mut self,
+        field: BuildSettingsField,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.build.settings_input(field).update(cx, |st, cx| {
+            st.set_value(value, window, cx);
+        });
+        self.build.open_settings_dropdown = None;
+        self.build.custom_input_fields.remove(&field);
+        cx.notify();
+    }
+
+    pub fn enable_custom_build_settings_field(
+        &mut self,
+        field: BuildSettingsField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.build.open_settings_dropdown = None;
+        self.build.custom_input_fields.insert(field);
+        self.build.settings_input(field).update(cx, |st, cx| {
+            st.focus(window, cx);
+        });
         cx.notify();
     }
 

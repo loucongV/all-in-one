@@ -224,6 +224,524 @@ pub struct BuildErrorLoc {
     pub col: u32,
 }
 
+/// A discovered local or WSL toolchain / config file candidate shown in Build Settings dropdowns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolchainCandidate {
+    /// Human-readable display title (e.g. `Apache Maven 3.9.9`, `JDK 17.0.12`, `settings.xml`).
+    pub label: String,
+    /// Concrete path/command in target `ExecutionEnv` path format.
+    pub value: String,
+    /// Optional secondary hint (e.g. `工作区 Wrapper`, `环境变量 JAVA_HOME`, or linked `<localRepository>`).
+    pub detail: Option<String>,
+}
+
+/// All auto-probed build toolchains & Maven configs for a workspace's `ExecutionEnv`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceToolchainProbe {
+    pub env: ExecutionEnv,
+    pub maven_executables: Vec<ToolchainCandidate>,
+    pub maven_settings_files: Vec<ToolchainCandidate>,
+    pub maven_local_repos: Vec<ToolchainCandidate>,
+    pub java_homes: Vec<ToolchainCandidate>,
+    pub go_executables: Vec<ToolchainCandidate>,
+    pub python_executables: Vec<ToolchainCandidate>,
+    pub cargo_executables: Vec<ToolchainCandidate>,
+    pub node_managers: Vec<ToolchainCandidate>,
+}
+
+impl WorkspaceToolchainProbe {
+    pub fn env_display_label(&self) -> String {
+        match &self.env {
+            ExecutionEnv::Local => "本地环境".to_owned(),
+            ExecutionEnv::Wsl { distro } => format!("WSL · {distro}"),
+        }
+    }
+}
+
+/// Extracts `<localRepository>...</localRepository>` from a Maven `settings.xml`, ignoring comments.
+pub fn extract_maven_local_repository(xml: &str) -> Option<String> {
+    let cleaned = strip_xml_comments(xml);
+    extract_first_tag_text(&cleaned, "localRepository")
+}
+
+/// Probes installed Maven, settings.xml, local repos, JDKs, Go, Python, Cargo, and Node package
+/// managers in the workspace's target `ExecutionEnv` (Local or WSL).
+pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolchainProbe {
+    let env = detect_wsl_env_from_host_path(workspace_root);
+    let host_str = workspace_root.to_string_lossy().into_owned();
+    let env_root = match &env {
+        ExecutionEnv::Wsl { distro } => map_host_to_wsl_path(distro, &host_str),
+        ExecutionEnv::Local => host_str,
+    };
+
+    if matches!(env, ExecutionEnv::Wsl { .. }) || !cfg!(windows) {
+        if let Ok(output) = env
+            .exec("sh", &["-lc", UNIX_TOOLCHAIN_PROBE_SCRIPT], Some(&env_root))
+            .await
+        {
+            return parse_toolchain_probe_output(&output.stdout, env);
+        }
+        return WorkspaceToolchainProbe {
+            env,
+            ..Default::default()
+        };
+    }
+
+    probe_windows_local_toolchains(workspace_root.to_path_buf()).await
+}
+
+const UNIX_TOOLCHAIN_PROBE_SCRIPT: &str = r#"
+emit() { printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4"; }
+
+# 1. Maven executables (workspace wrapper, PATH, SDKMAN, /opt, /usr/share)
+for mw in "./mvnw" ./*/mvnw; do
+  if [ -f "$mw" ]; then
+    abs=$(readlink -f "$mw" 2>/dev/null || printf '%s/%s' "$PWD" "${mw#./}")
+    emit "MVN" "Maven Wrapper (${mw#./})" "$abs" "工作区自带 Wrapper"
+  fi
+done
+if p=$(command -v mvn 2>/dev/null); then
+  ver=$(mvn -v 2>/dev/null | head -n 1 | sed 's/\r//g')
+  [ -z "$ver" ] && ver="mvn"
+  emit "MVN" "$ver" "$p" "PATH 默认"
+fi
+for cand in "$HOME"/.sdkman/candidates/maven/*/bin/mvn /opt/*maven*/bin/mvn /usr/share/maven/bin/mvn /usr/local/apache-maven*/bin/mvn; do
+  if [ -x "$cand" ]; then
+    dir=$(dirname "$(dirname "$cand")")
+    emit "MVN" "Maven ($(basename "$dir"))" "$cand" "本机已安装"
+  fi
+done
+
+# 2. Maven settings.xml files + <localRepository> extraction
+scan_settings() {
+  f="$1"; src="$2"
+  [ -f "$f" ] || return 0
+  repo=$(tr '\n' ' ' < "$f" | sed 's/<!--[^>]*-->//g' | sed -n 's/.*<localRepository>[[:space:]]*\([^<[:space:]][^<]*\)[[:space:]]*<\/localRepository>.*/\1/p' | head -n 1)
+  emit "SETTINGS" "$(basename "$f")" "$f" "$src${repo:+ :: $repo}"
+  if [ -n "$repo" ]; then
+    emit "REPO" "配置仓库 ($(basename "$f"))" "$repo" "来自 $f"
+  fi
+}
+for f in "$HOME"/.m2/settings*.xml; do scan_settings "$f" "~/.m2"; done
+for f in ./settings*.xml ./*/settings*.xml; do
+  [ -f "$f" ] && scan_settings "$(readlink -f "$f" 2>/dev/null || printf '%s' "$f")" "工作区"
+done
+[ -n "$MAVEN_HOME" ] && scan_settings "$MAVEN_HOME/conf/settings.xml" "MAVEN_HOME"
+scan_settings "/etc/maven/settings.xml" "系统全局"
+
+# 3. Default ~/.m2/repository
+if [ -d "$HOME/.m2/repository" ]; then
+  emit "REPO" "默认本地仓库 (~/.m2/repository)" "$HOME/.m2/repository" "Maven 默认"
+fi
+
+# 4. JDKs (JAVA_HOME, PATH java, /usr/lib/jvm, ~/.jdks, SDKMAN, /opt)
+emit_jdk() {
+  jh="$1"; src="$2"
+  [ -x "$jh/bin/java" ] || return 0
+  jh=$(readlink -f "$jh" 2>/dev/null || printf '%s' "$jh")
+  ver=""
+  if [ -f "$jh/release" ]; then
+    ver=$(sed -n 's/^JAVA_VERSION="\([^"]*\)".*/\1/p' "$jh/release" | head -n 1)
+  fi
+  if [ -n "$ver" ]; then
+    emit "JDK" "JDK $ver ($(basename "$jh"))" "$jh" "$src"
+  else
+    emit "JDK" "$(basename "$jh")" "$jh" "$src"
+  fi
+}
+[ -n "$JAVA_HOME" ] && emit_jdk "$JAVA_HOME" "环境变量 JAVA_HOME"
+if jp=$(command -v java 2>/dev/null); then
+  real_j=$(readlink -f "$jp" 2>/dev/null || printf '%s' "$jp")
+  emit_jdk "$(dirname "$(dirname "$real_j")")" "PATH 默认"
+fi
+for d in /usr/lib/jvm/* "$HOME"/.jdks/* "$HOME"/.sdkman/candidates/java/* /opt/jdk* /opt/java* /usr/local/jdk*; do
+  [ -d "$d" ] && emit_jdk "$d" "本机已安装"
+done
+
+# 5. Go
+if gp=$(command -v go 2>/dev/null); then
+  gv=$(go version 2>/dev/null | awk '{print $3}')
+  emit "GO" "Go ${gv#go}" "$gp" "PATH 默认"
+fi
+for g in /usr/local/go/bin/go "$HOME"/sdk/go*/bin/go; do
+  [ -x "$g" ] && emit "GO" "Go ($g)" "$g" "本机已安装"
+done
+
+# 6. Python
+for pv in ./.venv/bin/python ./venv/bin/python ./*/.venv/bin/python ./*/venv/bin/python; do
+  if [ -x "$pv" ]; then
+    abs=$(readlink -f "$pv" 2>/dev/null || printf '%s' "$pv")
+    ver=$("$pv" --version 2>&1 | head -n 1)
+    emit "PY" "${ver:-Python} (.venv)" "$abs" "项目虚拟环境"
+  fi
+done
+for cmd in python3 python; do
+  if pp=$(command -v "$cmd" 2>/dev/null); then
+    ver=$("$pp" --version 2>&1 | head -n 1)
+    emit "PY" "${ver:-$cmd}" "$pp" "PATH 默认"
+  fi
+done
+for pp in "$HOME"/.pyenv/versions/*/bin/python; do
+  [ -x "$pp" ] && emit "PY" "pyenv ($(basename "$(dirname "$(dirname "$pp")")"))" "$pp" "pyenv"
+done
+
+# 7. Cargo
+if cp=$(command -v cargo 2>/dev/null); then
+  cv=$(cargo --version 2>/dev/null | head -n 1)
+  emit "CARGO" "${cv:-cargo}" "$cp" "PATH 默认"
+elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+  emit "CARGO" "cargo" "$HOME/.cargo/bin/cargo" "~/.cargo"
+fi
+
+# 8. Node package managers
+for pm in pnpm npm yarn bun; do
+  if np=$(command -v "$pm" 2>/dev/null); then
+    nv=$("$pm" --version 2>/dev/null | head -n 1)
+    emit "NODE" "$pm${nv:+ v$nv}" "$pm" "$np"
+  fi
+done
+"#;
+
+/// Parses structured probe lines (`KIND|LABEL|VALUE|DETAIL`) into deduplicated candidates.
+pub fn parse_toolchain_probe_output(raw: &str, env: ExecutionEnv) -> WorkspaceToolchainProbe {
+    let mut probe = WorkspaceToolchainProbe {
+        env,
+        ..Default::default()
+    };
+    let mut seen: HashMap<&'static str, HashSet<String>> = HashMap::new();
+
+    for line in raw.lines() {
+        let mut parts = line.splitn(4, '|');
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        let Some(label) = parts.next() else {
+            continue;
+        };
+        let Some(value) = parts.next() else {
+            continue;
+        };
+        let detail = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let value = value.trim().to_owned();
+        let label = label.trim().to_owned();
+        if value.is_empty() || label.is_empty() {
+            continue;
+        }
+        let bucket_key = match kind {
+            "MVN" => "MVN",
+            "SETTINGS" => "SETTINGS",
+            "REPO" => "REPO",
+            "JDK" => "JDK",
+            "GO" => "GO",
+            "PY" => "PY",
+            "CARGO" => "CARGO",
+            "NODE" => "NODE",
+            _ => continue,
+        };
+        if !seen
+            .entry(bucket_key)
+            .or_default()
+            .insert(value.clone())
+        {
+            continue;
+        }
+        let cand = ToolchainCandidate {
+            label,
+            value,
+            detail,
+        };
+        match bucket_key {
+            "MVN" => probe.maven_executables.push(cand),
+            "SETTINGS" => probe.maven_settings_files.push(cand),
+            "REPO" => probe.maven_local_repos.push(cand),
+            "JDK" => probe.java_homes.push(cand),
+            "GO" => probe.go_executables.push(cand),
+            "PY" => probe.python_executables.push(cand),
+            "CARGO" => probe.cargo_executables.push(cand),
+            "NODE" => probe.node_managers.push(cand),
+            _ => {}
+        }
+    }
+
+    probe
+}
+
+async fn probe_windows_local_toolchains(workspace_root: PathBuf) -> WorkspaceToolchainProbe {
+    tokio::task::spawn_blocking(move || probe_windows_local_blocking(&workspace_root))
+        .await
+        .unwrap_or_default()
+}
+
+fn probe_windows_local_blocking(workspace_root: &Path) -> WorkspaceToolchainProbe {
+    let mut probe = WorkspaceToolchainProbe {
+        env: ExecutionEnv::Local,
+        ..Default::default()
+    };
+    let push_unique = |list: &mut Vec<ToolchainCandidate>, cand: ToolchainCandidate| {
+        if !list
+            .iter()
+            .any(|existing| existing.value.eq_ignore_ascii_case(&cand.value))
+        {
+            list.push(cand);
+        }
+    };
+
+    // 1. Maven wrapper & PATH mvn
+    for candidate in [
+        workspace_root.join("mvnw.cmd"),
+        workspace_root.join("mvnw"),
+    ] {
+        if candidate.is_file() {
+            push_unique(
+                &mut probe.maven_executables,
+                ToolchainCandidate {
+                    label: "Maven Wrapper (mvnw.cmd)".into(),
+                    value: candidate.to_string_lossy().into_owned(),
+                    detail: Some("工作区自带 Wrapper".into()),
+                },
+            );
+        }
+    }
+    if let Some(mvn_path) = find_in_path_windows("mvn.cmd").or_else(|| find_in_path_windows("mvn"))
+    {
+        push_unique(
+            &mut probe.maven_executables,
+            ToolchainCandidate {
+                label: "Maven (PATH)".into(),
+                value: mvn_path,
+                detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    if let Ok(m2_home) = std::env::var("MAVEN_HOME").or_else(|_| std::env::var("M2_HOME")) {
+        let bin = PathBuf::from(&m2_home).join("bin").join("mvn.cmd");
+        if bin.is_file() {
+            push_unique(
+                &mut probe.maven_executables,
+                ToolchainCandidate {
+                    label: "Maven (MAVEN_HOME)".into(),
+                    value: bin.to_string_lossy().into_owned(),
+                    detail: Some("环境变量 MAVEN_HOME".into()),
+                },
+            );
+        }
+        let conf_settings = PathBuf::from(&m2_home).join("conf").join("settings.xml");
+        scan_windows_settings(&conf_settings, "MAVEN_HOME", &mut probe);
+    }
+
+    // 2. ~/.m2/settings*.xml and ~/.m2/repository
+    if let Some(home) = dirs::home_dir() {
+        let m2_dir = home.join(".m2");
+        if let Ok(rd) = fs::read_dir(&m2_dir) {
+            let mut files: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("settings") && n.ends_with(".xml"))
+                })
+                .collect();
+            files.sort();
+            for f in files {
+                scan_windows_settings(&f, "~/.m2", &mut probe);
+            }
+        }
+        let default_repo = m2_dir.join("repository");
+        if default_repo.is_dir() {
+            push_unique(
+                &mut probe.maven_local_repos,
+                ToolchainCandidate {
+                    label: "默认本地仓库 (.m2/repository)".into(),
+                    value: default_repo.to_string_lossy().into_owned(),
+                    detail: Some("Maven 默认".into()),
+                },
+            );
+        }
+
+        // ~/.jdks/*
+        scan_windows_jdk_parent(&home.join(".jdks"), "IDEA ~/.jdks", &mut probe.java_homes);
+    }
+
+    // 3. JDKs
+    if let Ok(jh) = std::env::var("JAVA_HOME") {
+        try_add_windows_jdk(Path::new(&jh), "环境变量 JAVA_HOME", &mut probe.java_homes);
+    }
+    for base in [
+        r"C:\Program Files\Java",
+        r"C:\Program Files\Eclipse Adoptium",
+        r"C:\Program Files\Microsoft",
+        r"C:\Program Files\BellSoft",
+        r"C:\Program Files\Zulu",
+    ] {
+        scan_windows_jdk_parent(Path::new(base), "本机已安装", &mut probe.java_homes);
+    }
+
+    // 4. Go / Python / Cargo / Node
+    if let Some(go_path) = find_in_path_windows("go.exe") {
+        push_unique(
+            &mut probe.go_executables,
+            ToolchainCandidate {
+                label: "Go (PATH)".into(),
+                value: go_path,
+                detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    for venv in [
+        workspace_root.join(".venv").join("Scripts").join("python.exe"),
+        workspace_root.join("venv").join("Scripts").join("python.exe"),
+    ] {
+        if venv.is_file() {
+            push_unique(
+                &mut probe.python_executables,
+                ToolchainCandidate {
+                    label: "Python (.venv)".into(),
+                    value: venv.to_string_lossy().into_owned(),
+                    detail: Some("项目虚拟环境".into()),
+                },
+            );
+        }
+    }
+    if let Some(py_path) = find_in_path_windows("python.exe") {
+        push_unique(
+            &mut probe.python_executables,
+            ToolchainCandidate {
+                label: "Python (PATH)".into(),
+                value: py_path,
+                detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    if let Some(cargo_path) = find_in_path_windows("cargo.exe") {
+        push_unique(
+            &mut probe.cargo_executables,
+            ToolchainCandidate {
+                label: "Cargo (PATH)".into(),
+                value: cargo_path,
+                detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    for pm in ["pnpm", "npm", "yarn", "bun"] {
+        if let Some(p) = find_in_path_windows(&format!("{pm}.cmd"))
+            .or_else(|| find_in_path_windows(&format!("{pm}.exe")))
+        {
+            push_unique(
+                &mut probe.node_managers,
+                ToolchainCandidate {
+                    label: pm.to_owned(),
+                    value: pm.to_owned(),
+                    detail: Some(p),
+                },
+            );
+        }
+    }
+
+    probe
+}
+
+fn scan_windows_settings(path: &Path, source: &str, probe: &mut WorkspaceToolchainProbe) {
+    if !path.is_file() {
+        return;
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    if probe
+        .maven_settings_files
+        .iter()
+        .any(|s| s.value.eq_ignore_ascii_case(&path_str))
+    {
+        return;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.xml")
+        .to_owned();
+    let repo = fs::read_to_string(path)
+        .ok()
+        .and_then(|xml| extract_maven_local_repository(&xml));
+    let detail = match &repo {
+        Some(r) => format!("{source} :: {r}"),
+        None => source.to_owned(),
+    };
+    probe.maven_settings_files.push(ToolchainCandidate {
+        label: name.clone(),
+        value: path_str.clone(),
+        detail: Some(detail),
+    });
+    if let Some(repo_path) = repo
+        && !probe
+            .maven_local_repos
+            .iter()
+            .any(|r| r.value.eq_ignore_ascii_case(&repo_path))
+    {
+        probe.maven_local_repos.push(ToolchainCandidate {
+            label: format!("配置仓库 ({name})"),
+            value: repo_path,
+            detail: Some(format!("来自 {path_str}")),
+        });
+    }
+}
+
+fn scan_windows_jdk_parent(parent: &Path, source: &str, out: &mut Vec<ToolchainCandidate>) {
+    let Ok(rd) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for d in dirs {
+        try_add_windows_jdk(&d, source, out);
+    }
+}
+
+fn try_add_windows_jdk(dir: &Path, source: &str, out: &mut Vec<ToolchainCandidate>) {
+    let java_exe = dir.join("bin").join("java.exe");
+    if !java_exe.is_file() {
+        return;
+    }
+    let val = dir.to_string_lossy().into_owned();
+    if out.iter().any(|c| c.value.eq_ignore_ascii_case(&val)) {
+        return;
+    }
+    let base = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("JDK")
+        .to_owned();
+    let ver = fs::read_to_string(dir.join("release")).ok().and_then(|raw| {
+        raw.lines().find_map(|line| {
+            line.strip_prefix("JAVA_VERSION=")
+                .map(|v| v.trim().trim_matches('"').to_owned())
+        })
+    });
+    let label = match ver {
+        Some(v) if !v.is_empty() => format!("JDK {v} ({base})"),
+        _ => base,
+    };
+    out.push(ToolchainCandidate {
+        label,
+        value: val,
+        detail: Some(source.to_owned()),
+    });
+}
+
+fn find_in_path_windows(binary: &str) -> Option<String> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 pub fn default_maven_lifecycles() -> Vec<BuildTaskItem> {
     vec![
         BuildTaskItem {
@@ -1058,5 +1576,37 @@ mod tests {
         assert_eq!(rust_loc.host_path, root.join("crates/app/src/main.rs"));
         assert_eq!(rust_loc.line, 41);
         assert_eq!(rust_loc.col, 9);
+    }
+
+    #[test]
+    fn extracts_maven_local_repo_and_parses_probe_candidates() {
+        let xml = r#"<settings>
+  <!-- <localRepository>/ignored/commented</localRepository> -->
+  <localRepository>/data/maven/repo</localRepository>
+</settings>"#;
+        assert_eq!(
+            extract_maven_local_repository(xml).as_deref(),
+            Some("/data/maven/repo")
+        );
+
+        let raw = concat!(
+            "MVN|Apache Maven 3.9.9|/usr/bin/mvn|PATH 默认\n",
+            "MVN|Duplicate|/usr/bin/mvn|ignored\n",
+            "SETTINGS|settings.xml|/home/dev/.m2/settings.xml|~/.m2 :: /data/maven/repo\n",
+            "REPO|配置仓库 (settings.xml)|/data/maven/repo|来自 /home/dev/.m2/settings.xml\n",
+            "JDK|JDK 17.0.12 (java-17-openjdk)|/usr/lib/jvm/java-17-openjdk|环境变量 JAVA_HOME\n",
+            "NODE|pnpm v9.15.0|pnpm|/usr/local/bin/pnpm\n",
+        );
+        let probe = parse_toolchain_probe_output(
+            raw,
+            ExecutionEnv::Wsl {
+                distro: "Ubuntu-24.04".into(),
+            },
+        );
+        assert_eq!(probe.maven_executables.len(), 1);
+        assert_eq!(probe.maven_settings_files.len(), 1);
+        assert_eq!(probe.maven_local_repos[0].value, "/data/maven/repo");
+        assert_eq!(probe.java_homes[0].label, "JDK 17.0.12 (java-17-openjdk)");
+        assert_eq!(probe.node_managers[0].value, "pnpm");
     }
 }

@@ -260,11 +260,18 @@ impl CodeWorkbenchView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_build_panel(cx);
                             }))
-                            .child(icon(IconName::Package, 17.0).text_color(if build_open {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            }))
+                            .child(
+                                div()
+                                    .italic()
+                                    .text_size(fs(15.5))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if build_open {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .child("m"),
+                            )
                             .when(running, |d| {
                                 d.child(
                                     div()
@@ -588,45 +595,47 @@ impl CodeWorkbenchView {
                             }))
                             .child(icon(IconName::Plus, 12.0).text_color(c(ACCENT_BLUE)))
                             .child("工作空间"),
-                    ),
-            )
-            .when_some(self.git.active_snapshot().cloned(), |d, snap| {
-                let busy = self.git.in_flight_op.is_some();
-                let multi_repo = self.git.repos.len() > 1;
-                let branch_label = if multi_repo {
-                    format!("{} · {}", snap.repo.name, snap.branch.display_name())
-                } else {
-                    snap.branch.display_name()
-                };
-                d.child(
-                    // Right: IDEA New UI VCS toolbar (Branch selector + Pull / Push / Fetch)
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .child(
+                    )
+                    // IDEA New UI: Git Branch Widget pill right beside the project switcher
+                    .when_some(self.git.active_snapshot().cloned(), |row, snap| {
+                        let branches_open = matches!(self.overlay, Some(CodeOverlay::GitBranches));
+                        let branch_label = snap.branch.display_name();
+                        row.child(
                             div()
                                 .id("code-vcs-branch-pill")
-                                .h(px(24.0))
-                                .px_2()
+                                .h(px(26.0))
+                                .ml_1()
+                                .px_2p5()
                                 .rounded_md()
-                                .bg(c(BG_CARD))
+                                .flex_shrink_0()
+                                .bg(if branches_open {
+                                    c(BG_ACTIVE)
+                                } else {
+                                    c(BG_CARD)
+                                })
                                 .border_1()
-                                .border_color(c(BORDER_SUBTLE))
+                                .border_color(if branches_open {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                                .tooltip(tip("切换 / 新建 / 合并 Git 分支"))
+                                .tooltip(tip("Git 分支与多仓库管理"))
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
                                 .text_size(fs(11.5))
                                 .text_color(c(TEXT_PRIMARY))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_git_branches_modal(window, cx);
+                                    if matches!(this.overlay, Some(CodeOverlay::GitBranches)) {
+                                        this.close_overlay(window, cx);
+                                    } else {
+                                        this.open_git_branches_modal(window, cx);
+                                    }
                                 }))
                                 .child(icon(IconName::GitBranch, 12.0).text_color(c(ACCENT_BLUE)))
-                                .child(div().max_w(px(180.0)).truncate().child(branch_label))
+                                .child(div().max_w(px(210.0)).truncate().child(branch_label))
                                 .when(snap.branch.ahead > 0, |b| {
                                     b.child(
                                         div()
@@ -642,87 +651,190 @@ impl CodeWorkbenchView {
                                             .text_color(c(ACCENT_BLUE))
                                             .child(format!("↓{}", snap.branch.behind)),
                                     )
-                                }),
+                                })
+                                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
                         )
-                        .child(
+                    }),
+            )
+            // Right: IDEA New UI Run/Build + Quick VCS + Search Everywhere + Settings cluster
+            .child({
+                let git_busy = self.git.in_flight_op.is_some();
+                let has_git = !self.git.repos.is_empty();
+                let build_running = self.build.is_running();
+                let quick_run_target = self.build.last_spec.clone().map(|s| s.title).or_else(|| {
+                    self.build.projects.first().map(|p| {
+                        let task = p.tasks.first().map(|t| t.label.as_str()).unwrap_or("build");
+                        format!("{} · {task}", p.name)
+                    })
+                });
+                let first_proj_task = self
+                    .build
+                    .projects
+                    .first()
+                    .and_then(|p| p.tasks.first().map(|t| (p.clone(), t.clone())));
+                let has_last_spec = self.build.last_spec.is_some();
+
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .when_some(quick_run_target, |bar, target_title| {
+                        bar.child(
                             div()
-                                .id("code-vcs-pull-btn")
+                                .id("code-top-build-target")
+                                .h(px(24.0))
+                                .px_2()
+                                .rounded_md()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .tooltip(tip("打开 Maven / 构建工具窗 (Alt+8)"))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_build_panel(cx);
+                                }))
+                                .child(
+                                    div()
+                                        .max_w(px(160.0))
+                                        .truncate()
+                                        .text_size(fs(11.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(target_title),
+                                )
+                                .child(icon(IconName::ChevronDown, 10.5).text_color(c(TEXT_MUTED))),
+                        )
+                        .child(if build_running {
+                            div()
+                                .id("code-top-build-stop")
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded_md()
-                                .when(!busy, |b| {
-                                    b.cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.git_remote_op("pull", cx);
-                                        }))
-                                })
-                                .tooltip(tip("更新项目 (Git Pull)"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(ACCENT_RED_BG)))
+                                .tooltip(tip("停止当前构建"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(
-                                    icon(IconName::ArrowDown, 13.0)
-                                        .text_color(if busy {
-                                            c(TEXT_MUTED)
-                                        } else {
-                                            c(ACCENT_BLUE)
-                                        }),
-                                ),
-                        )
-                        .child(
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stop_running_build(cx);
+                                }))
+                                .child(icon(IconName::Square, 11.5).text_color(c(ACCENT_RED)))
+                        } else {
+                            let fallback = first_proj_task.clone();
                             div()
-                                .id("code-vcs-push-btn")
+                                .id("code-top-build-run")
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded_md()
-                                .when(!busy, |b| {
-                                    b.cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.git_remote_op("push", cx);
-                                        }))
-                                })
-                                .tooltip(tip("推送到远程 (Git Push)"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("运行当前构建目标"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(
-                                    icon(IconName::ArrowUp, 13.0)
-                                        .text_color(if busy {
-                                            c(TEXT_MUTED)
-                                        } else {
-                                            c(ACCENT_GREEN)
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("code-vcs-fetch-btn")
-                                .w(px(24.0))
-                                .h(px(24.0))
-                                .rounded_md()
-                                .when(!busy, |b| {
-                                    b.cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.git_remote_op("fetch", cx);
-                                        }))
-                                })
-                                .tooltip(tip("获取远程更新 (Git Fetch)"))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    icon(IconName::RefreshCw, 12.0)
-                                        .text_color(if busy {
-                                            c(TEXT_MUTED)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        }),
-                                ),
-                        ),
-                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if has_last_spec {
+                                        this.rerun_last_build(cx);
+                                    } else if let Some((proj, task)) = fallback.clone() {
+                                        this.run_build_task(proj, None, task, cx);
+                                    }
+                                }))
+                                .child(icon(IconName::Play, 12.5).text_color(c(ACCENT_GREEN)))
+                        })
+                    })
+                    .when(has_git, |bar| {
+                        bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                            .child(
+                                div()
+                                    .id("code-vcs-pull-btn")
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
+                                    .when(!git_busy, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.git_remote_op("pull", cx);
+                                            }))
+                                    })
+                                    .tooltip(tip("更新项目 (Git Pull)"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::ArrowDown, 13.0).text_color(if git_busy {
+                                        c(TEXT_MUTED)
+                                    } else {
+                                        c(ACCENT_BLUE)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("code-vcs-push-btn")
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded_md()
+                                    .when(!git_busy, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.git_remote_op("push", cx);
+                                            }))
+                                    })
+                                    .tooltip(tip("推送到远程 (Git Push)"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::ArrowUp, 13.0).text_color(if git_busy {
+                                        c(TEXT_MUTED)
+                                    } else {
+                                        c(ACCENT_GREEN)
+                                    })),
+                            )
+                    })
+                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("code-top-search-everywhere")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("全局搜索 Search Everywhere (双击 Shift)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_search_everywhere(
+                                    SearchEverywhereTab::All,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(icon(IconName::Search, 13.0).text_color(c(TEXT_SECONDARY))),
+                    )
+                    .child(
+                        div()
+                            .id("code-top-build-settings")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("Maven / JDK 与构建工具设置"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_build_settings_modal(window, cx);
+                            }))
+                            .child(icon(IconName::Settings, 13.0).text_color(c(TEXT_SECONDARY))),
+                    )
             })
     }
 
@@ -1808,6 +1920,25 @@ impl CodeWorkbenchView {
         };
         let retry_tool = self.failed_install_tool.clone();
 
+        // IDEA-style bottom file path breadcrumbs when an editor file is active
+        let breadcrumbs: Vec<String> = match (active_ws, self.active_file()) {
+            (Some(ws), Some(path)) => {
+                let mut crumbs = vec![ws.name.clone()];
+                if let Ok(rel) = path.strip_prefix(ws.root()) {
+                    for comp in rel.components() {
+                        if let std::path::Component::Normal(seg) = comp {
+                            crumbs.push(seg.to_string_lossy().into_owned());
+                        }
+                    }
+                } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    crumbs.push(name.to_owned());
+                }
+                crumbs
+            }
+            (Some(ws), None) => vec![ws.name.clone()],
+            _ => Vec::new(),
+        };
+
         div()
             .h(px(STATUSBAR_HEIGHT))
             .w_full()
@@ -1819,33 +1950,57 @@ impl CodeWorkbenchView {
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
             .text_size(crate::theme::fs(11.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(if active_ws.is_some() {
-                                c(ACCENT_GREEN)
-                            } else {
-                                c(TEXT_MUTED)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(TEXT_SECONDARY))
-                            .truncate()
-                            .child(active_ws.map_or("未打开工作空间".to_owned(), |w| {
-                                w.name.clone()
-                            })),
-                    )
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .when(breadcrumbs.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_color(c(TEXT_MUTED))
+                                .child("未打开工作空间"),
+                        )
+                    })
+                    .when(!breadcrumbs.is_empty(), |d| {
+                        let total = breadcrumbs.len();
+                        let display_crumbs: Vec<String> = if total > 6 {
+                            let mut slim = vec![breadcrumbs[0].clone(), "…".to_owned()];
+                            slim.extend(breadcrumbs[total - 4..].iter().cloned());
+                            slim
+                        } else {
+                            breadcrumbs
+                        };
+                        let last_ix = display_crumbs.len().saturating_sub(1);
+                        d.children(display_crumbs.into_iter().enumerate().map(|(ix, seg)| {
+                            let is_last = ix == last_ix;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .when(ix > 0, |s| {
+                                    s.child(
+                                        icon(IconName::ChevronRight, 9.5)
+                                            .text_color(c(TEXT_MUTED)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_color(if is_last {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .child(seg),
+                                )
+                        }))
+                    })
                     .when_some(lsp_badge, |d, (dot_color, label)| {
                         d.child(div().text_color(c(BORDER_STRONG)).child("|"))
                             .child(
@@ -1963,6 +2118,32 @@ impl CodeWorkbenchView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // IDEA New UI Git Branches widget opens anchored right below the top branch pill
+        // instead of centered behind a dark backdrop.
+        if matches!(overlay, CodeOverlay::GitBranches) {
+            return div()
+                .id("code-git-branches-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_start()
+                .pt(px(36.0))
+                .pl(px(52.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_git_branches_modal(cx)),
+                )
+                .into_any_element();
+        }
+
         let dialog = match overlay {
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
             CodeOverlay::SearchEverywhere => {
@@ -1970,7 +2151,7 @@ impl CodeWorkbenchView {
             }
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
-            CodeOverlay::GitBranches => self.render_git_branches_modal(cx).into_any_element(),
+            CodeOverlay::GitBranches => unreachable!(),
             CodeOverlay::BuildSettings => self.render_build_settings_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
@@ -1989,6 +2170,7 @@ impl CodeWorkbenchView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(dialog),
             )
+            .into_any_element()
     }
 
     fn render_add_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {

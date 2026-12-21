@@ -737,6 +737,9 @@ impl CodeWorkbenchView {
         }
         self.overlay_error = None;
         self.git.show_new_branch_form = false;
+        self.git.show_checkout_rev_form = false;
+        self.git.new_branch_from = None;
+        self.git.expanded_branch_menu = None;
         self.overlay = Some(CodeOverlay::GitBranches);
         self.git.branch_filter_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -825,6 +828,7 @@ impl CodeWorkbenchView {
             cx.notify();
             return;
         }
+        let base_ref = self.git.new_branch_from.clone();
         self.overlay_error = None;
         self.git.in_flight_op = Some(format!("正在创建分支 {name}..."));
         cx.notify();
@@ -832,7 +836,13 @@ impl CodeWorkbenchView {
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.create_branch(&name, true).await.map(|_| name) })
+                .spawn(async move {
+                    let result = match base_ref {
+                        Some(ref base) => repo.create_branch_from(&name, base, true).await,
+                        None => repo.create_branch(&name, true).await,
+                    };
+                    result.map(|_| name)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.git.in_flight_op = None;
@@ -842,8 +852,58 @@ impl CodeWorkbenchView {
                             st.set_value("", window, cx);
                         });
                         this.git.show_new_branch_form = false;
+                        this.git.new_branch_from = None;
                         this.close_overlay(window, cx);
                         this.set_transient_notice(format!("已创建并切换到 {branch_name}"), 3, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_checkout_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        let rev = self
+            .git
+            .checkout_rev_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        if rev.is_empty() {
+            self.overlay_error = Some("请输入标签、分支或提交哈希".to_owned());
+            cx.notify();
+            return;
+        }
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在检出 {rev}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.checkout_revision(&rev).await.map(|_| rev) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(target)) => {
+                        this.git.checkout_rev_input.update(cx, |st, cx| {
+                            st.set_value("", window, cx);
+                        });
+                        this.git.show_checkout_rev_form = false;
+                        this.close_overlay(window, cx);
+                        this.set_transient_notice(format!("已检出 {target}"), 3, cx);
                         this.refresh_git(cx);
                         if this.git.log_open {
                             this.refresh_git_log(cx);

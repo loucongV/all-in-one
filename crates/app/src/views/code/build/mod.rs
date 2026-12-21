@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use aio_code::{
     BuildCommandSpec, BuildConfigStore, BuildErrorLoc, BuildKind, BuildProject,
-    NodePackageManager, WorkspaceBuildConfig,
+    NodePackageManager, ToolchainCandidate, WorkspaceBuildConfig, WorkspaceToolchainProbe,
 };
 use aio_platform::Database;
 use gpui::{App, AppContext as _, Entity, Window};
@@ -37,6 +37,17 @@ pub enum BuildRunStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuildSettingsField {
+    MavenExec,
+    MavenSettings,
+    MavenLocalRepo,
+    JavaHome,
+    GoExec,
+    PythonExec,
+    CargoExec,
+}
+
 #[derive(Debug, Clone)]
 pub struct BuildOutputLine {
     pub text: String,
@@ -58,6 +69,12 @@ pub struct BuildState {
     pub discover_seq: u64,
     pub collapsed_projects: HashSet<String>,
     pub collapsed_sections: HashSet<String>,
+
+    pub toolchain_probe: Option<WorkspaceToolchainProbe>,
+    pub toolchain_probing: bool,
+    pub toolchain_probe_seq: u64,
+    pub open_settings_dropdown: Option<BuildSettingsField>,
+    pub custom_input_fields: HashSet<BuildSettingsField>,
 
     pub last_spec: Option<BuildCommandSpec>,
     pub run_status: BuildRunStatus,
@@ -119,6 +136,11 @@ impl BuildState {
             discover_seq: 0,
             collapsed_projects: HashSet::new(),
             collapsed_sections: HashSet::new(),
+            toolchain_probe: None,
+            toolchain_probing: false,
+            toolchain_probe_seq: 0,
+            open_settings_dropdown: None,
+            custom_input_fields: HashSet::new(),
             last_spec: None,
             run_status: BuildRunStatus::Idle,
             run_seq: 0,
@@ -145,9 +167,40 @@ impl BuildState {
         self.projects.clear();
         self.collapsed_projects.clear();
         self.collapsed_sections.clear();
+        self.toolchain_probe = None;
+        self.toolchain_probing = false;
+        self.open_settings_dropdown = None;
+        self.custom_input_fields.clear();
         self.last_spec = None;
         self.run_status = BuildRunStatus::Idle;
         self.output_lines.clear();
+    }
+
+    pub fn probed_candidates(&self, field: BuildSettingsField) -> &[ToolchainCandidate] {
+        let Some(ref probe) = self.toolchain_probe else {
+            return &[];
+        };
+        match field {
+            BuildSettingsField::MavenExec => &probe.maven_executables,
+            BuildSettingsField::MavenSettings => &probe.maven_settings_files,
+            BuildSettingsField::MavenLocalRepo => &probe.maven_local_repos,
+            BuildSettingsField::JavaHome => &probe.java_homes,
+            BuildSettingsField::GoExec => &probe.go_executables,
+            BuildSettingsField::PythonExec => &probe.python_executables,
+            BuildSettingsField::CargoExec => &probe.cargo_executables,
+        }
+    }
+
+    pub fn settings_input(&self, field: BuildSettingsField) -> &Entity<InputState> {
+        match field {
+            BuildSettingsField::MavenExec => &self.maven_exec_input,
+            BuildSettingsField::MavenSettings => &self.maven_settings_input,
+            BuildSettingsField::MavenLocalRepo => &self.maven_repo_input,
+            BuildSettingsField::JavaHome => &self.java_home_input,
+            BuildSettingsField::GoExec => &self.go_exec_input,
+            BuildSettingsField::PythonExec => &self.python_exec_input,
+            BuildSettingsField::CargoExec => &self.cargo_exec_input,
+        }
     }
 
     pub fn is_running(&self) -> bool {

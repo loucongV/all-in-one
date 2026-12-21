@@ -17,8 +17,10 @@ pub mod tree;
 
 pub use build::{
     BuildCommandSpec, BuildConfigStore, BuildErrorLoc, BuildKind, BuildProject, BuildTaskItem,
-    MavenModuleInfo, NodePackageManager, WorkspaceBuildConfig, build_command_spec,
-    default_maven_lifecycles, discover_build_projects, parse_build_error_location,
+    MavenModuleInfo, NodePackageManager, ToolchainCandidate, WorkspaceBuildConfig,
+    WorkspaceToolchainProbe, build_command_spec, default_maven_lifecycles, discover_build_projects,
+    extract_maven_local_repository, parse_build_error_location, parse_toolchain_probe_output,
+    probe_workspace_toolchains,
 };
 pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
 pub use git::{

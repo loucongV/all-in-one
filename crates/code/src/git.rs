@@ -413,6 +413,38 @@ impl GitRepoInfo {
         Ok(out.trim().to_owned())
     }
 
+    pub async fn create_branch_from(
+        &self,
+        name: &str,
+        start_point: &str,
+        checkout: bool,
+    ) -> Result<String> {
+        let trimmed = name.trim();
+        let base = start_point.trim();
+        if trimmed.is_empty() {
+            bail!("新分支名称不能为空");
+        }
+        if base.is_empty() {
+            return self.create_branch(trimmed, checkout).await;
+        }
+        let args = if checkout {
+            vec!["checkout", "-b", trimmed, base]
+        } else {
+            vec!["branch", trimmed, base]
+        };
+        let out = self.run_git_checked(&args).await?;
+        Ok(out.trim().to_owned())
+    }
+
+    pub async fn checkout_revision(&self, rev: &str) -> Result<String> {
+        let trimmed = rev.trim();
+        if trimmed.is_empty() {
+            bail!("请输入标签、分支或提交哈希");
+        }
+        let out = self.run_git_checked(&["checkout", trimmed]).await?;
+        Ok(out.trim().to_owned())
+    }
+
     pub async fn merge_branch(&self, name: &str) -> Result<String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
