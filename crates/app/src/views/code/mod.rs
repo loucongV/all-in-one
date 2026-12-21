@@ -188,6 +188,20 @@ pub enum CodeKeyOutcome {
     ToggleSidebar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CodePanelResizeTarget {
+    BuildRightPanel,
+    BuildBottomOutput,
+    GitBottomLog,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CodePanelResize {
+    pub target: CodePanelResizeTarget,
+    pub start_pos: gpui::Point<gpui::Pixels>,
+    pub start_size: f32,
+}
+
 pub(super) struct OpenBuffer {
     pub language: LanguageId,
     pub editor: Entity<EditorState>,
@@ -267,6 +281,7 @@ pub struct CodeWorkbenchView {
     pub(super) notice_seq: u64,
     pub(super) git: git::GitState,
     pub(super) build: build::BuildState,
+    pub(super) panel_resize: Option<CodePanelResize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -465,6 +480,7 @@ impl CodeWorkbenchView {
             notice_seq: 0,
             git,
             build,
+            panel_resize: None,
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -488,6 +504,36 @@ impl CodeWorkbenchView {
             view.load_workspace_session(&active_id, window, cx);
         }
         view
+    }
+
+    pub(super) fn resize_code_panel(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window) {
+        let Some(drag) = self.panel_resize else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        match drag.target {
+            CodePanelResizeTarget::BuildRightPanel => {
+                let max_w = (f32::from(viewport.width) - 420.0).max(260.0);
+                self.build.panel_width =
+                    (drag.start_size + f32::from(drag.start_pos.x - position.x)).clamp(220.0, max_w);
+            }
+            CodePanelResizeTarget::BuildBottomOutput => {
+                let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
+                self.build.output_height =
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(120.0, max_h);
+            }
+            CodePanelResizeTarget::GitBottomLog => {
+                let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
+                self.git.log_height =
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(140.0, max_h);
+            }
+        }
+    }
+
+    pub(super) fn finish_code_panel_resize(&mut self, cx: &mut Context<Self>) {
+        if self.panel_resize.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn active_workspace(&self) -> Option<&CodeWorkspaceState> {

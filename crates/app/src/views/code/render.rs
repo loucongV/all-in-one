@@ -7,8 +7,9 @@ use aio_code::{HttpMethod, TreeDirRole};
 use aio_platform::ExecutionEnv;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    uniform_list,
 };
 use gpui_base::input::{GutterColumn, InputHitArea};
 use gpui_component::button::ButtonVariants as _;
@@ -19,8 +20,9 @@ use gpui_component::text::TextView;
 use super::build::CODE_RIGHT_RAIL_WIDTH;
 use super::git::CodeSideTool;
 use super::{
-    CodeOverlay, CodeWorkbenchView, CopyPathKind, EditorPane, MarkdownViewMode, NavCandidate,
-    SearchEverywhereTab, SearchResultKind, SplitDirection,
+    CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchView, CopyPathKind,
+    EditorPane, MarkdownViewMode, NavCandidate, SearchEverywhereTab, SearchResultKind,
+    SplitDirection,
 };
 use crate::views::modals::{form_input, modal_backdrop, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -57,6 +59,22 @@ impl CodeWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(self.panel_resize.is_some(), |d| {
+                d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.finish_code_panel_resize(cx);
+                        return;
+                    }
+                    this.resize_code_panel(ev.position, window);
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.finish_code_panel_resize(cx);
+                    }),
+                )
+            })
             .child(self.render_workspace_bar(cx))
             .child(
                 div()
@@ -118,13 +136,36 @@ impl CodeWorkbenchView {
                                     })
                                     .into_any_element()
                             })
-                            .when(self.git.log_open, |d| d.child(self.render_git_log_panel(cx)))
+                            .when(self.git.log_open, |d| {
+                                d.child(self.render_panel_resize_handle(
+                                    "code-resize-git-log",
+                                    CodePanelResizeTarget::GitBottomLog,
+                                    self.git.log_height,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_git_log_panel(cx))
+                            })
                             .when(self.build.output_open, |d| {
-                                d.child(self.render_build_output_panel(cx))
+                                d.child(self.render_panel_resize_handle(
+                                    "code-resize-build-output",
+                                    CodePanelResizeTarget::BuildBottomOutput,
+                                    self.build.output_height,
+                                    false,
+                                    cx,
+                                ))
+                                .child(self.render_build_output_panel(cx))
                             }),
                     )
                     .when(self.build.panel_open, |d| {
-                        d.child(self.render_build_tool_window(cx))
+                        d.child(self.render_panel_resize_handle(
+                            "code-resize-build-right",
+                            CodePanelResizeTarget::BuildRightPanel,
+                            self.build.panel_width,
+                            true,
+                            cx,
+                        ))
+                        .child(self.render_build_tool_window(cx))
                     })
                     .child(self.render_code_right_tool_rail(cx)),
             )
@@ -132,6 +173,41 @@ impl CodeWorkbenchView {
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
             })
+    }
+
+    fn render_panel_resize_handle(
+        &self,
+        id: &'static str,
+        target: CodePanelResizeTarget,
+        current_size: f32,
+        vertical_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.panel_resize.is_some_and(|r| r.target == target);
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .bg(if active { c(ACCENT_BLUE) } else { c(BG_CHROME) })
+            .border_color(c(BORDER_SUBTLE))
+            .when(vertical_bar, |d| {
+                d.w(px(4.0)).h_full().border_l_1().cursor_col_resize()
+            })
+            .when(!vertical_bar, |d| {
+                d.h(px(4.0)).w_full().border_t_1().cursor_row_resize()
+            })
+            .hover(|s| s.bg(c(ACCENT_BLUE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.panel_resize = Some(CodePanelResize {
+                        target,
+                        start_pos: ev.position,
+                        start_size: current_size,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
     }
 
     fn render_code_right_tool_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {

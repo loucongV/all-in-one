@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, px,
 };
 
-use super::{CODE_BUILD_PANEL_WIDTH, build_kind_color};
+use super::build_kind_color;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, BG_CARD, BG_CHROME,
     BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
@@ -25,12 +25,10 @@ impl CodeWorkbenchView {
             || !self.build.active_config.maven_local_repo.is_empty();
 
         div()
-            .w(px(CODE_BUILD_PANEL_WIDTH))
+            .w(px(self.build.panel_width))
             .h_full()
             .flex_shrink_0()
             .bg(c(TREE_BG))
-            .border_l_1()
-            .border_color(c(BORDER_SUBTLE))
             .flex()
             .flex_col()
             .overflow_hidden()

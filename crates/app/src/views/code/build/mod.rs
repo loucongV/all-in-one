@@ -46,6 +46,7 @@ pub struct BuildOutputLine {
 
 pub struct BuildState {
     pub panel_open: bool,
+    pub panel_width: f32,
     pub output_open: bool,
     pub output_height: f32,
 
@@ -108,6 +109,7 @@ impl BuildState {
 
         Self {
             panel_open: false,
+            panel_width: CODE_BUILD_PANEL_WIDTH,
             output_open: false,
             output_height: 248.0,
             config_store,
