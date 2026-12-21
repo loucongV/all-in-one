@@ -9,8 +9,9 @@ use gpui::{
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea, TextareaState};
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
+use std::collections::BTreeSet;
 
 use super::{VaultEvent, VaultFilter, VaultView};
 use crate::theme::{
@@ -1018,12 +1019,15 @@ impl VaultView {
         };
 
         let kind_dropdown = matched_dropdown_menu(
-            attr_dropdown_trigger(
+            attr_row_button(
                 "ve-attr-kind",
                 "类型",
                 kind.label_zh().to_owned(),
                 kind_color,
+                true,
                 Some((kind_ic, kind_color)),
+                IconName::ChevronDown,
+                TEXT_MUTED,
             ),
             true,
             232.0,
@@ -1047,7 +1051,16 @@ impl VaultView {
         );
 
         let env_dropdown = matched_dropdown_menu(
-            attr_dropdown_trigger("ve-attr-env", "环境", env_text, env_color, None),
+            attr_row_button(
+                "ve-attr-env",
+                "环境",
+                env_text,
+                env_color,
+                current_env.is_some(),
+                None,
+                IconName::ChevronDown,
+                TEXT_MUTED,
+            ),
             true,
             232.0,
             move |mut menu, _, _| {
@@ -1081,7 +1094,7 @@ impl VaultView {
         );
 
         let bind_dropdown = matched_dropdown_menu(
-            attr_dropdown_trigger(
+            attr_row_button(
                 "ve-attr-bind",
                 "自动填密",
                 bind_label,
@@ -1090,7 +1103,10 @@ impl VaultView {
                 } else {
                     TEXT_MUTED
                 },
+                current_bind.is_some(),
                 None,
+                IconName::ChevronDown,
+                TEXT_MUTED,
             ),
             true,
             232.0,
@@ -1505,7 +1521,7 @@ impl VaultView {
                             .bg(c(BG_CANVAS))
                             .border_l_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .px_6()
+                            .px_5()
                             .py_6()
                             .flex()
                             .flex_col()
@@ -1525,65 +1541,39 @@ impl VaultView {
                                 col.child(bind_dropdown)
                             })
                             .child(
-                                div()
-                                    .id("ve-attr-pin")
-                                    .h(px(38.0))
-                                    .px_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form_pinned = !this.form_pinned;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(68.0))
-                                            .flex_shrink_0()
-                                            .text_size(fs(12.5))
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child("置顶"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(fs(12.5))
-                                                    .font_weight(if self.form_pinned {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if self.form_pinned {
-                                                        c(ACCENT_AMBER)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    })
-                                                    .child(if self.form_pinned {
-                                                        "已置顶"
-                                                    } else {
-                                                        "否"
-                                                    }),
-                                            )
-                                            .child(icon(IconName::Pin, 12.0).text_color(
-                                                if self.form_pinned {
-                                                    c(ACCENT_AMBER)
-                                                } else {
-                                                    c(TEXT_MUTED)
-                                                },
-                                            )),
-                                    ),
+                                attr_row_button(
+                                    "ve-attr-pin",
+                                    "置顶",
+                                    if self.form_pinned {
+                                        "已置顶".to_owned()
+                                    } else {
+                                        "否".to_owned()
+                                    },
+                                    if self.form_pinned {
+                                        ACCENT_AMBER
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                    self.form_pinned,
+                                    None,
+                                    IconName::Pin,
+                                    if self.form_pinned {
+                                        ACCENT_AMBER
+                                    } else {
+                                        TEXT_MUTED
+                                    },
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.form_pinned = !this.form_pinned;
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 div()
                                     .mt_3()
+                                    .pt_4()
+                                    .border_t_1()
+                                    .border_color(c(BORDER_SUBTLE))
                                     .px_2()
                                     .flex()
                                     .flex_col()
@@ -1594,16 +1584,109 @@ impl VaultView {
                                             .text_color(c(TEXT_SECONDARY))
                                             .child("标签"),
                                     )
-                                    .child(
-                                        Input::new(&self.tags_input)
-                                            .h(px(34.0))
-                                            .px_2p5()
-                                            .bg(c(BG_CANVAS))
-                                            .text_size(fs(12.5)),
-                                    ),
+                                    .child(self.render_form_tag_editor(cx)),
                             ),
                     ),
             )
+            .into_any_element()
+    }
+    fn render_form_tag_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let known: BTreeSet<String> = self
+            .entries
+            .iter()
+            .flat_map(|e| e.tags.iter())
+            .filter(|t| {
+                !self
+                    .form_tags
+                    .iter()
+                    .any(|selected| selected.eq_ignore_ascii_case(t))
+            })
+            .cloned()
+            .collect();
+        let view = cx.entity().downgrade();
+        let input = self.tags_input.clone();
+
+        let tags_row = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_1p5()
+            .children(self.form_tags.iter().enumerate().map(|(i, tag)| {
+                let tag = tag.clone();
+                Button::new(("remove-vault-tag", i))
+                    .xsmall()
+                    .ghost()
+                    .bg(c(BG_ACTIVE))
+                    .tooltip(format!("移除标签「{tag}」"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().max_w(px(140.0)).truncate().child(tag.clone()))
+                            .child(icon(IconName::X, 11.0)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.form_tags.retain(|name| name != &tag);
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                div()
+                    .min_w(px(108.0))
+                    .flex_1()
+                    .child(Input::new(&self.tags_input).small().appearance(false)),
+            );
+
+        let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+        let probe_slot = std::rc::Rc::clone(&measured);
+        crate::views::modals::form_input_frame(false)
+            .relative()
+            .min_h(px(34.0))
+            .py_1()
+            .gap_1()
+            .when(!self.form_tags.is_empty(), |d| d.pl_1p5())
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            })
+            .child(crate::theme::width_probe(probe_slot))
+            .child(tags_row)
+            .when(!known.is_empty(), |d| {
+                d.pr_1().child(
+                    action_button("ve-choose-tag")
+                        .icon(IconName::ChevronDown)
+                        .tooltip("选择已有标签")
+                        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
+                            for tag in &known {
+                                let view = view.clone();
+                                let tag = tag.clone();
+                                menu = menu.item(PopupMenuItem::new(tag.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            if !this
+                                                .form_tags
+                                                .iter()
+                                                .any(|s| s.eq_ignore_ascii_case(&tag))
+                                            {
+                                                this.form_tags.push(tag.clone());
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                            let w = measured.get();
+                            let width = px(if w > 1.0 { w } else { 220.0 });
+                            menu.min_w(width)
+                                .max_w(width)
+                                .max_h(px(230.0))
+                                .scrollable(true)
+                        }),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1649,17 +1732,21 @@ fn editorial_textarea(state: &Entity<TextareaState>, mono: bool) -> Textarea {
     ta
 }
 
-fn attr_dropdown_trigger(
+#[allow(clippy::too_many_arguments)]
+fn attr_row_button(
     id: &'static str,
     label: &'static str,
     value: String,
     value_color: u32,
+    value_emphasized: bool,
     value_icon: Option<(IconName, u32)>,
+    trailing_icon: IconName,
+    trailing_color: u32,
 ) -> Button {
     Button::new(id)
         .ghost()
         .w_full()
-        .h(px(38.0))
+        .h(px(36.0))
         .px_2()
         .rounded_md()
         .child(
@@ -1667,11 +1754,10 @@ fn attr_dropdown_trigger(
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap_3()
                 .child(
                     div()
-                        .w(px(68.0))
+                        .w(px(64.0))
                         .flex_shrink_0()
                         .text_left()
                         .text_size(fs(12.5))
@@ -1685,29 +1771,32 @@ fn attr_dropdown_trigger(
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap_1p5()
+                        .when_some(value_icon, |row, (ic, col)| {
+                            row.child(icon(ic, 12.5).text_color(c(col)))
+                        })
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .when_some(value_icon, |row, (ic, col)| {
-                                    row.child(icon(ic, 12.5).text_color(c(col)))
+                                .truncate()
+                                .text_size(fs(12.5))
+                                .font_weight(if value_emphasized {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
                                 })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(fs(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c(value_color))
-                                        .child(value),
-                                ),
-                        )
-                        .child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED))),
+                                .text_color(c(value_color))
+                                .child(value),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(icon(trailing_icon, 12.0).text_color(c(trailing_color))),
                 ),
         )
 }

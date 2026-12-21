@@ -63,6 +63,7 @@ pub struct VaultView {
     pub(super) form_md_mode: MarkdownEditorMode,
     pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
+    pub(super) form_tags: Vec<String>,
     pub(super) form_pinned: bool,
     pub(super) form_binding: Option<VaultTerminalBinding>,
     pub(super) form_has_existing_secret: bool,
@@ -89,7 +90,7 @@ impl VaultView {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
         let title_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入名称，如：WSL sudo 密码 / 测试环境 MySQL..."));
-        let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("sudo, mysql, k8s"));
+        let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签后按回车"));
         let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号 / AppID"));
         let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("主机 / 地址 / URL"));
         let secret_input = cx.new(|cx| {
@@ -128,6 +129,11 @@ impl VaultView {
             }
             _ => {}
         });
+        let sub_tags = cx.subscribe_in(&tags_input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && this.editing {
+                this.add_form_tags(window, cx);
+            }
+        });
         let sub_extra =
             cx.subscribe_in(&extra_secrets_input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -154,6 +160,7 @@ impl VaultView {
             form_md_mode: MarkdownEditorMode::Edit,
             form_kind: VaultEntryKind::Secret,
             form_env: None,
+            form_tags: Vec::new(),
             form_pinned: false,
             form_binding: None,
             form_has_existing_secret: false,
@@ -167,7 +174,7 @@ impl VaultView {
             extra_secrets_input,
             content_input,
             notes_input,
-            _subs: vec![sub_search, sub_secret, sub_extra],
+            _subs: vec![sub_search, sub_secret, sub_tags, sub_extra],
         }
     }
 
@@ -262,6 +269,16 @@ impl VaultView {
         cx.notify();
     }
 
+    pub(super) fn add_form_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.tags_input.read(cx).value().to_string();
+        append_vault_tags(&mut self.form_tags, &raw);
+        self.tags_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub fn start_new_entry(
         &mut self,
         kind: VaultEntryKind,
@@ -279,6 +296,7 @@ impl VaultView {
         };
         self.form_kind = kind;
         self.form_env = None;
+        self.form_tags.clear();
         self.form_pinned = false;
         self.form_binding = None;
         self.form_has_existing_secret = false;
@@ -317,6 +335,7 @@ impl VaultView {
         self.editing_id = Some(entry.id.clone());
         self.form_kind = entry.kind;
         self.form_env = entry.env;
+        self.form_tags = entry.tags.clone();
         self.form_pinned = entry.pinned;
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
@@ -340,7 +359,7 @@ impl VaultView {
         self.title_input
             .update(cx, |s, cx| s.set_value(entry.title.clone(), window, cx));
         self.tags_input
-            .update(cx, |s, cx| s.set_value(entry.tags.join(", "), window, cx));
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.username_input
             .update(cx, |s, cx| s.set_value(entry.username.clone(), window, cx));
         self.target_input
@@ -413,12 +432,15 @@ impl VaultView {
             None
         };
 
+        let mut tags = self.form_tags.clone();
+        append_vault_tags(&mut tags, &self.tags_input.read(cx).value());
+
         let draft = VaultEntryDraft {
             id: self.editing_id.clone(),
             kind: self.form_kind,
             title,
             env: self.form_env,
-            tags: parse_tags(&self.tags_input.read(cx).value()),
+            tags,
             pinned: self.form_pinned,
             username: self.username_input.read(cx).value().trim().to_owned(),
             target,
@@ -607,10 +629,31 @@ pub(super) fn parse_extra_secrets(raw: &str) -> Vec<VaultSecretField> {
         .collect()
 }
 
+pub(super) fn append_vault_tags(tags: &mut Vec<String>, raw: &str) {
+    for tag in parse_tags(raw) {
+        if !tags.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
+            tags.push(tag);
+        }
+    }
+}
+
 pub(super) fn format_extra_secrets(fields: &[VaultSecretField]) -> String {
     fields
         .iter()
         .map(|f| format!("{}={}", f.label, f.value))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_vault_tags;
+
+    #[test]
+    fn appending_vault_tags_deduplicates_case_insensitively_and_preserves_order() {
+        let mut tags = vec!["sudo".to_owned()];
+        append_vault_tags(&mut tags, " #SUDO, mysql，k8s  #测试 ");
+        append_vault_tags(&mut tags, "k8s, Redis");
+        assert_eq!(tags, vec!["sudo", "mysql", "k8s", "测试", "Redis"]);
+    }
 }
