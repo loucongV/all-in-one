@@ -35,7 +35,11 @@ impl AioApp {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let snap = self.current_snapshot();
+        let snap = if self.code_split_awaiting_session {
+            None
+        } else {
+            self.current_snapshot()
+        };
         let active_sid = self.selected_session_id.clone();
         let matching_pid = self.matching_project_id_for_code_workspace(cx);
         let projects = self.service.list_projects();
@@ -460,7 +464,247 @@ impl AioApp {
                             ),
                     ),
             )
-            .child(self.render_agent_stage_inner(true, cx))
+            .child(if self.code_split_awaiting_session || snap.is_none() {
+                self.render_code_split_session_picker(cx).into_any_element()
+            } else {
+                self.render_agent_stage_inner(true, cx).into_any_element()
+            })
+    }
+
+    fn render_code_split_session_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sessions = self.build_code_agent_session_options(cx);
+        let (matching, others): (Vec<_>, Vec<_>) =
+            sessions.into_iter().partition(|s| s.matches_workspace);
+        let has_refs = !self.pending_code_refs.is_empty();
+
+        let render_section = |title: &'static str,
+                              items: Vec<crate::views::code::CodeAgentSessionOption>,
+                              cx: &mut Context<Self>| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .px_1()
+                        .text_size(crate::theme::fs(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_MUTED))
+                        .child(title),
+                )
+                .children(items.into_iter().map(|sess| {
+                    let sid = sess.id.clone();
+                    let subtitle = if sess.project_name.is_empty() {
+                        sess.agent_name.to_string()
+                    } else {
+                        format!("{} · {}", sess.project_name, sess.agent_name)
+                    };
+                    div()
+                        .id(SharedString::from(format!("code-split-pick-{}", sess.id)))
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(if sess.is_active {
+                            c(ACCENT_BLUE)
+                        } else {
+                            c(BORDER_SUBTLE)
+                        })
+                        .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_session(sid.clone(), cx);
+                            this.focus_composer(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(7.0))
+                                        .h(px(7.0))
+                                        .rounded_full()
+                                        .bg(status_color(sess.status)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(sess.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(crate::theme::fs(10.5))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(subtitle),
+                                        ),
+                                ),
+                        )
+                        .child(icon(IconName::ChevronRight, 13.0).text_color(c(TEXT_MUTED)))
+                }))
+        };
+
+        let empty = matching.is_empty() && others.is_empty();
+        div()
+            .id("code-split-session-picker-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(icon(IconName::Sparkles, 15.0).text_color(c(ACCENT_BLUE)))
+                            .child(if has_refs {
+                                "选择接收代码引用的目标会话"
+                            } else {
+                                "选择或新建 AI Agent 会话"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(TEXT_MUTED))
+                            .child(if has_refs {
+                                "已暂存下方代码片段，指定会话后自动附加到输入框。"
+                            } else {
+                                "系统不会自动替你切换会话，请手动指定目标会话或新建会话。"
+                            }),
+                    ),
+            )
+            .when(has_refs, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .p_2p5()
+                        .rounded_lg()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .children(self.pending_code_refs.iter().enumerate().map(|(idx, r)| {
+                            div()
+                                .id(SharedString::from(format!("picker-code-ref-{idx}")))
+                                .h(px(24.0))
+                                .pl_2()
+                                .pr_1()
+                                .rounded_md()
+                                .bg(c(crate::theme::ACCENT_BLUE_BG))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(icon(IconName::FileCode, 11.5).text_color(c(ACCENT_BLUE)))
+                                .child(
+                                    div()
+                                        .text_size(crate::theme::fs(11.0))
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(r.chip_label()),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "picker-rm-code-ref-{idx}"
+                                        )))
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_pending_code_ref(idx, cx);
+                                        }))
+                                        .child(
+                                            icon(IconName::X, 10.0)
+                                                .text_color(c(TEXT_SECONDARY)),
+                                        ),
+                                )
+                        })),
+                )
+            })
+            .when(!matching.is_empty(), |d| {
+                d.child(render_section("当前代码工作区会话", matching, cx))
+            })
+            .when(!others.is_empty(), |d| {
+                d.child(render_section(
+                    if self
+                        .matching_project_id_for_code_workspace(cx)
+                        .is_some()
+                    {
+                        "其他工作区会话"
+                    } else {
+                        "全部会话"
+                    },
+                    others,
+                    cx,
+                ))
+            })
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .py_6()
+                        .text_xs()
+                        .text_color(c(TEXT_MUTED))
+                        .child("暂无活跃会话，请点击下方按钮新建一个会话。"),
+                )
+            })
+            .child(
+                div().pt_1().child(
+                    action_button("code-split-picker-new-session")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(if has_refs {
+                            "新建会话并带入引用"
+                        } else {
+                            "新建会话"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_session_modal_for_code_split(window, cx);
+                        })),
+                ),
+            )
     }
 
     fn render_agent_stage_inner(
@@ -958,6 +1202,8 @@ impl AioApp {
                             });
                             div()
                                 .w_full()
+                                .min_w_0()
+                                .overflow_x_hidden()
                                 .when(embedded_in_code, |d| d.px_3())
                                 .when(!embedded_in_code, |d| d.px_5())
                                 .pt(if ix == 0 { px(16.0) } else { px(0.0) })
@@ -967,8 +1213,9 @@ impl AioApp {
                                 .child(
                                     div()
                                         .w_full()
+                                        .min_w_0()
                                         .max_w(gpui::rems(56.0))
-                                        .flex_none()
+                                        .overflow_x_hidden()
                                         .child(content),
                                 )
                                 .into_any_element()

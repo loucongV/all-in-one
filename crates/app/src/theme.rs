@@ -94,7 +94,7 @@ pub const INSPECTOR_WIDTH: f32 = 560.0;
 pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
 pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
-pub const UI_FONT_SIZE_MIN: u8 = 14;
+pub const UI_FONT_SIZE_MIN: u8 = 12;
 pub const UI_FONT_SIZE_MAX: u8 = 24;
 pub const UI_FONT_SIZE_DEFAULT: u8 = 16;
 
@@ -104,15 +104,19 @@ pub fn fs(base_px: f32) -> Rems {
     rems(base_px / 16.0)
 }
 
-/// Picks a comfortable initial UI font size from the primary display's logical width
-/// when the user has not saved an explicit override.
-pub fn recommended_ui_font_size(display_width_px: f32) -> u8 {
-    if display_width_px >= 2200.0 {
-        19
-    } else if display_width_px >= 1700.0 {
-        17
+/// Picks a comfortable UI font size from the current logical window/display width
+/// when the user has not saved an explicit override (`ui_font_size = None`).
+pub fn recommended_ui_font_size(logical_width_px: f32) -> u8 {
+    if logical_width_px >= 2300.0 {
+        18
+    } else if logical_width_px >= 1800.0 {
+        16
+    } else if logical_width_px >= 1480.0 {
+        15
+    } else if logical_width_px >= 1220.0 {
+        14
     } else {
-        UI_FONT_SIZE_DEFAULT
+        13
     }
 }
 
@@ -426,9 +430,11 @@ mod tests {
 
     #[test]
     fn scales_ui_font_size_for_large_displays_and_converts_base_px_to_rems() {
-        assert_eq!(recommended_ui_font_size(1440.0), 16);
-        assert_eq!(recommended_ui_font_size(1920.0), 17);
-        assert_eq!(recommended_ui_font_size(2560.0), 19);
+        assert_eq!(recommended_ui_font_size(1100.0), 13);
+        assert_eq!(recommended_ui_font_size(1360.0), 14);
+        assert_eq!(recommended_ui_font_size(1600.0), 15);
+        assert_eq!(recommended_ui_font_size(1920.0), 16);
+        assert_eq!(recommended_ui_font_size(2560.0), 18);
         assert!((fs(16.0).0 - 1.0).abs() < f32::EPSILON);
         assert!((fs(12.0).0 - 0.75).abs() < f32::EPSILON);
     }

@@ -14,9 +14,20 @@ mod render;
 pub mod snippet;
 mod workspace_browser;
 
-pub use snippet::{CodeSnippetRef, compose_prompt_with_code_refs};
+pub use snippet::{
+    CodeAgentSessionOption, CodeSnippetRef, compose_prompt_with_code_refs,
+};
 
-gpui::actions!(code_editor, [QuoteSelectionToAgent]);
+gpui::actions!(
+    code_editor,
+    [
+        QuoteSelectionToAgent,
+        CopyEditorAbsolutePath,
+        CopyEditorRelativePath,
+        CopyEditorFileName,
+        CopyEditorPathWithLine,
+    ]
+);
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -188,7 +199,12 @@ pub enum CodeWorkbenchEvent {
     ToggleSidebar,
     EnsureSidebarOpen,
     ToggleAgentSplit,
-    QuoteCodeToAgent(CodeSnippetRef),
+    QuoteCodeToSession {
+        snippet: CodeSnippetRef,
+        session_id: String,
+    },
+    QuoteCodeToNewSession(CodeSnippetRef),
+    QuoteCodePromptSession(CodeSnippetRef),
 }
 
 /// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.
@@ -232,7 +248,10 @@ pub(super) struct OpenBuffer {
     pub gutter_scan_seq: u64,
     _gutter_nav_decorations: LineDecorationCollection,
     pub selection_stack: Vec<std::ops::Range<usize>>,
+    pub last_selection: std::ops::Range<usize>,
+    pub last_selection_scroll: gpui::Point<gpui::Pixels>,
     _sub: Subscription,
+    _observe_sub: Subscription,
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +318,7 @@ pub struct CodeWorkbenchView {
     pub(super) build: build::BuildState,
     pub(super) panel_resize: Option<CodePanelResize>,
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
+    pub(super) editor_dragging_selection: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -531,6 +551,7 @@ impl CodeWorkbenchView {
             build,
             panel_resize: None,
             hovered_gutter_nav: None,
+            editor_dragging_selection: false,
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -683,10 +704,58 @@ impl CodeWorkbenchView {
         if let Some(target_path) = target
             && let Some(snippet) = self.extract_code_snippet_for_path(&target_path, cx)
         {
-            cx.emit(CodeWorkbenchEvent::QuoteCodeToAgent(snippet));
+            cx.emit(CodeWorkbenchEvent::QuoteCodePromptSession(snippet));
             return;
         }
         cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
+    }
+
+    pub fn quote_file_to_session(
+        &mut self,
+        path: PathBuf,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(snippet) = self.extract_code_snippet_for_path(&path, cx) {
+            cx.emit(CodeWorkbenchEvent::QuoteCodeToSession {
+                snippet,
+                session_id,
+            });
+        }
+    }
+
+    pub fn quote_file_to_new_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(snippet) = self.extract_code_snippet_for_path(&path, cx) {
+            cx.emit(CodeWorkbenchEvent::QuoteCodeToNewSession(snippet));
+        }
+    }
+
+    /// Observes `EditorState` and notifies `CodeWorkbenchView` only when a non-empty text
+    /// selection appears, changes, clears, or scrolls—ignoring idle caret blink ticks.
+    fn observe_editor_selection(
+        &self,
+        path: PathBuf,
+        editor: &Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.observe(editor, move |this, ed, cx| {
+            let state = ed.read(cx);
+            let sel = state.selected_range();
+            let scroll = state.scroll_offset();
+            if let Some(buf) = this.buffers.get_mut(&path) {
+                let was_non_empty = !buf.last_selection.is_empty();
+                let is_non_empty = !sel.is_empty();
+                let changed = buf.last_selection != sel
+                    || (is_non_empty && buf.last_selection_scroll != scroll);
+                if changed {
+                    buf.last_selection = sel;
+                    buf.last_selection_scroll = scroll;
+                    if was_non_empty || is_non_empty {
+                        cx.notify();
+                    }
+                }
+            }
+        })
     }
 
     fn active_workspace_mut(&mut self) -> Option<&mut CodeWorkspaceState> {
@@ -1403,6 +1472,7 @@ impl CodeWorkbenchView {
         let lsp_text = loaded.text.clone();
         let lsp_lang = language.clone();
         let lsp_doc_attach = Arc::clone(&lsp_doc);
+        let observe_sub = self.observe_editor_selection(path_owned.clone(), &editor, cx);
 
         self.buffers.insert(
             path_owned.clone(),
@@ -1421,7 +1491,10 @@ impl CodeWorkbenchView {
                 gutter_scan_seq: 0,
                 _gutter_nav_decorations: gutter_nav_decorations,
                 selection_stack: Vec::new(),
+                last_selection: 0..0,
+                last_selection_scroll: gpui::Point::default(),
                 _sub: sub,
+                _observe_sub: observe_sub,
             },
         );
         self.attach_buffer_to_lsp(path_owned, lsp_text, lsp_lang, lsp_doc_attach, window, cx);
@@ -1520,6 +1593,7 @@ impl CodeWorkbenchView {
             })
             .detach();
 
+            let observe_sub = self.observe_editor_selection(key.clone(), &editor, cx);
             self.buffers.insert(
                 key.clone(),
                 OpenBuffer {
@@ -1537,7 +1611,10 @@ impl CodeWorkbenchView {
                     gutter_scan_seq: 0,
                     _gutter_nav_decorations: gutter_nav_decorations,
                     selection_stack: Vec::new(),
+                    last_selection: 0..0,
+                    last_selection_scroll: gpui::Point::default(),
                     _sub: sub,
+                    _observe_sub: observe_sub,
                 },
             );
         }

@@ -27,8 +27,8 @@ use crate::theme::{
     INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::code::{
-    CodeKeyOutcome, CodeSnippetRef, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
-    compose_prompt_with_code_refs,
+    CodeAgentSessionOption, CodeKeyOutcome, CodeSnippetRef, CodeWorkbenchEvent, CodeWorkbenchView,
+    EditorPane, compose_prompt_with_code_refs,
 };
 use crate::views::commands::CommandDialog;
 use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
@@ -245,6 +245,7 @@ pub struct AioApp {
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
     pub ui_font_size: Option<u8>,
+    pub last_auto_ui_font_size: Option<u8>,
     pub settings_section: SettingsSection,
     pub dock_open: bool,
     pub dock_height: f32,
@@ -289,6 +290,7 @@ pub struct AioApp {
     pub pending_images: Vec<String>,
     pub pending_code_refs: Vec<CodeSnippetRef>,
     pub code_agent_split_open: bool,
+    pub code_split_awaiting_session: bool,
     pub code_agent_split_width: f32,
     pub image_browse_dir: String,
     pub image_browse_entries: Vec<(String, String, bool)>,
@@ -368,8 +370,17 @@ impl AioApp {
                 CodeWorkbenchEvent::ToggleAgentSplit => {
                     this.toggle_code_agent_split(window, cx);
                 }
-                CodeWorkbenchEvent::QuoteCodeToAgent(snippet) => {
-                    this.quote_code_to_agent(snippet.clone(), window, cx);
+                CodeWorkbenchEvent::QuoteCodeToSession {
+                    snippet,
+                    session_id,
+                } => {
+                    this.quote_code_to_session(snippet.clone(), session_id.clone(), window, cx);
+                }
+                CodeWorkbenchEvent::QuoteCodeToNewSession(snippet) => {
+                    this.quote_code_to_new_session(snippet.clone(), window, cx);
+                }
+                CodeWorkbenchEvent::QuoteCodePromptSession(snippet) => {
+                    this.quote_code_prompt_session(snippet.clone(), window, cx);
                 }
             },
         );
@@ -666,6 +677,7 @@ impl AioApp {
             hosts,
             terminal_prefs: prefs.terminal,
             ui_font_size: prefs.ui_font_size,
+            last_auto_ui_font_size: None,
             settings_section: SettingsSection::Agent,
             dock_open: false,
             dock_height: 278.,
@@ -719,6 +731,7 @@ impl AioApp {
             pending_images: Vec::new(),
             pending_code_refs: Vec::new(),
             code_agent_split_open: false,
+            code_split_awaiting_session: false,
             code_agent_split_width: saved_code_agent_split_width,
             image_browse_dir: dirs::home_dir()
                 .map(|d| d.to_string_lossy().into_owned())
@@ -1219,57 +1232,36 @@ impl AioApp {
         best.map(|(_, id)| id)
     }
 
-    fn ensure_session_selected_for_code_split(&mut self, cx: &mut Context<Self>) {
-        let has_valid = self.selected_session_id.as_deref().is_some_and(|sid| {
-            self.service
-                .session_snapshot(sid)
-                .is_some_and(|s| !s.record.archived)
-        });
-        if has_valid {
-            return;
-        }
+    pub fn build_code_agent_session_options(&self, cx: &gpui::App) -> Vec<CodeAgentSessionOption> {
         let matching_pid = self.matching_project_id_for_code_workspace(cx);
-        let picked = matching_pid
-            .as_deref()
-            .and_then(|pid| {
-                self.service
-                    .list_sessions(Some(pid))
-                    .into_iter()
-                    .find(|s| !s.archived)
+        let active_sid = self.selected_session_id.as_deref();
+        let project_names: HashMap<String, String> = self
+            .service
+            .list_projects()
+            .into_iter()
+            .map(|p| (p.id, p.name))
+            .collect();
+
+        self.service
+            .list_sessions(None)
+            .into_iter()
+            .filter(|s| !s.archived)
+            .map(|s| CodeAgentSessionOption {
+                matches_workspace: matching_pid.as_deref() == Some(s.project_id.as_str()),
+                is_active: active_sid == Some(s.id.as_str()),
+                project_name: project_names
+                    .get(&s.project_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                agent_name: s.agent_kind.name(),
+                status: s.status,
+                id: s.id,
+                title: s.title,
             })
-            .or_else(|| {
-                self.service
-                    .list_sessions(None)
-                    .into_iter()
-                    .find(|s| !s.archived)
-            });
-        if let Some(rec) = picked {
-            self.select_session(rec.id, cx);
-        } else if let Some(pid) = matching_pid {
-            self.selected_project_id = Some(pid);
-        }
+            .collect()
     }
 
-    pub fn toggle_code_agent_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.code_agent_split_open = !self.code_agent_split_open;
-        if self.code_agent_split_open {
-            self.ensure_session_selected_for_code_split(cx);
-            self.scroll_timeline_to_bottom(cx);
-            self.focus_composer(window, cx);
-        } else {
-            self.code.update(cx, |view, cx| {
-                view.focus_active_editor(window, cx);
-            });
-        }
-        cx.notify();
-    }
-
-    pub fn quote_code_to_agent(
-        &mut self,
-        snippet: CodeSnippetRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn push_pending_code_ref(&mut self, snippet: CodeSnippetRef) -> String {
         let label = snippet.chip_label();
         if let Some(existing) = self
             .pending_code_refs
@@ -1280,11 +1272,82 @@ impl AioApp {
         } else {
             self.pending_code_refs.push(snippet);
         }
+        label
+    }
+
+    pub fn toggle_code_agent_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_agent_split_open = !self.code_agent_split_open;
+        if self.code_agent_split_open {
+            if self.current_snapshot().is_none() {
+                self.code_split_awaiting_session = true;
+            } else if !self.code_split_awaiting_session {
+                self.scroll_timeline_to_bottom(cx);
+                self.focus_composer(window, cx);
+            }
+        } else {
+            self.code.update(cx, |view, cx| {
+                view.focus_active_editor(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn quote_code_to_session(
+        &mut self,
+        snippet: CodeSnippetRef,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.push_pending_code_ref(snippet);
+        let session_title = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| s.record.title)
+            .unwrap_or_else(|| "目标会话".to_string());
+        self.select_session(session_id, cx);
+        self.code_split_awaiting_session = false;
         self.code_agent_split_open = true;
-        self.ensure_session_selected_for_code_split(cx);
         self.scroll_timeline_to_bottom(cx);
         self.focus_composer(window, cx);
-        self.show_toast(format!("已引用 {label} 到对话"), cx);
+        self.show_toast(format!("已引用 {label} 到「{session_title}」"), cx);
+    }
+
+    pub fn quote_code_to_new_session(
+        &mut self,
+        snippet: CodeSnippetRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.push_pending_code_ref(snippet);
+        self.code_agent_split_open = true;
+        self.code_split_awaiting_session = true;
+        self.open_new_session_modal_for_code_split(window, cx);
+        self.show_toast(format!("已暂存引用 {label}，新建会话后自动带入"), cx);
+    }
+
+    /// Invoked by `Ctrl+L` or editor context menu when no specific session was clicked:
+    /// if a session is already visibly open in the right split pane, quotes into it;
+    /// otherwise opens the explicit session picker in the split pane instead of auto-selecting.
+    pub fn quote_code_prompt_session(
+        &mut self,
+        snippet: CodeSnippetRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = self.push_pending_code_ref(snippet);
+        if self.code_agent_split_open
+            && !self.code_split_awaiting_session
+            && self.current_snapshot().is_some()
+        {
+            self.scroll_timeline_to_bottom(cx);
+            self.focus_composer(window, cx);
+            self.show_toast(format!("已引用 {label} 到当前分屏会话"), cx);
+        } else {
+            self.code_agent_split_open = true;
+            self.code_split_awaiting_session = true;
+            self.show_toast(format!("已暂存 {label}，请选择目标会话"), cx);
+        }
     }
 
     pub fn open_new_session_modal_for_code_split(
@@ -1704,6 +1767,7 @@ impl AioApp {
                         app.selected_project_id = Some(project_id);
                         app.dock_open = false;
                         app.selected_session_id = Some(rec.id);
+                        app.code_split_awaiting_session = false;
                         app.refresh_current_agent(false);
                         app.save_ui_prefs();
                         app.refresh_changed_files(cx);
@@ -1807,6 +1871,7 @@ impl AioApp {
     pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {
         self.ui_font_size
             .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX))
+            .or(self.last_auto_ui_font_size)
             .unwrap_or_else(|| {
                 cx.primary_display()
                     .map(|d| {
@@ -1819,13 +1884,16 @@ impl AioApp {
     pub fn set_ui_font_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
         self.ui_font_size = size
             .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX));
+        if self.ui_font_size.is_none() {
+            self.last_auto_ui_font_size = None;
+        }
         let applied = self.effective_ui_font_size(cx);
         crate::theme::apply_ui_font_size(applied, cx);
         self.save_ui_prefs();
         let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
             .round() as u32;
         if self.ui_font_size.is_none() {
-            self.show_toast(format!("已恢复默认界面字号 · {applied}px ({pct}%)"), cx);
+            self.show_toast(format!("已恢复分辨率自适应字号 · {applied}px ({pct}%)"), cx);
         } else {
             self.show_toast(format!("界面字号 · {applied}px ({pct}%)"), cx);
         }
@@ -1852,6 +1920,7 @@ impl AioApp {
             self.dock_open = false;
         }
         self.selected_session_id = Some(sid.clone());
+        self.code_split_awaiting_session = false;
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
         }
@@ -2723,6 +2792,24 @@ impl AioApp {
 
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.ui_font_size.is_none() {
+            let viewport_w = f32::from(window.viewport_size().width);
+            let ref_w = if viewport_w > 100.0 {
+                viewport_w
+            } else {
+                window
+                    .display(cx)
+                    .or_else(|| cx.primary_display())
+                    .map(|d| f32::from(d.bounds().size.width))
+                    .unwrap_or(1440.0)
+            };
+            let auto_size = crate::theme::recommended_ui_font_size(ref_w);
+            if self.last_auto_ui_font_size != Some(auto_size) {
+                self.last_auto_ui_font_size = Some(auto_size);
+                crate::theme::apply_ui_font_size(auto_size, cx);
+                window.set_rem_size(px(f32::from(auto_size)));
+            }
+        }
         let radii = window_corner_radii(window, cx);
         // Note: `gpui_component::Root` already wraps the window in `window_border()`
         // outside `TextSelectionLayer`. Adding a second `window_border()` inside `AioApp`
@@ -2780,10 +2867,9 @@ impl Render for AioApp {
                             (win_w - right_pad - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
                     }
                     ResizeTarget::CodeAgentSplit => {
-                        let max_w = (workspace_width * 0.65).max(420.0);
-                        this.code_agent_split_width = (win_w - right_pad - mx)
-                            .round()
-                            .clamp(CODE_AGENT_SPLIT_MIN_WIDTH, max_w);
+                        let (min_w, max_w) = code_agent_split_bounds(workspace_width);
+                        this.code_agent_split_width =
+                            (win_w - right_pad - mx).round().clamp(min_w, max_w);
                     }
                 }
                 cx.notify();
@@ -2829,7 +2915,18 @@ impl Render for AioApp {
                         let workspace_width = f32::from(
                             window.viewport_size().width - paddings.left - paddings.right,
                         ) - RAIL_WIDTH;
-                        let sidebar = self.sidebar_layout(workspace_width);
+                        let (code_split_min, code_split_max) =
+                            code_agent_split_bounds(workspace_width);
+                        let code_split_w = self
+                            .code_agent_split_width
+                            .clamp(code_split_min, code_split_max);
+                        let sidebar_workspace_width =
+                            if self.domain == DomainTab::Code && self.code_agent_split_open {
+                                (workspace_width - code_split_w - 4.0).max(320.0)
+                            } else {
+                                workspace_width
+                            };
+                        let sidebar = self.sidebar_layout(sidebar_workspace_width);
                         let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
                         let inspector = InspectorLayout::new(
                             stage_width,
@@ -2878,10 +2975,9 @@ impl Render for AioApp {
                                         DomainTab::Code => {
                                             let agent_split_open = self.code_agent_split_open;
                                             let agent_running = self.is_active_session_running();
-                                            let split_max = (workspace_width * 0.65).max(420.0);
-                                            let split_w = self
-                                                .code_agent_split_width
-                                                .clamp(CODE_AGENT_SPLIT_MIN_WIDTH, split_max);
+                                            let agent_sessions =
+                                                self.build_code_agent_session_options(cx);
+                                            let split_w = code_split_w;
                                             div()
                                                 .relative()
                                                 .flex_1()
@@ -2901,6 +2997,7 @@ impl Render for AioApp {
                                                                 sidebar,
                                                                 agent_split_open,
                                                                 agent_running,
+                                                                &agent_sessions,
                                                                 window,
                                                                 cx,
                                                             )
@@ -3031,6 +3128,15 @@ pub(crate) fn resolve_attachment_host_path_for_env(
         return PathBuf::from(raw_path);
     }
     env.to_host_path(raw_path)
+}
+
+fn code_agent_split_bounds(workspace_width: f32) -> (f32, f32) {
+    let min_code_width = 320.0;
+    let max_w = (workspace_width - min_code_width)
+        .min((workspace_width * 0.62).max(280.0))
+        .max(260.0);
+    let min_w = CODE_AGENT_SPLIT_MIN_WIDTH.min(max_w);
+    (min_w, max_w)
 }
 
 fn normalize_path_for_match(path: &Path) -> String {

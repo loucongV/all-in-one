@@ -5,14 +5,16 @@ use std::path::Path;
 use aio_code::TreeDirRole;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    uniform_list,
+    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, hsla, point, px, uniform_list,
 };
 use gpui_base::input::{GutterColumn, InputHitArea};
-use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::Editor;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Editor, EditorState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
 use super::build::CODE_RIGHT_RAIL_WIDTH;
@@ -23,9 +25,10 @@ use super::icons::{
 };
 use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
-    CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView,
-    CopyPathKind, EditorPane, MarkdownViewMode, QuoteSelectionToAgent, SearchEverywhereTab,
-    SplitDirection,
+    CodeAgentSessionOption, CodeOverlay, CodePanelResize, CodePanelResizeTarget,
+    CodeWorkbenchEvent, CodeWorkbenchView, CopyEditorAbsolutePath, CopyEditorFileName,
+    CopyEditorPathWithLine, CopyEditorRelativePath, CopyPathKind, EditorPane, MarkdownViewMode,
+    QuoteSelectionToAgent, SearchEverywhereTab, SplitDirection,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -34,7 +37,8 @@ use crate::theme::{
     CODE_TOOL_RAIL_WIDTH, EDITOR_BG, IconName, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, TREE_BG, TREE_DIR_NORMAL, TREE_INDENT_GUIDE, TREE_ROW_EXCLUDED_BG,
     TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, TREE_TEXT_DOTFILE,
-    TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, fs, icon, tip,
+    TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, fs, icon,
+    status_color, tip,
 };
 
 pub(super) const CODE_PROJECT_SWITCHER_WIDTH: f32 = 320.0;
@@ -45,6 +49,7 @@ impl CodeWorkbenchView {
         sidebar: Option<SidebarLayout>,
         agent_split_open: bool,
         agent_running: bool,
+        agent_sessions: &[CodeAgentSessionOption],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -121,6 +126,7 @@ impl CodeWorkbenchView {
                                     .child(self.render_editor_pane(
                                         EditorPane::Primary,
                                         has_split,
+                                        agent_sessions,
                                         cx,
                                     ))
                                     .when(has_split, |d| {
@@ -133,7 +139,12 @@ impl CodeWorkbenchView {
                                                 .when(!vertical, |s| s.w(px(1.0)).h_full())
                                                 .bg(c(BORDER_SUBTLE)),
                                         )
-                                        .child(self.render_editor_pane(EditorPane::Split, true, cx))
+                                        .child(self.render_editor_pane(
+                                            EditorPane::Split,
+                                            true,
+                                            agent_sessions,
+                                            cx,
+                                        ))
                                     })
                                     .into_any_element()
                             })
@@ -560,6 +571,7 @@ impl CodeWorkbenchView {
             .h(px(36.0))
             .w_full()
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(c(BG_CHROME))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
@@ -570,19 +582,23 @@ impl CodeWorkbenchView {
             .gap_2()
             .child(
                 // Left: IDEA New UI Project Switcher (`[F] finance ⌄`) + Git Branch Widget (`🌿 branch ⌄`)
+                // Both pills shrink fluidly on narrow/split layouts so the right-side Agent pane is never pushed off-screen.
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_w_0()
                     .child(
                         div()
                             .id("code-project-switcher-pill")
-                            .w(px(CODE_PROJECT_SWITCHER_WIDTH))
+                            .flex_1()
+                            .min_w(px(76.0))
+                            .max_w(px(CODE_PROJECT_SWITCHER_WIDTH))
                             .h(px(26.0))
                             .px_2()
                             .rounded_md()
-                            .flex_shrink_0()
                             .cursor_pointer()
                             .bg(if switcher_open {
                                 c(BG_ACTIVE)
@@ -657,11 +673,12 @@ impl CodeWorkbenchView {
                         row.child(
                             div()
                                 .id("code-vcs-branch-pill")
-                                .w(px(CODE_BRANCH_TRIGGER_WIDTH))
+                                .flex_1()
+                                .min_w(px(72.0))
+                                .max_w(px(CODE_BRANCH_TRIGGER_WIDTH))
                                 .h(px(26.0))
                                 .px_2()
                                 .rounded_md()
-                                .flex_shrink_0()
                                 .bg(if branches_open {
                                     c(BG_ACTIVE)
                                 } else {
@@ -1082,6 +1099,7 @@ impl CodeWorkbenchView {
         &self,
         pane: EditorPane,
         is_split_mode: bool,
+        agent_sessions: &[CodeAgentSessionOption],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tabs = match pane {
@@ -1200,7 +1218,12 @@ impl CodeWorkbenchView {
                                 .when(!readonly, |d| {
                                     d.child(render_file_icon(&raw_name, raw_name.starts_with('.')))
                                 })
-                                .child(label)
+                                .child(
+                                    div()
+                                        .max_w(px(190.0))
+                                        .truncate()
+                                        .child(label),
+                                )
                                 .when(dirty, |d| {
                                     d.child(
                                         div()
@@ -1444,7 +1467,7 @@ impl CodeWorkbenchView {
                         })),
                 )
                 .when_some(active_path, |d, path| {
-                    let breadcrumb = self.render_breadcrumb(&path, pane, cx);
+                    let breadcrumb = self.render_breadcrumb(&path, pane, agent_sessions, cx);
                     let content_el = self.buffers.get(&path).map(|buf| {
                         let is_md = is_markdown_path(&path);
                         let md_mode = if is_md {
@@ -1458,10 +1481,23 @@ impl CodeWorkbenchView {
                             .hovered_gutter_nav
                             .as_ref()
                             .is_some_and(|(p, _)| p == &path);
-                        let make_editor = || {
+                        let selection_pill_pos = if !self.editor_dragging_selection {
+                            selection_toolbar_position(buf.editor.read(cx))
+                        } else {
+                            None
+                        };
+                        let sel_chip_label = selection_pill_pos.and_then(|_| {
+                            self.extract_code_snippet_for_path(&path, cx)
+                                .map(|s| s.chip_label())
+                        });
+                        let make_editor = |cx: &mut Context<Self>| {
                             let click_path = editor_path.clone();
                             let move_path = editor_path.clone();
                             let action_path = editor_path.clone();
+                            let copy_abs_path = editor_path.clone();
+                            let copy_rel_path = editor_path.clone();
+                            let copy_name_path = editor_path.clone();
+                            let copy_line_path = editor_path.clone();
                             let editor_for_menu = buf.editor.clone();
                             div()
                                 .relative()
@@ -1475,8 +1511,50 @@ impl CodeWorkbenchView {
                                         this.quote_file_to_agent(Some(action_path.clone()), cx);
                                     },
                                 ))
+                                .on_action(cx.listener(
+                                    move |this, _: &CopyEditorAbsolutePath, _window, cx| {
+                                        this.copy_tab_path(
+                                            &copy_abs_path,
+                                            CopyPathKind::Absolute,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .on_action(cx.listener(
+                                    move |this, _: &CopyEditorRelativePath, _window, cx| {
+                                        this.copy_tab_path(
+                                            &copy_rel_path,
+                                            CopyPathKind::Relative,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .on_action(cx.listener(
+                                    move |this, _: &CopyEditorFileName, _window, cx| {
+                                        this.copy_tab_path(
+                                            &copy_name_path,
+                                            CopyPathKind::FileName,
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .on_action(cx.listener(
+                                    move |this, _: &CopyEditorPathWithLine, _window, cx| {
+                                        this.copy_tab_path(
+                                            &copy_line_path,
+                                            CopyPathKind::PathWithLine,
+                                            cx,
+                                        );
+                                    },
+                                ))
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
+                                        let dragging =
+                                            ev.pressed_button == Some(MouseButton::Left);
+                                        if this.editor_dragging_selection != dragging {
+                                            this.editor_dragging_selection = dragging;
+                                            cx.notify();
+                                        }
                                         let hit = this
                                             .buffers
                                             .get(&move_path)
@@ -1510,6 +1588,15 @@ impl CodeWorkbenchView {
                                         }
                                     },
                                 ))
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                                        if this.editor_dragging_selection {
+                                            this.editor_dragging_selection = false;
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(
@@ -1562,11 +1649,30 @@ impl CodeWorkbenchView {
                                         .context_menu(move |menu, _window, cx| {
                                             let capabilities =
                                                 editor_for_menu.read(cx).context_menu_capabilities();
+                                            let copy_path_menu =
+                                                gpui_component::native_menu::NativeMenu::new()
+                                                    .menu(
+                                                        "绝对路径",
+                                                        Box::new(CopyEditorAbsolutePath),
+                                                    )
+                                                    .menu(
+                                                        "相对路径",
+                                                        Box::new(CopyEditorRelativePath),
+                                                    )
+                                                    .menu(
+                                                        "文件名",
+                                                        Box::new(CopyEditorFileName),
+                                                    )
+                                                    .menu(
+                                                        "路径与行号",
+                                                        Box::new(CopyEditorPathWithLine),
+                                                    );
                                             let menu = menu
                                                 .menu(
                                                     "引用到 Agent 对话 (Ctrl+L)",
                                                     Box::new(QuoteSelectionToAgent),
                                                 )
+                                                .submenu("复制路径 / 引用", copy_path_menu)
                                                 .separator();
                                             gpui_component::input::default_context_menu(
                                                 menu,
@@ -1596,10 +1702,35 @@ impl CodeWorkbenchView {
                                         .inset_0(),
                                     )
                                 })
+                                // Floating selection action bar anchored directly above selected code.
+                                .when_some(selection_pill_pos, |d, (pill_x, pill_y)| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(pill_x))
+                                            .top(px(pill_y))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(self.render_quote_session_popover(
+                                                SharedString::from(format!(
+                                                    "code-sel-quote-popover-{pane:?}"
+                                                )),
+                                                SharedString::from(format!(
+                                                    "code-sel-quote-trigger-{pane:?}"
+                                                )),
+                                                editor_path.clone(),
+                                                sel_chip_label.clone(),
+                                                agent_sessions,
+                                                false,
+                                                cx,
+                                            )),
+                                    )
+                                })
                         };
 
                         match md_mode {
-                            MarkdownViewMode::Source => make_editor().w_full().into_any_element(),
+                            MarkdownViewMode::Source => make_editor(cx).w_full().into_any_element(),
                             MarkdownViewMode::Preview => {
                                 let md_text = buf.editor.read(cx).value().to_string();
                                 self.render_markdown_preview(&path, pane, md_text, cx)
@@ -1613,7 +1744,7 @@ impl CodeWorkbenchView {
                                     .w_full()
                                     .flex()
                                     .overflow_hidden()
-                                    .child(make_editor())
+                                    .child(make_editor(cx))
                                     .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
                                     .child(self.render_markdown_preview(&path, pane, md_text, cx))
                                     .into_any_element()
@@ -1689,6 +1820,7 @@ impl CodeWorkbenchView {
         &self,
         path: &Path,
         pane: EditorPane,
+        agent_sessions: &[CodeAgentSessionOption],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let buf = self.buffers.get(path);
@@ -1719,11 +1851,21 @@ impl CodeWorkbenchView {
         };
         let md_path = path.to_path_buf();
         let quote_path = path.to_path_buf();
+        let quote_popover = self.render_quote_session_popover(
+            SharedString::from(format!("code-breadcrumb-quote-popover-{pane:?}")),
+            SharedString::from(format!("code-breadcrumb-quote-{pane:?}")),
+            quote_path,
+            Some(file_name_of(path)),
+            agent_sessions,
+            true,
+            cx,
+        );
 
         div()
             .h(px(26.0))
             .w_full()
             .flex_shrink_0()
+            .overflow_hidden()
             .bg(c(EDITOR_BG))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
@@ -1731,11 +1873,11 @@ impl CodeWorkbenchView {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_1p5()
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(48.0))
                     .truncate()
                     .text_size(crate::theme::fs(11.0))
                     .text_color(c(TEXT_MUTED))
@@ -1746,7 +1888,7 @@ impl CodeWorkbenchView {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .when_some(md_mode, |d, cur_mode| {
                         d.child(
                             div()
@@ -1795,35 +1937,12 @@ impl CodeWorkbenchView {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("code-breadcrumb-quote-{pane:?}")))
-                            .h(px(20.0))
-                            .px_1p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .hover(|s| {
-                                s.bg(c(ACCENT_BLUE_BG))
-                                    .border_color(c(ACCENT_BLUE))
-                            })
-                            .tooltip(tip("引用当前选中代码或光标所在行到 Agent 对话 (Ctrl+L)"))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(crate::theme::fs(10.5))
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.quote_file_to_agent(Some(quote_path.clone()), cx);
-                            }))
-                            .child(icon(IconName::Sparkles, 11.0).text_color(c(ACCENT_BLUE)))
-                            .child("引用到对话"),
-                    )
+                    .child(quote_popover)
                     .when_some(subproject, |d, (lang, name)| {
                         d.child(
                             div()
+                                .max_w(px(120.0))
+                                .truncate()
                                 .px_1p5()
                                 .py(px(1.0))
                                 .rounded_sm()
@@ -1869,6 +1988,331 @@ impl CodeWorkbenchView {
                         )
                     }),
             )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_quote_session_popover(
+        &self,
+        popover_id: SharedString,
+        trigger_id: SharedString,
+        path: std::path::PathBuf,
+        snippet_label: Option<String>,
+        sessions: &[CodeAgentSessionOption],
+        compact_breadcrumb: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let weak_view = cx.entity().downgrade();
+        let (matching, others): (Vec<_>, Vec<_>) = sessions
+            .iter()
+            .cloned()
+            .partition(|s| s.matches_workspace);
+        let header_badge = snippet_label.unwrap_or_else(|| file_name_of(&path));
+        let trigger_h = if compact_breadcrumb { 20.0 } else { 28.0 };
+
+        Popover::new(popover_id)
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(
+                Button::new(trigger_id)
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .h(px(trigger_h))
+                    .px(px(if compact_breadcrumb { 6.0 } else { 10.0 }))
+                    .rounded(px(if compact_breadcrumb { 4.0 } else { 8.0 }))
+                    .bg(if compact_breadcrumb {
+                        c(BG_CARD)
+                    } else {
+                        c(BG_PANEL)
+                    })
+                    .border_1()
+                    .border_color(if compact_breadcrumb {
+                        c(BORDER_SUBTLE)
+                    } else {
+                        c(ACCENT_BLUE)
+                    })
+                    .when(!compact_breadcrumb, |b| {
+                        b.shadow(vec![BoxShadow {
+                            color: hsla(0.0, 0.0, 0.0, 0.55),
+                            offset: point(px(0.0), px(6.0)),
+                            blur_radius: px(16.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
+                    })
+                    .tooltip("选择目标会话并引用当前代码片段 (Ctrl+L)")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(fs(if compact_breadcrumb { 10.5 } else { 11.5 }))
+                            .font_weight(if compact_breadcrumb {
+                                gpui::FontWeight::NORMAL
+                            } else {
+                                gpui::FontWeight::MEDIUM
+                            })
+                            .text_color(if compact_breadcrumb {
+                                c(TEXT_SECONDARY)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .child(
+                                icon(
+                                    IconName::Sparkles,
+                                    if compact_breadcrumb { 11.0 } else { 12.5 },
+                                )
+                                .text_color(c(ACCENT_BLUE)),
+                            )
+                            .child("引用到会话")
+                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                    ),
+            )
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
+                let render_group =
+                    |group_label: &'static str, items: &[CodeAgentSessionOption]| {
+                        let rows: Vec<_> = items
+                            .iter()
+                            .map(|sess| {
+                                let pop_item = pop.clone();
+                                let view_item = weak_view.clone();
+                                let path_item = path.clone();
+                                let sid = sess.id.clone();
+                                let title = sess.title.clone();
+                                let subtitle = if sess.project_name.is_empty() {
+                                    sess.agent_name.to_string()
+                                } else {
+                                    format!("{} · {}", sess.project_name, sess.agent_name)
+                                };
+                                let is_active = sess.is_active;
+                                let status = sess.status;
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "code-quote-pick-sess-{}",
+                                        sess.id
+                                    )))
+                                    .w_full()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(if is_active {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_CARD)
+                                    })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .on_click(move |_, window, cx| {
+                                        pop_item.update(cx, |st, cx| {
+                                            st.dismiss(window, cx);
+                                        });
+                                        let _ = view_item.update(cx, |view, cx| {
+                                            view.quote_file_to_session(
+                                                path_item.clone(),
+                                                sid.clone(),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(7.0))
+                                                    .h(px(7.0))
+                                                    .rounded_full()
+                                                    .bg(status_color(status)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .font_weight(if is_active {
+                                                                gpui::FontWeight::SEMIBOLD
+                                                            } else {
+                                                                gpui::FontWeight::NORMAL
+                                                            })
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(fs(10.0))
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child(subtitle),
+                                                    ),
+                                            ),
+                                    )
+                                    .when(is_active, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded_sm()
+                                                .bg(c(ACCENT_BLUE_BG))
+                                                .text_size(fs(9.5))
+                                                .text_color(c(ACCENT_BLUE))
+                                                .child("当前"),
+                                        )
+                                    })
+                            })
+                            .collect();
+
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .pt_1()
+                                    .pb_0p5()
+                                    .text_size(fs(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(group_label),
+                            )
+                            .children(rows)
+                    };
+
+                let pop_new = pop.clone();
+                let view_new = weak_view.clone();
+                let path_new = path.clone();
+                let empty = matching.is_empty() && others.is_empty();
+
+                div()
+                    .w(px(304.0))
+                    .rounded_xl()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(c(BORDER_STRONG))
+                    .shadow(vec![BoxShadow {
+                        color: hsla(0.0, 0.0, 0.0, 0.52),
+                        offset: point(px(0.0), px(8.0)),
+                        blur_radius: px(24.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        icon(IconName::FileCode, 12.0).text_color(c(ACCENT_BLUE)),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(fs(11.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(header_badge.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(fs(10.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("选择目标会话"),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("code-quote-session-list")
+                            .max_h(px(280.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(!matching.is_empty(), |d| {
+                                d.child(render_group("当前代码工作区会话", &matching))
+                            })
+                            .when(!others.is_empty(), |d| {
+                                d.child(render_group(
+                                    if matching.is_empty() {
+                                        "全部会话"
+                                    } else {
+                                        "其他工作区会话"
+                                    },
+                                    &others,
+                                ))
+                            })
+                            .when(empty, |d| {
+                                d.child(
+                                    div()
+                                        .px_2p5()
+                                        .py_3()
+                                        .text_xs()
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("暂无可选会话，请点击下方新建"),
+                                )
+                            }),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("code-quote-new-session")
+                            .w_full()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(ACCENT_BLUE))
+                            .on_click(move |_, window, cx| {
+                                pop_new.update(cx, |st, cx| {
+                                    st.dismiss(window, cx);
+                                });
+                                let _ = view_new.update(cx, |view, cx| {
+                                    view.quote_file_to_new_session(path_new.clone(), cx);
+                                });
+                            })
+                            .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE)))
+                            .child("新建会话并引用"),
+                    )
+            })
     }
 
     fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2237,5 +2681,56 @@ impl CodeWorkbenchView {
                     }),
             )
     }
+}
 
+/// Computes `(left_px, top_px)` relative to the editor wrapper for the floating selection
+/// quote button, placing it right above the selected code (or below when line 1 is selected).
+fn selection_toolbar_position(editor: &EditorState) -> Option<(f32, f32)> {
+    let sel = editor.selected_range();
+    if sel.is_empty() {
+        return None;
+    }
+    let text = editor.value();
+    let start = sel.start.min(text.len());
+    let end = sel.end.min(text.len());
+    if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return None;
+    }
+    if text[start..end].trim().is_empty() {
+        return None;
+    }
+
+    let input_bounds = editor.input_bounds();
+    let input_w = f32::from(input_bounds.size.width);
+    let input_h = f32::from(input_bounds.size.height);
+    if input_w <= 40.0 || input_h <= 40.0 {
+        return None;
+    }
+
+    let sel_bounds = editor.range_to_bounds(&sel).or_else(|| {
+        let pos = editor.cursor_position();
+        editor.row_bounds(pos.line as usize)
+    })?;
+
+    let rel_x = f32::from(sel_bounds.origin.x - input_bounds.origin.x);
+    let rel_top = f32::from(sel_bounds.origin.y - input_bounds.origin.y);
+    let rel_bottom = rel_top + f32::from(sel_bounds.size.height);
+    if rel_bottom < 0.0 || rel_top > input_h {
+        return None;
+    }
+
+    const PILL_W: f32 = 132.0;
+    const PILL_H: f32 = 28.0;
+    const GAP: f32 = 6.0;
+
+    let y = if rel_top >= PILL_H + GAP + 2.0 {
+        rel_top - PILL_H - GAP
+    } else {
+        (rel_bottom + GAP).clamp(4.0, (input_h - PILL_H - 6.0).max(4.0))
+    };
+    let gutter_w = f32::from(editor.line_number_width());
+    let min_x = gutter_w + 10.0;
+    let max_x = (input_w - PILL_W - 10.0).max(min_x);
+    let x = rel_x.clamp(min_x, max_x);
+    Some((x, y))
 }

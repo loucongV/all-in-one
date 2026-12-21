@@ -2,9 +2,25 @@
 
 use std::ops::Range;
 
+use aio_workbench::SessionStatus;
+
 /// Maximum byte budget for a single quoted snippet so accidental select-all on huge files
 /// cannot blow up the Agent prompt context.
 pub const MAX_SNIPPET_BYTES: usize = 16 * 1024;
+
+/// Lightweight session descriptor passed from `AioApp` into `CodeWorkbenchView`
+/// so the selection floating button and breadcrumb picker let the user explicitly choose
+/// which Agent session receives a quoted code snippet.
+#[derive(Debug, Clone)]
+pub struct CodeAgentSessionOption {
+    pub id: String,
+    pub title: String,
+    pub project_name: String,
+    pub agent_name: &'static str,
+    pub status: SessionStatus,
+    pub matches_workspace: bool,
+    pub is_active: bool,
+}
 
 /// A code snippet selected (or cursor-line quoted) from the Code editor and attached to the
 /// Agent composer as a compact reference chip.
