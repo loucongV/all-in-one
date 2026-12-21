@@ -1,5 +1,6 @@
 use aio_workbench::{
     VaultEntry, VaultEntryKind, VaultEnv, VaultTerminalBinding, extract_command_variables,
+    parse_tags,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -8,7 +9,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, Textarea, TextareaState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextView;
 
@@ -19,7 +20,6 @@ use crate::theme::{
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
     action_button, c, fs, icon, matched_dropdown_menu, tip,
 };
-use crate::views::modals::{modal_backdrop, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 pub(crate) fn kind_icon(kind: VaultEntryKind) -> (IconName, u32) {
@@ -57,6 +57,10 @@ impl VaultView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.editing {
+            return self.render_editor_page(cx);
+        }
+
         let filtered = self.filtered_entries(cx);
         let tags = self.all_tags();
         let detail_entry = if self.detail_open {
@@ -89,7 +93,7 @@ impl VaultView {
                         d.child(self.render_detail_drawer(&entry, cx))
                     }),
             )
-            .when(self.editing, |d| d.child(self.render_editor_modal(cx)))
+            .into_any_element()
     }
 
     fn render_topbar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -956,21 +960,28 @@ impl VaultView {
             .into_any_element()
     }
 
-    /// Minimalist 500px centered modal: refined inset inputs, only 2-3 essential fields by default;
-    /// advanced options (env dropdown, sudo binding dropdown, tags, notes, on-demand extra secrets)
-    /// fold cleanly under `更多选项`.
-    fn render_editor_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Full-canvas Linear / Issue-editor style two-column create/edit page:
+    /// - Top action bar: `← 新建条目` (left) | `取消` `保存` (right)
+    /// - Left editorial writing canvas: borderless large title + single clean primary content surface
+    /// - Right 272px attribute sidebar: flat borderless KV rows with semantic color values + tags
+    fn render_editor_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_edit = self.editing_id.is_some();
         let kind = self.form_kind;
+        let (kind_ic, kind_color) = kind_icon(kind);
+        let weak_kind = cx.entity().downgrade();
         let weak_env = cx.entity().downgrade();
         let weak_bind = cx.entity().downgrade();
 
-        let env_label = self
-            .form_env
-            .map(|e| format!("{} · {}", e.badge_text(), e.label_zh()))
-            .unwrap_or_else(|| "无".to_owned());
-        let bind_label = self
-            .form_binding
+        let current_env = self.form_env;
+        let (env_text, env_color) = match current_env {
+            Some(e) => {
+                let (_, _, fg) = env_badge_colors(e);
+                (e.label_zh().to_owned(), fg)
+            }
+            None => ("无".to_owned(), TEXT_MUTED),
+        };
+        let current_bind = self.form_binding.clone();
+        let bind_label = current_bind
             .as_ref()
             .map(VaultTerminalBinding::display_label)
             .unwrap_or_else(|| "不绑定".to_owned());
@@ -999,492 +1010,170 @@ impl VaultView {
             ));
         }
 
-        let current_env = self.form_env;
-        let current_bind = self.form_binding.clone();
+        let live_cmd_vars = if kind == VaultEntryKind::Command {
+            extract_command_variables(&self.content_input.read(cx).value())
+        } else {
+            Vec::new()
+        };
+        let live_tags = parse_tags(&self.tags_input.read(cx).value());
 
-        modal_backdrop("vault-editor-backdrop")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.editing = false;
-                    this.form_error = None;
-                    cx.notify();
-                }),
-            )
+        // Right-panel flat borderless attribute dropdowns
+        let kind_dropdown = matched_dropdown_menu(
+            attr_dropdown_trigger(
+                "ve-attr-kind",
+                "类型",
+                kind.label_zh().to_owned(),
+                kind_color,
+                Some((kind_ic, kind_color)),
+            ),
+            true,
+            232.0,
+            move |mut menu, _, _| {
+                for k in VaultEntryKind::ALL {
+                    let w = weak_kind.clone();
+                    let (ic, _) = kind_icon(k);
+                    menu = menu.item(
+                        PopupMenuItem::new(k.label_zh())
+                            .icon(ic)
+                            .checked(kind == k)
+                            .on_click(move |_, _, cx| {
+                                let _ = w.update(cx, |this, cx| {
+                                    this.form_kind = k;
+                                    this.form_note_preview = false;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            },
+        );
+
+        let env_dropdown = matched_dropdown_menu(
+            attr_dropdown_trigger("ve-attr-env", "环境", env_text, env_color, None),
+            true,
+            232.0,
+            move |mut menu, _, _| {
+                let w_none = weak_env.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("无")
+                        .checked(current_env.is_none())
+                        .on_click(move |_, _, cx| {
+                            let _ = w_none.update(cx, |this, cx| {
+                                this.form_env = None;
+                                cx.notify();
+                            });
+                        }),
+                );
+                for env in VaultEnv::ALL {
+                    let w = weak_env.clone();
+                    let lbl = format!("{} · {}", env.label_zh(), env.badge_text());
+                    menu = menu.item(
+                        PopupMenuItem::new(lbl)
+                            .checked(current_env == Some(env))
+                            .on_click(move |_, _, cx| {
+                                let _ = w.update(cx, |this, cx| {
+                                    this.form_env = Some(env);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            },
+        );
+
+        let bind_dropdown = matched_dropdown_menu(
+            attr_dropdown_trigger(
+                "ve-attr-bind",
+                "自动填密",
+                bind_label,
+                if current_bind.is_some() {
+                    ACCENT_BLUE
+                } else {
+                    TEXT_MUTED
+                },
+                None,
+            ),
+            true,
+            232.0,
+            move |mut menu, _, _| {
+                for (lbl, val) in binding_choices.clone() {
+                    let w = weak_bind.clone();
+                    let checked = current_bind == val;
+                    menu = menu.item(
+                        PopupMenuItem::new(lbl)
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                let val = val.clone();
+                                let _ = w.update(cx, |this, cx| {
+                                    this.form_binding = val;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            },
+        );
+
+        div()
+            .id("vault-editor-page")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(c(BG_CANVAS))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .child(
+                // Full-width top action header
                 div()
-                    .w(px(500.0))
-                    .max_h(px(640.0))
-                    .rounded_2xl()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .shadow(modal_shadow())
-                    .overflow_hidden()
+                    .h(px(48.0))
+                    .px_5()
+                    .bg(c(BG_CHROME))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex_shrink_0()
                     .flex()
-                    .flex_col()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
-                        // Modal header with unobtrusive pin toggle + close
                         div()
-                            .px_5()
-                            .py_3p5()
-                            .border_b_1()
-                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_2()
+                            .child(
+                                action_button("ve-back")
+                                    .icon(IconName::ArrowLeft)
+                                    .tooltip("返回列表 (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.editing = false;
+                                        this.form_error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(icon(kind_ic, 14.5).text_color(c(kind_color)))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(fs(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(if is_edit { "编辑条目" } else { "新建条目" }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .id("vm-pin-header")
-                                            .w(px(28.0))
-                                            .h(px(28.0))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .bg(if self.form_pinned {
-                                                c(ACCENT_AMBER_BG)
-                                            } else {
-                                                c(BG_PANEL)
-                                            })
-                                            .hover(|s| {
-                                                s.bg(if self.form_pinned {
-                                                    c(ACCENT_AMBER_BG)
-                                                } else {
-                                                    c(BG_HOVER)
-                                                })
-                                            })
-                                            .tooltip(tip(if self.form_pinned {
-                                                "已置顶收藏（点击取消）"
-                                            } else {
-                                                "置顶收藏"
-                                            }))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.form_pinned = !this.form_pinned;
-                                                cx.notify();
-                                            }))
-                                            .child(icon(IconName::Pin, 13.0).text_color(
-                                                if self.form_pinned {
-                                                    c(ACCENT_AMBER)
-                                                } else {
-                                                    c(TEXT_MUTED)
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        action_button("vm-close")
-                                            .icon(IconName::X)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.editing = false;
-                                                this.form_error = None;
-                                                cx.notify();
-                                            })),
-                                    ),
+                                    .child(if is_edit {
+                                        format!("编辑{}", kind.short_label_zh())
+                                    } else {
+                                        format!("新建{}", kind.short_label_zh())
+                                    }),
                             ),
                     )
                     .child(
-                        // Compact, airy form body
                         div()
-                            .id("vault-modal-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_5()
-                            .flex()
-                            .flex_col()
-                            .gap_3p5()
-                            .when_some(self.form_error.clone(), |d, err| {
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_lg()
-                                        .bg(c(ACCENT_RED_BG))
-                                        .border_1()
-                                        .border_color(c(ACCENT_RED))
-                                        .text_xs()
-                                        .text_color(c(0xFF9DA5))
-                                        .child(err),
-                                )
-                            })
-                            .child(
-                                // Segmented type picker
-                                div()
-                                    .p(px(2.0))
-                                    .rounded_lg()
-                                    .bg(c(BG_CANVAS))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .flex()
-                                    .items_center()
-                                    .gap_0p5()
-                                    .children(VaultEntryKind::ALL.into_iter().map(|k| {
-                                        let active = kind == k;
-                                        let (ic, ic_c) = kind_icon(k);
-                                        div()
-                                            .id(SharedString::from(format!("vm-kind-{k:?}")))
-                                            .flex_1()
-                                            .h(px(28.0))
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .bg(if active { c(BG_ACTIVE) } else { c(BG_CANVAS) })
-                                            .hover(|s| {
-                                                s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) })
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_1p5()
-                                            .text_xs()
-                                            .font_weight(if active {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if active {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.form_kind = k;
-                                                cx.notify();
-                                            }))
-                                            .child(icon(ic, 12.5).text_color(c(ic_c)))
-                                            .child(k.short_label_zh())
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1p5()
-                                    .child(short_label("名称"))
-                                    .child(clean_input(&self.title_input)),
-                            )
-                            .when(kind == VaultEntryKind::Secret, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(short_label("密码 / Token"))
-                                        .child(clean_input(&self.secret_input).mask_toggle()),
-                                )
-                                .child(
-                                    // Username + Target side-by-side
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(short_label("账号"))
-                                                .child(clean_input(&self.username_input)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(short_label("地址"))
-                                                .child(clean_input(&self.target_input)),
-                                        ),
-                                )
-                            })
-                            .when(kind == VaultEntryKind::Link, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(short_label("URL"))
-                                        .child(clean_input(&self.target_input)),
-                                )
-                            })
-                            .when(
-                                matches!(kind, VaultEntryKind::Command | VaultEntryKind::Note),
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1p5()
-                                            .child(short_label(
-                                                if kind == VaultEntryKind::Command {
-                                                    "命令"
-                                                } else {
-                                                    "正文"
-                                                },
-                                            ))
-                                            .child(clean_textarea(&self.content_input)),
-                                    )
-                                },
-                            )
-                            .child(
-                                // Hairline divider + minimal disclosure toggle
-                                div()
-                                    .id("vm-more-toggle")
-                                    .pt_2()
-                                    .border_t_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(fs(12.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .hover(|s| s.text_color(c(TEXT_PRIMARY)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form_show_more = !this.form_show_more;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(
-                                        if self.form_show_more {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        },
-                                        12.5,
-                                    ))
-                                    .child("更多选项"),
-                            )
-                            .when(self.form_show_more, |d| {
-                                let env_trigger = Button::new("vm-env-dropdown")
-                                    .outline()
-                                    .w_full()
-                                    .h(px(34.0))
-                                    .px_3()
-                                    .rounded(px(7.0))
-                                    .bg(c(BG_CANVAS))
-                                    .border_1()
-                                    .border_color(c(0x2A2E37))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .text_size(fs(12.5))
-                                            .text_color(if current_env.is_some() {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .child(env_label.clone())
-                                            .child(
-                                                icon(IconName::ChevronDown, 12.0)
-                                                    .text_color(c(TEXT_MUTED)),
-                                            ),
-                                    );
-                                let env_menu = matched_dropdown_menu(
-                                    env_trigger,
-                                    true,
-                                    210.0,
-                                    move |mut menu, _, _| {
-                                        let w_none = weak_env.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new("无")
-                                                .checked(current_env.is_none())
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = w_none.update(cx, |this, cx| {
-                                                        this.form_env = None;
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        );
-                                        for env in VaultEnv::ALL {
-                                            let w = weak_env.clone();
-                                            let lbl =
-                                                format!("{} · {}", env.badge_text(), env.label_zh());
-                                            menu = menu.item(
-                                                PopupMenuItem::new(lbl)
-                                                    .checked(current_env == Some(env))
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = w.update(cx, |this, cx| {
-                                                            this.form_env = Some(env);
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    },
-                                );
-
-                                let bind_trigger = Button::new("vm-bind-dropdown")
-                                    .outline()
-                                    .w_full()
-                                    .h(px(34.0))
-                                    .px_3()
-                                    .rounded(px(7.0))
-                                    .bg(c(BG_CANVAS))
-                                    .border_1()
-                                    .border_color(c(0x2A2E37))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .text_size(fs(12.5))
-                                            .text_color(if current_bind.is_some() {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .child(bind_label.clone()),
-                                            )
-                                            .child(
-                                                icon(IconName::ChevronDown, 12.0)
-                                                    .text_color(c(TEXT_MUTED)),
-                                            ),
-                                    );
-                                let bind_menu = matched_dropdown_menu(
-                                    bind_trigger,
-                                    true,
-                                    210.0,
-                                    move |mut menu, _, _| {
-                                        for (lbl, val) in binding_choices.clone() {
-                                            let w = weak_bind.clone();
-                                            let checked = current_bind == val;
-                                            menu = menu.item(
-                                                PopupMenuItem::new(lbl)
-                                                    .checked(checked)
-                                                    .on_click(move |_, _, cx| {
-                                                        let val = val.clone();
-                                                        let _ = w.update(cx, |this, cx| {
-                                                            this.form_binding = val;
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    },
-                                );
-
-                                d.child(
-                                    // Row 1: Environment + Terminal Binding cleanly aligned side-by-side
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(short_label("环境"))
-                                                .child(env_menu),
-                                        )
-                                        .when(kind == VaultEntryKind::Secret, |row| {
-                                            row.child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1p5()
-                                                    .child(short_label("终端自动填密"))
-                                                    .child(bind_menu),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    // Row 2: Tags
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(short_label("标签"))
-                                        .child(clean_input(&self.tags_input)),
-                                )
-                                .child(
-                                    // Row 3: Notes
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(short_label("备注"))
-                                        .child(clean_textarea(&self.notes_input)),
-                                )
-                                .when(kind == VaultEntryKind::Secret, |sec| {
-                                    sec.when(!self.form_show_extra_secrets, |s| {
-                                        s.child(
-                                            div()
-                                                .id("vm-add-extra-secrets")
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .text_size(fs(11.5))
-                                                .text_color(c(TEXT_MUTED))
-                                                .hover(|h| h.text_color(c(ACCENT_BLUE)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.form_show_extra_secrets = true;
-                                                    cx.notify();
-                                                }))
-                                                .child(icon(IconName::Plus, 11.5))
-                                                .child("添加额外密钥字段（AK / SK / Token）"),
-                                        )
-                                    })
-                                    .when(self.form_show_extra_secrets, |s| {
-                                        s.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(short_label("额外密钥"))
-                                                .child(clean_textarea(&self.extra_secrets_input)),
-                                        )
-                                    })
-                                })
-                            }),
-                    )
-                    .child(
-                        // Modal footer
-                        div()
-                            .px_5()
-                            .py_3()
-                            .border_t_1()
-                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .justify_end()
                             .gap_2()
                             .child(
-                                action_button("vm-cancel")
+                                action_button("ve-cancel")
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.editing = false;
@@ -1493,41 +1182,625 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                Button::new("vm-save")
+                                Button::new("ve-save")
                                     .small()
                                     .primary()
-                                    .icon(IconName::Save)
-                                    .label("保存")
+                                    .label(if is_edit { "保存修改" } else { "保存条目" })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_form(window, cx);
                                     })),
                             ),
                     ),
             )
+            .child(
+                // Two-column editorial canvas (left) + attribute sidebar (right)
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .child(
+                        // Left: airy borderless editorial canvas
+                        div()
+                            .id("vault-editor-canvas")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .px_10()
+                            .py_7()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(860.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_5()
+                                    .when_some(self.form_error.clone(), |d, err| {
+                                        d.child(
+                                            div()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded_lg()
+                                                .bg(c(ACCENT_RED_BG))
+                                                .border_1()
+                                                .border_color(c(ACCENT_RED))
+                                                .text_xs()
+                                                .text_color(c(0xFF9DA5))
+                                                .child(err),
+                                        )
+                                    })
+                                    .child(
+                                        // Borderless large document title input with subtle bottom hairline
+                                        div()
+                                            .pb_2p5()
+                                            .border_b_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .child(
+                                                Input::new(&self.title_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .h(px(40.0))
+                                                    .px_0()
+                                                    .text_size(fs(20.0))
+                                                    .font_weight(FontWeight::SEMIBOLD),
+                                            ),
+                                    )
+                                    .when(kind == VaultEntryKind::Secret, |d| {
+                                        d.child(
+                                            // Unified clean credential block: label + borderless input rows
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(section_heading("凭据信息"))
+                                                .child(
+                                                    div()
+                                                        .rounded_xl()
+                                                        .bg(c(BG_PANEL))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .overflow_hidden()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(inline_field_row(
+                                                            "密码 / Token",
+                                                            Input::new(&self.secret_input)
+                                                                .appearance(false)
+                                                                .bordered(false)
+                                                                .mask_toggle()
+                                                                .h(px(36.0))
+                                                                .px_0()
+                                                                .text_size(fs(13.0)),
+                                                            true,
+                                                        ))
+                                                        .child(inline_field_row(
+                                                            "账号",
+                                                            Input::new(&self.username_input)
+                                                                .appearance(false)
+                                                                .bordered(false)
+                                                                .h(px(36.0))
+                                                                .px_0()
+                                                                .text_size(fs(13.0)),
+                                                            true,
+                                                        ))
+                                                        .child(inline_field_row(
+                                                            "地址",
+                                                            Input::new(&self.target_input)
+                                                                .appearance(false)
+                                                                .bordered(false)
+                                                                .h(px(36.0))
+                                                                .px_0()
+                                                                .text_size(fs(13.0)),
+                                                            false,
+                                                        )),
+                                                )
+                                                .when(!self.form_show_extra_secrets, |col| {
+                                                    col.child(
+                                                        div()
+                                                            .id("ve-add-extra-secrets")
+                                                            .pt_0p5()
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .text_size(fs(12.0))
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .hover(|s| s.text_color(c(ACCENT_BLUE)))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.form_show_extra_secrets = true;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(icon(IconName::Plus, 12.0))
+                                                            .child("添加额外密钥字段（AK / SK / Token）"),
+                                                    )
+                                                })
+                                                .when(self.form_show_extra_secrets, |col| {
+                                                    col.child(
+                                                        div()
+                                                            .pt_1()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1p5()
+                                                            .child(section_heading("额外密钥字段（每行 名称=值）"))
+                                                            .child(editorial_textarea(
+                                                                &self.extra_secrets_input,
+                                                                true,
+                                                            )),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(section_heading("说明与备注"))
+                                                .child(editorial_textarea(&self.notes_input, false)),
+                                        )
+                                    })
+                                    .when(kind == VaultEntryKind::Command, |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_2()
+                                                        .child(section_heading("命令内容"))
+                                                        .when(!live_cmd_vars.is_empty(), |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_wrap()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .children(
+                                                                        live_cmd_vars
+                                                                            .into_iter()
+                                                                            .map(|v| {
+                                                                                div()
+                                                                                    .px_1p5()
+                                                                                    .py(px(1.0))
+                                                                                    .rounded_sm()
+                                                                                    .bg(c(ACCENT_BLUE_BG))
+                                                                                    .text_size(fs(
+                                                                                        10.5,
+                                                                                    ))
+                                                                                    .text_color(c(
+                                                                                        0x97C4FF,
+                                                                                    ))
+                                                                                    .child(format!(
+                                                                                        "{{{{{v}}}}}"
+                                                                                    ))
+                                                                            }),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(editorial_textarea(&self.content_input, true)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(section_heading("使用说明"))
+                                                .child(editorial_textarea(&self.notes_input, false)),
+                                        )
+                                    })
+                                    .when(kind == VaultEntryKind::Note, |d| {
+                                        let preview_md = self.content_input.read(cx).value().to_string();
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .child(section_heading("正文内容（支持 Markdown）"))
+                                                        .child(
+                                                            div()
+                                                                .p(px(2.0))
+                                                                .rounded_md()
+                                                                .bg(c(BG_PANEL))
+                                                                .border_1()
+                                                                .border_color(c(BORDER_SUBTLE))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_0p5()
+                                                                .child(note_mode_tab(
+                                                                    "ve-note-edit",
+                                                                    "编辑",
+                                                                    !self.form_note_preview,
+                                                                    false,
+                                                                    cx,
+                                                                ))
+                                                                .child(note_mode_tab(
+                                                                    "ve-note-preview",
+                                                                    "预览",
+                                                                    self.form_note_preview,
+                                                                    true,
+                                                                    cx,
+                                                                )),
+                                                        ),
+                                                )
+                                                .when(!self.form_note_preview, |col| {
+                                                    col.child(editorial_textarea(
+                                                        &self.content_input,
+                                                        false,
+                                                    ))
+                                                })
+                                                .when(self.form_note_preview, |col| {
+                                                    col.child(
+                                                        div()
+                                                            .min_h(px(240.0))
+                                                            .p_4()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_PANEL))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_SUBTLE))
+                                                            .child(if preview_md.trim().is_empty() {
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("暂无正文内容")
+                                                                    .into_any_element()
+                                                            } else {
+                                                                TextView::markdown(
+                                                                    "vault-editor-md-preview",
+                                                                    preview_md,
+                                                                )
+                                                                .selectable(true)
+                                                                .into_any_element()
+                                                            }),
+                                                    )
+                                                }),
+                                        )
+                                    })
+                                    .when(kind == VaultEntryKind::Link, |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(section_heading("链接地址"))
+                                                .child(
+                                                    div()
+                                                        .rounded_xl()
+                                                        .bg(c(BG_PANEL))
+                                                        .border_1()
+                                                        .border_color(c(BORDER_SUBTLE))
+                                                        .px_3p5()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            icon(IconName::Link2, 14.0)
+                                                                .text_color(c(0xA78BFA)),
+                                                        )
+                                                        .child(
+                                                            div().flex_1().min_w_0().child(
+                                                                Input::new(&self.target_input)
+                                                                    .appearance(false)
+                                                                    .bordered(false)
+                                                                    .h(px(38.0))
+                                                                    .px_0()
+                                                                    .text_size(fs(13.0)),
+                                                            ),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(section_heading("说明与备注"))
+                                                .child(editorial_textarea(&self.notes_input, false)),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        // Right: calm 272px attribute sidebar (flat borderless KV rows)
+                        div()
+                            .w(px(272.0))
+                            .flex_shrink_0()
+                            .h_full()
+                            .bg(c(BG_PANEL))
+                            .border_l_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .mb_2()
+                                            .text_size(fs(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("条目属性"),
+                                    )
+                                    .child(kind_dropdown)
+                                    .child(env_dropdown)
+                                    .when(kind == VaultEntryKind::Secret, |col| {
+                                        col.child(bind_dropdown)
+                                    })
+                                    .child(
+                                        // Flat borderless pin toggle row
+                                        div()
+                                            .id("ve-attr-pin")
+                                            .h(px(34.0))
+                                            .px_2()
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.form_pinned = !this.form_pinned;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .w(px(64.0))
+                                                    .flex_shrink_0()
+                                                    .text_size(fs(12.5))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child("置顶"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .text_size(fs(12.5))
+                                                            .font_weight(if self.form_pinned {
+                                                                FontWeight::MEDIUM
+                                                            } else {
+                                                                FontWeight::NORMAL
+                                                            })
+                                                            .text_color(if self.form_pinned {
+                                                                c(ACCENT_AMBER)
+                                                            } else {
+                                                                c(TEXT_MUTED)
+                                                            })
+                                                            .child(if self.form_pinned {
+                                                                "已置顶"
+                                                            } else {
+                                                                "否"
+                                                            }),
+                                                    )
+                                                    .child(icon(IconName::Pin, 12.0).text_color(
+                                                        if self.form_pinned {
+                                                            c(ACCENT_AMBER)
+                                                        } else {
+                                                            c(TEXT_MUTED)
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(div().h(px(1.0)).my_3().bg(c(BORDER_SUBTLE)))
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(fs(12.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child("标签"),
+                                            )
+                                            .child(
+                                                Input::new(&self.tags_input)
+                                                    .h(px(32.0))
+                                                    .px_2p5()
+                                                    .bg(c(BG_CANVAS))
+                                                    .text_size(fs(12.5)),
+                                            )
+                                            .when(!live_tags.is_empty(), |col| {
+                                                col.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .gap_1()
+                                                        .children(live_tags.into_iter().map(|t| {
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.5))
+                                                                .rounded_sm()
+                                                                .bg(c(BG_CARD))
+                                                                .border_1()
+                                                                .border_color(c(BORDER_SUBTLE))
+                                                                .text_size(fs(10.5))
+                                                                .text_color(c(TEXT_SECONDARY))
+                                                                .child(format!("#{t}"))
+                                                        })),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .when(kind == VaultEntryKind::Secret, |col| {
+                                col.child(
+                                    div()
+                                        .pt_3()
+                                        .border_t_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .flex()
+                                        .items_start()
+                                        .gap_1p5()
+                                        .child(
+                                            icon(IconName::Shield, 12.5)
+                                                .text_color(c(TEXT_MUTED)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(fs(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(
+                                                    "密码通过系统凭据库加密存储，绝不明文写入 SQLite；PROD 环境发给 AI 前会二次确认。",
+                                                ),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 }
 
-fn clean_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
-        .h(px(34.0))
-        .px_3()
-        .bg(c(BG_CANVAS))
-        .text_size(fs(13.0))
-}
-
-fn clean_textarea(state: &Entity<TextareaState>) -> Textarea {
-    Textarea::new(state)
-        .bg(c(BG_CANVAS))
-        .text_size(fs(13.0))
-}
-
-fn short_label(text: &'static str) -> impl IntoElement {
+fn section_heading(text: &'static str) -> impl IntoElement {
     div()
-        .text_size(fs(11.5))
+        .text_size(fs(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(TEXT_SECONDARY))
         .child(text)
+}
+
+fn inline_field_row(label: &'static str, input: Input, bottom_divider: bool) -> AnyElement {
+    div()
+        .px_3p5()
+        .py_0p5()
+        .when(bottom_divider, |d| {
+            d.border_b_1().border_color(c(BORDER_SUBTLE))
+        })
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .w(px(88.0))
+                .flex_shrink_0()
+                .text_size(fs(12.5))
+                .text_color(c(TEXT_MUTED))
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(input))
+        .into_any_element()
+}
+
+fn editorial_textarea(state: &Entity<TextareaState>, mono: bool) -> Textarea {
+    let mut ta = Textarea::new(state)
+        .bg(c(BG_PANEL))
+        .rounded(px(10.0))
+        .text_size(fs(13.0));
+    if mono {
+        ta = ta.font_family("JetBrains Mono");
+    }
+    ta
+}
+
+fn attr_dropdown_trigger(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    value_color: u32,
+    value_icon: Option<(IconName, u32)>,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .h(px(34.0))
+        .px_2()
+        .rounded_md()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .flex_shrink_0()
+                        .text_left()
+                        .text_size(fs(12.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .when_some(value_icon, |row, (ic, col)| {
+                                    row.child(icon(ic, 12.5).text_color(c(col)))
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(fs(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(value_color))
+                                        .child(value),
+                                ),
+                        )
+                        .child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED))),
+                ),
+        )
+}
+
+fn note_mode_tab(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    target_preview: bool,
+    cx: &mut Context<VaultView>,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .cursor_pointer()
+        .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
+        .text_size(fs(11.0))
+        .text_color(if active {
+            c(TEXT_PRIMARY)
+        } else {
+            c(TEXT_MUTED)
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.form_note_preview = target_preview;
+            cx.notify();
+        }))
+        .child(label)
+        .into_any_element()
 }
 
 fn row_chip_btn(

@@ -55,11 +55,11 @@ pub struct VaultView {
     pub(super) revealed_payload: Option<VaultSecretPayload>,
     pub(super) confirm_delete_id: Option<String>,
 
-    // Create / edit centered modal form state
+    // Create / edit full-canvas editorial page state
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
-    pub(super) form_show_more: bool,
     pub(super) form_show_extra_secrets: bool,
+    pub(super) form_note_preview: bool,
     pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_pinned: bool,
@@ -86,9 +86,10 @@ impl VaultView {
         let selected_id = entries.first().map(|e| e.id.clone());
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
-        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("如：WSL sudo / 测试 MySQL"));
+        let title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入名称，如：WSL sudo 密码 / 测试环境 MySQL..."));
         let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("sudo, mysql, k8s"));
-        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号"));
+        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号 / AppID"));
         let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("主机 / 地址 / URL"));
         let secret_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -97,18 +98,18 @@ impl VaultView {
         });
         let extra_secrets_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("每行 名称=值（如 AK=xxx）")
-                .rows(2)
+                .placeholder("每行 名称=值（例如 AK=xxx）")
+                .rows(3)
         });
         let content_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("命令支持 {{变量}} 占位符，笔记支持 Markdown")
-                .rows(6)
+                .placeholder("输入命令（支持 {{变量}} 占位符）或 Markdown 正文...")
+                .rows(10)
         });
         let notes_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("备注（可选）")
-                .rows(2)
+                .placeholder("补充使用说明、注意事项或相关背景...")
+                .rows(5)
         });
 
         let sub_search = cx.subscribe_in(&search_input, window, |_, _, event: &InputEvent, _, cx| {
@@ -148,8 +149,8 @@ impl VaultView {
             confirm_delete_id: None,
             editing: false,
             editing_id: None,
-            form_show_more: false,
             form_show_extra_secrets: false,
+            form_note_preview: false,
             form_kind: VaultEntryKind::Secret,
             form_env: None,
             form_pinned: false,
@@ -230,8 +231,8 @@ impl VaultView {
         self.clear_revealed();
         self.editing = true;
         self.editing_id = None;
-        self.form_show_more = false;
         self.form_show_extra_secrets = false;
+        self.form_note_preview = false;
         self.form_kind = kind;
         self.form_env = None;
         self.form_pinned = false;
@@ -275,11 +276,7 @@ impl VaultView {
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
         self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
-        self.form_show_more = entry.env.is_some()
-            || entry.terminal_binding.is_some()
-            || !entry.tags.is_empty()
-            || !entry.notes.trim().is_empty()
-            || self.form_show_extra_secrets;
+        self.form_note_preview = false;
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
