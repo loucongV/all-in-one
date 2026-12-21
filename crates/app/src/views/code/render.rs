@@ -56,7 +56,6 @@ impl CodeWorkbenchView {
             split_pane: agent_split_pane,
         } = agent_split;
         let has_split = !self.split_tabs.is_empty();
-        let sidebar_visible = sidebar.is_some();
         let active_diff = self.git.active_diff.clone();
         div()
             .relative()
@@ -83,12 +82,7 @@ impl CodeWorkbenchView {
                     }),
                 )
             })
-            .child(self.render_workspace_bar(
-                sidebar_visible,
-                agent_split_open,
-                agent_running,
-                cx,
-            ))
+            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
             .child(
                 div()
                     .flex_1()
@@ -328,7 +322,6 @@ impl CodeWorkbenchView {
 
     fn render_workspace_bar(
         &self,
-        sidebar_visible: bool,
         agent_split_open: bool,
         agent_running: bool,
         cx: &mut Context<Self>,
@@ -347,7 +340,6 @@ impl CodeWorkbenchView {
         let (ws_initial, ws_badge_bg) = project_badge_style(&active_label);
         let git_busy = self.git.in_flight_op.is_some();
         let has_git = !self.git.repos.is_empty();
-        let change_count = self.git.total_changes();
         let build_open = self.build.panel_open;
         let build_running = self.build.is_running();
 
@@ -365,61 +357,14 @@ impl CodeWorkbenchView {
             .justify_between()
             .gap_2()
             .child(
-                // Left: Sidebar toggle (`◧`) + Project Switcher (`[W] repo ⌄`) + Git Branch (`🌿 branch ⌄`) + Pull/Push (`↓ ↑`)
+                // Left: Project Switcher (`[W] repo ⌄`) + Git Branch (`🌿 branch ⌄`) + Pull/Push (`↓ ↑`)
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .id("code-top-toggle-sidebar")
-                            .relative()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if sidebar_visible {
-                                c(ACCENT_BLUE_BG)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| {
-                                s.bg(if sidebar_visible {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_HOVER)
-                                })
-                            })
-                            .tooltip(tip("展开/收起左侧面板（项目 / 提交，Alt+1 / Alt+0）"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(CodeWorkbenchEvent::ToggleSidebar);
-                            }))
-                            .child(icon(IconName::PanelLeft, 14.5).text_color(if sidebar_visible {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            }))
-                            .when(!sidebar_visible && change_count > 0, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(4.0))
-                                        .right(px(4.0))
-                                        .w(px(5.0))
-                                        .h(px(5.0))
-                                        .rounded_full()
-                                        .bg(c(ACCENT_BLUE)),
-                                )
-                            }),
-                    )
-                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(c(BORDER_SUBTLE)))
+                    .gap_2()
                     .child(
                         div()
                             .id("code-project-switcher-pill")
