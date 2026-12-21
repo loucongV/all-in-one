@@ -174,14 +174,24 @@ fn list_display_children(dir: &Path, show_hidden: bool, compact_packages: bool) 
 }
 
 fn read_dir_filtered(dir: &Path, show_hidden: bool) -> Vec<RawEntry> {
-    let Ok(read_dir) = fs::read_dir(dir) else {
+    let effective_dir = aio_platform::env::resolve_wsl_symlink_host_path(dir);
+    let Ok(read_dir) = fs::read_dir(&effective_dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for item in read_dir.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
-        let path = item.path();
-        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let raw_path = item.path();
+        let ft = item.file_type().ok();
+        let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
+        let (path, is_dir) = if is_symlink {
+            let resolved = aio_platform::env::resolve_wsl_symlink_host_path(&raw_path);
+            let dir_flag = fs::metadata(&resolved).map(|m| m.is_dir()).unwrap_or(false);
+            (resolved, dir_flag)
+        } else {
+            let dir_flag = ft.as_ref().is_some_and(|t| t.is_dir());
+            (raw_path, dir_flag)
+        };
         let is_dotfile = name.starts_with('.');
 
         if is_dir && !show_hidden && ALWAYS_HIDDEN_DIRS.contains(&name.as_str()) {

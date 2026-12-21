@@ -541,13 +541,22 @@ impl Geometry {
             let line = glyphs
                 .entry((text, foreground, style.bits()))
                 .or_insert_with_key(|(text, _, _)| {
-                    let mut font = base.clone();
-                    if style.contains(Flags::BOLD) {
-                        font.weight = FontWeight::BOLD;
-                    }
-                    if style.contains(Flags::ITALIC) {
-                        font.style = FontStyle::Italic;
-                    }
+                    // DirectWrite's `generate_font_fallbacks` only inspects system-installed fonts
+                    // and ignores in-memory fonts registered via `add_fonts`. Route Nerd Font
+                    // Private-Use glyphs directly to our bundled `Symbols Nerd Font Mono` face so
+                    // Starship / Powerlevel10k / Oh-My-Posh prompts render cleanly on Windows.
+                    let font = if is_nerd_font_symbol(text) {
+                        gpui::font(super::settings::SYMBOL_FONT)
+                    } else {
+                        let mut font = base.clone();
+                        if style.contains(Flags::BOLD) {
+                            font.weight = FontWeight::BOLD;
+                        }
+                        if style.contains(Flags::ITALIC) {
+                            font.style = FontStyle::Italic;
+                        }
+                        font
+                    };
                     let color = if style.contains(Flags::DIM) {
                         c(foreground).opacity(0.65)
                     } else {
@@ -581,6 +590,15 @@ impl Geometry {
         }
         cursor
     }
+}
+
+fn is_nerd_font_symbol(text: &str) -> bool {
+    text.chars().next().is_some_and(|ch| {
+        matches!(
+            ch as u32,
+            0xE000..=0xF8FF | 0xF0000..=0xFFFFF | 0x23FB..=0x23FE | 0x2B58
+        )
+    })
 }
 
 fn color(color: Color) -> u32 {

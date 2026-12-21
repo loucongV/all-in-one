@@ -192,10 +192,29 @@ impl ExecutionEnv {
             anyhow::ensure!(output.stdout.len() <= max_bytes, "文件超过读取上限");
             return Ok(output.stdout);
         }
-        let host_path = self.to_host_path(env_path);
-        let meta = tokio::fs::metadata(&host_path)
-            .await
-            .with_context(|| format!("cannot stat '{}'", host_path.display()))?;
+        let mut host_path = self.to_host_path(env_path);
+        let meta = match tokio::fs::metadata(&host_path).await {
+            Ok(m) => m,
+            Err(first_err) if self.is_wsl() => {
+                // Windows' WSL 9P share fails to follow Linux absolute symlinks directly;
+                // resolve via `readlink -f` inside the distro before retrying.
+                if let Ok(out) = self.exec("readlink", &["-f", "--", env_path], None).await
+                    && out.success()
+                {
+                    let resolved = out.stdout.trim();
+                    if !resolved.is_empty() {
+                        host_path = self.to_host_path(resolved);
+                    }
+                }
+                tokio::fs::metadata(&host_path)
+                    .await
+                    .with_context(|| format!("cannot stat '{}': {first_err}", host_path.display()))?
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("cannot stat '{}'", host_path.display()));
+            }
+        };
         if meta.len() as usize > max_bytes {
             bail!(
                 "file '{}' ({} bytes) exceeds preview limit ({} bytes)",
@@ -347,6 +366,46 @@ pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
         }
     }
     normalized.replace('\\', "/")
+}
+
+/// Resolves a host-OS path that points to a Linux symlink over Windows' WSL 9P share
+/// (`\\wsl.localhost\<distro>\...` or `\\?\UNC\wsl.localhost\<distro>\...`).
+///
+/// Fast-paths immediately when `std::fs::metadata(path)` succeeds or when `path` is not a WSL
+/// UNC path, so normal files pay zero subprocess overhead.
+pub fn resolve_wsl_symlink_host_path(path: &Path) -> PathBuf {
+    if std::fs::metadata(path).is_ok() {
+        return path.to_path_buf();
+    }
+    let ExecutionEnv::Wsl { distro } = detect_wsl_env_from_host_path(path) else {
+        return path.to_path_buf();
+    };
+    let posix = map_host_to_wsl_path(&distro, &path.to_string_lossy());
+    let mut cmd = std::process::Command::new("wsl.exe");
+    cmd.arg("-d")
+        .arg(&distro)
+        .arg("--exec")
+        .arg("readlink")
+        .arg("-f")
+        .arg("--")
+        .arg(&posix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Ok(out) = cmd.output()
+        && out.status.success()
+    {
+        let resolved = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !resolved.is_empty() {
+            return map_wsl_to_host_path(&distro, &resolved, cfg!(windows));
+        }
+    }
+    path.to_path_buf()
 }
 
 pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {

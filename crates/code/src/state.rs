@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use aio_platform::Database;
+use aio_platform::env::resolve_wsl_symlink_host_path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -159,7 +160,9 @@ pub struct LoadedFile {
 
 /// Loads a text file safely (bounded size, rejects obvious binary files, normalizes `\r\n` to `\n`).
 pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> {
-    let meta = fs::metadata(path).with_context(|| format!("无法访问文件: {}", path.display()))?;
+    let effective = resolve_wsl_symlink_host_path(path);
+    let meta =
+        fs::metadata(&effective).with_context(|| format!("无法访问文件: {}", path.display()))?;
     if !meta.is_file() {
         bail!("不是普通文件: {}", path.display());
     }
@@ -169,7 +172,8 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
             meta.len() as f64 / (1024.0 * 1024.0)
         );
     }
-    let bytes = fs::read(path).with_context(|| format!("读取文件失败: {}", path.display()))?;
+    let bytes =
+        fs::read(&effective).with_context(|| format!("读取文件失败: {}", path.display()))?;
     let sample_len = bytes.len().min(8192);
     if bytes[..sample_len].contains(&0) {
         bail!("二进制文件不支持文本编辑: {}", path.display());
@@ -180,7 +184,7 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
     } else {
         raw.into_owned()
     };
-    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, path);
+    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, &effective);
     Ok(LoadedFile {
         text,
         mtime_ms: ide_vfs::mtime_ms(&meta),
@@ -190,18 +194,20 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
 
 /// Checks if the file on disk changed since `loaded_mtime_ms` and saves atomically when safe.
 pub fn save_file_text(path: &Path, text: &str, loaded_mtime_ms: Option<f64>, force: bool) -> Result<f64> {
+    let effective = resolve_wsl_symlink_host_path(path);
     if !force
         && let Some(expected) = loaded_mtime_ms
-        && let Ok(meta) = fs::metadata(path)
+        && let Ok(meta) = fs::metadata(&effective)
     {
         let current = ide_vfs::mtime_ms(&meta);
         if (current - expected).abs() > 1.0 {
             bail!("文件已在外部被修改，请先刷新或确认覆盖");
         }
     }
-    ide_vfs::write_atomic(path, text.as_bytes())
+    ide_vfs::write_atomic(&effective, text.as_bytes())
         .map_err(|e| anyhow::anyhow!("保存文件失败: {e}"))?;
-    let meta = fs::metadata(path).with_context(|| format!("保存后读取元信息失败: {}", path.display()))?;
+    let meta = fs::metadata(&effective)
+        .with_context(|| format!("保存后读取元信息失败: {}", path.display()))?;
     Ok(ide_vfs::mtime_ms(&meta))
 }
 
