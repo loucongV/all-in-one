@@ -32,6 +32,10 @@ impl AgentProvider for Agy {
         Some("auto")
     }
 
+    fn supports_live_steer(&self) -> bool {
+        true
+    }
+
     fn options(&self) -> SessionConfigState {
         SessionConfigState {
             available_modes: choices(&[

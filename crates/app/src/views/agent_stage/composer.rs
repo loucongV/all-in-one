@@ -24,6 +24,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let provider = self.service.provider(snap.record.agent_kind);
+        let supports_live_steer = provider.supports_live_steer();
         let defaults = provider.options();
         let full_access_mode = provider.full_access_mode();
         let mode_options =
@@ -387,6 +388,39 @@ impl AioApp {
                                                     }
                                                 )),
                                         )
+                                        .when(is_running && supports_live_steer, |hdr| {
+                                            let steer_sid = queued_sid.clone();
+                                            hdr.child(
+                                                div()
+                                                    .id("queued-steer-now")
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .bg(c(crate::theme::ACCENT_BLUE_BG))
+                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .tooltip(tip("立即插话到当前执行轮次 (Alt+M)"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(outcome) = this
+                                                            .service
+                                                            .steer_next_queued_prompt(&steer_sid)
+                                                        {
+                                                            if outcome
+                                                                == aio_workbench::PromptDispatchOutcome::Steered
+                                                            {
+                                                                this.show_toast(
+                                                                    "已立即插话到当前执行轮次",
+                                                                    cx,
+                                                                );
+                                                            }
+                                                            this.scroll_timeline_to_bottom(cx);
+                                                        }
+                                                        cx.notify();
+                                                    }))
+                                                    .child("立即插话"),
+                                            )
+                                        })
                                         .when(!is_running, |hdr| {
                                             let flush_sid = queued_sid.clone();
                                             hdr.child(
@@ -1302,6 +1336,22 @@ impl AioApp {
                                                             )
                                                     }),
                                             )
+                                            .when(is_running && has_draft && supports_live_steer, |d| {
+                                                d.child(
+                                                    Button::new("steer-prompt-btn")
+                                                        .primary()
+                                                        .small()
+                                                        .ml_1()
+                                                        .h(px(30.))
+                                                        .px_2p5()
+                                                        .rounded(px(15.))
+                                                        .tooltip("立即插话到当前执行轮次 (Alt+M · Enter 加入队列)")
+                                                        .label("插话")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.submit_steer_prompt(window, cx);
+                                                        })),
+                                                )
+                                            })
                                             .child(if is_running {
                                                 Button::new("cancel-turn-btn")
                                                     .danger()

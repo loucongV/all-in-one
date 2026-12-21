@@ -103,6 +103,11 @@ pub trait AgentProvider: Send + Sync {
     fn full_access_mode(&self) -> Option<&'static str> {
         None
     }
+    /// Whether this agent natively supports steering an active turn by sending
+    /// another prompt RPC without cancelling the in-flight turn (e.g. `agy acp`).
+    fn supports_live_steer(&self) -> bool {
+        false
+    }
     async fn probe(&self, target: Target<'_>, report: &mut AgentReport) -> Result<()>;
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>>;
     async fn connect(&self, target: Target<'_>) -> Result<Connection>;

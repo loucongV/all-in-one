@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use aio_platform::ExecutionEnv;
 use anyhow::{Context, Result, anyhow, bail};
@@ -51,6 +51,7 @@ pub struct AgyAcpClient {
     next_id: AtomicI64,
     shutdown_requested: Arc<AtomicBool>,
     turn_saw_output: Arc<AtomicBool>,
+    active_prompts: Arc<AtomicUsize>,
     child_handle: Mutex<Option<tokio::process::Child>>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
 }
@@ -216,6 +217,7 @@ impl AgyAcpClient {
             next_id: AtomicI64::new(1),
             shutdown_requested,
             turn_saw_output,
+            active_prompts: Arc::new(AtomicUsize::new(0)),
             child_handle: Mutex::new(Some(handle.child)),
             event_tx,
         });
@@ -380,7 +382,6 @@ impl AgyAcpClient {
     }
 
     pub async fn prompt(&self, session_id: &str, input: PromptInput) -> Result<PromptOutcome> {
-        self.turn_saw_output.store(false, Ordering::SeqCst);
         let mut blocks = Vec::new();
         if !input.text.is_empty() {
             blocks.push(json!({
@@ -399,6 +400,18 @@ impl AgyAcpClient {
             bail!("cannot send an empty prompt");
         }
 
+        // Only reset `turn_saw_output` when starting a fresh turn; a concurrent steering
+        // prompt must preserve output seen earlier in the active turn and only emit
+        // `TurnFinished` once the last overlapping `session/prompt` RPC settles.
+        let prev_active = self.active_prompts.fetch_add(1, Ordering::SeqCst);
+        if prev_active == 0 {
+            self.turn_saw_output.store(false, Ordering::SeqCst);
+        }
+        let guard = ActivePromptGuard {
+            counter: Arc::clone(&self.active_prompts),
+            released: false,
+        };
+
         let res = self
             .call(
                 "session/prompt",
@@ -409,6 +422,7 @@ impl AgyAcpClient {
             )
             .await?;
 
+        let remaining = guard.release();
         let stop_reason = res
             .get("stopReason")
             .and_then(Value::as_str)
@@ -417,11 +431,13 @@ impl AgyAcpClient {
         let usage = res.get("usage").and_then(parse_turn_usage);
         let empty_reply = stop_reason == "end_turn" && !self.turn_saw_output.load(Ordering::SeqCst);
 
-        let _ = self.event_tx.send(AgentEvent::TurnFinished {
-            stop_reason: stop_reason.clone(),
-            usage,
-            empty_reply,
-        });
+        if remaining == 0 {
+            let _ = self.event_tx.send(AgentEvent::TurnFinished {
+                stop_reason: stop_reason.clone(),
+                usage,
+                empty_reply,
+            });
+        }
 
         Ok(PromptOutcome {
             stop_reason,
@@ -499,6 +515,26 @@ impl AgyAcpClient {
         self.stdin_tx
             .send(line)
             .map_err(|_| anyhow!("ACP process stdin is closed"))
+    }
+}
+
+struct ActivePromptGuard {
+    counter: Arc<AtomicUsize>,
+    released: bool,
+}
+
+impl ActivePromptGuard {
+    fn release(mut self) -> usize {
+        self.released = true;
+        self.counter.fetch_sub(1, Ordering::SeqCst).saturating_sub(1)
+    }
+}
+
+impl Drop for ActivePromptGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.counter.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

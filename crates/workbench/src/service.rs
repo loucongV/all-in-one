@@ -1,7 +1,7 @@
 mod commands;
 pub use commands::{CommandOutcome, SessionCommand};
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -22,6 +22,26 @@ use crate::models::{
 };
 use crate::repo::WorkbenchRepo;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptDelivery {
+    /// Default Enter behavior: send immediately when idle, queue behind an active turn.
+    QueueIfBusy,
+    /// `Alt+M` live steer / interject: inject directly into a running turn when supported.
+    SteerImmediate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptDispatchOutcome {
+    /// Dispatched immediately to an idle session.
+    Sent,
+    /// Injected immediately into an in-flight turn (live steering).
+    Steered,
+    /// Appended to the session's waiting queue behind the active turn.
+    Queued,
+    /// Agent does not support concurrent steering; placed at the front of the queue.
+    PrioritizedInQueue,
+}
+
 struct LiveSession {
     client: Arc<dyn AgentClient>,
     native_session_id: String,
@@ -38,7 +58,7 @@ pub struct WorkbenchService {
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    in_flight_turns: std::sync::Mutex<HashSet<String>>,
+    in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
 }
 
 impl WorkbenchService {
@@ -838,46 +858,132 @@ impl WorkbenchService {
         text: String,
         image_paths: Vec<String>,
     ) -> bool {
-        let should_queue = {
+        matches!(
+            self.spawn_send_prompt_with_delivery(
+                session_id,
+                text,
+                image_paths,
+                PromptDelivery::QueueIfBusy,
+            ),
+            PromptDispatchOutcome::Queued | PromptDispatchOutcome::PrioritizedInQueue
+        )
+    }
+
+    /// Sends a prompt with explicit delivery semantics (`QueueIfBusy` vs `Alt+M` `SteerImmediate`).
+    pub fn spawn_send_prompt_with_delivery(
+        self: &Arc<Self>,
+        session_id: String,
+        text: String,
+        image_paths: Vec<String>,
+        delivery: PromptDelivery,
+    ) -> PromptDispatchOutcome {
+        let supports_steer = self
+            .session_snapshot(&session_id)
+            .is_some_and(|s| self.provider(s.record.agent_kind).supports_live_steer());
+
+        let outcome = {
             let mut in_flight = self.in_flight_turns.lock().unwrap();
+            let active_count = in_flight.get(&session_id).copied().unwrap_or(0);
             let active_status = self.session_snapshot(&session_id).is_some_and(|s| {
                 matches!(
                     s.record.status,
                     SessionStatus::Running | SessionStatus::WaitingPermission
                 )
             });
-            if in_flight.contains(&session_id) || active_status {
-                true
+            let is_busy = active_count > 0 || active_status;
+            if !is_busy {
+                in_flight.insert(session_id.clone(), 1);
+                PromptDispatchOutcome::Sent
             } else {
-                in_flight.insert(session_id.clone());
-                false
+                match delivery {
+                    PromptDelivery::QueueIfBusy => PromptDispatchOutcome::Queued,
+                    PromptDelivery::SteerImmediate if supports_steer => {
+                        in_flight.insert(session_id.clone(), active_count.saturating_add(1));
+                        PromptDispatchOutcome::Steered
+                    }
+                    PromptDelivery::SteerImmediate => PromptDispatchOutcome::PrioritizedInQueue,
+                }
             }
         };
 
-        if should_queue {
-            self.mutate_session(&session_id, |s| {
-                s.queued_prompts.push(QueuedPrompt {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    text,
-                    image_paths,
+        match outcome {
+            PromptDispatchOutcome::Queued => {
+                self.mutate_session(&session_id, |s| {
+                    s.queued_prompts.push(QueuedPrompt {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        text,
+                        image_paths,
+                    });
                 });
-            });
-            return true;
+                return outcome;
+            }
+            PromptDispatchOutcome::PrioritizedInQueue => {
+                self.mutate_session(&session_id, |s| {
+                    s.queued_prompts.insert(
+                        0,
+                        QueuedPrompt {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            text,
+                            image_paths,
+                        },
+                    );
+                });
+                return outcome;
+            }
+            PromptDispatchOutcome::Sent | PromptDispatchOutcome::Steered => {}
         }
 
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
             // ensure_connected records initialization failures once for every entry point.
             if this.ensure_connected(&session_id).await.is_err() {
-                this.in_flight_turns.lock().unwrap().remove(&session_id);
+                this.decrement_in_flight(&session_id);
                 return;
             }
             if let Err(err) = this.send_prompt_inner(&session_id, text, image_paths).await {
-                this.in_flight_turns.lock().unwrap().remove(&session_id);
-                this.record_session_error(&session_id, err.to_string());
+                let remaining = this.decrement_in_flight(&session_id);
+                if remaining == 0 {
+                    this.record_session_error(&session_id, err.to_string());
+                } else {
+                    this.mutate_session(&session_id, |s| {
+                        s.timeline.push(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!("插话发送失败: {err}"),
+                        });
+                    });
+                }
             }
         });
-        false
+        outcome
+    }
+
+    /// Pops the first queued prompt and immediately steers it into the running turn.
+    pub fn steer_next_queued_prompt(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Option<PromptDispatchOutcome> {
+        let next = self.pop_next_queued_prompt(session_id)?;
+        Some(self.spawn_send_prompt_with_delivery(
+            session_id.to_string(),
+            next.text,
+            next.image_paths,
+            PromptDelivery::SteerImmediate,
+        ))
+    }
+
+    fn decrement_in_flight(&self, session_id: &str) -> usize {
+        let mut in_flight = self.in_flight_turns.lock().unwrap();
+        match in_flight.get_mut(session_id) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+                *count
+            }
+            Some(_) => {
+                in_flight.remove(session_id);
+                0
+            }
+            None => 0,
+        }
     }
 
     pub fn remove_queued_prompt(&self, session_id: &str, queued_id: &str) {
@@ -1519,14 +1625,94 @@ mod tests {
         svc.in_flight_turns
             .lock()
             .unwrap()
-            .insert(session.id.clone());
+            .insert(session.id.clone(), 1);
         svc.disconnect_session(&session.id).expect("disconnect");
         assert!(
             !svc.in_flight_turns
                 .lock()
                 .unwrap()
-                .contains(&session.id)
+                .contains_key(&session.id)
         );
+    }
+
+    #[tokio::test]
+    async fn steer_immediate_bypasses_queue_for_agy_and_prioritizes_for_codex() {
+        let db = Database::open_in_memory().expect("db");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
+        let project = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("add project");
+
+        // Agy supports live steering: SteerImmediate must NOT queue behind active turn.
+        let agy_session = svc
+            .create_session(&project.id, AgentKind::Agy, None, false, None, Vec::new())
+            .await
+            .expect("create agy");
+        svc.mutate_session(&agy_session.id, |s| {
+            s.record.status = SessionStatus::Running;
+        });
+        svc.in_flight_turns
+            .lock()
+            .unwrap()
+            .insert(agy_session.id.clone(), 1);
+        let outcome = svc.spawn_send_prompt_with_delivery(
+            agy_session.id.clone(),
+            "先只改接口层".into(),
+            Vec::new(),
+            PromptDelivery::SteerImmediate,
+        );
+        assert_eq!(outcome, PromptDispatchOutcome::Steered);
+        assert!(
+            svc.session_snapshot(&agy_session.id)
+                .expect("snap")
+                .queued_prompts
+                .is_empty()
+        );
+
+        // Codex does not support concurrent steering: SteerImmediate places at front of queue.
+        let mut settings = svc.agent_settings();
+        settings.agents.get_mut(&AgentKind::Codex).unwrap().enabled = true;
+        svc.save_agent_settings(settings).expect("enable codex");
+        let codex_session = svc
+            .create_session(
+                &project.id,
+                AgentKind::Codex,
+                None,
+                false,
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("create codex");
+        svc.mutate_session(&codex_session.id, |s| {
+            s.record.status = SessionStatus::Running;
+        });
+        assert_eq!(
+            svc.spawn_send_prompt_with_delivery(
+                codex_session.id.clone(),
+                "普通排队".into(),
+                Vec::new(),
+                PromptDelivery::QueueIfBusy,
+            ),
+            PromptDispatchOutcome::Queued
+        );
+        assert_eq!(
+            svc.spawn_send_prompt_with_delivery(
+                codex_session.id.clone(),
+                "优先插队".into(),
+                Vec::new(),
+                PromptDelivery::SteerImmediate,
+            ),
+            PromptDispatchOutcome::PrioritizedInQueue
+        );
+        let queued = svc
+            .session_snapshot(&codex_session.id)
+            .expect("snap")
+            .queued_prompts;
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].text, "优先插队");
+        assert_eq!(queued[1].text, "普通排队");
     }
 
     #[test]

@@ -8,8 +8,8 @@ use aio_platform::worktree::RepoKind;
 use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
-    PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, WorkbenchEvent, WorkbenchService,
-    list_workspace_files,
+    PreviewContent, PromptDelivery, PromptDispatchOutcome, SessionStatus, SessionViewSnapshot,
+    UiPrefs, WorkbenchEvent, WorkbenchService, list_workspace_files,
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, ImageFormat,
@@ -1650,6 +1650,32 @@ impl AioApp {
     }
 
     pub fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_prompt_with_delivery(PromptDelivery::QueueIfBusy, window, cx);
+    }
+
+    /// `Alt+M` live steer / interject: injects the current draft (or next queued prompt when the
+    /// composer is empty) directly into the running turn without waiting for completion.
+    pub fn submit_steer_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() && self.pending_images.is_empty() {
+            let Some(sid) = self.selected_session_id.clone() else {
+                return;
+            };
+            if let Some(outcome) = self.service.steer_next_queued_prompt(&sid) {
+                self.notify_prompt_dispatch_outcome(outcome, cx);
+                self.scroll_timeline_to_bottom(cx);
+            }
+            return;
+        }
+        self.submit_prompt_with_delivery(PromptDelivery::SteerImmediate, window, cx);
+    }
+
+    fn submit_prompt_with_delivery(
+        &mut self,
+        delivery: PromptDelivery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() && self.pending_images.is_empty() {
             return;
@@ -1682,11 +1708,30 @@ impl AioApp {
             st.set_value("", window, cx);
         });
         self.banner_message = None;
-        let queued = self.service.spawn_send_prompt(sid, prompt_text, images);
-        if queued {
-            self.show_toast("已加入待发送队列，当前轮次完成后自动发送", cx);
-        }
+        let outcome =
+            self.service
+                .spawn_send_prompt_with_delivery(sid, prompt_text, images, delivery);
+        self.notify_prompt_dispatch_outcome(outcome, cx);
         self.scroll_timeline_to_bottom(cx);
+    }
+
+    fn notify_prompt_dispatch_outcome(
+        &mut self,
+        outcome: PromptDispatchOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            PromptDispatchOutcome::Sent => {}
+            PromptDispatchOutcome::Steered => {
+                self.show_toast("已立即插话到当前执行轮次", cx);
+            }
+            PromptDispatchOutcome::Queued => {
+                self.show_toast("已加入待发送队列（Alt+M 可立即插话）", cx);
+            }
+            PromptDispatchOutcome::PrioritizedInQueue => {
+                self.show_toast("当前 Agent 暂不支持运行中直接插话，已置顶待发送队列", cx);
+            }
+        }
     }
 
     /// Sends a clicked interactive multiple-choice option directly to the active session.
@@ -2105,6 +2150,15 @@ impl AioApp {
         }
         if self.active_modal.is_some() || self.domain != DomainTab::Agent {
             return false;
+        }
+        if keystroke.modifiers.alt
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.platform
+            && !keystroke.modifiers.shift
+            && keystroke.key.eq_ignore_ascii_case("m")
+        {
+            self.submit_steer_prompt(window, cx);
+            return true;
         }
         if keystroke.key == "v"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)

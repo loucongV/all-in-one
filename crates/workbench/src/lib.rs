@@ -8,5 +8,6 @@ pub mod terminal;
 pub use aio_agent::AgentKind;
 pub use models::*;
 pub use service::{
-    CommandOutcome, SessionCommand, WorkbenchService, is_image_path, list_workspace_files,
+    CommandOutcome, PromptDelivery, PromptDispatchOutcome, SessionCommand, WorkbenchService,
+    is_image_path, list_workspace_files,
 };

@@ -380,10 +380,12 @@ impl AioApp {
                 let interactive_prompt = allow_interactive_choices
                     .then(|| parse_interactive_choices(text))
                     .flatten();
-                let markdown_body = interactive_prompt
-                    .as_ref()
-                    .map(|p| p.preamble.clone())
-                    .unwrap_or_else(|| text.clone());
+                let markdown_body = crate::views::markdown::normalize_cjk_markdown_emphasis(
+                    interactive_prompt
+                        .as_ref()
+                        .map(|p| p.preamble.as_str())
+                        .unwrap_or(text.as_str()),
+                );
 
                 // Clean borderless editorial column directly on canvas
                 div()

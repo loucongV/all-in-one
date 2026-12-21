@@ -657,7 +657,7 @@ impl AioApp {
                         let base_dir = parent_dir;
                         TextView::markdown(
                             SharedString::from(format!("preview-md-{path}")),
-                            content.clone(),
+                            crate::views::markdown::normalize_cjk_markdown_emphasis(content),
                         )
                         .selectable(true)
                         .on_link_click(move |href, _ev, window, cx| {
