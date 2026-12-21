@@ -136,17 +136,7 @@ impl CodeWorkbenchStoreState {
     }
 }
 
-fn normalize_for_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.into_owned()
-    };
-    stripped.replace('\\', "/").trim_end_matches('/').to_owned()
-}
+use crate::paths::normalize_comparable_path;
 
 /// Returns `true` for external library/dependency sources that should automatically open read-only.
 ///
@@ -162,8 +152,8 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
             || norm.contains("/site-packages/")
     };
 
-    let logical_ws = normalize_for_prefix(workspace_root);
-    let logical_file = normalize_for_prefix(file_path);
+    let logical_ws = normalize_comparable_path(workspace_root);
+    let logical_file = normalize_comparable_path(file_path);
     if is_dep_cache(&logical_file) {
         return true;
     }
@@ -177,10 +167,10 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
     }
 
     let ws_canon = fs::canonicalize(workspace_root)
-        .map(|p| normalize_for_prefix(&p))
+        .map(|p| normalize_comparable_path(&p))
         .unwrap_or_else(|_| logical_ws);
     let file_canon = fs::canonicalize(file_path)
-        .map(|p| normalize_for_prefix(&p))
+        .map(|p| normalize_comparable_path(&p))
         .unwrap_or_else(|_| logical_file);
     if is_dep_cache(&file_canon) {
         return true;

@@ -876,14 +876,7 @@ fn env_and_root(host_root: &Path) -> (ExecutionEnv, String) {
     let env = detect_wsl_env_from_host_path(host_root);
     let env_root = match &env {
         ExecutionEnv::Local => {
-            let raw = host_root.to_string_lossy();
-            if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-                format!(r"\\{rest}")
-            } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-                rest.to_owned()
-            } else {
-                raw.into_owned()
-            }
+            crate::paths::strip_windows_extended_prefix(&host_root.to_string_lossy())
         }
         ExecutionEnv::Wsl { distro } => map_host_to_wsl_path(distro, &host_root.to_string_lossy()),
     };

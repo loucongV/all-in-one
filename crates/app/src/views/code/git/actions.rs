@@ -8,7 +8,10 @@ use aio_code::{
 };
 use gpui::{Context, Window};
 
-use super::{ActiveDiffView, CodeSideTool, CommitPanelTab, DiffSource, DiffViewMode};
+use super::{
+    ActiveDiffView, CodeSideTool, CommitPanelTab, DiffSource, DiffViewMode, GitRemoteOp,
+    GitStashOp,
+};
 use crate::views::code::{CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView};
 
 impl CodeWorkbenchView {
@@ -648,7 +651,7 @@ impl CodeWorkbenchView {
         &mut self,
         repo_root: PathBuf,
         stash_ref: String,
-        op: &'static str,
+        op: GitStashOp,
         cx: &mut Context<Self>,
     ) {
         if self.git.in_flight_op.is_some() {
@@ -657,7 +660,7 @@ impl CodeWorkbenchView {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
             return;
         };
-        self.git.in_flight_op = Some(format!("正在执行 Stash {op}..."));
+        self.git.in_flight_op = Some(op.in_flight_label().to_owned());
         self.git.feedback = None;
         cx.notify();
 
@@ -666,10 +669,9 @@ impl CodeWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     match op {
-                        "apply" => repo.stash_apply(&stash_ref).await,
-                        "pop" => repo.stash_pop(&stash_ref).await,
-                        "drop" => repo.stash_drop(&stash_ref).await,
-                        _ => Ok(String::new()),
+                        GitStashOp::Apply => repo.stash_apply(&stash_ref).await,
+                        GitStashOp::Pop => repo.stash_pop(&stash_ref).await,
+                        GitStashOp::Drop => repo.stash_drop(&stash_ref).await,
                     }
                 })
                 .await;
@@ -679,12 +681,7 @@ impl CodeWorkbenchView {
                     Ok(Ok(_)) => {
                         this.git.stash_files_cache.clear();
                         this.git.expanded_stash = None;
-                        let label = match op {
-                            "apply" => "已应用 Stash",
-                            "pop" => "已弹出 Stash",
-                            "drop" => "已删除 Stash",
-                            _ => "操作完成",
-                        };
+                        let label = op.done_label();
                         this.git.feedback = Some((label.to_owned(), false));
                         this.set_transient_notice(label, 3, cx);
                         this.refresh_git(cx);
@@ -702,19 +699,14 @@ impl CodeWorkbenchView {
         .detach();
     }
 
-    pub fn git_remote_op(&mut self, op: &'static str, cx: &mut Context<Self>) {
+    pub fn git_remote_op(&mut self, op: GitRemoteOp, cx: &mut Context<Self>) {
         if self.git.in_flight_op.is_some() {
             return;
         }
         let Some(repo) = self.git.active_repo().cloned() else {
             return;
         };
-        let label = match op {
-            "fetch" => "正在 Fetch...",
-            "pull" => "正在拉取更新 (Pull)...",
-            "push" => "正在推送 (Push)...",
-            _ => "正在同步...",
-        };
+        let label = op.in_flight_label();
         self.git.in_flight_op = Some(label.to_owned());
         self.git.feedback = None;
         self.set_notice(label, false);
@@ -725,10 +717,9 @@ impl CodeWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     match op {
-                        "fetch" => repo.fetch().await,
-                        "pull" => repo.pull().await,
-                        "push" => repo.push().await,
-                        _ => Ok(String::new()),
+                        GitRemoteOp::Fetch => repo.fetch().await,
+                        GitRemoteOp::Pull => repo.pull().await,
+                        GitRemoteOp::Push => repo.push().await,
                     }
                 })
                 .await;
@@ -736,12 +727,7 @@ impl CodeWorkbenchView {
                 this.git.in_flight_op = None;
                 match res {
                     Ok(Ok(out)) => {
-                        let done = match op {
-                            "fetch" => "Fetch 完成",
-                            "pull" => "拉取更新完成",
-                            "push" => "推送成功",
-                            _ => "同步完成",
-                        };
+                        let done = op.done_label();
                         let msg = if out.is_empty() {
                             done.to_owned()
                         } else {

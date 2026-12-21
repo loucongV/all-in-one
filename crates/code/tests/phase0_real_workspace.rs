@@ -444,10 +444,16 @@ async fn ide_lsp_stdio_roundtrip_and_missing_binary_handling() {
         .lsp_pool()
         .open_file(missing_proj.path(), &missing_file, "package main\n")
         .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let active = missing_kernel.lsp_pool().active_entries().await;
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].servers[0].status, ServerStatus::Missing);
+    let mut status = ServerStatus::Starting;
+    for _ in 0..80 {
+        let active = missing_kernel.lsp_pool().active_entries().await;
+        if active.len() == 1 && active[0].servers[0].status == ServerStatus::Missing {
+            status = active[0].servers[0].status;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(status, ServerStatus::Missing);
 
     // 5. Clean shutdown
     kernel.lsp_pool().shutdown_all().await;

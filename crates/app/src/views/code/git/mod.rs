@@ -11,6 +11,7 @@ pub mod branches_modal;
 pub mod commit_panel;
 pub mod diff_view;
 pub mod log_panel;
+pub mod stash_panel;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -41,6 +42,58 @@ pub enum CommitPanelTab {
     #[default]
     Commit,
     Stash,
+}
+
+/// Closed-domain Git stash operations (replacing bare string discriminators).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitStashOp {
+    Apply,
+    Pop,
+    Drop,
+}
+
+impl GitStashOp {
+    pub fn in_flight_label(self) -> &'static str {
+        match self {
+            Self::Apply => "正在应用 Stash...",
+            Self::Pop => "正在弹出 Stash...",
+            Self::Drop => "正在删除 Stash...",
+        }
+    }
+
+    pub fn done_label(self) -> &'static str {
+        match self {
+            Self::Apply => "已应用 Stash",
+            Self::Pop => "已弹出 Stash",
+            Self::Drop => "已删除 Stash",
+        }
+    }
+}
+
+/// Closed-domain Git remote synchronization operations (replacing bare string discriminators).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitRemoteOp {
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl GitRemoteOp {
+    pub fn in_flight_label(self) -> &'static str {
+        match self {
+            Self::Fetch => "正在 Fetch...",
+            Self::Pull => "正在拉取更新 (Pull)...",
+            Self::Push => "正在推送 (Push)...",
+        }
+    }
+
+    pub fn done_label(self) -> &'static str {
+        match self {
+            Self::Fetch => "Fetch 完成",
+            Self::Pull => "拉取更新完成",
+            Self::Push => "推送成功",
+        }
+    }
 }
 
 /// Diff presentation mode inside the Code editor stage.

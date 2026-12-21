@@ -6,7 +6,9 @@
 
 pub mod build;
 pub mod git;
+mod icons;
 mod lsp;
+mod overlays;
 mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -219,6 +221,7 @@ pub(super) struct OpenBuffer {
     pub virtual_uri: Option<String>,
     pub lsp_doc: SharedOpenedDoc,
     pub gutter_nav_markers: SharedGutterNavMarkers,
+    pub gutter_scan_seq: u64,
     _gutter_nav_decorations: LineDecorationCollection,
     pub selection_stack: Vec<std::ops::Range<usize>>,
     _sub: Subscription,
@@ -1407,10 +1410,49 @@ impl CodeWorkbenchView {
                     buf.dirty = is_dirty;
                     cx.notify();
                 }
-                if let Ok(mut guard) = buf.gutter_nav_markers.write() {
-                    *guard = scan_gutter_nav_markers(&buf.language, current.as_ref());
-                }
                 buf.selection_stack.clear();
+
+                // Debounce gutter navigation icon rescanning off the UI thread so typing in
+                // large files stays 60fps with zero synchronous full-buffer scan per keystroke.
+                buf.gutter_scan_seq = buf.gutter_scan_seq.wrapping_add(1);
+                let seq = buf.gutter_scan_seq;
+                let lang = buf.language.clone();
+                let markers_slot = Arc::clone(&buf.gutter_nav_markers);
+                let text_snapshot = current.to_string();
+                let path_key = sub_path.clone();
+                let runtime = this.runtime.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(240))
+                        .await;
+                    let still_latest = this
+                        .read_with(cx, |view, _| {
+                            view.buffers
+                                .get(&path_key)
+                                .is_some_and(|b| b.gutter_scan_seq == seq)
+                        })
+                        .unwrap_or(false);
+                    if !still_latest {
+                        return;
+                    }
+                    let scanned = runtime
+                        .spawn_blocking(move || scan_gutter_nav_markers(&lang, &text_snapshot))
+                        .await
+                        .unwrap_or_default();
+                    let _ = this.update(cx, |view, cx| {
+                        if view
+                            .buffers
+                            .get(&path_key)
+                            .is_some_and(|b| b.gutter_scan_seq == seq)
+                            && let Ok(mut guard) = markers_slot.write()
+                            && *guard != scanned
+                        {
+                            *guard = scanned;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }
         });
 
@@ -1432,6 +1474,7 @@ impl CodeWorkbenchView {
                 virtual_uri: None,
                 lsp_doc,
                 gutter_nav_markers,
+                gutter_scan_seq: 0,
                 _gutter_nav_decorations: gutter_nav_decorations,
                 selection_stack: Vec::new(),
                 _sub: sub,
@@ -1547,6 +1590,7 @@ impl CodeWorkbenchView {
                     virtual_uri: Some(vdoc.uri),
                     lsp_doc,
                     gutter_nav_markers,
+                    gutter_scan_seq: 0,
                     _gutter_nav_decorations: gutter_nav_decorations,
                     selection_stack: Vec::new(),
                     _sub: sub,
@@ -2141,12 +2185,12 @@ impl CodeWorkbenchView {
         let seq = self.search_seq;
 
         // When query is empty in All/Files mode, immediately show recent files like IDEA!
+        // Avoid synchronous `is_file()` syscalls on the UI thread (costly on Windows-to-WSL 9P).
         if query.is_empty() && matches!(tab, SearchEverywhereTab::All | SearchEverywhereTab::Files) {
             self.search_results = ws
                 .recent_files
                 .iter()
                 .map(PathBuf::from)
-                .filter(|p| p.is_file())
                 .take(25)
                 .map(|p| {
                     let title = p
@@ -2411,10 +2455,10 @@ impl CodeWorkbenchView {
             .trim()
             .to_lowercase();
         let ws_root = ws.root();
+        // Avoid per-keystroke synchronous `is_file()` syscalls on the UI thread (blocking on WSL 9P).
         ws.recent_files
             .iter()
             .map(PathBuf::from)
-            .filter(|p| p.is_file())
             .filter(|p| {
                 if query.is_empty() {
                     return true;
@@ -2771,75 +2815,7 @@ fn pos_to_byte(text: &str, line: u32, col_utf16: u32) -> usize {
     text.len()
 }
 
-/// Normalizes Windows `\\?\UNC\`, `\\wsl$\`, `\\wsl.localhost\`, and backslash differences
-/// into a canonical `/`-separated form for reliable prefix comparison across Local and WSL paths.
-fn normalize_comparable_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.into_owned()
-    };
-    let slash = stripped.replace('\\', "/");
-    let lower = slash.to_ascii_lowercase();
-    let unified = if let Some(rest_idx) = lower
-        .strip_prefix("//wsl$/")
-        .map(|_| "//wsl$/".len())
-        .or_else(|| lower.strip_prefix("//wsl.localhost/").map(|_| "//wsl.localhost/".len()))
-    {
-        format!("//wsl.localhost/{}", &slash[rest_idx..])
-    } else {
-        slash
-    };
-    unified.trim_end_matches('/').to_owned()
-}
-
-/// Strips `ws_root` from `path` even when one uses `\\?\UNC\wsl.localhost\...` and the other uses
-/// `\\wsl.localhost\...` or `\\wsl$\...`, returning a `/`-separated relative path.
-pub(super) fn strip_workspace_prefix(path: &Path, ws_root: &Path) -> Option<String> {
-    if let Ok(rel) = path.strip_prefix(ws_root) {
-        let s = rel.to_string_lossy().replace('\\', "/");
-        if !s.is_empty() {
-            return Some(s);
-        }
-    }
-    let norm_path = normalize_comparable_path(path);
-    let norm_root = normalize_comparable_path(ws_root);
-    if norm_root.is_empty() {
-        return None;
-    }
-    if let Some(rest) = norm_path.strip_prefix(&norm_root)
-        && let Some(rel) = rest.strip_prefix('/')
-        && !rel.is_empty()
-    {
-        return Some(rel.to_owned());
-    }
-    let lower_path = norm_path.to_ascii_lowercase();
-    let lower_root = norm_root.to_ascii_lowercase();
-    if lower_path.starts_with(&lower_root)
-        && norm_path.len() > norm_root.len()
-        && norm_path.as_bytes().get(norm_root.len()) == Some(&b'/')
-    {
-        return Some(norm_path[norm_root.len() + 1..].to_owned());
-    }
-    None
-}
-
-/// Formats an absolute host path cleanly for UI display, converting raw Windows WSL UNC paths
-/// (`\\wsl.localhost\Ubuntu-24.04\home\...`) into clean POSIX paths (`/home/...`).
-pub(super) fn format_clean_host_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    match aio_platform::env::detect_wsl_env_from_host_path(path) {
-        ExecutionEnv::Wsl { distro } => aio_platform::env::map_host_to_wsl_path(&distro, &raw),
-        ExecutionEnv::Local => raw
-            .strip_prefix(r"\\?\UNC\")
-            .map(|rest| format!(r"\\{rest}"))
-            .or_else(|| raw.strip_prefix(r"\\?\").map(ToOwned::to_owned))
-            .unwrap_or_else(|| raw.into_owned()),
-    }
-}
+pub(super) use aio_code::{format_clean_host_path, strip_workspace_prefix};
 
 fn format_copy_path(
     path: &Path,

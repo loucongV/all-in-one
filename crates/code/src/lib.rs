@@ -11,6 +11,7 @@ pub mod highlight;
 pub mod history;
 pub mod implementations;
 pub mod kernel;
+pub mod paths;
 pub mod state;
 pub mod subproject;
 pub mod tree;
@@ -39,6 +40,10 @@ pub use history::{NavHistory, NavLocation};
 pub use kernel::{
     ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc,
     identifier_at_pos,
+};
+pub use paths::{
+    compact_posix_path, format_clean_host_path, format_workspace_display_path,
+    normalize_comparable_path, strip_windows_extended_prefix, strip_workspace_prefix,
 };
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,

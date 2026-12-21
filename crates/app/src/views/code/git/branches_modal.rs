@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::input::Input;
 
-use super::CodeSideTool;
+use super::{CodeSideTool, GitRemoteOp};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
@@ -444,7 +444,7 @@ impl CodeWorkbenchView {
                                 busy,
                                 cx.listener(|this, _, window, cx| {
                                     this.close_overlay(window, cx);
-                                    this.git_remote_op("pull", cx);
+                                    this.git_remote_op(GitRemoteOp::Pull, cx);
                                 }),
                             ))
                         })
@@ -472,7 +472,7 @@ impl CodeWorkbenchView {
                                 busy,
                                 cx.listener(|this, _, window, cx| {
                                     this.close_overlay(window, cx);
-                                    this.git_remote_op("push", cx);
+                                    this.git_remote_op(GitRemoteOp::Push, cx);
                                 }),
                             ))
                         })
@@ -534,7 +534,7 @@ impl CodeWorkbenchView {
                                 busy,
                                 cx.listener(|this, _, window, cx| {
                                     this.close_overlay(window, cx);
-                                    this.git_remote_op("fetch", cx);
+                                    this.git_remote_op(GitRemoteOp::Fetch, cx);
                                 }),
                             ))
                         })
