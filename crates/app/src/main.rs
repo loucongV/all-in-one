@@ -80,6 +80,7 @@ fn main() -> anyhow::Result<()> {
                 theme.colors.window_border = c(BORDER_SUBTLE);
                 theme::apply_button_colors(theme);
                 theme::apply_code_editor_theme(theme);
+                theme::apply_input_theme(theme);
             });
             theme::apply_ui_font_size(initial_ui_font_size, cx);
         }

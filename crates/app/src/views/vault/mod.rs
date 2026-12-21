@@ -59,6 +59,7 @@ pub struct VaultView {
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
     pub(super) form_show_more: bool,
+    pub(super) form_show_extra_secrets: bool,
     pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_pinned: bool,
@@ -148,6 +149,7 @@ impl VaultView {
             editing: false,
             editing_id: None,
             form_show_more: false,
+            form_show_extra_secrets: false,
             form_kind: VaultEntryKind::Secret,
             form_env: None,
             form_pinned: false,
@@ -229,6 +231,7 @@ impl VaultView {
         self.editing = true;
         self.editing_id = None;
         self.form_show_more = false;
+        self.form_show_extra_secrets = false;
         self.form_kind = kind;
         self.form_env = None;
         self.form_pinned = false;
@@ -271,12 +274,12 @@ impl VaultView {
         self.form_pinned = entry.pinned;
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
+        self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
         self.form_show_more = entry.env.is_some()
-            || entry.pinned
             || entry.terminal_binding.is_some()
             || !entry.tags.is_empty()
             || !entry.notes.trim().is_empty()
-            || !entry.extra_secret_labels.is_empty();
+            || self.form_show_extra_secrets;
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();

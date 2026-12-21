@@ -65,6 +65,21 @@ pub fn apply_button_colors(theme: &mut Theme) {
     theme.accent_foreground = c(TEXT_PRIMARY);
 }
 
+/// Applies refined Carbon dark styling to all `gpui-component` inputs, textareas, and popovers
+/// globally: removes the thick muddy outer focus halo in favor of a crisp 1px accent border,
+/// lowers placeholder contrast, and harmonizes surface depth and corner radii.
+pub fn apply_input_theme(theme: &mut Theme) {
+    theme.focus_ring = false;
+    theme.radius = px(7.0);
+    theme.colors.background = c(BG_CANVAS);
+    theme.colors.border = c(BORDER_SUBTLE);
+    theme.colors.input = c(0x2A2E37);
+    theme.colors.ring = c(ACCENT_BLUE);
+    theme.colors.popover = c(BG_PANEL);
+    theme.colors.popover_foreground = c(TEXT_PRIMARY);
+    theme.colors.muted_foreground = c(0x5C6370);
+}
+
 pub fn action_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -388,7 +403,7 @@ pub fn islands_dark_highlight_theme() -> Arc<HighlightTheme> {
 pub fn apply_code_editor_theme(theme: &mut Theme) {
     theme.highlight_theme = islands_dark_highlight_theme();
     theme.colors.foreground = c(EDITOR_FG_STRONG);
-    theme.colors.muted_foreground = c(SYN_COMMENT);
+    theme.colors.muted_foreground = c(0x5C6370);
     theme.colors.caret = c(EDITOR_CARET);
     theme.colors.selection = c(EDITOR_SELECTION);
     theme.colors.link = c(EDITOR_LINK);

@@ -11,12 +11,11 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
-use gpui_component::Sizable as _;
 
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
-    ACCENT_RED, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_RED, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon,
 };
 
 impl AioApp {
@@ -151,14 +150,14 @@ impl AioApp {
 pub(in crate::views) fn form_input_frame(has_error: bool) -> gpui::Div {
     div()
         .w_full()
-        .px_2p5()
-        .rounded_md()
-        .bg(c(BG_INPUT))
+        .px_3()
+        .rounded(px(7.0))
+        .bg(c(crate::theme::BG_CANVAS))
         .border_1()
         .border_color(if has_error {
             c(ACCENT_RED)
         } else {
-            c(BORDER_SUBTLE)
+            c(0x2A2E37)
         })
         .hover(|s| {
             s.border_color(if has_error {
@@ -178,7 +177,13 @@ pub(in crate::views) fn form_input(state: &Entity<InputState>, has_error: bool) 
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(state).small().appearance(false)),
+                .child(
+                    Input::new(state)
+                        .h(px(32.0))
+                        .px_0()
+                        .text_size(crate::theme::fs(13.0))
+                        .appearance(false),
+                ),
         )
 }
 

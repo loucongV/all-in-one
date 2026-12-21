@@ -452,7 +452,10 @@ impl AioApp {
                     .gap_2()
                     .child(
                         Input::new(&self.vault_picker_input)
-                            .small()
+                            .h(px(34.0))
+                            .px_3()
+                            .bg(c(crate::theme::BG_CANVAS))
+                            .text_size(fs(13.0))
                             .cleanable(true)
                             .prefix(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED))),
                     )
@@ -793,7 +796,13 @@ impl AioApp {
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(format!("{{{{{name}}}}}")),
                             )
-                            .child(Input::new(input).small())
+                            .child(
+                                Input::new(input)
+                                    .h(px(34.0))
+                                    .px_3()
+                                    .bg(c(crate::theme::BG_CANVAS))
+                                    .text_size(fs(13.0)),
+                            )
                     }))
                     .child(
                         div()
