@@ -146,37 +146,39 @@ impl CodeWorkbenchView {
             if matches!(ev, InputEvent::Change)
                 && let Some(buf) = this.buffers.get_mut(&sub_path)
             {
-                let current = state.read(cx).value();
-                let is_dirty = current.as_ref() != buf.saved_text.as_str();
+                // Zero-allocation dirty check (O(1) length mismatch short-circuit) so holding
+                // down Backspace never allocates full-file strings per key-repeat.
+                let is_dirty = !rope_equals_str(state.read(cx).text(), &buf.saved_text);
                 if buf.dirty != is_dirty {
                     buf.dirty = is_dirty;
                     cx.notify();
                 }
                 buf.selection_stack.clear();
 
-                // Debounce gutter navigation icon rescanning off the UI thread so typing in
-                // large files stays 60fps with zero synchronous full-buffer scan per keystroke.
+                // Debounce gutter navigation icon rescanning off the UI thread, and only snapshot
+                // the text AFTER the debounce timer settles.
                 buf.gutter_scan_seq = buf.gutter_scan_seq.wrapping_add(1);
                 let seq = buf.gutter_scan_seq;
                 let lang = buf.language.clone();
                 let markers_slot = Arc::clone(&buf.gutter_nav_markers);
-                let text_snapshot = current.to_string();
                 let path_key = sub_path.clone();
                 let runtime = this.runtime.clone();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(240))
                         .await;
-                    let still_latest = this
-                        .read_with(cx, |view, _| {
+                    let text_snapshot = this
+                        .read_with(cx, |view, cx| {
                             view.buffers
                                 .get(&path_key)
-                                .is_some_and(|b| b.gutter_scan_seq == seq)
+                                .filter(|b| b.gutter_scan_seq == seq)
+                                .map(|b| b.editor.read(cx).text().to_string())
                         })
-                        .unwrap_or(false);
-                    if !still_latest {
+                        .ok()
+                        .flatten();
+                    let Some(text_snapshot) = text_snapshot else {
                         return;
-                    }
+                    };
                     let scanned = runtime
                         .spawn_blocking(move || scan_gutter_nav_markers(&lang, &text_snapshot))
                         .await
@@ -981,6 +983,23 @@ impl CodeWorkbenchView {
             cx.notify();
         }
     }
+}
+
+/// Zero-allocation equality check between a `Rope` and a saved `&str` snapshot.
+/// Short-circuits in O(1) on byte-length mismatch (the common case while typing or deleting).
+fn rope_equals_str(rope: &ropey::Rope, expected: &str) -> bool {
+    if rope.len() != expected.len() {
+        return false;
+    }
+    let mut offset = 0usize;
+    for chunk in rope.chunks() {
+        let end = offset + chunk.len();
+        if expected.get(offset..end) != Some(chunk) {
+            return false;
+        }
+        offset = end;
+    }
+    offset == expected.len()
 }
 
 /// Removes matching tabs from a single pane and selects the nearest remaining active tab.

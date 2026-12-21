@@ -14,7 +14,8 @@
 use std::ops::Range;
 
 use aio_code::ide_core::LanguageId;
-use gpui_base::input::TabSize;
+use gpui_base::input::{RopeExt, TabSize};
+use ropey::Rope;
 
 /// An atomic UTF-8 byte-range replacement paired with the post-edit selection/cursor range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +104,73 @@ fn visual_indent_columns(ws: &str, tab_size: usize) -> usize {
 
 fn is_colon_indent_language(lang: &LanguageId) -> bool {
     matches!(lang.as_str(), "python" | "yaml" | "yml")
+}
+
+/// Zero-full-clone Rope wrapper around [`compute_smart_backspace`]: inspects only the current
+/// line (and previous line when cursor is in leading whitespace) so holding down Backspace in a
+/// large file never clones the whole document on the UI thread.
+pub fn compute_smart_backspace_on_rope(
+    rope: &Rope,
+    selection: Range<usize>,
+    tab: TabSize,
+) -> Option<TextEdit> {
+    if !selection.is_empty() || selection.start == 0 {
+        return None;
+    }
+    let cursor = selection.start.min(rope.len());
+    let row = rope.offset_to_position(cursor).line as usize;
+    let cur_line_start = rope.line_start_offset(row);
+    let cur_line_end = rope.line_end_offset(row).min(rope.len());
+
+    // Fast path: if any byte before the cursor on the current line is non-whitespace, Smart
+    // Backspace never triggers—return immediately with zero allocations!
+    if cursor > cur_line_start {
+        let all_ws = rope
+            .slice(cur_line_start..cursor)
+            .chars()
+            .all(|c| c == ' ' || c == '\t');
+        if !all_ws {
+            return None;
+        }
+    }
+
+    // Slice only the minimal 1-2 line window needed by `compute_smart_backspace`.
+    let window_start = if row > 0 {
+        rope.line_start_offset(row - 1)
+    } else {
+        cur_line_start
+    };
+    let window_end = cur_line_end;
+    let window_text = rope.slice(window_start..window_end).to_string();
+    let local_cursor = cursor.saturating_sub(window_start);
+    let mut edit = compute_smart_backspace(&window_text, local_cursor..local_cursor, tab)?;
+    edit.range = (edit.range.start + window_start)..(edit.range.end + window_start);
+    edit.new_selection =
+        (edit.new_selection.start + window_start)..(edit.new_selection.end + window_start);
+    Some(edit)
+}
+
+/// Zero-full-clone Rope wrapper around [`compute_smart_enter`]: slices only the current line.
+pub fn compute_smart_enter_on_rope(
+    rope: &Rope,
+    selection: Range<usize>,
+    lang: &LanguageId,
+    tab: TabSize,
+) -> Option<TextEdit> {
+    if !selection.is_empty() {
+        return None;
+    }
+    let cursor = selection.start.min(rope.len());
+    let row = rope.offset_to_position(cursor).line as usize;
+    let line_start = rope.line_start_offset(row);
+    let line_end = rope.line_end_offset(row).min(rope.len());
+    let line_text = rope.slice(line_start..line_end).to_string();
+    let local_cursor = cursor.saturating_sub(line_start);
+    let mut edit = compute_smart_enter(&line_text, local_cursor..local_cursor, lang, tab)?;
+    edit.range = (edit.range.start + line_start)..(edit.range.end + line_start);
+    edit.new_selection =
+        (edit.new_selection.start + line_start)..(edit.new_selection.end + line_start);
+    Some(edit)
 }
 
 /// IDEA **Smart Backspace**:

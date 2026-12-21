@@ -693,33 +693,53 @@ impl CodeWorkbenchView {
         let alt = keystroke.modifiers.alt;
         let shift = keystroke.modifiers.shift;
         let key = keystroke.key.as_str();
+
+        // Fast reject: never touch or clone the document for ordinary typing / navigation keys.
+        let is_handled_shortcut = (!ctrl && !alt && !shift && matches!(key, "backspace" | "enter"))
+            || (!ctrl && !alt && shift && key == "enter")
+            || (ctrl && alt && !shift && key == "enter")
+            || (ctrl
+                && !alt
+                && !shift
+                && (key.eq_ignore_ascii_case("d")
+                    || key.eq_ignore_ascii_case("y")
+                    || key == "/"))
+            || (!ctrl && alt && shift && matches!(key, "up" | "down"));
+        if !is_handled_shortcut {
+            return false;
+        }
+
         let tab = editing::tab_size_for_language(&buf.language);
         let lang = buf.language.clone();
-        let text = ed_read.value().to_string();
         let sel = ed_read.selected_range();
 
+        // Use zero-full-clone Rope slices for high-frequency Backspace & Enter so holding down
+        // Backspace in large files does zero full-document clones on the UI thread.
         let edit = if !ctrl && !alt && !shift && key == "backspace" {
-            editing::compute_smart_backspace(&text, sel, tab)
+            editing::compute_smart_backspace_on_rope(ed_read.text(), sel, tab)
         } else if !ctrl && !alt && !shift && key == "enter" {
-            editing::compute_smart_enter(&text, sel, &lang, tab)
-        } else if !ctrl && !alt && shift && key == "enter" {
-            Some(editing::compute_start_new_line_below(
-                &text, sel.end, &lang, tab,
-            ))
-        } else if ctrl && alt && !shift && key == "enter" {
-            Some(editing::compute_start_new_line_above(&text, sel.start))
-        } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("d") {
-            Some(editing::compute_duplicate(&text, sel))
-        } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("y") {
-            editing::compute_delete_line(&text, sel)
-        } else if ctrl && !alt && !shift && key == "/" {
-            editing::compute_toggle_line_comment(&text, sel, &lang)
-        } else if !ctrl && alt && shift && key == "up" {
-            editing::compute_move_lines(&text, sel, true)
-        } else if !ctrl && alt && shift && key == "down" {
-            editing::compute_move_lines(&text, sel, false)
+            editing::compute_smart_enter_on_rope(ed_read.text(), sel, &lang, tab)
         } else {
-            None
+            let text = ed_read.value().to_string();
+            if !ctrl && !alt && shift && key == "enter" {
+                Some(editing::compute_start_new_line_below(
+                    &text, sel.end, &lang, tab,
+                ))
+            } else if ctrl && alt && !shift && key == "enter" {
+                Some(editing::compute_start_new_line_above(&text, sel.start))
+            } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("d") {
+                Some(editing::compute_duplicate(&text, sel))
+            } else if ctrl && !alt && !shift && key.eq_ignore_ascii_case("y") {
+                editing::compute_delete_line(&text, sel)
+            } else if ctrl && !alt && !shift && key == "/" {
+                editing::compute_toggle_line_comment(&text, sel, &lang)
+            } else if !ctrl && alt && shift && key == "up" {
+                editing::compute_move_lines(&text, sel, true)
+            } else if !ctrl && alt && shift && key == "down" {
+                editing::compute_move_lines(&text, sel, false)
+            } else {
+                None
+            }
         };
 
         let Some(edit) = edit else {
