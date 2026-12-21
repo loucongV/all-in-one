@@ -611,7 +611,7 @@ impl AioApp {
         .detach();
 
         let mut rx = service.subscribe();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 let mut saw_any = false;
                 let mut updated_sessions: HashSet<String> = HashSet::new();
@@ -635,19 +635,22 @@ impl AioApp {
                     }
                 }
                 if saw_any {
-                    let _ = this.update(cx, |app, cx| {
+                    let _ = this.update_in(cx, |app, window, cx| {
                         let active_updated = app
                             .selected_session_id
                             .as_deref()
                             .is_some_and(|sid| updated_sessions.contains(sid));
                         if active_updated {
-                            // Only refresh `git status` when the turn settles to Idle,
-                            // never on every streaming token chunk.
+                            // Only refresh `git status` and sync open Code buffers when the turn
+                            // settles to Idle, never on every streaming token chunk.
                             if app
                                 .current_snapshot()
                                 .is_some_and(|s| s.record.status == SessionStatus::Idle)
                             {
                                 app.refresh_changed_files(cx);
+                                app.code.update(cx, |view, cx| {
+                                    view.sync_open_buffers_from_disk(window, cx);
+                                });
                             }
                         }
                         cx.notify();

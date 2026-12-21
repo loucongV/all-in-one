@@ -47,7 +47,7 @@ pub use paths::{
 };
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,
-    load_file_text, save_file_text,
+    load_file_text, reload_file_if_changed, save_file_text,
 };
 pub use subproject::{
     CodeLanguage, SubprojectInfo, SubprojectKey, detect_subproject_root, disambiguate_display_names,

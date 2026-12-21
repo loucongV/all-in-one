@@ -188,6 +188,7 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
 pub struct LoadedFile {
     pub text: String,
     pub mtime_ms: f64,
+    pub disk_len: u64,
     pub readonly: bool,
 }
 
@@ -221,8 +222,30 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
     Ok(LoadedFile {
         text,
         mtime_ms: ide_vfs::mtime_ms(&meta),
+        disk_len: meta.len(),
         readonly,
     })
+}
+
+/// Checks whether `path` has been modified on disk since `(prev_mtime_ms, prev_disk_len)` and
+/// reloads its normalized text only when metadata actually changed.
+pub fn reload_file_if_changed(
+    workspace_root: &Path,
+    path: &Path,
+    prev_mtime_ms: f64,
+    prev_disk_len: u64,
+) -> Option<LoadedFile> {
+    let effective = resolve_wsl_symlink_host_path(path);
+    let meta = fs::metadata(&effective).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ms = ide_vfs::mtime_ms(&meta);
+    let disk_len = meta.len();
+    if (mtime_ms - prev_mtime_ms).abs() < 0.5 && disk_len == prev_disk_len {
+        return None;
+    }
+    load_file_text(workspace_root, path).ok()
 }
 
 /// Checks if the file on disk changed since `loaded_mtime_ms` and saves atomically when safe.
@@ -294,5 +317,25 @@ mod tests {
             std::os::unix::fs::symlink(&outside, &linked).unwrap();
             assert!(!is_external_readonly(ws.path(), &linked));
         }
+    }
+
+    #[test]
+    fn reloads_file_only_when_modified_externally() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        let file = ws.join("Service.java");
+        fs::write(&file, "class Service { int v = 1; }\n").unwrap();
+
+        let initial = load_file_text(ws, &file).unwrap();
+        assert!(
+            reload_file_if_changed(ws, &file, initial.mtime_ms, initial.disk_len).is_none(),
+            "unchanged file should not trigger reload"
+        );
+
+        fs::write(&file, "class Service { int v = 2; /* updated by agent */ }\n").unwrap();
+        let updated = reload_file_if_changed(ws, &file, initial.mtime_ms, initial.disk_len)
+            .expect("externally modified file must reload");
+        assert!(updated.text.contains("updated by agent"));
+        assert_ne!(updated.disk_len, initial.disk_len);
     }
 }

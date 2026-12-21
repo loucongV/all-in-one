@@ -1116,6 +1116,9 @@ impl CodeWorkbenchView {
         // Disambiguate duplicate file names across subprojects (e.g. `pom.xml · workhub-backend`).
         let tab_labels = disambiguate_tab_names(tabs, self.active_workspace().map(|w| w.root()));
         let tab_count = tabs.len();
+        let tab_scroll = self.tab_scroll_handle(pane).clone();
+        let tab_scroll_wheel = tab_scroll.clone();
+        let overflow_popover = self.render_tab_overflow_popover(pane, tabs, &tab_labels, cx);
 
         div()
             .flex_1()
@@ -1138,7 +1141,8 @@ impl CodeWorkbenchView {
             .when(tabs.is_empty(), |d| d.child(self.render_empty_editor(cx)))
             .when(!tabs.is_empty(), |d| {
                 d.child(
-                    // File tab bar (32px)
+                    // File tab bar (32px): horizontally scrollable strip (supports normal mouse wheel)
+                    // + permanently pinned right-edge `⌄` popover listing all open tabs.
                     div()
                         .h(px(32.0))
                         .w_full()
@@ -1150,13 +1154,39 @@ impl CodeWorkbenchView {
                         } else {
                             c(BORDER_SUBTLE)
                         })
-                        .px_1p5()
-                        .id(SharedString::from(format!("code-tab-bar-{pane:?}")))
-                        .overflow_x_scroll()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .children(tabs.iter().enumerate().map(|(ix, path)| {
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("code-tab-bar-{pane:?}")))
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .px_1p5()
+                                .overflow_x_scroll()
+                                .track_scroll(&tab_scroll)
+                                .on_scroll(move |ev: &gpui::ScrollEvent, _, cx| {
+                                    let delta = ev.delta.pixel_delta(px(28.0));
+                                    let step = if delta.x != px(0.0) { delta.x } else { delta.y };
+                                    if step == px(0.0) {
+                                        return;
+                                    }
+                                    let max_x = tab_scroll_wheel.max_offset().x;
+                                    if max_x <= px(0.0) {
+                                        return;
+                                    }
+                                    let cur = tab_scroll_wheel.offset();
+                                    let next_x = (cur.x + step).clamp(-max_x, px(0.0));
+                                    if next_x != cur.x {
+                                        tab_scroll_wheel.set_offset(point(next_x, cur.y));
+                                        cx.stop_propagation();
+                                    }
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(tabs.iter().enumerate().map(|(ix, path)| {
                             let is_active = active_path.as_ref() == Some(path);
                             let buf = self.buffers.get(path);
                             let dirty = buf.is_some_and(|b| b.dirty);
@@ -1469,6 +1499,19 @@ impl CodeWorkbenchView {
                                     .min_w(px(195.0))
                                 })
                         })),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .h_full()
+                                .px_1()
+                                .border_l_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .bg(c(BG_CHROME))
+                                .flex()
+                                .items_center()
+                                .child(overflow_popover),
+                        ),
                 )
                 .when_some(active_path, |d, path| {
                     let breadcrumb = self.render_breadcrumb(&path, pane, agent_sessions, cx);
@@ -1723,6 +1766,228 @@ impl CodeWorkbenchView {
                     });
                     d.child(breadcrumb).when_some(content_el, |d, el| d.child(el))
                 })
+            })
+    }
+
+    fn render_tab_overflow_popover(
+        &self,
+        pane: EditorPane,
+        tabs: &[std::path::PathBuf],
+        tab_labels: &std::collections::HashMap<std::path::PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let active_path = self.active_file_in_pane(pane).cloned();
+        let ws_root = self.active_workspace().map(|w| w.root());
+        let weak_view = cx.entity().downgrade();
+        let tab_count = tabs.len();
+        let entries: Vec<(std::path::PathBuf, String, String, String, bool, bool)> = tabs
+            .iter()
+            .map(|p| {
+                let buf = self.buffers.get(p);
+                let label = buf
+                    .and_then(|b| b.display_title.clone())
+                    .or_else(|| tab_labels.get(p).cloned())
+                    .unwrap_or_else(|| file_name_of(p));
+                let raw_name = file_name_of(p);
+                let rel = ws_root
+                    .as_ref()
+                    .and_then(|r| super::strip_workspace_prefix(p, r))
+                    .unwrap_or_else(|| super::format_clean_host_path(p));
+                let dirty = buf.is_some_and(|b| b.dirty);
+                let is_active = active_path.as_ref() == Some(p);
+                (p.clone(), label, raw_name, rel, dirty, is_active)
+            })
+            .collect();
+
+        Popover::new(SharedString::from(format!("code-tab-overflow-{pane:?}")))
+            .anchor(Anchor::TopRight)
+            .appearance(false)
+            .trigger(
+                Button::new(SharedString::from(format!("code-tab-overflow-btn-{pane:?}")))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .h(px(22.0))
+                    .px_1p5()
+                    .rounded_sm()
+                    .tooltip("查看全部打开的标签页（也可在标签栏滚动鼠标滚轮）")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .text_size(fs(10.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!("{tab_count}"))
+                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                    ),
+            )
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
+                div()
+                    .w(px(290.0))
+                    .rounded_xl()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(c(BORDER_STRONG))
+                    .shadow(vec![BoxShadow {
+                        color: hsla(0.0, 0.0, 0.0, 0.52),
+                        offset: point(px(0.0), px(8.0)),
+                        blur_radius: px(24.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }])
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(fs(10.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!("已打开标签页 ({tab_count})"))
+                            .child("滚轮可横向滚动"),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("code-tab-overflow-list-{pane:?}")))
+                            .max_h(px(340.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(entries.iter().enumerate().map(
+                                |(ix, (path, label, raw_name, rel, dirty, is_active))| {
+                                    let open_p = path.clone();
+                                    let close_p = path.clone();
+                                    let pop_open = pop.clone();
+                                    let pop_close = pop.clone();
+                                    let v_open = weak_view.clone();
+                                    let v_close = weak_view.clone();
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "code-tab-overflow-item-{pane:?}-{ix}"
+                                        )))
+                                        .w_full()
+                                        .px_2()
+                                        .py_1p5()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .bg(if *is_active {
+                                            c(BG_ACTIVE)
+                                        } else {
+                                            c(BG_CARD)
+                                        })
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_click(move |_, window, cx| {
+                                            pop_open.update(cx, |st, cx| st.dismiss(window, cx));
+                                            let _ = v_open.update(cx, |this, cx| {
+                                                this.open_file(
+                                                    open_p.clone(),
+                                                    pane,
+                                                    None,
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(render_file_icon(
+                                                    raw_name,
+                                                    raw_name.starts_with('.'),
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_1p5()
+                                                                .child(
+                                                                    div()
+                                                                        .truncate()
+                                                                        .text_xs()
+                                                                        .font_weight(if *is_active {
+                                                                            gpui::FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            gpui::FontWeight::NORMAL
+                                                                        })
+                                                                        .text_color(c(TEXT_PRIMARY))
+                                                                        .child(label.clone()),
+                                                                )
+                                                                .when(*dirty, |d| {
+                                                                    d.child(
+                                                                        div()
+                                                                            .flex_shrink_0()
+                                                                            .w(px(5.0))
+                                                                            .h(px(5.0))
+                                                                            .rounded_full()
+                                                                            .bg(c(ACCENT_AMBER)),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_size(fs(10.0))
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(rel.clone()),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "code-tab-overflow-close-{pane:?}-{ix}"
+                                                )))
+                                                .flex_shrink_0()
+                                                .w(px(18.0))
+                                                .h(px(18.0))
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(c(BG_PANEL)))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    pop_close
+                                                        .update(cx, |st, cx| st.dismiss(window, cx));
+                                                    let _ = v_close.update(cx, |this, cx| {
+                                                        this.close_tab(&close_p, pane, window, cx);
+                                                    });
+                                                })
+                                                .child(
+                                                    icon(IconName::X, 11.0)
+                                                        .text_color(c(TEXT_MUTED)),
+                                                ),
+                                        )
+                                },
+                            )),
+                    )
             })
     }
 
@@ -2680,8 +2945,10 @@ fn build_code_area_context_menu(
 ) -> gpui_component::menu::PopupMenu {
     let p_quote = path.clone();
     let p_copy = path.clone();
+    let p_reload = path.clone();
     let v_quote = view.clone();
     let v_copy = view.clone();
+    let v_reload = view.clone();
 
     let mut menu = menu
         .item(
@@ -2690,6 +2957,15 @@ fn build_code_area_context_menu(
                 .on_click(move |_, _, cx| {
                     let _ = v_quote.update(cx, |this, cx| {
                         this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("从磁盘重新加载")
+                .icon(IconName::RefreshCw)
+                .on_click(move |_, window, cx| {
+                    let _ = v_reload.update(cx, |this, cx| {
+                        this.force_reload_buffer_from_disk(p_reload.clone(), window, cx);
                     });
                 }),
         )

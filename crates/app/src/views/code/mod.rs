@@ -29,7 +29,7 @@ use aio_code::ide_lsp::types::{ServerInfo, VirtualDocument};
 use aio_code::{
     CodeKernel, CodeWorkbenchStoreState, CodeWorkspaceState, EndpointIndex, HttpMethod,
     LspPoolConfig, NavHistory, NavLocation, SavedCursor, SubprojectKey, TreeDirRole, TreeRow,
-    expand_ancestors_to_file, flatten_tree, load_file_text, save_file_text,
+    expand_ancestors_to_file, flatten_tree, load_file_text, reload_file_if_changed, save_file_text,
     scan_gutter_nav_markers,
 };
 use aio_platform::{Database, ExecutionEnv};
@@ -230,6 +230,7 @@ pub(super) struct OpenBuffer {
     pub dirty: bool,
     pub readonly: bool,
     pub mtime_ms: f64,
+    pub disk_len: u64,
     pub display_title: Option<String>,
     pub description: Option<String>,
     pub virtual_uri: Option<String>,
@@ -271,8 +272,10 @@ pub struct CodeWorkbenchView {
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
     pub(super) primary_tabs: Vec<PathBuf>,
     pub(super) active_primary: Option<PathBuf>,
+    pub(super) primary_tab_scroll: gpui::ScrollHandle,
     pub(super) split_tabs: Vec<PathBuf>,
     pub(super) active_split: Option<PathBuf>,
+    pub(super) split_tab_scroll: gpui::ScrollHandle,
     pub(super) split_direction: SplitDirection,
     pub(super) active_pane: EditorPane,
     pub(super) histories: HashMap<String, NavHistory>,
@@ -309,6 +312,7 @@ pub struct CodeWorkbenchView {
     pub(super) panel_resize: Option<CodePanelResize>,
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
     pub(super) editor_dragging_selection: bool,
+    pub(super) disk_sync_in_flight: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -505,8 +509,10 @@ impl CodeWorkbenchView {
             markdown_modes: HashMap::new(),
             primary_tabs: Vec::new(),
             active_primary: None,
+            primary_tab_scroll: gpui::ScrollHandle::new(),
             split_tabs: Vec::new(),
             active_split: None,
+            split_tab_scroll: gpui::ScrollHandle::new(),
             split_direction: SplitDirection::Right,
             active_pane: EditorPane::Primary,
             histories: HashMap::new(),
@@ -542,6 +548,7 @@ impl CodeWorkbenchView {
             panel_resize: None,
             hovered_gutter_nav: None,
             editor_dragging_selection: false,
+            disk_sync_in_flight: false,
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -567,6 +574,26 @@ impl CodeWorkbenchView {
             view.store.active_workspace_id = Some(active_id.clone());
             view.load_workspace_session(&active_id, window, cx);
         }
+
+        // Periodically watch open buffers on disk (off the UI thread) so edits made by
+        // AI Agents, Git, or external tools show up live in open editor tabs.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let alive = this.update_in(cx, |view, window, cx| {
+                    if !view.buffers.is_empty() && !view.disk_sync_in_flight {
+                        view.sync_open_buffers_from_disk(window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         view
     }
 
@@ -1474,6 +1501,7 @@ impl CodeWorkbenchView {
                 dirty: false,
                 readonly: loaded.readonly,
                 mtime_ms: loaded.mtime_ms,
+                disk_len: loaded.disk_len,
                 display_title: None,
                 description: None,
                 virtual_uri: None,
@@ -1595,6 +1623,7 @@ impl CodeWorkbenchView {
                     dirty: false,
                     readonly: true,
                     mtime_ms: 0.0,
+                    disk_len: 0,
                     display_title: Some(vdoc.title),
                     description: vdoc.description,
                     virtual_uri: Some(vdoc.uri),
@@ -1612,20 +1641,29 @@ impl CodeWorkbenchView {
         }
 
         let pane = self.active_pane;
-        match pane {
+        let tab_idx = match pane {
             EditorPane::Primary => {
-                if !self.primary_tabs.contains(&key) {
+                if let Some(ix) = self.primary_tabs.iter().position(|p| p == &key) {
+                    ix
+                } else {
                     self.primary_tabs.push(key.clone());
+                    self.primary_tabs.len() - 1
                 }
-                self.active_primary = Some(key.clone());
             }
             EditorPane::Split => {
-                if !self.split_tabs.contains(&key) {
+                if let Some(ix) = self.split_tabs.iter().position(|p| p == &key) {
+                    ix
+                } else {
                     self.split_tabs.push(key.clone());
+                    self.split_tabs.len() - 1
                 }
-                self.active_split = Some(key.clone());
             }
+        };
+        match pane {
+            EditorPane::Primary => self.active_primary = Some(key.clone()),
+            EditorPane::Split => self.active_split = Some(key.clone()),
         }
+        self.scroll_tab_into_view(pane, tab_idx, window, cx);
         if let Some(buf) = self.buffers.get(&key) {
             buf.editor.update(cx, |st, cx| {
                 if let Some((line, col)) = target_pos {
@@ -1647,6 +1685,28 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    pub(super) fn tab_scroll_handle(&self, pane: EditorPane) -> &gpui::ScrollHandle {
+        match pane {
+            EditorPane::Primary => &self.primary_tab_scroll,
+            EditorPane::Split => &self.split_tab_scroll,
+        }
+    }
+
+    pub(super) fn scroll_tab_into_view(
+        &self,
+        pane: EditorPane,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_scroll_handle(pane).scroll_to_item(ix);
+        // Also scroll on next frame so newly appended tabs are measured before scrolling.
+        cx.on_next_frame(window, move |this, _, cx| {
+            this.tab_scroll_handle(pane).scroll_to_item(ix);
+            cx.notify();
+        });
+    }
+
     pub fn open_file(
         &mut self,
         path: PathBuf,
@@ -1665,6 +1725,7 @@ impl CodeWorkbenchView {
             self.push_current_to_history(cx);
         }
 
+        let already_open = self.buffers.contains_key(&path);
         let saved_cursor = self
             .active_workspace()
             .and_then(|w| w.cursors.get(&path.to_string_lossy().into_owned()).cloned());
@@ -1673,22 +1734,34 @@ impl CodeWorkbenchView {
             cx.notify();
             return;
         }
+        if already_open {
+            self.sync_open_buffers_from_disk(window, cx);
+        }
 
-        match pane {
+        let tab_idx = match pane {
             EditorPane::Primary => {
-                if !self.primary_tabs.contains(&path) {
+                let ix = if let Some(ix) = self.primary_tabs.iter().position(|p| p == &path) {
+                    ix
+                } else {
                     self.primary_tabs.push(path.clone());
-                }
+                    self.primary_tabs.len() - 1
+                };
                 self.active_primary = Some(path.clone());
+                ix
             }
             EditorPane::Split => {
-                if !self.split_tabs.contains(&path) {
+                let ix = if let Some(ix) = self.split_tabs.iter().position(|p| p == &path) {
+                    ix
+                } else {
                     self.split_tabs.push(path.clone());
-                }
+                    self.split_tabs.len() - 1
+                };
                 self.active_split = Some(path.clone());
+                ix
             }
-        }
+        };
         self.active_pane = pane;
+        self.scroll_tab_into_view(pane, tab_idx, window, cx);
 
         if let Some(buf) = self.buffers.get(&path) {
             buf.editor.update(cx, |st, cx| {
@@ -1973,6 +2046,168 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    /// Scans all clean (`!dirty`) open buffers off the UI thread and hot-reloads any file
+    /// modified externally (e.g. by an AI Agent or Git), preserving cursor & scroll position.
+    pub fn sync_open_buffers_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disk_sync_in_flight {
+            return;
+        }
+        let Some(ws_root) = self.active_workspace().map(CodeWorkspaceState::root) else {
+            return;
+        };
+        let candidates: Vec<(PathBuf, f64, u64)> = self
+            .buffers
+            .iter()
+            .filter(|(_, b)| !b.dirty && b.virtual_uri.is_none())
+            .map(|(p, b)| (p.clone(), b.mtime_ms, b.disk_len))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+
+        self.disk_sync_in_flight = true;
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let changed = runtime
+                .spawn_blocking(move || {
+                    let mut out = Vec::new();
+                    for (path, mtime_ms, disk_len) in candidates {
+                        if let Some(loaded) =
+                            reload_file_if_changed(&ws_root, &path, mtime_ms, disk_len)
+                        {
+                            out.push((path, loaded));
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.disk_sync_in_flight = false;
+                if changed.is_empty() {
+                    return;
+                }
+                let mut reloaded_any = false;
+                for (path, loaded) in changed {
+                    if view.apply_reloaded_buffer(&path, loaded, false, window, cx) {
+                        reloaded_any = true;
+                    }
+                }
+                if reloaded_any {
+                    view.refresh_git(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Explicitly reloads a single buffer from disk (triggered from context menu), even if dirty.
+    pub fn force_reload_buffer_from_disk(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws_root) = self.active_workspace().map(CodeWorkspaceState::root) else {
+            return;
+        };
+        if self
+            .buffers
+            .get(&path)
+            .is_none_or(|b| b.virtual_uri.is_some())
+        {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let path_bg = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn_blocking(move || load_file_text(&ws_root, &path_bg))
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| match res {
+                Ok(Ok(loaded)) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    view.apply_reloaded_buffer(&path, loaded, true, window, cx);
+                    view.refresh_git(cx);
+                    view.set_transient_notice(format!("已从磁盘重新加载 {name}"), 3, cx);
+                    cx.notify();
+                }
+                Ok(Err(err)) => {
+                    view.set_notice(format!("重新加载失败: {err}"), true);
+                    cx.notify();
+                }
+                Err(err) => {
+                    view.set_notice(format!("重新加载异常: {err}"), true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_reloaded_buffer(
+        &mut self,
+        path: &Path,
+        loaded: aio_code::LoadedFile,
+        allow_overwrite_dirty: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(buf) = self.buffers.get_mut(path) else {
+            return false;
+        };
+        if buf.dirty && !allow_overwrite_dirty {
+            return false;
+        }
+        buf.mtime_ms = loaded.mtime_ms;
+        buf.disk_len = loaded.disk_len;
+        if loaded.text == buf.saved_text && !buf.dirty {
+            return false;
+        }
+
+        let new_text = loaded.text;
+        let line_count = new_text.lines().count().max(1) as u32;
+        buf.saved_text = new_text.clone();
+        buf.dirty = false;
+        buf.readonly = loaded.readonly;
+        let lsp_doc = buf.lsp_doc.lock().expect("doc lock").clone();
+
+        buf.editor.update(cx, |st, cx| {
+            let prev_pos = st.cursor_position();
+            let prev_scroll = st.scroll_y_f64();
+            st.set_readonly(loaded.readonly, cx);
+            st.set_value(new_text.clone(), window, cx);
+            let clamped_line = prev_pos.line.min(line_count.saturating_sub(1));
+            st.set_cursor_position(
+                Position {
+                    line: clamped_line,
+                    character: prev_pos.character,
+                },
+                window,
+                cx,
+            );
+            if prev_scroll > 0.0 {
+                st.set_scroll_y_f64(prev_scroll, cx);
+            }
+        });
+
+        if let Some(doc) = lsp_doc {
+            let kernel = Arc::clone(&self.kernel);
+            let runtime = self.runtime.clone();
+            let text_for_lsp = new_text;
+            runtime.spawn(async move {
+                kernel.lsp_pool().did_save(&doc, &text_for_lsp).await;
+            });
+        }
+        self.refresh_endpoint_index_for_file(path.to_path_buf());
+        true
+    }
+
     pub fn save_active_file(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(path) = self.active_file().cloned() else {
             return;
@@ -1991,6 +2226,7 @@ impl CodeWorkbenchView {
             Ok(new_mtime) => {
                 buf.saved_text = current_text.clone();
                 buf.mtime_ms = new_mtime;
+                buf.disk_len = current_text.len() as u64;
                 buf.dirty = false;
                 if let Some(doc) = lsp_doc {
                     let kernel = Arc::clone(&self.kernel);
