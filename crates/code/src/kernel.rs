@@ -524,53 +524,184 @@ impl CodeKernel {
         current_path: &Path,
         subproject_root: Option<&Path>,
     ) -> Vec<Location> {
-        let Some((ident, _word_range)) = identifier_at_pos(text, line, col_utf16) else {
+        let Some((ident, word_range)) = identifier_at_pos(text, line, col_utf16) else {
             return Vec::new();
         };
-        let mut hits = index.symbols_named(&ident, None, 48);
-        if hits.is_empty() {
+        let raw_hits = index.symbols_named(&ident, None, 64);
+        if raw_hits.is_empty() {
             return Vec::new();
         }
-        // Extract imported package hints (e.g. `import com.foo.bar.MyService;` -> `com/foo/bar/MyService`)
-        // so Java / Kotlin / TS jumps prefer the exact imported file in multi-repo workspaces.
-        let import_suffixes: Vec<String> = text
-            .lines()
-            .take(160)
-            .filter_map(|raw| {
-                let trimmed = raw.trim();
-                let rest = trimmed.strip_prefix("import ")?.trim_end_matches(';').trim();
-                let rest = rest.strip_prefix("static ").unwrap_or(rest).trim();
-                if rest.ends_with(&format!(".{ident}")) {
-                    Some(rest.replace('.', "/"))
-                } else {
-                    None
-                }
-            })
-            .collect();
 
-        hits.sort_by_key(|m| {
-            let p = Path::new(m.path.as_os_str());
-            let norm = p.to_string_lossy().replace('\\', "/");
-            let matches_import = !import_suffixes.is_empty()
-                && import_suffixes
-                    .iter()
-                    .any(|sfx| norm.contains(sfx.as_str()));
-            let in_same_file = p == current_path;
-            let in_subproject = subproject_root.is_some_and(|root| p.starts_with(root));
-            (
-                !matches_import,
-                !m.definition,
-                !in_same_file,
-                !in_subproject,
-            )
-        });
-        hits.into_iter()
+        let current_norm = crate::paths::normalize_comparable_path(current_path);
+        let subproject_norm = subproject_root.map(crate::paths::normalize_comparable_path);
+
+        // Exclude the exact token under the cursor.
+        let mut hits: Vec<SymbolMatch> = raw_hits
+            .into_iter()
             .filter(|m| {
-                !(Path::new(m.path.as_os_str()) == current_path
+                !(crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()))
+                    == current_norm
                     && m.range.start.line == line
                     && col_utf16 >= m.range.start.col
                     && col_utf16 <= m.range.end.col)
             })
+            .collect();
+        if hits.is_empty() {
+            return Vec::new();
+        }
+
+        // Prefer real definitions over prototypes/forward declarations when available.
+        if hits.iter().any(|m| m.definition) {
+            hits.retain(|m| m.definition);
+        }
+
+        // Parse explicit imports (`import com.foo.Bar;` -> `Bar` => `com/foo/Bar`) and package.
+        let mut explicit_imports: HashMap<String, Vec<String>> = HashMap::new();
+        let mut package_prefixes: Vec<String> = Vec::new();
+        for raw in text.lines().take(200) {
+            let trimmed = raw.trim();
+            if let Some(pkg) = trimmed
+                .strip_prefix("package ")
+                .map(|s| s.trim_end_matches(';').trim())
+                && !pkg.is_empty()
+            {
+                package_prefixes.push(format!("{}/", pkg.replace('.', "/")));
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("import ") {
+                let rest = rest.trim_end_matches(';').trim();
+                let rest = rest.strip_prefix("static ").unwrap_or(rest).trim();
+                if let Some(prefix) = rest.strip_suffix(".*") {
+                    package_prefixes.push(format!("{}/", prefix.replace('.', "/")));
+                } else if let Some((_, short_name)) = rest.rsplit_once('.') {
+                    explicit_imports
+                        .entry(short_name.to_owned())
+                        .or_default()
+                        .push(rest.replace('.', "/"));
+                }
+            }
+        }
+
+        let matches_type_path = |m: &SymbolMatch, type_name: &str| -> bool {
+            let container_ok = m.container.as_deref() == Some(type_name);
+            let stem_ok = Path::new(m.path.as_os_str())
+                .file_stem()
+                .and_then(|s| s.to_str())
+                == Some(type_name);
+            container_ok || stem_ok
+        };
+        let matches_import_path = |m: &SymbolMatch, type_name: &str| -> bool {
+            let Some(sfxs) = explicit_imports.get(type_name) else {
+                return false;
+            };
+            let norm = crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()));
+            sfxs.iter().any(|sfx| norm.contains(sfx.as_str()))
+        };
+        let matches_subproject = |m: &SymbolMatch| -> bool {
+            subproject_norm.as_ref().is_some_and(|root| {
+                let norm = crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()));
+                norm == *root
+                    || norm
+                        .strip_prefix(root.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        let matches_same_file = |m: &SymbolMatch| -> bool {
+            crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str())) == current_norm
+        };
+
+        // Narrow step 1: If this is a member access (`receiver.method`, `Receiver::method`,
+        // `receiver->method`), resolve the receiver's declared type in the current file and
+        // narrow straight to that container so `service.foo()` jumps directly to `Service.foo()`
+        // instead of showing a chooser with both `Service` and `ServiceImpl`.
+        let receiver_token = extract_member_receiver(text, line, word_range.start.col);
+        if let Some(ref recv) = receiver_token {
+            if recv == "this" || recv == "self" {
+                let same_file_hits: Vec<SymbolMatch> =
+                    hits.iter().filter(|m| matches_same_file(m)).cloned().collect();
+                if !same_file_hits.is_empty() {
+                    hits = same_file_hits;
+                }
+            } else if let Some(recv_type) = resolve_receiver_type_in_file(text, recv) {
+                let by_container: Vec<SymbolMatch> = hits
+                    .iter()
+                    .filter(|m| matches_type_path(m, &recv_type))
+                    .cloned()
+                    .collect();
+                if !by_container.is_empty() {
+                    let by_import: Vec<SymbolMatch> = by_container
+                        .iter()
+                        .filter(|m| matches_import_path(m, &recv_type))
+                        .cloned()
+                        .collect();
+                    hits = if !by_import.is_empty() {
+                        by_import
+                    } else {
+                        by_container
+                    };
+                }
+            }
+        } else {
+            // Bare call / type reference:
+            // 1) Exact import match for `ident` (e.g. Ctrl+Clicking an imported class name)
+            let by_import: Vec<SymbolMatch> = hits
+                .iter()
+                .filter(|m| matches_import_path(m, &ident))
+                .cloned()
+                .collect();
+            if !by_import.is_empty() {
+                hits = by_import;
+            } else {
+                // 2) Same-file definition (e.g. bare call to a private/helper method in this class)
+                let same_file_hits: Vec<SymbolMatch> =
+                    hits.iter().filter(|m| matches_same_file(m)).cloned().collect();
+                if !same_file_hits.is_empty() {
+                    hits = same_file_hits;
+                }
+            }
+        }
+
+        // Narrow step 2: Prefer hits inside the active subproject when multi-repo siblings exist.
+        if hits.len() > 1 {
+            let in_sub: Vec<SymbolMatch> =
+                hits.iter().filter(|m| matches_subproject(m)).cloned().collect();
+            if !in_sub.is_empty() {
+                hits = in_sub;
+            }
+        }
+
+        // Narrow step 3: If still multiple hits (e.g. same-package type or imported container),
+        // prefer those whose container is explicitly imported or in the current package.
+        if hits.len() > 1 && !explicit_imports.is_empty() {
+            let imported_container: Vec<SymbolMatch> = hits
+                .iter()
+                .filter(|m| {
+                    m.container
+                        .as_deref()
+                        .is_some_and(|c| matches_import_path(m, c))
+                })
+                .cloned()
+                .collect();
+            if !imported_container.is_empty() {
+                hits = imported_container;
+            }
+        }
+        if hits.len() > 1 && !package_prefixes.is_empty() {
+            let same_pkg: Vec<SymbolMatch> = hits
+                .iter()
+                .filter(|m| {
+                    let norm = crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()));
+                    package_prefixes.iter().any(|pfx| norm.contains(pfx.as_str()))
+                })
+                .cloned()
+                .collect();
+            if !same_pkg.is_empty() {
+                hits = same_pkg;
+            }
+        }
+
+        hits.sort_by_key(|m| (!matches_same_file(m), !matches_subproject(m), m.range.start.line));
+        hits.into_iter()
             .take(24)
             .map(|m| Location::file(m.path.into_path_buf(), m.range))
             .collect()
@@ -808,6 +939,174 @@ impl CodeKernel {
         let utf16_offset: u32 = text[..clamped].encode_utf16().count() as u32;
         self.syntax.selection_ranges(language, text, utf16_offset)
     }
+}
+
+/// Extracts the receiver identifier immediately preceding `.`, `::`, or `->` before
+/// `ident_start_col_utf16` on `line` (e.g. `runtimeInstanceService` in
+/// `runtimeInstanceService.queryRunningReplicaCount(...)`).
+fn extract_member_receiver(text: &str, line: u32, ident_start_col_utf16: u32) -> Option<String> {
+    let line_str = text.lines().nth(line as usize)?;
+    let mut byte_idx = 0usize;
+    let mut col = 0u32;
+    for (idx, ch) in line_str.char_indices() {
+        if col >= ident_start_col_utf16 {
+            byte_idx = idx;
+            break;
+        }
+        col += ch.len_utf16() as u32;
+        byte_idx = idx + ch.len_utf8();
+    }
+    let before = line_str[..byte_idx].trim_end();
+    let before_op = before
+        .strip_suffix('.')
+        .or_else(|| before.strip_suffix("::"))
+        .or_else(|| before.strip_suffix("->"))?
+        .trim_end();
+    if before_op.is_empty() {
+        return None;
+    }
+    let start = before_op
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .map_or(0, |i| i + 1);
+    let recv = &before_op[start..];
+    if recv.is_empty() || recv.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(recv.to_owned())
+}
+
+/// Resolves the declared type name of `receiver` inside `text` (supporting Java/Kotlin/Go/TS/Rust
+/// field, parameter, and local variable declarations, plus UpperCamelCase static receivers).
+fn resolve_receiver_type_in_file(text: &str, receiver: &str) -> Option<String> {
+    if receiver.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return Some(receiver.to_owned());
+    }
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if !line.contains(receiver) || line.starts_with("//") || line.starts_with('*') {
+            continue;
+        }
+        if let Some(pos) = find_whole_word(line, receiver) {
+            // Pattern 1 (Rust/TS/Kotlin/Python): `receiver: TypeName` / `receiver: &TypeName`
+            let after = line[pos + receiver.len()..].trim_start();
+            if let Some(rest) = after.strip_prefix(':') {
+                let cleaned = rest
+                    .trim_start()
+                    .trim_start_matches('&')
+                    .trim_start_matches("mut ")
+                    .trim_start_matches("Arc<")
+                    .trim_start_matches("Box<")
+                    .trim_start_matches("Option<");
+                if let Some(ty) = take_leading_type_ident(cleaned) {
+                    return Some(ty);
+                }
+            }
+            // Pattern 2 (Java/C#/C++): `TypeName<...> receiver` (field / param / local)
+            let before = line[..pos].trim_end();
+            if let Some(ty) = take_trailing_type_ident(before) {
+                return Some(ty);
+            }
+        }
+    }
+
+    // Fallback: Java/Spring camelCase field convention (`runtimeInstanceService` -> `RuntimeInstanceService`)
+    let mut chars = receiver.chars();
+    let first = chars.next()?;
+    let pascal = format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+    if text.contains(&pascal) {
+        return Some(pascal);
+    }
+    None
+}
+
+fn find_whole_word(haystack: &str, word: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(word) {
+        let start = offset + rel;
+        let end = start + word.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '$'));
+        if before_ok && after_ok {
+            return Some(start);
+        }
+        offset = start + 1;
+    }
+    None
+}
+
+fn take_leading_type_ident(s: &str) -> Option<String> {
+    let end = s
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(s.len());
+    let cand = &s[..end];
+    if is_plausible_type_name(cand) {
+        Some(cand.to_owned())
+    } else {
+        None
+    }
+}
+
+fn take_trailing_type_ident(before: &str) -> Option<String> {
+    let mut s = before.trim_end();
+    loop {
+        if let Some(stripped) = s.strip_suffix("[]") {
+            s = stripped.trim_end();
+        } else if let Some(stripped) = s.strip_suffix('*').or_else(|| s.strip_suffix('&')) {
+            s = stripped.trim_end();
+        } else if s.ends_with('>') {
+            let mut depth = 0i32;
+            let mut open_idx = None;
+            for (idx, ch) in s.char_indices().rev() {
+                match ch {
+                    '>' => depth += 1,
+                    '<' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            open_idx = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(idx) = open_idx {
+                s = s[..idx].trim_end();
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    let start = s
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .map_or(0, |i| i + 1);
+    let cand = &s[start..];
+    if is_plausible_type_name(cand) {
+        Some(cand.to_owned())
+    } else {
+        None
+    }
+}
+
+fn is_plausible_type_name(cand: &str) -> bool {
+    let Some(first) = cand.chars().next() else {
+        return false;
+    };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    !matches!(
+        cand,
+        "Override" | "Autowired" | "Resource" | "Nullable" | "NonNull" | "NotNull" | "SuppressWarnings"
+    )
 }
 
 /// Extracts the identifier token around 0-based `(line, col_utf16)` along with its UTF-16 range.
@@ -1090,6 +1389,83 @@ public class OrderController {
                 .preview
                 .as_deref()
                 .is_some_and(|p| p.contains("orderService.createOrder"))
+        );
+    }
+
+    #[test]
+    fn narrows_member_call_definition_by_receiver_type_without_ambiguous_chooser() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join(".cache");
+        let repo = dir.path().join("repo");
+        let pkg = repo.join("src/main/java/com/demo");
+        std::fs::create_dir_all(&pkg).unwrap();
+
+        let iface_file = pkg.join("RuntimeInstanceService.java");
+        std::fs::write(
+            &iface_file,
+            "\
+package com.demo;
+public interface RuntimeInstanceService {
+    int queryRunningReplicaCount(String app);
+}
+",
+        )
+        .unwrap();
+
+        let impl_file = pkg.join("RuntimeInstanceServiceImpl.java");
+        std::fs::write(
+            &impl_file,
+            "\
+package com.demo;
+public class RuntimeInstanceServiceImpl implements RuntimeInstanceService {
+    @Override
+    public int queryRunningReplicaCount(String app) {
+        return 1;
+    }
+}
+",
+        )
+        .unwrap();
+
+        let caller_file = pkg.join("DeployHandler.java");
+        let caller_src = "\
+package com.demo;
+import com.demo.RuntimeInstanceService;
+public class DeployHandler {
+    private final RuntimeInstanceService runtimeInstanceService;
+    public void check(String app) {
+        int count = runtimeInstanceService.queryRunningReplicaCount(app);
+    }
+}
+";
+        std::fs::write(&caller_file, caller_src).unwrap();
+
+        let kernel = CodeKernel::new(cache, LspPoolConfig::default()).unwrap();
+        let index = kernel.open_index(&repo).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while index.symbols_named("queryRunningReplicaCount", None, 16).len() < 2
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let locs = CodeKernel::index_fallback_definitions(
+            &index,
+            caller_src,
+            5,
+            48,
+            &caller_file,
+            Some(&repo),
+        );
+        assert_eq!(
+            locs.len(),
+            1,
+            "expected direct single-target jump to RuntimeInstanceService, got: {locs:?}"
+        );
+        let target = locs[0].path.as_os_str().to_string_lossy();
+        assert!(
+            target.ends_with("RuntimeInstanceService.java"),
+            "expected interface declaration, got: {target}"
         );
     }
 }
