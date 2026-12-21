@@ -57,17 +57,20 @@ impl Stream {
     }
 
     pub fn dispatch(&mut self, rpc: &Rpc, method: &str, params: &Value, id: &Value) {
-        let matches_thread =
-            self.thread.is_some() && params["threadId"].as_str() == self.thread.as_deref();
+        let matched_thread = self
+            .thread
+            .as_deref()
+            .filter(|thread| params["threadId"].as_str() == Some(*thread))
+            .map(str::to_owned);
         if !id.is_null() {
-            if matches_thread
+            if let Some(ref thread_id) = matched_thread
                 && matches!(
                     method,
                     "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
                 )
                 && let Ok(request_id) = serde_json::from_value(id.clone())
             {
-                let request = approval(request_id, method, params);
+                let request = approval(request_id, thread_id, method, params);
                 if !request.options.is_empty() {
                     self.approvals
                         .insert(request.request_id.clone(), request.options.clone());
@@ -80,14 +83,14 @@ impl Stream {
             );
             return;
         }
-        if !matches_thread {
+        let Some(thread_id) = matched_thread else {
             return;
-        }
+        };
         let event = match method {
             "turn/started" => {
                 // App Server creates a durable rollout only once the first turn starts.
                 let _ = rpc.events.send(AgentEvent::SessionPersisted {
-                    session_id: params["threadId"].as_str().unwrap().into(),
+                    session_id: thread_id.clone(),
                 });
                 self.starting = false;
                 self.turn = params["turn"]["id"].as_str().map(str::to_owned);
@@ -97,7 +100,7 @@ impl Stream {
                 if std::mem::take(&mut self.cancel_requested)
                     && let Some(turn) = &self.turn
                 {
-                    let _ = rpc.interrupt(self.thread.as_ref().unwrap(), turn);
+                    let _ = rpc.interrupt(&thread_id, turn);
                 }
                 return;
             }
@@ -240,7 +243,7 @@ fn difference(now: TurnUsage, before: TurnUsage, previous: TurnUsage) -> TurnUsa
     }
 }
 
-fn approval(request_id: RpcId, method: &str, params: &Value) -> PermissionRequest {
+fn approval(request_id: RpcId, thread_id: &str, method: &str, params: &Value) -> PermissionRequest {
     let allowed = params["availableDecisions"].as_array();
     let options = [
         ("accept", "允许一次", "allow_once"),
@@ -277,7 +280,7 @@ fn approval(request_id: RpcId, method: &str, params: &Value) -> PermissionReques
     }
     PermissionRequest {
         request_id,
-        session_id: params["threadId"].as_str().unwrap().into(),
+        session_id: thread_id.to_owned(),
         tool_call,
         options,
     }

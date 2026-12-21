@@ -122,53 +122,68 @@ impl CodeKernel {
         let current_norm = normalize_comparable_path(current_path);
         let subproject_norm = subproject_root.map(normalize_comparable_path);
 
+        // Pre-compute normalized paths once per hit so narrowing steps and final sorting
+        // avoid re-normalizing and lowercasing the same path 4-5 times per candidate.
+        #[derive(Clone)]
+        struct IndexedCandidate {
+            hit: SymbolMatch,
+            norm_path: String,
+            norm_path_lower: String,
+        }
+
         // Exclude the exact token under the cursor.
-        let mut hits: Vec<SymbolMatch> = raw_hits
+        let mut candidates: Vec<IndexedCandidate> = raw_hits
             .into_iter()
-            .filter(|symbol_match| {
-                !(normalize_comparable_path(Path::new(symbol_match.path.as_os_str()))
-                    == current_norm
+            .filter_map(|symbol_match| {
+                let norm_path = normalize_comparable_path(Path::new(symbol_match.path.as_os_str()));
+                let is_cursor_token = norm_path == current_norm
                     && symbol_match.range.start.line == line
                     && col_utf16 >= symbol_match.range.start.col
-                    && col_utf16 <= symbol_match.range.end.col)
+                    && col_utf16 <= symbol_match.range.end.col;
+                if is_cursor_token {
+                    return None;
+                }
+                let norm_path_lower = norm_path.to_ascii_lowercase();
+                Some(IndexedCandidate {
+                    hit: symbol_match,
+                    norm_path,
+                    norm_path_lower,
+                })
             })
             .collect();
-        if hits.is_empty() {
+        if candidates.is_empty() {
             return Vec::new();
         }
 
         // Prefer real definitions over prototypes/forward declarations when available.
-        if hits.iter().any(|symbol_match| symbol_match.definition) {
-            hits.retain(|symbol_match| symbol_match.definition);
+        if candidates.iter().any(|cand| cand.hit.definition) {
+            candidates.retain(|cand| cand.hit.definition);
         }
 
         let imports = ParsedFileImports::parse(text);
 
-        let matches_type_path = |symbol_match: &SymbolMatch, type_name: &str| -> bool {
-            let container_matches = symbol_match.container.as_deref() == Some(type_name);
-            let stem_matches = Path::new(symbol_match.path.as_os_str())
+        let matches_type_path = |cand: &IndexedCandidate, type_name: &str| -> bool {
+            let container_matches = cand.hit.container.as_deref() == Some(type_name);
+            let stem_matches = Path::new(cand.hit.path.as_os_str())
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 == Some(type_name);
             container_matches || stem_matches
         };
-        let matches_import_path = |symbol_match: &SymbolMatch, type_name: &str| -> bool {
-            let norm_lower =
-                normalize_comparable_path(Path::new(symbol_match.path.as_os_str())).to_ascii_lowercase();
-            imports.matches_explicit_import(&norm_lower, type_name)
+        let matches_import_path = |cand: &IndexedCandidate, type_name: &str| -> bool {
+            imports.matches_explicit_import(&cand.norm_path_lower, type_name)
         };
-        let matches_subproject = |symbol_match: &SymbolMatch| -> bool {
+        let matches_subproject = |cand: &IndexedCandidate| -> bool {
             subproject_norm.as_ref().is_some_and(|root| {
-                let norm = normalize_comparable_path(Path::new(symbol_match.path.as_os_str()));
-                norm == *root
-                    || norm
+                cand.norm_path == *root
+                    || cand
+                        .norm_path
                         .strip_prefix(root.as_str())
                         .is_some_and(|rest| rest.starts_with('/'))
             })
         };
-        let matches_same_file = |symbol_match: &SymbolMatch| -> bool {
-            normalize_comparable_path(Path::new(symbol_match.path.as_os_str())) == current_norm
-        };
+        let matches_same_file =
+            |cand: &IndexedCandidate| -> bool { cand.norm_path == current_norm };
 
         // Narrow step 1: Member access (`receiver.method`, `Receiver::method`, `receiver->method`)
         // resolves the receiver's declared type in the current file so `service.foo()` jumps
@@ -176,45 +191,57 @@ impl CodeKernel {
         let receiver_token = extract_member_receiver(text, line, word_range.start.col);
         if let Some(ref receiver) = receiver_token {
             if receiver == "this" || receiver == "self" {
-                narrow_if_non_empty(&mut hits, |m| matches_same_file(m));
+                narrow_if_non_empty(&mut candidates, matches_same_file);
             } else if let Some(receiver_type) = resolve_receiver_type_in_file(text, receiver) {
-                narrow_if_non_empty(&mut hits, |m| matches_type_path(m, &receiver_type));
-                narrow_if_non_empty(&mut hits, |m| matches_import_path(m, &receiver_type));
+                narrow_if_non_empty(&mut candidates, |cand| {
+                    matches_type_path(cand, &receiver_type)
+                });
+                narrow_if_non_empty(&mut candidates, |cand| {
+                    matches_import_path(cand, &receiver_type)
+                });
             }
         } else {
             // Bare call / type reference: prefer explicit import match, else same-file definition.
             let narrowed_by_import =
-                narrow_if_non_empty(&mut hits, |m| matches_import_path(m, &ident));
+                narrow_if_non_empty(&mut candidates, |cand| matches_import_path(cand, &ident));
             if !narrowed_by_import {
-                narrow_if_non_empty(&mut hits, |m| matches_same_file(m));
+                narrow_if_non_empty(&mut candidates, matches_same_file);
             }
         }
 
         // Narrow step 2: Prefer hits inside the active subproject when multi-repo siblings exist.
-        if hits.len() > 1 {
-            narrow_if_non_empty(&mut hits, |m| matches_subproject(m));
+        if candidates.len() > 1 {
+            narrow_if_non_empty(&mut candidates, matches_subproject);
         }
 
         // Narrow step 3: Prefer explicitly imported containers or current-package types.
-        if hits.len() > 1 && imports.has_explicit_imports() {
-            narrow_if_non_empty(&mut hits, |m| {
-                m.container
+        if candidates.len() > 1 && imports.has_explicit_imports() {
+            narrow_if_non_empty(&mut candidates, |cand| {
+                cand.hit
+                    .container
                     .as_deref()
-                    .is_some_and(|container| matches_import_path(m, container))
+                    .is_some_and(|container| matches_import_path(cand, container))
             });
         }
-        if hits.len() > 1 && imports.has_package_prefixes() {
-            narrow_if_non_empty(&mut hits, |m| {
-                let norm_lower =
-                    normalize_comparable_path(Path::new(m.path.as_os_str())).to_ascii_lowercase();
-                imports.matches_package_prefix(&norm_lower)
+        if candidates.len() > 1 && imports.has_package_prefixes() {
+            narrow_if_non_empty(&mut candidates, |cand| {
+                imports.matches_package_prefix(&cand.norm_path_lower)
             });
         }
 
+        let narrowed_hits: Vec<SymbolMatch> =
+            candidates.into_iter().map(|cand| cand.hit).collect();
+
         // Verify candidate hits against live disk text so externally modified files (e.g.
         // edited by an Agent or across WSL 9P) never surface stale/shifted line numbers.
-        let (mut hits, file_text_by_norm_path) =
-            self.verify_and_refresh_index_hits(index, &ident, &current_norm, line, col_utf16, hits);
+        let (mut hits, file_text_by_norm_path) = self.verify_and_refresh_index_hits(
+            index,
+            &ident,
+            &current_norm,
+            line,
+            col_utf16,
+            narrowed_hits,
+        );
         if hits.is_empty() {
             return Vec::new();
         }
@@ -231,11 +258,15 @@ impl CodeKernel {
         }
 
         hits.sort_by_key(|symbol_match| {
-            (
-                !matches_same_file(symbol_match),
-                !matches_subproject(symbol_match),
-                symbol_match.range.start.line,
-            )
+            let norm = normalize_comparable_path(Path::new(symbol_match.path.as_os_str()));
+            let is_same = norm == current_norm;
+            let in_subproject = subproject_norm.as_ref().is_some_and(|root| {
+                norm == *root
+                    || norm
+                        .strip_prefix(root.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            });
+            (!is_same, !in_subproject, symbol_match.range.start.line)
         });
         hits.into_iter()
             .take(24)
@@ -650,7 +681,8 @@ impl CodeKernel {
 
 /// Extracts the `(start_char_col, end_char_col)` span (0-based Unicode scalar indices,
 /// matching `gpui-base` `RopeExt`) of a navigable identifier at `char_col` on a single source
-/// line, returning `None` for comments, string literals, numeric literals, or language keywords.
+/// line without heap allocations, returning `None` for comments, string literals, numeric
+/// literals, or language keywords.
 /// Used for instant `0ms` `Ctrl+Hover` underline highlighting without blocking on LSP.
 pub fn navigable_identifier_on_line(
     line_text: &str,
@@ -662,35 +694,48 @@ pub fn navigable_identifier_on_line(
         return None;
     }
 
-    let chars: Vec<(usize, char)> = line_text.char_indices().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let idx = (char_col as usize).min(chars.len().saturating_sub(1));
+    // Locate the target character (or immediate predecessor) in a single zero-allocation pass.
+    let target_idx = char_col as usize;
+    let mut prev: Option<(usize, usize, char)> = None;
+    let mut curr: Option<(usize, usize, char)> = None;
+    let mut last: Option<(usize, usize, char)> = None;
 
-    let probe = if is_ident_char(chars[idx].1) {
-        idx
-    } else if idx > 0 && is_ident_char(chars[idx - 1].1) {
-        idx - 1
-    } else {
-        return None;
+    for (c_idx, (b_idx, ch)) in line_text.char_indices().enumerate() {
+        last = Some((c_idx, b_idx, ch));
+        if c_idx == target_idx {
+            curr = Some((c_idx, b_idx, ch));
+            break;
+        }
+        prev = Some((c_idx, b_idx, ch));
+    }
+
+    let (probe_char_idx, probe_byte) = match (curr, prev, last) {
+        (Some((c_idx, b_idx, ch)), _, _) if is_ident_char(ch) => (c_idx, b_idx),
+        (Some(_), Some((p_idx, p_byte, p_ch)), _) if is_ident_char(p_ch) => (p_idx, p_byte),
+        (None, _, Some((l_idx, l_byte, l_ch))) if is_ident_char(l_ch) => (l_idx, l_byte),
+        _ => return None,
     };
 
-    let mut start = probe;
-    while start > 0 && is_ident_char(chars[start - 1].1) {
-        start -= 1;
-    }
-    let mut end = probe + 1;
-    while end < chars.len() && is_ident_char(chars[end].1) {
-        end += 1;
+    let mut start_byte = probe_byte;
+    let mut start_char = probe_char_idx;
+    for (b_idx, ch) in line_text[..probe_byte].char_indices().rev() {
+        if !is_ident_char(ch) {
+            break;
+        }
+        start_byte = b_idx;
+        start_char -= 1;
     }
 
-    let start_byte = chars[start].0;
-    let end_byte = if end < chars.len() {
-        chars[end].0
-    } else {
-        line_text.len()
-    };
+    let mut end_byte = probe_byte;
+    let mut end_char = probe_char_idx;
+    for (rel_byte, ch) in line_text[probe_byte..].char_indices() {
+        if !is_ident_char(ch) {
+            break;
+        }
+        end_byte = probe_byte + rel_byte + ch.len_utf8();
+        end_char += 1;
+    }
+
     let ident = &line_text[start_byte..end_byte];
     if ident.is_empty() || ident.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return None;
@@ -705,7 +750,7 @@ pub fn navigable_identifier_on_line(
         return None;
     }
 
-    Some((start as u32, end as u32))
+    Some((start_char as u32, end_char as u32))
 }
 
 /// Returns true when the identifier under `(line, col_utf16)` is itself on a type/method/function
@@ -1516,24 +1561,32 @@ fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
     false
 }
 
-/// Ranks usage lines so direct call sites (`obj.foo(`, `foo(`, `Type::foo`) surface first.
+/// Ranks usage lines so direct call sites (`obj.foo(`, `foo(`, `Type::foo`) surface first
+/// without allocating intermediate formatted strings.
 fn usage_line_rank(trimmed_line: &str, ident: &str) -> u8 {
-    let call_dot = format!(".{ident}(");
-    let call_scope = format!("::{ident}(");
-    let call_arrow = format!("->{ident}(");
-    let call_bare = format!("{ident}(");
-    let method_ref = format!("::{ident}");
-    if trimmed_line.contains(&call_dot)
-        || trimmed_line.contains(&call_scope)
-        || trimmed_line.contains(&call_arrow)
-        || trimmed_line.contains(&method_ref)
-    {
-        0
-    } else if trimmed_line.contains(&call_bare) {
-        1
-    } else {
-        2
+    let mut best_rank = 2u8;
+    let mut search_from = 0usize;
+    while let Some(rel) = trimmed_line[search_from..].find(ident) {
+        let start = search_from + rel;
+        let end = start + ident.len();
+        let before = &trimmed_line[..start];
+        let after = &trimmed_line[end..];
+        let before_ok = before.chars().next_back().is_none_or(|c| !is_ident_char(c));
+        let after_ok = after.chars().next().is_none_or(|c| !is_ident_char(c));
+        if before_ok && after_ok {
+            let has_call_paren = after.starts_with('(');
+            let is_member_or_scope =
+                before.ends_with('.') || before.ends_with("::") || before.ends_with("->");
+            if (is_member_or_scope && has_call_paren) || before.ends_with("::") {
+                return 0;
+            }
+            if has_call_paren {
+                best_rank = best_rank.min(1);
+            }
+        }
+        search_from = start + 1;
     }
+    best_rank
 }
 
 #[cfg(test)]

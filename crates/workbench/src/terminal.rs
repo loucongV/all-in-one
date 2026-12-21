@@ -283,7 +283,9 @@ impl TerminalWorkspace {
         {
             tab.active = id;
             self.active = Some(tab.id);
-            self.panes.get_mut(&id).unwrap().unread = false;
+            if let Some(pane) = self.panes.get_mut(&id) {
+                pane.unread = false;
+            }
         }
     }
 
