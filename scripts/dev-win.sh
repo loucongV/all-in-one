@@ -59,7 +59,8 @@ stop_dev_instance() {
         Start-Sleep -Milliseconds 150
       }
     }
-  ' >/dev/null
+    exit 0
+  ' >/dev/null || true
 }
 
 if [[ "$STOP_ONLY" -eq 1 ]]; then
