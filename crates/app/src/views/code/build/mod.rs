@@ -4,13 +4,15 @@
 pub mod actions;
 pub mod output_panel;
 pub mod panel;
+pub mod run_widget;
 pub mod settings_modal;
 
 use std::collections::HashSet;
 
 use aio_code::{
     BuildCommandSpec, BuildConfigStore, BuildErrorLoc, BuildKind, BuildProject,
-    NodePackageManager, ToolchainCandidate, WorkspaceBuildConfig, WorkspaceToolchainProbe,
+    CURRENT_FILE_CONFIG_ID, NodePackageManager, RunConfigKind, RunConfigStore, RunConfiguration,
+    ToolchainCandidate, WorkspaceBuildConfig, WorkspaceToolchainProbe,
 };
 use aio_platform::Database;
 use gpui::{App, AppContext as _, Entity, Window};
@@ -64,6 +66,20 @@ pub struct BuildState {
     pub config_store: BuildConfigStore,
     pub active_config: WorkspaceBuildConfig,
 
+    // IDEA Run Widget & Run Configurations state
+    pub run_store: RunConfigStore,
+    pub run_configs: Vec<RunConfiguration>,
+    pub selected_run_id: Option<String>,
+    pub editing_run_id: Option<String>,
+    pub editing_run_kind: RunConfigKind,
+    pub run_name_input: Entity<InputState>,
+    pub run_target_input: Entity<InputState>,
+    pub run_wd_input: Entity<InputState>,
+    pub run_profiles_input: Entity<InputState>,
+    pub run_vm_input: Entity<InputState>,
+    pub run_args_input: Entity<InputState>,
+    pub run_env_input: Entity<InputState>,
+
     pub projects: Vec<BuildProject>,
     pub loading: bool,
     pub discover_seq: u64,
@@ -99,6 +115,25 @@ pub struct BuildState {
 impl BuildState {
     pub fn new(db: &Database, window: &mut Window, cx: &mut App) -> Self {
         let config_store = BuildConfigStore::load(db);
+        let run_store = RunConfigStore::load(db);
+        let run_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("配置名称"));
+        let run_target_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("例如 com.example.DemoApplication 或 npm script / 命令")
+        });
+        let run_wd_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("相对工作空间目录（留空为根目录）")
+        });
+        let run_profiles_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如 dev 或 dev,local"));
+        let run_vm_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如 -Xmx1g -Dfile.encoding=UTF-8")
+        });
+        let run_args_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如 --server.port=8081"));
+        let run_env_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("KEY=VALUE，多项用分号 ; 分隔")
+        });
         let maven_exec_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("留空自动探测 ./mvnw 或 mvn")
         });
@@ -131,6 +166,18 @@ impl BuildState {
             output_height: 248.0,
             config_store,
             active_config: WorkspaceBuildConfig::default(),
+            run_store,
+            run_configs: Vec::new(),
+            selected_run_id: None,
+            editing_run_id: None,
+            editing_run_kind: RunConfigKind::SpringBoot,
+            run_name_input,
+            run_target_input,
+            run_wd_input,
+            run_profiles_input,
+            run_vm_input,
+            run_args_input,
+            run_env_input,
             projects: Vec::new(),
             loading: false,
             discover_seq: 0,
@@ -165,6 +212,9 @@ impl BuildState {
             let _ = tx.send(());
         }
         self.projects.clear();
+        self.run_configs.clear();
+        self.selected_run_id = None;
+        self.editing_run_id = None;
         self.collapsed_projects.clear();
         self.collapsed_sections.clear();
         self.toolchain_probe = None;
@@ -209,6 +259,18 @@ impl BuildState {
 
     pub fn has_maven(&self) -> bool {
         self.projects.iter().any(|p| p.kind == BuildKind::Maven)
+    }
+
+    pub fn active_run_config(&self) -> Option<&RunConfiguration> {
+        let sel = self.selected_run_id.as_deref()?;
+        if sel == CURRENT_FILE_CONFIG_ID {
+            return None;
+        }
+        self.run_configs.iter().find(|c| c.id == sel)
+    }
+
+    pub fn is_current_file_selected(&self) -> bool {
+        self.selected_run_id.as_deref() == Some(CURRENT_FILE_CONFIG_ID)
     }
 }
 

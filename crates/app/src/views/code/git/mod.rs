@@ -118,10 +118,13 @@ pub struct GitState {
     pub branches_loading: bool,
     pub branches_seq: u64,
 
-    /// Bottom Git Log panel state.
+    /// Bottom Git Log panel state (IDEA 3-column layout).
     pub log_open: bool,
     pub log_height: f32,
     pub log_all_branches: bool,
+    pub log_branch_filter: Option<String>,
+    pub log_show_branches_pane: bool,
+    pub log_branch_filter_input: Entity<InputState>,
     pub log_search_input: Entity<InputState>,
     pub log_commits: Vec<GitCommitEntry>,
     pub log_loading: bool,
@@ -157,8 +160,11 @@ impl GitState {
         let checkout_rev_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入标签名、分支名或提交哈希...")
         });
+        let log_branch_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索分支或标签...")
+        });
         let log_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("按提交信息筛选（Enter 搜索）...")
+            InputState::new(window, cx).placeholder("按提交信息或哈希筛选 (Enter)...")
         });
 
         Self {
@@ -196,8 +202,11 @@ impl GitState {
             branches_loading: false,
             branches_seq: 0,
             log_open: false,
-            log_height: 248.0,
+            log_height: 290.0,
             log_all_branches: false,
+            log_branch_filter: None,
+            log_show_branches_pane: true,
+            log_branch_filter_input,
             log_search_input,
             log_commits: Vec::new(),
             log_loading: false,
@@ -225,6 +234,7 @@ impl GitState {
         self.active_diff = None;
         self.branches.clear();
         self.log_commits.clear();
+        self.log_branch_filter = None;
         self.selected_commit_hash = None;
         self.selected_commit_files.clear();
         self.feedback = None;

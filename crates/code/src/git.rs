@@ -514,6 +514,17 @@ impl GitRepoInfo {
         all_branches: bool,
         limit: Option<usize>,
     ) -> Result<Vec<GitCommitEntry>> {
+        self.load_log_for_branch(None, query, all_branches, limit)
+            .await
+    }
+
+    pub async fn load_log_for_branch(
+        &self,
+        branch: Option<&str>,
+        query: Option<&str>,
+        all_branches: bool,
+        limit: Option<usize>,
+    ) -> Result<Vec<GitCommitEntry>> {
         let max = limit.unwrap_or(DEFAULT_LOG_LIMIT).to_string();
         let max_arg = format!("-n{max}");
         let mut args: Vec<&str> = vec![
@@ -521,7 +532,9 @@ impl GitRepoInfo {
             &max_arg,
             "--format=%H%x1f%h%x1f%P%x1f%D%x1f%s%x1f%an%x1f%cr%x1f%ct",
         ];
-        if all_branches {
+        if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(br);
+        } else if all_branches {
             args.push("--all");
         }
         let grep_arg: String;

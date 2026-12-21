@@ -1,23 +1,34 @@
-//! IDEA-style collapsible bottom `Git` Log tool window.
+//! IDEA-style 3-column collapsible bottom `Git` Log tool window:
+//! - Left column: Branch filter tree (`HEAD (Current Branch)`, `Local` with `/` folders, `Remote`)
+//! - Center column: Commit graph rail + commit messages + ref badges + author + time
+//! - Right column: Vertically split Changed Files list (top, click for Side-by-Side Diff)
+//!   + Commit details card (bottom: subject, hash, author, date, refs).
 
+use aio_code::GitBranchItem;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::input::Input;
 
-use super::{DiffSource, git_kind_color, ref_badge_color};
+use super::branches_modal::{BranchTreeNode, build_branch_tree};
+use super::{git_kind_color, ref_badge_color};
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_CHROME,
+    BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 
 impl CodeWorkbenchView {
     pub(crate) fn render_git_log_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_repo = self.git.active_repo().cloned();
+        let active_branch_name = self
+            .git
+            .active_snapshot()
+            .map(|s| s.branch.display_name())
+            .unwrap_or_else(|| "HEAD".to_owned());
         let selected_commit = self
             .git
             .selected_commit_hash
@@ -25,20 +36,26 @@ impl CodeWorkbenchView {
             .and_then(|h| self.git.log_commits.iter().find(|c| c.hash == h))
             .cloned();
 
+        let branch_tab_label = if let Some(ref br) = self.git.log_branch_filter {
+            format!("Log: {br}")
+        } else if self.git.log_all_branches {
+            "Log: All Branches".to_owned()
+        } else {
+            format!("Log: {active_branch_name}")
+        };
+
         div()
             .h(px(self.git.log_height))
             .w_full()
             .flex_shrink_0()
             .bg(c(BG_PANEL))
-            .border_t_1()
-            .border_color(c(BORDER_STRONG))
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Top bar: `Git` | `日志` | repo chips | search | All branches | height toggle | refresh | close
+            // Top window strip: `Git` | `Log: <branch>` | multi-repo chips | right controls
             .child(
                 div()
-                    .h(px(32.0))
+                    .h(px(30.0))
                     .w_full()
                     .flex_shrink_0()
                     .bg(c(BG_CHROME))
@@ -53,7 +70,7 @@ impl CodeWorkbenchView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .min_w_0()
                             .child(
                                 div()
@@ -67,8 +84,23 @@ impl CodeWorkbenchView {
                                             .text_size(fs(12.0))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
-                                            .child("Git 日志"),
+                                            .child("Git"),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .h(px(22.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(c(BG_ACTIVE))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(fs(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(branch_tab_label),
                             )
                             .when(self.git.repos.len() > 1, |d| {
                                 d.child(
@@ -105,6 +137,7 @@ impl CodeWorkbenchView {
                                                         c(TEXT_SECONDARY)
                                                     })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.git.log_branch_filter = None;
                                                         this.select_active_git_repo(
                                                             root.clone(),
                                                             cx,
@@ -114,59 +147,7 @@ impl CodeWorkbenchView {
                                             },
                                         )),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .w(px(220.0))
-                                    .h(px(23.0))
-                                    .rounded_md()
-                                    .bg(c(BG_INPUT))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .px_1p5()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(icon(IconName::Search, 11.0).text_color(c(TEXT_MUTED)))
-                                    .child(
-                                        Input::new(&self.git.log_search_input)
-                                            .w_full()
-                                            .appearance(false)
-                                            .bordered(false),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("code-git-log-all-branches")
-                                    .h(px(22.0))
-                                    .px_2()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(if self.git.log_all_branches {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CARD)
-                                    })
-                                    .border_1()
-                                    .border_color(if self.git.log_all_branches {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .text_size(fs(11.0))
-                                    .text_color(if self.git.log_all_branches {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.git.log_all_branches = !this.git.log_all_branches;
-                                        this.refresh_git_log(cx);
-                                    }))
-                                    .child("全部分支"),
-                            ),
+                            }),
                     )
                     .child(
                         div()
@@ -174,6 +155,36 @@ impl CodeWorkbenchView {
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("code-git-log-branches-toggle")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if self.git.log_show_branches_pane {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_CHROME)
+                                    })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("显示 / 隐藏左侧分支筛选树"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.git.log_show_branches_pane =
+                                            !this.git.log_show_branches_pane;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(IconName::GitBranch, 12.0).text_color(
+                                        if self.git.log_show_branches_pane {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        },
+                                    )),
+                            )
                             .child(
                                 div()
                                     .id("code-git-log-height-toggle")
@@ -187,10 +198,10 @@ impl CodeWorkbenchView {
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.git.log_height = if this.git.log_height < 320.0 {
-                                            380.0
+                                        this.git.log_height = if this.git.log_height < 340.0 {
+                                            420.0
                                         } else {
-                                            248.0
+                                            290.0
                                         };
                                         cx.notify();
                                     }))
@@ -207,11 +218,12 @@ impl CodeWorkbenchView {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("刷新提交日志"))
+                                    .tooltip(tip("刷新提交日志与分支"))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_git_branches(cx);
                                         this.refresh_git_log(cx);
                                     }))
                                     .child(
@@ -243,7 +255,7 @@ impl CodeWorkbenchView {
                             ),
                     ),
             )
-            // Body: left commit table + right selected commit detail & changed files
+            // IDEA 3-Column Body: [Branches Tree] | [Commit Graph & List] | [Changed Files + Details]
             .child(
                 div()
                     .flex_1()
@@ -251,276 +263,815 @@ impl CodeWorkbenchView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    // Left: Commit list
+                    // Column 1: Left Branch Filter Tree (236px, collapsible)
+                    .when(self.git.log_show_branches_pane, |d| {
+                        d.child(self.render_git_log_branches_column(cx))
+                            .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
+                    })
+                    // Column 2: Middle Commit Graph & List (`flex_1`)
+                    .child(self.render_git_log_commits_column(&active_branch_name, cx))
+                    // Divider
+                    .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
+                    // Column 3: Right Changed Files (top) + Commit Metadata Card (bottom)
+                    .child(self.render_git_log_details_column(
+                        active_repo.as_ref(),
+                        selected_commit.as_ref(),
+                        cx,
+                    )),
+            )
+    }
+
+    fn render_git_log_branches_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self
+            .git
+            .log_branch_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let local_branches: Vec<&GitBranchItem> = self
+            .git
+            .branches
+            .iter()
+            .filter(|b| !b.is_remote)
+            .filter(|b| query.is_empty() || b.name.to_lowercase().contains(&query))
+            .collect();
+        let remote_branches: Vec<&GitBranchItem> = self
+            .git
+            .branches
+            .iter()
+            .filter(|b| b.is_remote)
+            .filter(|b| query.is_empty() || b.name.to_lowercase().contains(&query))
+            .collect();
+        let local_tree = build_branch_tree("log-local", &local_branches);
+        let remote_tree = build_branch_tree("log-remote", &remote_branches);
+
+        let is_head_selected = self.git.log_branch_filter.is_none() && !self.git.log_all_branches;
+        let is_all_selected = self.git.log_branch_filter.is_none() && self.git.log_all_branches;
+        let local_collapsed =
+            query.is_empty() && self.git.collapsed_branch_sections.contains("log-local");
+        let remote_collapsed =
+            query.is_empty() && self.git.collapsed_branch_sections.contains("log-remote");
+
+        div()
+            .w(px(236.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Top search bar (`Branch or tag`)
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
                     .child(
                         div()
-                            .id("code-git-log-list")
                             .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .py_0p5()
-                            .when(self.git.log_commits.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .p_6()
-                                        .text_size(fs(12.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(if self.git.log_loading {
-                                            "正在加载提交历史..."
-                                        } else {
-                                            "暂无匹配的提交记录"
-                                        }),
-                                )
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_STRONG))
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon(IconName::Search, 11.0).text_color(c(TEXT_MUTED)))
+                            .child(
+                                Input::new(&self.git.log_branch_filter_input)
+                                    .w_full()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    ),
+            )
+            // Scrollable branch filter tree
+            .child(
+                div()
+                    .id("code-git-log-branch-tree")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("code-log-br-head")
+                            .h(px(24.0))
+                            .px_2p5()
+                            .mx_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if is_head_selected {
+                                c(0x2E436E)
+                            } else {
+                                c(BG_CHROME)
                             })
-                            .children(self.git.log_commits.iter().enumerate().map(
-                                |(ix, commit)| {
-                                    let is_selected = self.git.selected_commit_hash.as_deref()
-                                        == Some(commit.hash.as_str());
-                                    let hash = commit.hash.clone();
-                                    div()
-                                        .id(SharedString::from(format!("code-git-commit-{ix}")))
-                                        .h(px(26.0))
-                                        .px_2p5()
-                                        .cursor_pointer()
-                                        .bg(if is_selected {
-                                            c(TREE_ROW_SELECTED_BG)
-                                        } else {
-                                            c(BG_PANEL)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(if is_selected {
-                                                c(TREE_ROW_SELECTED_BG)
+                            .hover(|s| {
+                                s.bg(if is_head_selected {
+                                    c(0x2E436E)
+                                } else {
+                                    c(TREE_ROW_HOVER_BG)
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git.log_branch_filter = None;
+                                this.git.log_all_branches = false;
+                                this.refresh_git_log(cx);
+                            }))
+                            .child(icon(IconName::GitBranch, 11.5).text_color(c(ACCENT_AMBER)))
+                            .child("HEAD (Current Branch)"),
+                    )
+                    .child(
+                        div()
+                            .id("code-log-br-all")
+                            .h(px(24.0))
+                            .px_2p5()
+                            .mx_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if is_all_selected {
+                                c(0x2E436E)
+                            } else {
+                                c(BG_CHROME)
+                            })
+                            .hover(|s| {
+                                s.bg(if is_all_selected {
+                                    c(0x2E436E)
+                                } else {
+                                    c(TREE_ROW_HOVER_BG)
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git.log_branch_filter = None;
+                                this.git.log_all_branches = true;
+                                this.refresh_git_log(cx);
+                            }))
+                            .child(icon(IconName::GitGraph, 11.5).text_color(c(ACCENT_BLUE)))
+                            .child("All Branches"),
+                    )
+                    .when(!local_tree.is_empty(), |d| {
+                        d.child(self.render_log_branch_section(
+                            "log-local",
+                            "Local",
+                            local_collapsed,
+                            cx,
+                        ))
+                        .when(!local_collapsed, |col| {
+                            col.children(local_tree.iter().map(|node| {
+                                self.render_log_branch_node(node, 0, !query.is_empty(), cx)
+                            }))
+                        })
+                    })
+                    .when(!remote_tree.is_empty(), |d| {
+                        d.child(self.render_log_branch_section(
+                            "log-remote",
+                            "Remote",
+                            remote_collapsed,
+                            cx,
+                        ))
+                        .when(!remote_collapsed, |col| {
+                            col.children(remote_tree.iter().map(|node| {
+                                self.render_log_branch_node(node, 0, !query.is_empty(), cx)
+                            }))
+                        })
+                    }),
+            )
+    }
+
+    fn render_log_branch_section(
+        &self,
+        key: &'static str,
+        title: &'static str,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id(SharedString::from(format!("code-log-bsec-{key}")))
+            .h(px(23.0))
+            .px_2()
+            .mt_1()
+            .cursor_pointer()
+            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.git.collapsed_branch_sections.remove(key) {
+                    this.git.collapsed_branch_sections.insert(key);
+                }
+                cx.notify();
+            }))
+            .child(
+                icon(
+                    if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    10.0,
+                )
+                .text_color(c(TEXT_MUTED)),
+            )
+            .child(
+                div()
+                    .text_size(fs(11.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(c(TEXT_SECONDARY))
+                    .child(title),
+            )
+    }
+
+    fn render_log_branch_node(
+        &self,
+        node: &BranchTreeNode,
+        depth: usize,
+        force_expand: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let indent = 14.0 + (depth as f32) * 14.0;
+        match node {
+            BranchTreeNode::Folder {
+                key,
+                name,
+                contains_current,
+                children,
+            } => {
+                let collapsed = !force_expand
+                    && !*contains_current
+                    && self.git.collapsed_branch_dirs.contains(key);
+                let toggle_key = key.clone();
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("code-log-bdir-{key}")))
+                            .h(px(23.0))
+                            .pl(px(indent))
+                            .pr_2()
+                            .mx_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.git.collapsed_branch_dirs.remove(&toggle_key) {
+                                    this.git.collapsed_branch_dirs.insert(toggle_key.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                icon(
+                                    if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    },
+                                    10.0,
+                                )
+                                .text_color(c(TEXT_MUTED)),
+                            )
+                            .child(icon(IconName::Folder, 12.0).text_color(c(TEXT_SECONDARY)))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(fs(11.5))
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(name.clone()),
+                            ),
+                    )
+                    .when(!collapsed, |col| {
+                        col.children(children.iter().map(|child| {
+                            self.render_log_branch_node(child, depth + 1, force_expand, cx)
+                        }))
+                    })
+                    .into_any_element()
+            }
+            BranchTreeNode::Leaf { leaf_name, branch } => {
+                let selected =
+                    self.git.log_branch_filter.as_deref() == Some(branch.name.as_str());
+                let filter_name = branch.name.clone();
+                div()
+                    .id(SharedString::from(format!("code-log-bleaf-{}", branch.full_ref)))
+                    .h(px(23.0))
+                    .pl(px(indent + 8.0))
+                    .pr_2()
+                    .mx_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(if selected {
+                        c(0x2E436E)
+                    } else {
+                        c(BG_CHROME)
+                    })
+                    .hover(|s| {
+                        s.bg(if selected {
+                            c(0x2E436E)
+                        } else {
+                            c(TREE_ROW_HOVER_BG)
+                        })
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.git.log_branch_filter = Some(filter_name.clone());
+                        this.git.log_all_branches = false;
+                        this.refresh_git_log(cx);
+                    }))
+                    .child(icon(IconName::GitBranch, 11.0).text_color(if branch.is_current {
+                        c(ACCENT_AMBER)
+                    } else {
+                        c(TEXT_MUTED)
+                    }))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(11.5))
+                            .font_weight(if branch.is_current || selected {
+                                gpui::FontWeight::MEDIUM
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if selected || branch.is_current {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .child(leaf_name.clone()),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_git_log_commits_column(
+        &self,
+        active_branch_name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_filter_label = if let Some(ref br) = self.git.log_branch_filter {
+            format!("Branch: {br}")
+        } else if self.git.log_all_branches {
+            "Branch: All".to_owned()
+        } else {
+            format!("Branch: {active_branch_name}")
+        };
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(c(BG_PANEL))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Middle column filter bar (`Text or hash` + `Branch: ...`)
+            .child(
+                div()
+                    .h(px(30.0))
+                    .px_2p5()
+                    .bg(c(BG_CHROME))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_STRONG))
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(icon(IconName::Search, 11.0).text_color(c(TEXT_MUTED)))
+                            .child(
+                                Input::new(&self.git.log_search_input)
+                                    .w_full()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("code-git-log-branch-chip")
+                            .h(px(21.0))
+                            .px_2()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("点击切换全部分支 / 当前分支"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(fs(11.0))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.git.log_branch_filter.is_some() {
+                                    this.git.log_branch_filter = None;
+                                    this.git.log_all_branches = false;
+                                } else {
+                                    this.git.log_all_branches = !this.git.log_all_branches;
+                                }
+                                this.refresh_git_log(cx);
+                            }))
+                            .child(
+                                div()
+                                    .max_w(px(210.0))
+                                    .truncate()
+                                    .child(active_filter_label),
+                            ),
+                    ),
+            )
+            // Scrollable Commit Graph + Rows
+            .child(
+                div()
+                    .id("code-git-log-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py_0p5()
+                    .when(self.git.log_commits.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .p_6()
+                                .text_size(fs(12.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(if self.git.log_loading {
+                                    "正在加载提交历史..."
+                                } else {
+                                    "暂无匹配的提交记录"
+                                }),
+                        )
+                    })
+                    .children(self.git.log_commits.iter().enumerate().map(|(ix, commit)| {
+                        let is_selected = self.git.selected_commit_hash.as_deref()
+                            == Some(commit.hash.as_str());
+                        let is_merge = commit.parents.len() > 1;
+                        let is_head = commit.refs.iter().any(|r| r.contains("HEAD"));
+                        let node_color = if is_head {
+                            ACCENT_GREEN
+                        } else if is_merge {
+                            ACCENT_AMBER
+                        } else {
+                            ACCENT_BLUE
+                        };
+                        let hash = commit.hash.clone();
+                        div()
+                            .id(SharedString::from(format!("code-git-commit-{ix}")))
+                            .h(px(26.0))
+                            .px_2()
+                            .cursor_pointer()
+                            .bg(if is_selected {
+                                c(TREE_ROW_SELECTED_BG)
+                            } else {
+                                c(BG_PANEL)
+                            })
+                            .hover(|s| {
+                                s.bg(if is_selected {
+                                    c(TREE_ROW_SELECTED_BG)
+                                } else {
+                                    c(TREE_ROW_HOVER_BG)
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_git_log_commit(hash.clone(), cx);
+                            }))
+                            // Minimal IDEA graph rail lane
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(16.0))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .w(px(1.5))
+                                            .bg(c(BORDER_STRONG)),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(c(node_color)),
+                                    ),
+                            )
+                            // Commit message + ref pills (right-aligned ref tags like IDEA)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(fs(12.0))
+                                            .text_color(if is_merge {
+                                                c(TEXT_MUTED)
                                             } else {
-                                                c(TREE_ROW_HOVER_BG)
+                                                c(TEXT_PRIMARY)
                                             })
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_git_log_commit(hash.clone(), cx);
-                                        }))
-                                        .child(
+                                            .child(commit.subject.clone()),
+                                    )
+                                    .when(!commit.refs.is_empty(), |row| {
+                                        row.child(
                                             div()
-                                                .w(px(58.0))
                                                 .flex_shrink_0()
-                                                .font_family("JetBrains Mono")
-                                                .text_size(fs(11.0))
-                                                .text_color(c(ACCENT_BLUE))
-                                                .child(commit.short_hash.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
-                                                .overflow_hidden()
-                                                .children(commit.refs.iter().take(3).map(|r| {
+                                                .gap_1()
+                                                .children(commit.refs.iter().take(2).map(|r| {
                                                     let rc = ref_badge_color(r);
                                                     div()
-                                                        .px_1()
+                                                        .px_1p5()
                                                         .py(px(0.5))
                                                         .rounded_sm()
-                                                        .flex_shrink_0()
                                                         .bg(c(BG_CARD))
                                                         .border_1()
                                                         .border_color(c(rc))
                                                         .text_size(fs(10.0))
                                                         .text_color(c(rc))
                                                         .child(r.clone())
-                                                }))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(fs(12.0))
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child(commit.subject.clone()),
-                                                ),
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(86.0))
+                                    .flex_shrink_0()
+                                    .truncate()
+                                    .text_size(fs(11.0))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(commit.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(86.0))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .truncate()
+                                    .text_size(fs(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(commit.relative_time.clone()),
+                            )
+                    })),
+            )
+    }
+
+    fn render_git_log_details_column(
+        &self,
+        active_repo: Option<&aio_code::GitRepoInfo>,
+        selected_commit: Option<&aio_code::GitCommitEntry>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let repo_root = active_repo
+            .map(|r| r.host_root.clone())
+            .unwrap_or_default();
+        let repo_name = active_repo
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "repo".to_owned());
+
+        div()
+            .w(px(340.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(c(BG_CHROME))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when_none(&selected_commit, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(fs(11.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child("选择提交以查看变更文件与详情"),
+                )
+            })
+            .when_some(selected_commit.cloned(), |d, commit| {
+                let file_count = self.git.selected_commit_files.len();
+                d
+                    // Top half: Changed files list (click to open Side-by-Side Diff)
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .px_2p5()
+                            .border_b_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .child(icon(IconName::Folder, 12.0).text_color(c(TEXT_SECONDARY)))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(fs(11.5))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(repo_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(fs(10.5))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("{file_count} files")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("code-git-log-files")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .py_1()
+                            .when(self.git.selected_commit_files_loading, |f| {
+                                f.child(
+                                    div()
+                                        .p_3()
+                                        .text_size(fs(11.5))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("加载变更文件..."),
+                                )
+                            })
+                            .children(self.git.selected_commit_files.iter().enumerate().map(
+                                |(ix, f)| {
+                                    let kind_color = git_kind_color(f.status);
+                                    let (fname, dir) = match f.rel_path.rsplit_once('/') {
+                                        Some((d, n)) => (n.to_owned(), Some(d.to_owned())),
+                                        None => (f.rel_path.clone(), None),
+                                    };
+                                    let root = repo_root.clone();
+                                    let rel = f.rel_path.clone();
+                                    let hash = commit.hash.clone();
+                                    let short = commit.short_hash.clone();
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "code-git-commit-file-{ix}"
+                                        )))
+                                        .h(px(24.0))
+                                        .px_2p5()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_commit_diff(
+                                                root.clone(),
+                                                hash.clone(),
+                                                short.clone(),
+                                                rel.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            div()
+                                                .w(px(14.0))
+                                                .flex_shrink_0()
+                                                .text_size(fs(10.5))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(c(kind_color))
+                                                .child(f.status.short_code()),
                                         )
                                         .child(
                                             div()
-                                                .w(px(108.0))
                                                 .flex_shrink_0()
-                                                .truncate()
-                                                .text_size(fs(11.0))
-                                                .text_color(c(TEXT_SECONDARY))
-                                                .child(commit.author.clone()),
+                                                .text_size(fs(11.5))
+                                                .text_color(c(kind_color))
+                                                .child(fname),
                                         )
-                                        .child(
-                                            div()
-                                                .w(px(92.0))
-                                                .flex_shrink_0()
-                                                .text_right()
-                                                .truncate()
-                                                .text_size(fs(11.0))
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(commit.relative_time.clone()),
-                                        )
+                                        .when_some(dir, |row, d| {
+                                            row.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(fs(10.5))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(d),
+                                            )
+                                        })
                                 },
                             )),
                     )
-                    // Divider
-                    .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
-                    // Right: Selected commit changed files (click to open Diff)
+                    // Bottom card: Commit metadata (subject, hash, author, date, refs)
                     .child(
                         div()
-                            .w(px(330.0))
+                            .h(px(96.0))
                             .flex_shrink_0()
-                            .h_full()
-                            .bg(c(BG_CHROME))
+                            .px_3()
+                            .py_2()
+                            .bg(c(BG_PANEL))
+                            .border_t_1()
+                            .border_color(c(BORDER_STRONG))
                             .flex()
                             .flex_col()
-                            .overflow_hidden()
-                            .when_none(&selected_commit, |d| {
-                                d.child(
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(fs(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .truncate()
+                                    .child(commit.subject.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(fs(11.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_color(c(ACCENT_BLUE))
+                                            .child(commit.short_hash.clone()),
+                                    )
+                                    .child(commit.author.clone())
+                                    .child("·")
+                                    .child(commit.relative_time.clone()),
+                            )
+                            .when(!commit.refs.is_empty(), |card| {
+                                card.child(
                                     div()
-                                        .flex_1()
                                         .flex()
                                         .items_center()
-                                        .justify_center()
-                                        .text_size(fs(11.5))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("选择左侧提交以查看变更文件"),
-                                )
-                            })
-                            .when_some(selected_commit, |d, commit| {
-                                let repo_root = active_repo
-                                    .as_ref()
-                                    .map(|r| r.host_root.clone())
-                                    .unwrap_or_default();
-                                d.child(
-                                    div()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .border_b_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .child(
+                                        .gap_1()
+                                        .overflow_hidden()
+                                        .children(commit.refs.iter().take(4).map(|r| {
+                                            let rc = ref_badge_color(r);
                                             div()
-                                                .text_size(fs(12.0))
-                                                .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(c(TEXT_PRIMARY))
-                                                .truncate()
-                                                .child(commit.subject.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(fs(10.5))
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(format!(
-                                                    "{} · {} · {}",
-                                                    commit.short_hash,
-                                                    commit.author,
-                                                    commit.relative_time
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("code-git-commit-files-scroll")
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .py_1()
-                                        .when(self.git.selected_commit_files_loading, |f| {
-                                            f.child(
-                                                div()
-                                                    .px_2p5()
-                                                    .py_2()
-                                                    .text_size(fs(11.5))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child("正在加载变更文件..."),
-                                            )
-                                        })
-                                        .children(
-                                            self.git.selected_commit_files.iter().enumerate().map(
-                                                |(ix, file)| {
-                                                    let color = git_kind_color(file.status);
-                                                    let c_repo = repo_root.clone();
-                                                    let c_hash = commit.hash.clone();
-                                                    let c_short = commit.short_hash.clone();
-                                                    let c_rel = file.rel_path.clone();
-                                                    let is_diff_open = self
-                                                        .git
-                                                        .active_diff
-                                                        .as_ref()
-                                                        .is_some_and(|ad| {
-                                                            ad.rel_path == file.rel_path
-                                                                && matches!(
-                                                                    &ad.source,
-                                                                    DiffSource::Commit { hash, .. }
-                                                                        if hash == &commit.hash
-                                                                )
-                                                        });
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "code-git-cf-{ix}"
-                                                        )))
-                                                        .h(px(24.0))
-                                                        .px_2p5()
-                                                        .cursor_pointer()
-                                                        .bg(if is_diff_open {
-                                                            c(BG_ACTIVE)
-                                                        } else {
-                                                            c(BG_CHROME)
-                                                        })
-                                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1p5()
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.open_commit_diff(
-                                                                    c_repo.clone(),
-                                                                    c_hash.clone(),
-                                                                    c_short.clone(),
-                                                                    c_rel.clone(),
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .w(px(14.0))
-                                                                .flex_shrink_0()
-                                                                .text_size(fs(10.5))
-                                                                .font_weight(
-                                                                    gpui::FontWeight::BOLD,
-                                                                )
-                                                                .text_color(c(color))
-                                                                .child(file.status.short_code()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .text_size(fs(11.5))
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .child(file.file_name().to_owned()),
-                                                        )
-                                                        .when_some(file.parent_dir(), |p, dir| {
-                                                            p.child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .text_size(fs(10.5))
-                                                                    .text_color(c(TEXT_MUTED))
-                                                                    .child(dir.to_owned()),
-                                                            )
-                                                        })
-                                                },
-                                            ),
-                                        ),
+                                                .px_1p5()
+                                                .py(px(0.5))
+                                                .rounded_sm()
+                                                .flex_shrink_0()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(rc))
+                                                .text_size(fs(10.0))
+                                                .text_color(c(rc))
+                                                .child(r.clone())
+                                        })),
                                 )
                             }),
-                    ),
-            )
+                    )
+            })
     }
 }

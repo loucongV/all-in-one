@@ -18,7 +18,9 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::text::TextView;
 
 use super::build::CODE_RIGHT_RAIL_WIDTH;
+use super::build::run_widget::{CODE_RUN_WIDGET_WIDTH, render_run_kind_badge};
 use super::git::CodeSideTool;
+use super::git::branches_modal::CODE_BRANCH_SWITCHER_WIDTH;
 use super::{
     CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchView, CopyPathKind,
     EditorPane, MarkdownViewMode, NavCandidate, SearchEverywhereTab, SearchResultKind,
@@ -39,6 +41,8 @@ use crate::theme::{
     TREE_TEXT_DOTFILE, TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c,
     fs, icon, tip,
 };
+
+const CODE_PROJECT_SWITCHER_WIDTH: f32 = 240.0;
 
 impl CodeWorkbenchView {
     pub fn render_workbench(
@@ -525,6 +529,7 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .id("code-project-switcher-pill")
+                            .w(px(CODE_PROJECT_SWITCHER_WIDTH))
                             .h(px(26.0))
                             .px_2()
                             .rounded_md()
@@ -533,18 +538,19 @@ impl CodeWorkbenchView {
                             .bg(if switcher_open {
                                 c(BG_ACTIVE)
                             } else {
-                                c(BG_CHROME)
+                                c(BG_CARD)
                             })
                             .border_1()
                             .border_color(if switcher_open {
                                 c(ACCENT_BLUE)
                             } else {
-                                c(BG_CHROME)
+                                c(BORDER_SUBTLE)
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                             .tooltip(tip("切换或打开代码工作空间"))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap_1p5()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.store.workspaces.is_empty() {
@@ -562,27 +568,36 @@ impl CodeWorkbenchView {
                             }))
                             .child(
                                 div()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .flex_shrink_0()
-                                    .bg(c(ws_badge_bg))
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .text_size(fs(11.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(c(0x1E1F22))
-                                    .child(ws_initial),
-                            )
-                            .child(
-                                div()
-                                    .max_w(px(180.0))
-                                    .truncate()
-                                    .text_size(fs(12.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(active_label),
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .rounded(px(4.0))
+                                            .flex_shrink_0()
+                                            .bg(c(ws_badge_bg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(fs(11.0))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(c(0x1E1F22))
+                                            .child(ws_initial),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(fs(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(active_label),
+                                    ),
                             )
                             .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
                     )
@@ -593,6 +608,7 @@ impl CodeWorkbenchView {
                         row.child(
                             div()
                                 .id("code-vcs-branch-pill")
+                                .w(px(CODE_BRANCH_SWITCHER_WIDTH))
                                 .h(px(26.0))
                                 .px_2()
                                 .rounded_md()
@@ -600,19 +616,20 @@ impl CodeWorkbenchView {
                                 .bg(if branches_open {
                                     c(BG_ACTIVE)
                                 } else {
-                                    c(BG_CHROME)
+                                    c(BG_CARD)
                                 })
                                 .border_1()
                                 .border_color(if branches_open {
                                     c(ACCENT_BLUE)
                                 } else {
-                                    c(BG_CHROME)
+                                    c(BORDER_SUBTLE)
                                 })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                                 .tooltip(tip("Git 分支与多仓库管理"))
                                 .flex()
                                 .items_center()
+                                .justify_between()
                                 .gap_1p5()
                                 .text_size(fs(11.5))
                                 .text_color(c(TEXT_PRIMARY))
@@ -623,89 +640,149 @@ impl CodeWorkbenchView {
                                         this.open_git_branches_modal(window, cx);
                                     }
                                 }))
-                                .child(icon(IconName::GitBranch, 12.0).text_color(c(ACCENT_BLUE)))
-                                .child(div().max_w(px(210.0)).truncate().child(branch_label))
-                                .when(snap.branch.ahead > 0, |b| {
-                                    b.child(
-                                        div()
-                                            .text_size(fs(10.5))
-                                            .text_color(c(ACCENT_GREEN))
-                                            .child(format!("↑{}", snap.branch.ahead)),
-                                    )
-                                })
-                                .when(snap.branch.behind > 0, |b| {
-                                    b.child(
-                                        div()
-                                            .text_size(fs(10.5))
-                                            .text_color(c(ACCENT_BLUE))
-                                            .child(format!("↓{}", snap.branch.behind)),
-                                    )
-                                })
-                                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            icon(IconName::GitBranch, 12.0)
+                                                .text_color(c(ACCENT_BLUE)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(branch_label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .when(snap.branch.ahead > 0, |b| {
+                                            b.child(
+                                                div()
+                                                    .text_size(fs(10.5))
+                                                    .text_color(c(ACCENT_GREEN))
+                                                    .child(format!("↑{}", snap.branch.ahead)),
+                                            )
+                                        })
+                                        .when(snap.branch.behind > 0, |b| {
+                                            b.child(
+                                                div()
+                                                    .text_size(fs(10.5))
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .child(format!("↓{}", snap.branch.behind)),
+                                            )
+                                        })
+                                        .child(
+                                            icon(IconName::ChevronDown, 11.0)
+                                                .text_color(c(TEXT_MUTED)),
+                                        ),
+                                ),
                         )
                     }),
             )
-            // Right: IDEA New UI Run/Build + Quick VCS + Search Everywhere + Settings cluster
+            // Right: IDEA New UI Run Widget (`[S FinanceLivenessApplication ⌄] ▶ ⋮`) + VCS + Search + Settings
             .child({
                 let git_busy = self.git.in_flight_op.is_some();
                 let has_git = !self.git.repos.is_empty();
                 let build_running = self.build.is_running();
-                let quick_run_target = self.build.last_spec.clone().map(|s| s.title).or_else(|| {
-                    self.build.projects.first().map(|p| {
-                        let task = p.tasks.first().map(|t| t.label.as_str()).unwrap_or("build");
-                        format!("{} · {task}", p.name)
-                    })
-                });
-                let first_proj_task = self
-                    .build
-                    .projects
-                    .first()
-                    .and_then(|p| p.tasks.first().map(|t| (p.clone(), t.clone())));
-                let has_last_spec = self.build.last_spec.is_some();
+                let run_dropdown_open =
+                    matches!(self.overlay, Some(CodeOverlay::RunConfigurations));
+                let active_run = self.build.active_run_config().cloned();
+                let run_label = match &active_run {
+                    Some(cfg) => cfg.name.clone(),
+                    None if self.build.is_current_file_selected() => "Current File".to_owned(),
+                    None => "运行配置".to_owned(),
+                };
+                let has_workspace = self.active_workspace().is_some();
 
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
-                    .when_some(quick_run_target, |bar, target_title| {
+                    .when(has_workspace, |bar| {
                         bar.child(
                             div()
-                                .id("code-top-build-target")
-                                .h(px(24.0))
+                                .id("code-top-run-widget-pill")
+                                .w(px(CODE_RUN_WIDGET_WIDTH))
+                                .h(px(26.0))
                                 .px_2()
                                 .rounded_md()
-                                .bg(c(BG_CARD))
+                                .bg(if run_dropdown_open {
+                                    c(BG_ACTIVE)
+                                } else {
+                                    c(BG_CARD)
+                                })
                                 .border_1()
-                                .border_color(c(BORDER_SUBTLE))
+                                .border_color(if run_dropdown_open {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                                .tooltip(tip("打开 Maven / 构建工具窗 (Alt+8)"))
+                                .tooltip(tip("选择或编辑运行配置 (Run Configurations)"))
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_build_panel(cx);
+                                .justify_between()
+                                .gap_1p5()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if matches!(this.overlay, Some(CodeOverlay::RunConfigurations))
+                                    {
+                                        this.close_overlay(window, cx);
+                                    } else {
+                                        this.overlay_error = None;
+                                        this.overlay = Some(CodeOverlay::RunConfigurations);
+                                        cx.notify();
+                                    }
                                 }))
                                 .child(
                                     div()
-                                        .max_w(px(160.0))
-                                        .truncate()
-                                        .text_size(fs(11.0))
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child(target_title),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .when_some(active_run.as_ref(), |p, cfg| {
+                                            p.child(render_run_kind_badge(cfg.kind))
+                                        })
+                                        .when(active_run.is_none(), |p| {
+                                            p.child(
+                                                icon(IconName::FileCode, 12.5)
+                                                    .text_color(c(TEXT_SECONDARY)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(fs(11.5))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(run_label),
+                                        ),
                                 )
                                 .child(icon(IconName::ChevronDown, 10.5).text_color(c(TEXT_MUTED))),
                         )
                         .child(if build_running {
                             div()
                                 .id("code-top-build-stop")
-                                .w(px(24.0))
-                                .h(px(24.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                .tooltip(tip("停止当前构建"))
+                                .tooltip(tip("停止当前运行 / 构建"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -714,26 +791,21 @@ impl CodeWorkbenchView {
                                 }))
                                 .child(icon(IconName::Square, 11.5).text_color(c(ACCENT_RED)))
                         } else {
-                            let fallback = first_proj_task.clone();
                             div()
                                 .id("code-top-build-run")
-                                .w(px(24.0))
-                                .h(px(24.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(BG_HOVER)))
-                                .tooltip(tip("运行当前构建目标"))
+                                .tooltip(tip("运行当前选中的启动配置"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if has_last_spec {
-                                        this.rerun_last_build(cx);
-                                    } else if let Some((proj, task)) = fallback.clone() {
-                                        this.run_build_task(proj, None, task, cx);
-                                    }
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_selected_configuration(cx);
                                 }))
-                                .child(icon(IconName::Play, 12.5).text_color(c(ACCENT_GREEN)))
+                                .child(icon(IconName::Play, 13.0).text_color(c(ACCENT_GREEN)))
                         })
                     })
                     .when(has_git, |bar| {
@@ -2133,7 +2205,7 @@ impl CodeWorkbenchView {
         }
 
         // IDEA New UI Git Branches widget opens anchored right below the top branch pill
-        // instead of centered behind a dark backdrop.
+        // with exact 1:1 width alignment (`pl = 10px padding + 240px project + 8px gap = 258px`).
         if matches!(overlay, CodeOverlay::GitBranches) {
             return div()
                 .id("code-git-branches-backdrop")
@@ -2143,7 +2215,7 @@ impl CodeWorkbenchView {
                 .items_start()
                 .justify_start()
                 .pt(px(38.0))
-                .pl(px(136.0))
+                .pl(px(10.0 + CODE_PROJECT_SWITCHER_WIDTH + 8.0))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -2158,8 +2230,41 @@ impl CodeWorkbenchView {
                 .into_any_element();
         }
 
+        // IDEA New UI Run Configurations dropdown anchored directly beneath the Run Widget pill
+        // with exact 1:1 width alignment.
+        if matches!(overlay, CodeOverlay::RunConfigurations) {
+            let run_pr = if !self.git.repos.is_empty() {
+                170.0
+            } else {
+                105.0
+            };
+            return div()
+                .id("code-run-configs-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_end()
+                .pt(px(38.0))
+                .pr(px(run_pr))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_run_configurations_popover(cx)),
+                )
+                .into_any_element();
+        }
+
         let dialog = match overlay {
-            CodeOverlay::WorkspaceSwitcher | CodeOverlay::GitBranches => unreachable!(),
+            CodeOverlay::WorkspaceSwitcher
+            | CodeOverlay::GitBranches
+            | CodeOverlay::RunConfigurations => unreachable!(),
             CodeOverlay::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
             CodeOverlay::SearchEverywhere => {
                 self.render_search_everywhere_modal(cx).into_any_element()
@@ -2167,6 +2272,7 @@ impl CodeWorkbenchView {
             CodeOverlay::RecentFiles => self.render_recent_files_modal(cx).into_any_element(),
             CodeOverlay::GoToLine => self.render_goto_line_modal(cx).into_any_element(),
             CodeOverlay::BuildSettings => self.render_build_settings_modal(cx).into_any_element(),
+            CodeOverlay::EditRunConfig => self.render_edit_run_config_modal(cx).into_any_element(),
             CodeOverlay::Locations { title, items } => self
                 .render_locations_modal(title, items, cx)
                 .into_any_element(),
@@ -2192,7 +2298,7 @@ impl CodeWorkbenchView {
         let active_id = self.store.active_workspace_id.clone();
 
         div()
-            .w(px(320.0))
+            .w(px(CODE_PROJECT_SWITCHER_WIDTH))
             .max_h(px(420.0))
             .rounded_xl()
             .bg(c(BG_PANEL))
@@ -2291,7 +2397,9 @@ impl CodeWorkbenchView {
                                                     .truncate()
                                                     .text_size(fs(10.5))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child(ws.root_path.clone()),
+                                                    .child(format_workspace_display_path(
+                                                        &ws.root_path,
+                                                    )),
                                             ),
                                     ),
                             )
@@ -3519,4 +3627,16 @@ fn project_badge_style(name: &str) -> (String, u32) {
         .bytes()
         .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
     (first, PALETTE[hash % PALETTE.len()])
+}
+
+/// Formats a stored workspace root path cleanly for display, turning Windows WSL UNC paths
+/// (`\\?\UNC\wsl.localhost\Ubuntu-24.04\home\...`) into readable `Ubuntu-24.04 · /home/...`.
+fn format_workspace_display_path(raw: &str) -> String {
+    match aio_platform::env::detect_wsl_env_from_host_path(Path::new(raw)) {
+        ExecutionEnv::Wsl { distro } => {
+            let posix = aio_platform::env::map_host_to_wsl_path(&distro, raw);
+            format!("{distro} · {posix}")
+        }
+        ExecutionEnv::Local => raw.strip_prefix(r"\\?\").unwrap_or(raw).to_owned(),
+    }
 }

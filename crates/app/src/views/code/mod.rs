@@ -168,6 +168,8 @@ pub enum CodeOverlay {
     GoToLine,
     GitBranches,
     BuildSettings,
+    RunConfigurations,
+    EditRunConfig,
     Locations {
         title: String,
         items: Vec<NavCandidate>,
@@ -442,6 +444,15 @@ impl CodeWorkbenchView {
                 }
             },
         );
+        let sub_git_log_branch_filter = cx.subscribe_in(
+            &git.log_branch_filter_input,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
 
         let browse_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut view = Self {
@@ -506,6 +517,7 @@ impl CodeWorkbenchView {
                 sub_git_checkout_rev,
                 sub_git_stash_msg,
                 sub_git_log_search,
+                sub_git_log_branch_filter,
             ],
         };
 

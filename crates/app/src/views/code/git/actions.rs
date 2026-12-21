@@ -993,6 +993,9 @@ impl CodeWorkbenchView {
             if self.git.repos.is_empty() {
                 self.refresh_git(cx);
             } else {
+                if self.git.branches.is_empty() && !self.git.branches_loading {
+                    self.refresh_git_branches(cx);
+                }
                 self.refresh_git_log(cx);
             }
         }
@@ -1009,6 +1012,7 @@ impl CodeWorkbenchView {
         };
         let query = self.git.log_search_input.read(cx).value().to_string();
         let all_branches = self.git.log_all_branches;
+        let branch_filter = self.git.log_branch_filter.clone();
         self.git.log_seq = self.git.log_seq.wrapping_add(1);
         let seq = self.git.log_seq;
         self.git.log_loading = true;
@@ -1017,7 +1021,15 @@ impl CodeWorkbenchView {
         let runtime = self.runtime.clone();
         cx.spawn(async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.load_log(Some(&query), all_branches, Some(200)).await })
+                .spawn(async move {
+                    repo.load_log_for_branch(
+                        branch_filter.as_deref(),
+                        Some(&query),
+                        all_branches,
+                        Some(200),
+                    )
+                    .await
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.git.log_seq != seq {

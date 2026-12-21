@@ -40,8 +40,10 @@ fn repo_swatch_color(index: usize) -> u32 {
     REPO_SWATCH_PALETTE[index % REPO_SWATCH_PALETTE.len()]
 }
 
+pub(crate) const CODE_BRANCH_SWITCHER_WIDTH: f32 = 340.0;
+
 #[derive(Debug, Clone)]
-enum BranchTreeNode {
+pub(super) enum BranchTreeNode {
     Folder {
         key: String,
         name: String,
@@ -55,7 +57,7 @@ enum BranchTreeNode {
 }
 
 /// Groups flat branch items by `/` path segments into a collapsible IDEA-style folder tree.
-fn build_branch_tree(prefix_scope: &str, branches: &[&GitBranchItem]) -> Vec<BranchTreeNode> {
+pub(super) fn build_branch_tree(prefix_scope: &str, branches: &[&GitBranchItem]) -> Vec<BranchTreeNode> {
     #[derive(Default)]
     struct RawFolder {
         subfolders: BTreeMap<String, RawFolder>,
@@ -188,7 +190,7 @@ impl CodeWorkbenchView {
         let show_all_local = query.is_empty() && local_branches.len() > recent_branches.len();
 
         div()
-            .w(px(430.0))
+            .w(px(CODE_BRANCH_SWITCHER_WIDTH))
             .max_h(px(580.0))
             .rounded_xl()
             .bg(c(BG_PANEL))
