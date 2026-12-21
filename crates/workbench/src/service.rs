@@ -918,7 +918,7 @@ impl WorkbenchService {
                 .ok_or_else(|| anyhow!("project not found"))?
         };
 
-        let clipboard_dir = std::env::temp_dir().join("all-in-one").join("clipboard");
+        let clipboard_dir = aio_platform::env::clipboard_temp_dir();
         let mut images = Vec::new();
         for p in &image_paths {
             // Clipboard images are always materialized on the host OS; when a Linux host
@@ -1123,6 +1123,7 @@ impl WorkbenchService {
     }
 
     pub fn disconnect_session(&self, session_id: &str) -> Result<()> {
+        self.in_flight_turns.lock().unwrap().remove(session_id);
         let live = self.live.write().expect("live lock").remove(session_id);
         if let Some(live) = live {
             self.runtime.spawn(async move {
@@ -1172,6 +1173,7 @@ impl WorkbenchService {
     }
 
     pub fn shutdown_all(&self) {
+        self.in_flight_turns.lock().unwrap().clear();
         let all: Vec<LiveSession> = self
             .live
             .write()
@@ -1460,6 +1462,19 @@ mod tests {
                 .expect("snap")
                 .queued_prompts
                 .is_empty()
+        );
+
+        // Disconnecting mid-turn must release the in-flight guard so subsequent prompts do not stay stuck.
+        svc.in_flight_turns
+            .lock()
+            .unwrap()
+            .insert(session.id.clone());
+        svc.disconnect_session(&session.id).expect("disconnect");
+        assert!(
+            !svc.in_flight_turns
+                .lock()
+                .unwrap()
+                .contains(&session.id)
         );
     }
 

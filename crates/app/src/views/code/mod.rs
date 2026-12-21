@@ -2503,47 +2503,12 @@ fn format_copy_path(
 }
 
 fn detect_env_from_host_path(path: &Path) -> ExecutionEnv {
-    let raw = path.to_string_lossy();
-    let normalized = raw
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .unwrap_or_else(|| raw.into_owned());
-    let rest = normalized
-        .strip_prefix(r"\\wsl.localhost\")
-        .or_else(|| normalized.strip_prefix(r"\\wsl$\"));
-    if let Some(after) = rest
-        && let Some(distro) = after.split('\\').next().filter(|s| !s.is_empty())
-    {
-        return ExecutionEnv::Wsl {
-            distro: distro.to_owned(),
-        };
-    }
-    ExecutionEnv::Local
+    aio_platform::env::detect_wsl_env_from_host_path(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn detects_wsl_env_from_standard_and_canonical_unc_paths() {
-        assert_eq!(
-            detect_env_from_host_path(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\liqin")),
-            ExecutionEnv::Wsl {
-                distro: "Ubuntu-24.04".into()
-            }
-        );
-        assert_eq!(
-            detect_env_from_host_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\liqin")),
-            ExecutionEnv::Wsl {
-                distro: "Ubuntu-24.04".into()
-            }
-        );
-        assert_eq!(
-            detect_env_from_host_path(Path::new(r"C:\Users\11032")),
-            ExecutionEnv::Local
-        );
-    }
 
     #[test]
     fn formats_all_copy_path_reference_variants() {

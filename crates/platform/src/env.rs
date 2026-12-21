@@ -209,33 +209,6 @@ impl ExecutionEnv {
             .with_context(|| format!("cannot read '{}'", host_path.display()))
     }
 
-    /// Writes attachment bytes (e.g. pasted clipboard images) into a temp directory
-    /// accessible by the target environment and returns the environment-native path.
-    pub async fn stage_attachment(&self, filename_hint: &str, bytes: &[u8]) -> Result<String> {
-        let safe_name: String = filename_hint
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let unique = format!("{}-{}", uuid::Uuid::new_v4(), safe_name);
-        let env_dir = "/tmp/aio-attachments";
-        let env_file = format!("{env_dir}/{unique}");
-        let host_dir = self.to_host_path(env_dir);
-        tokio::fs::create_dir_all(&host_dir)
-            .await
-            .with_context(|| format!("failed to create '{}'", host_dir.display()))?;
-        let host_file = self.to_host_path(&env_file);
-        tokio::fs::write(&host_file, bytes)
-            .await
-            .with_context(|| format!("failed to write '{}'", host_file.display()))?;
-        Ok(env_file)
-    }
-
     pub fn current_local_label() -> String {
         if let Ok(distro) = std::env::var("WSL_DISTRO_NAME")
             && !distro.trim().is_empty()
@@ -295,6 +268,11 @@ impl ExecutionEnv {
     }
 }
 
+/// Shared host-OS temporary directory where pasted clipboard images are written.
+pub fn clipboard_temp_dir() -> PathBuf {
+    std::env::temp_dir().join("all-in-one").join("clipboard")
+}
+
 /// Returns `true` when `path` is already a Windows host path (drive-letter path
 /// like `C:\...` / `C:/...` or UNC / extended path like `\\wsl.localhost\...` / `\\?\...`).
 pub fn is_windows_host_path(path: &str) -> bool {
@@ -306,6 +284,27 @@ pub fn is_windows_host_path(path: &str) -> bool {
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && (bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/'))
+}
+
+/// Infers whether a host-side path points into a WSL UNC share (`\\wsl.localhost\<distro>\...`,
+/// `\\wsl$\<distro>\...`, or canonicalized `\\?\UNC\wsl.localhost\<distro>\...`).
+pub fn detect_wsl_env_from_host_path(path: &Path) -> ExecutionEnv {
+    let raw = path.to_string_lossy();
+    let normalized = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| raw.into_owned());
+    let rest = normalized
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| normalized.strip_prefix(r"\\wsl$\"));
+    if let Some(after) = rest
+        && let Some(distro) = after.split('\\').next().filter(|s| !s.is_empty())
+    {
+        return ExecutionEnv::Wsl {
+            distro: distro.to_owned(),
+        };
+    }
+    ExecutionEnv::Local
 }
 
 pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool) -> PathBuf {
@@ -458,6 +457,28 @@ mod tests {
 
         assert!(!is_windows_host_path("/home/liqin/shot.png"));
         assert!(!is_windows_host_path("relative/path.png"));
+    }
+
+    #[test]
+    fn detects_wsl_env_from_standard_and_canonical_unc_paths() {
+        assert_eq!(
+            detect_wsl_env_from_host_path(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice")),
+            ExecutionEnv::Wsl {
+                distro: "Ubuntu-24.04".into()
+            }
+        );
+        assert_eq!(
+            detect_wsl_env_from_host_path(Path::new(
+                r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\alice"
+            )),
+            ExecutionEnv::Wsl {
+                distro: "Ubuntu-24.04".into()
+            }
+        );
+        assert_eq!(
+            detect_wsl_env_from_host_path(Path::new(r"C:\Users\alice")),
+            ExecutionEnv::Local
+        );
     }
 
     #[test]

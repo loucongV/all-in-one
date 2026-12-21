@@ -17,7 +17,6 @@ use gpui_base::input::{
 use ropey::Rope;
 
 /// Creates an `InputHighlighterFactory` backed by OpenIDEA's shared `HighlightEngine`.
-#[allow(dead_code)]
 pub fn openidea_highlighter_factory(engine: Arc<HighlightEngine>) -> InputHighlighterFactory {
     Rc::new(move |language: &str| {
         let lang_id = LanguageId::new(language);

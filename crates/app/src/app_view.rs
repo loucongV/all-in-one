@@ -168,6 +168,9 @@ pub struct AioApp {
     /// Keeps snapping to bottom briefly after entering a session or returning to the Agent tab
     /// while async `TextView` blocks finish laying out their final heights.
     pub timeline_pin_until: Option<Instant>,
+    /// Memoizes existence checks for inline image paths referenced inside Markdown replies
+    /// so `render()` does not repeat `stat` syscalls on every paint frame.
+    pub inline_image_exists: std::cell::RefCell<HashMap<String, bool>>,
 
     pub inspector_open: bool,
     pub inspector_width: f32,
@@ -543,6 +546,7 @@ impl AioApp {
             timeline_scroll_handle: ScrollHandle::new(),
             timeline_auto_follow: true,
             timeline_pin_until: Some(Instant::now() + Duration::from_millis(700)),
+            inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             inspector_open: false,
             inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
@@ -928,9 +932,7 @@ impl AioApp {
                     ImageFormat::Gif => "gif",
                     _ => "png",
                 };
-                let dir = std::env::temp_dir()
-                    .join("all-in-one")
-                    .join("clipboard");
+                let dir = aio_platform::env::clipboard_temp_dir();
                 if std::fs::create_dir_all(&dir).is_ok() {
                     let ts = SystemTime::now()
                         .duration_since(UNIX_EPOCH)

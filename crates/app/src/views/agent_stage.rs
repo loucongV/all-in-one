@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use aio_agent::{ConfigKey, SelectOption, ToolCallState};
 use aio_workbench::{NoticeLevel, SessionStatus, SessionViewSnapshot, TimelineItem, is_image_path};
 use gpui::{
@@ -2040,7 +2038,9 @@ impl AioApp {
             }
 
             TimelineItem::AssistantMessage { text, .. } => {
-                let inline_images = extract_existing_image_paths(text, cwd);
+                let env = self.current_project_env();
+                let inline_images =
+                    extract_existing_image_paths(text, cwd, &env, &self.inline_image_exists);
                 let weak_app = cx.entity().downgrade();
                 let copy_key = format!("msg-{idx}");
                 let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
@@ -2097,7 +2097,7 @@ impl AioApp {
                                             this.open_preview(click_p.clone(), false, cx);
                                         }))
                                         .child(
-                                            img(PathBuf::from(p))
+                                            img(env.to_host_path(&p))
                                                 .max_h(px(240.0))
                                                 .rounded_md(),
                                         )
@@ -2914,7 +2914,12 @@ fn looks_like_has_image_ext(markdown: &str) -> bool {
     })
 }
 
-fn extract_existing_image_paths(markdown: &str, cwd: &str) -> Vec<String> {
+fn extract_existing_image_paths(
+    markdown: &str,
+    cwd: &str,
+    env: &aio_platform::ExecutionEnv,
+    exists_cache: &std::cell::RefCell<std::collections::HashMap<String, bool>>,
+) -> Vec<String> {
     if !looks_like_has_image_ext(markdown) {
         return Vec::new();
     }
@@ -2927,12 +2932,28 @@ fn extract_existing_image_paths(markdown: &str, cwd: &str) -> Vec<String> {
         if !is_image_path(candidate) {
             continue;
         }
-        let full = if candidate.starts_with('/') {
+        let full = if candidate.starts_with('/') || aio_platform::env::is_windows_host_path(candidate)
+        {
             candidate.to_string()
         } else {
             format!("{}/{}", cwd.trim_end_matches('/'), candidate)
         };
-        if std::path::Path::new(&full).exists() && !found.contains(&full) {
+        let host_path = env.to_host_path(&full);
+        let cache_key = host_path.to_string_lossy().into_owned();
+        let exists = {
+            let mut cache = exists_cache.borrow_mut();
+            if let Some(&cached) = cache.get(&cache_key) {
+                cached
+            } else {
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+                let ok = host_path.exists();
+                cache.insert(cache_key, ok);
+                ok
+            }
+        };
+        if exists && !found.contains(&full) {
             found.push(full);
         }
     }

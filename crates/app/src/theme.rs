@@ -122,7 +122,6 @@ pub fn apply_ui_font_size(size: u8, cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModalSize {
     /// Compact confirmations and single-field inputs.
-    #[allow(dead_code)]
     Sm,
     /// Standard forms and command palette (e.g. New Session, Ctrl+K).
     Md,
