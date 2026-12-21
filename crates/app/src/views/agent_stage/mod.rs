@@ -18,8 +18,9 @@ use gpui_component::Sizable as _;
 use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
-    BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color, tip,
+    BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
+    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color,
+    tip,
 };
 use timeline::build_timeline_blocks;
 pub use tools::render_diff_block;
@@ -90,11 +91,11 @@ impl AioApp {
             .overflow_hidden()
             .child(
                 div()
-                    .h(px(SUBBAR_HEIGHT))
+                    .h(px(32.0))
                     .w_full()
                     .flex_shrink_0()
-                    .px_2p5()
-                    .bg(c(BG_PANEL))
+                    .px_2()
+                    .bg(c(BG_CHROME))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -111,7 +112,7 @@ impl AioApp {
                                     .xsmall()
                                     .compact()
                                     .w(px(trigger_width))
-                                    .h(px(26.0))
+                                    .h(px(23.0))
                                     .px_2()
                                     .rounded_md()
                                     .bg(c(BG_CARD))

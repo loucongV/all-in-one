@@ -18,17 +18,6 @@ pub use snippet::{
     CodeAgentSessionOption, CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
 
-gpui::actions!(
-    code_editor,
-    [
-        QuoteSelectionToAgent,
-        CopyEditorAbsolutePath,
-        CopyEditorRelativePath,
-        CopyEditorFileName,
-        CopyEditorPathWithLine,
-    ]
-);
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1375,6 +1364,7 @@ impl CodeWorkbenchView {
                 .searchable(true)
                 .soft_wrap(false)
                 .indent_guides(true)
+                .context_menu(false)
                 .gutter_order([
                     GutterColumn::FoldIcons,
                     GutterColumn::Icons,
@@ -1547,6 +1537,7 @@ impl CodeWorkbenchView {
                     .searchable(true)
                     .soft_wrap(false)
                     .indent_guides(true)
+                    .context_menu(false)
                     .gutter_order([
                         GutterColumn::FoldIcons,
                         GutterColumn::Icons,

@@ -26,9 +26,8 @@ use super::icons::{
 use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
     CodeAgentSessionOption, CodeAgentSplitProps, CodeOverlay, CodePanelResize,
-    CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, CopyEditorAbsolutePath,
-    CopyEditorFileName, CopyEditorPathWithLine, CopyEditorRelativePath, CopyPathKind, EditorPane,
-    MarkdownViewMode, QuoteSelectionToAgent, SearchEverywhereTab, SplitDirection,
+    CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, CopyPathKind, EditorPane,
+    MarkdownViewMode, SearchEverywhereTab, SplitDirection,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -1498,60 +1497,18 @@ impl CodeWorkbenchView {
                         let make_editor = |cx: &mut Context<Self>| {
                             let click_path = editor_path.clone();
                             let move_path = editor_path.clone();
-                            let action_path = editor_path.clone();
-                            let copy_abs_path = editor_path.clone();
-                            let copy_rel_path = editor_path.clone();
-                            let copy_name_path = editor_path.clone();
-                            let copy_line_path = editor_path.clone();
-                            let editor_for_menu = buf.editor.clone();
+                            let menu_path = editor_path.clone();
+                            let menu_editor = buf.editor.clone();
+                            let menu_readonly = buf.readonly;
+                            let menu_view = cx.entity().downgrade();
                             div()
+                                .id(SharedString::from(format!("code-editor-area-{pane:?}")))
                                 .relative()
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
                                 .h_full()
                                 .bg(c(EDITOR_BG))
-                                .on_action(cx.listener(
-                                    move |this, _: &QuoteSelectionToAgent, _window, cx| {
-                                        this.quote_file_to_agent(Some(action_path.clone()), cx);
-                                    },
-                                ))
-                                .on_action(cx.listener(
-                                    move |this, _: &CopyEditorAbsolutePath, _window, cx| {
-                                        this.copy_tab_path(
-                                            &copy_abs_path,
-                                            CopyPathKind::Absolute,
-                                            cx,
-                                        );
-                                    },
-                                ))
-                                .on_action(cx.listener(
-                                    move |this, _: &CopyEditorRelativePath, _window, cx| {
-                                        this.copy_tab_path(
-                                            &copy_rel_path,
-                                            CopyPathKind::Relative,
-                                            cx,
-                                        );
-                                    },
-                                ))
-                                .on_action(cx.listener(
-                                    move |this, _: &CopyEditorFileName, _window, cx| {
-                                        this.copy_tab_path(
-                                            &copy_name_path,
-                                            CopyPathKind::FileName,
-                                            cx,
-                                        );
-                                    },
-                                ))
-                                .on_action(cx.listener(
-                                    move |this, _: &CopyEditorPathWithLine, _window, cx| {
-                                        this.copy_tab_path(
-                                            &copy_line_path,
-                                            CopyPathKind::PathWithLine,
-                                            cx,
-                                        );
-                                    },
-                                ))
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
                                         let dragging =
@@ -1650,40 +1607,7 @@ impl CodeWorkbenchView {
                                         .size_full()
                                         .appearance(false)
                                         .bordered(false)
-                                        .readonly(buf.readonly)
-                                        .context_menu(move |menu, _window, cx| {
-                                            let capabilities =
-                                                editor_for_menu.read(cx).context_menu_capabilities();
-                                            let copy_path_menu =
-                                                gpui_component::native_menu::NativeMenu::new()
-                                                    .menu(
-                                                        "绝对路径",
-                                                        Box::new(CopyEditorAbsolutePath),
-                                                    )
-                                                    .menu(
-                                                        "相对路径",
-                                                        Box::new(CopyEditorRelativePath),
-                                                    )
-                                                    .menu(
-                                                        "文件名",
-                                                        Box::new(CopyEditorFileName),
-                                                    )
-                                                    .menu(
-                                                        "路径与行号",
-                                                        Box::new(CopyEditorPathWithLine),
-                                                    );
-                                            let menu = menu
-                                                .menu(
-                                                    "引用到 Agent 对话 (Ctrl+L)",
-                                                    Box::new(QuoteSelectionToAgent),
-                                                )
-                                                .submenu("复制路径 / 引用", copy_path_menu)
-                                                .separator();
-                                            gpui_component::input::default_context_menu(
-                                                menu,
-                                                capabilities,
-                                            )
-                                        }),
+                                        .readonly(buf.readonly),
                                 )
                                 // Paint a non-blocking pointing-hand cursor over clickable gutter nav icons
                                 // (`I↓` / `I↑`) after `Editor` so it overrides the default gutter arrow.
@@ -1732,6 +1656,17 @@ impl CodeWorkbenchView {
                                             )),
                                     )
                                 })
+                                .context_menu(move |menu, window, cx| {
+                                    build_code_area_context_menu(
+                                        menu,
+                                        menu_path.clone(),
+                                        Some(menu_editor.clone()),
+                                        menu_readonly,
+                                        menu_view.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })
                         };
 
                         match md_mode {
@@ -1770,6 +1705,8 @@ impl CodeWorkbenchView {
     ) -> gpui::AnyElement {
         let base_dir = path.parent().map(Path::to_path_buf);
         let view = cx.entity().downgrade();
+        let menu_view = view.clone();
+        let menu_path = path.to_path_buf();
         let scroll_id = SharedString::from(format!("code-md-scroll-{pane:?}-{}", path.display()));
         let md_id = SharedString::from(format!("code-md-view-{pane:?}-{}", path.display()));
 
@@ -1783,6 +1720,17 @@ impl CodeWorkbenchView {
             .overflow_y_scroll()
             .px_6()
             .py_5()
+            .context_menu(move |menu, window, cx| {
+                build_code_area_context_menu(
+                    menu,
+                    menu_path.clone(),
+                    None,
+                    true,
+                    menu_view.clone(),
+                    window,
+                    cx,
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -2686,6 +2634,122 @@ impl CodeWorkbenchView {
                     }),
             )
     }
+}
+
+/// Builds the unified GPUI Carbon context menu for both source editors and Markdown previews.
+/// Uses `PopupMenu` (via `ContextMenuExt`) instead of Win32 `NativeMenu` so right-clicking works
+/// consistently across source, split, and preview modes regardless of editor focus.
+fn build_code_area_context_menu(
+    menu: gpui_component::menu::PopupMenu,
+    path: std::path::PathBuf,
+    editor: Option<gpui::Entity<EditorState>>,
+    readonly: bool,
+    view: gpui::WeakEntity<CodeWorkbenchView>,
+    window: &mut Window,
+    cx: &mut gpui::Context<gpui_component::menu::PopupMenu>,
+) -> gpui_component::menu::PopupMenu {
+    let p_quote = path.clone();
+    let p_copy = path.clone();
+    let v_quote = view.clone();
+    let v_copy = view.clone();
+
+    let mut menu = menu
+        .item(
+            PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
+                .icon(IconName::Sparkles)
+                .on_click(move |_, _, cx| {
+                    let _ = v_quote.update(cx, |this, cx| {
+                        this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .submenu("复制路径 / 引用", window, cx, move |sub, _, _| {
+            let p_abs = p_copy.clone();
+            let p_rel = p_copy.clone();
+            let p_name = p_copy.clone();
+            let p_line = p_copy.clone();
+            let va = v_copy.clone();
+            let vr = v_copy.clone();
+            let vn = v_copy.clone();
+            let vl = v_copy.clone();
+            sub.item(PopupMenuItem::new("绝对路径").on_click(move |_, _, cx| {
+                let _ = va.update(cx, |this, cx| {
+                    this.copy_tab_path(&p_abs, CopyPathKind::Absolute, cx);
+                });
+            }))
+            .item(PopupMenuItem::new("相对路径").on_click(move |_, _, cx| {
+                let _ = vr.update(cx, |this, cx| {
+                    this.copy_tab_path(&p_rel, CopyPathKind::Relative, cx);
+                });
+            }))
+            .item(PopupMenuItem::new("文件名").on_click(move |_, _, cx| {
+                let _ = vn.update(cx, |this, cx| {
+                    this.copy_tab_path(&p_name, CopyPathKind::FileName, cx);
+                });
+            }))
+            .item(PopupMenuItem::new("路径与行号").on_click(move |_, _, cx| {
+                let _ = vl.update(cx, |this, cx| {
+                    this.copy_tab_path(&p_line, CopyPathKind::PathWithLine, cx);
+                });
+            }))
+            .min_w(px(150.0))
+        });
+
+    if let Some(ed) = editor {
+        let v_def = view.clone();
+        let v_impl = view;
+        let ed_copy = ed.clone();
+        let ed_cut = ed.clone();
+        let ed_paste = ed.clone();
+        let ed_all = ed.clone();
+        let has_selection = !ed.read(cx).selected_range().is_empty();
+
+        menu = menu
+            .separator()
+            .item(PopupMenuItem::new("跳转到定义 (Ctrl+B)").on_click(move |_, w, cx| {
+                let _ = v_def.update(cx, |this, cx| {
+                    this.trigger_code_navigation(false, w, cx);
+                });
+            }))
+            .item(PopupMenuItem::new("跳转到实现 (Ctrl+Alt+B)").on_click(move |_, w, cx| {
+                let _ = v_impl.update(cx, |this, cx| {
+                    this.trigger_code_navigation(true, w, cx);
+                });
+            }))
+            .separator()
+            .item(
+                PopupMenuItem::new("复制")
+                    .icon(IconName::Copy)
+                    .disabled(!has_selection)
+                    .on_click(move |_, w, cx| {
+                        ed_copy.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Copy), cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("剪切")
+                    .disabled(readonly || !has_selection)
+                    .on_click(move |_, w, cx| {
+                        ed_cut.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Cut), cx);
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("粘贴")
+                    .icon(IconName::ClipboardPaste)
+                    .disabled(readonly)
+                    .on_click(move |_, w, cx| {
+                        ed_paste.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+                    }),
+            )
+            .item(PopupMenuItem::new("全选").on_click(move |_, w, cx| {
+                ed_all.update(cx, |st, cx| st.focus(w, cx));
+                w.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
+            }));
+    }
+
+    menu.min_w(px(210.0))
 }
 
 /// Computes `(left_px, top_px)` relative to the editor wrapper for the floating selection
