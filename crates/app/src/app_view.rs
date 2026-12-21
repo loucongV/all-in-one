@@ -650,6 +650,7 @@ impl AioApp {
                                 app.refresh_changed_files(cx);
                                 app.code.update(cx, |view, cx| {
                                     view.sync_open_buffers_from_disk(window, cx);
+                                    view.sync_project_index_changes();
                                 });
                             }
                         }

@@ -14,7 +14,7 @@ use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
     find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    read_location_line_preview, scan_gutter_nav_markers,
+    is_declaration_at_pos, read_location_line_preview, scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -120,9 +120,7 @@ impl DefinitionProvider for CodeDefinitionProvider {
                 .as_ref()
                 .map(|d| d.subproject.root.clone())
                 .unwrap_or_else(|| workspace_root.clone());
-            let is_impl_decl = scan_gutter_nav_markers(&language, &full_text)
-                .iter()
-                .any(|m| m.line == pos.line && m.direction == GutterNavDirection::ToImplementations);
+            let is_impl_decl = is_impl_declaration_at_pos(&language, &full_text, pos.line, pos.character);
 
             let mut locations = Vec::new();
             if let Some(ref doc) = opened {
@@ -140,20 +138,32 @@ impl DefinitionProvider for CodeDefinitionProvider {
                 }
             }
 
-            // Instant in-memory ProjectIndex lookup (<1ms) BEFORE any implementation search when
-            // cursor is not directly on an interface/abstract declaration.
+            // Instant in-memory ProjectIndex lookup (with live disk verification on blocking pool)
+            // BEFORE any implementation search when cursor is not directly on an interface decl.
             if locations.is_empty()
                 && !is_impl_decl
                 && let Some(ref idx) = index
             {
-                locations = CodeKernel::index_fallback_definitions(
-                    idx,
-                    &full_text,
-                    pos.line,
-                    pos.character,
-                    &file_path,
-                    Some(&scope_root),
-                );
+                let k_c = Arc::clone(&kernel);
+                let idx_c = Arc::clone(idx);
+                let text_c = full_text.clone();
+                let fp_c = file_path.clone();
+                let scope_c = scope_root.clone();
+                if let Ok(found) = runtime
+                    .spawn_blocking(move || {
+                        k_c.index_fallback_definitions(
+                            &idx_c,
+                            &text_c,
+                            pos.line,
+                            pos.character,
+                            &fp_c,
+                            Some(&scope_c),
+                        )
+                    })
+                    .await
+                {
+                    locations = found;
+                }
             }
 
             // If definition lands on the exact same line (e.g. Ctrl+Clicking an interface method
@@ -202,14 +212,26 @@ impl DefinitionProvider for CodeDefinitionProvider {
             if locations.is_empty()
                 && let Some(ref idx) = index
             {
-                locations = CodeKernel::index_fallback_definitions(
-                    idx,
-                    &full_text,
-                    pos.line,
-                    pos.character,
-                    &file_path,
-                    Some(&scope_root),
-                );
+                let k_c = Arc::clone(&kernel);
+                let idx_c = Arc::clone(idx);
+                let text_c = full_text.clone();
+                let fp_c = file_path.clone();
+                let scope_c = scope_root.clone();
+                if let Ok(found) = runtime
+                    .spawn_blocking(move || {
+                        k_c.index_fallback_definitions(
+                            &idx_c,
+                            &text_c,
+                            pos.line,
+                            pos.character,
+                            &fp_c,
+                            Some(&scope_c),
+                        )
+                    })
+                    .await
+                {
+                    locations = found;
+                }
             }
 
             // If still empty on a valid identifier (e.g. cold LSP on a concrete method decl),
@@ -318,6 +340,25 @@ pub(super) fn build_show_document_handler(
             });
         });
         true
+    })
+}
+
+fn is_impl_declaration_at_pos(
+    language: &aio_code::ide_core::LanguageId,
+    text: &str,
+    line: u32,
+    character: u32,
+) -> bool {
+    identifier_at_pos(text, line, character).is_some_and(|(ident, _)| {
+        scan_gutter_nav_markers(language, text).iter().any(|m| {
+            m.line == line
+                && m.direction == GutterNavDirection::ToImplementations
+                && m.symbol_name == ident
+                && character >= m.col
+                && character
+                    <= m.col
+                        .saturating_add(m.symbol_name.encode_utf16().count() as u32)
+        })
     })
 }
 
@@ -769,11 +810,7 @@ impl CodeWorkbenchView {
                     results = enrich_locations_with_previews(impl_locs, &runtime).await;
                 }
                 CodeNavMode::DeclarationOrUsages => {
-                    let is_impl_decl = scan_gutter_nav_markers(&lang, &text)
-                        .iter()
-                        .any(|m| {
-                            m.line == line && m.direction == GutterNavDirection::ToImplementations
-                        });
+                    let is_impl_decl = is_impl_declaration_at_pos(&lang, &text, line, character);
 
                     let mut locations = Vec::new();
                     if let Some(ref doc) = opened {
@@ -791,32 +828,64 @@ impl CodeWorkbenchView {
                         }
                     }
 
-                    // Instant in-memory ProjectIndex definition lookup (<1ms) before any
-                    // implementation/usage search when cursor is not directly on an interface decl.
+                    // Instant in-memory ProjectIndex lookup (with live disk verification on blocking
+                    // pool) before any implementation/usage search when not on an interface decl.
                     if locations.is_empty()
                         && !is_impl_decl
                         && let Some(ref idx) = index
                     {
-                        locations = CodeKernel::index_fallback_definitions(
-                            idx,
-                            &text,
-                            line,
-                            character,
-                            &active_path,
-                            Some(&scope_root),
-                        );
+                        let k_c = Arc::clone(&kernel);
+                        let idx_c = Arc::clone(idx);
+                        let text_c = text.clone();
+                        let fp_c = active_path.clone();
+                        let scope_c = scope_root.clone();
+                        if let Ok(found) = runtime
+                            .spawn_blocking(move || {
+                                k_c.index_fallback_definitions(
+                                    &idx_c,
+                                    &text_c,
+                                    line,
+                                    character,
+                                    &fp_c,
+                                    Some(&scope_c),
+                                )
+                            })
+                            .await
+                        {
+                            locations = found;
+                        }
                     }
 
                     // IDEA "Go to Declaration or Usages":
-                    // When definition lands on the exact same line (cursor is already on a
-                    // declaration!), pivot to Implementations (for interfaces/abstracts) or
-                    // Callers / Usages (for concrete methods, classes, fields).
+                    // Only pivot to Implementations / Callers when the cursor is actually on a
+                    // declaration (`only_self_line` or syntactic declaration on this line).
+                    // Never show Usages when Ctrl+Clicking a type/method reference!
                     let only_self_line = !locations.is_empty()
                         && locations
                             .iter()
                             .all(|loc| is_same_location_line(loc, &active_path, line));
+                    let on_decl_line =
+                        only_self_line || is_impl_decl || is_declaration_at_pos(&text, line, character, &lang);
 
-                    if only_self_line || (locations.is_empty() && is_impl_decl) {
+                    if !on_decl_line && locations.is_empty() {
+                        // Fast declaration-only search fallback (catches newly created files not yet
+                        // hydrated into `ProjectIndex`, e.g. `AppPackageQueryDTO.java`).
+                        let k = Arc::clone(&kernel);
+                        let scope = scope_root.clone();
+                        let fp = active_path.clone();
+                        let l = lang.clone();
+                        let t = text.clone();
+                        if let Ok(found) = runtime
+                            .spawn_blocking(move || {
+                                k.find_definition_by_search(&scope, &fp, &l, &t, line, character)
+                            })
+                            .await
+                        {
+                            locations = found;
+                        }
+                    }
+
+                    if on_decl_line {
                         if is_impl_decl {
                             let mut impl_locs = Vec::new();
                             if let Some(ref doc) = opened {
@@ -882,27 +951,8 @@ impl CodeWorkbenchView {
                                 effective_mode = CodeNavMode::Usages;
                             }
                         }
-                    }
-
-                    if results.is_empty() && !locations.is_empty() && !only_self_line {
+                    } else if !locations.is_empty() {
                         results = enrich_locations_with_previews(locations, &runtime).await;
-                    } else if results.is_empty() && !only_self_line {
-                        // Last resort: if definition search found nothing at all (e.g. private or
-                        // local helper declaration before LSP warmed up), check callers/usages.
-                        let usages = resolve_usages(
-                            opened.clone(),
-                            Arc::clone(&kernel),
-                            runtime.clone(),
-                            scope_root.clone(),
-                            active_path.clone(),
-                            lang.clone(),
-                            text.clone(),
-                        )
-                        .await;
-                        if !usages.is_empty() {
-                            results = usages;
-                            effective_mode = CodeNavMode::Usages;
-                        }
                     }
                 }
             }

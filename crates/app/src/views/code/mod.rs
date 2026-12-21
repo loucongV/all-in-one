@@ -314,6 +314,7 @@ pub struct CodeWorkbenchView {
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
     pub(super) editor_dragging_selection: bool,
     pub(super) disk_sync_in_flight: bool,
+    index_sync_in_flight: Arc<std::sync::atomic::AtomicBool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -550,6 +551,7 @@ impl CodeWorkbenchView {
             hovered_gutter_nav: None,
             editor_dragging_selection: false,
             disk_sync_in_flight: false,
+            index_sync_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -2279,7 +2281,50 @@ impl CodeWorkbenchView {
             });
         }
         self.refresh_endpoint_index_for_file(path.to_path_buf());
+        self.update_project_index_paths(vec![path.to_path_buf()], Vec::new());
         true
+    }
+
+    /// Incrementally notifies `ProjectIndex` about saved, reloaded, or removed files so symbol
+    /// lookups stay aligned with the live files on disk.
+    pub(super) fn update_project_index_paths(&self, changed: Vec<PathBuf>, removed: Vec<PathBuf>) {
+        if changed.is_empty() && removed.is_empty() {
+            return;
+        }
+        if let Some(index) = self.workspace_index.read().expect("index lock").clone() {
+            index.update(&changed, &removed);
+        }
+    }
+
+    /// Reconciles `ProjectIndex` against on-disk changes under the active workspace root on a
+    /// background thread (e.g. after an Agent turn completes), catching external edits on mounts
+    /// like Windows-to-WSL 9P where OS file watchers do not reliably fire.
+    pub fn sync_project_index_changes(&self) {
+        use std::sync::atomic::Ordering;
+
+        let Some(index) = self.workspace_index.read().expect("index lock").clone() else {
+            return;
+        };
+        let Some(root) = self.active_workspace().map(CodeWorkspaceState::root) else {
+            return;
+        };
+        if self
+            .index_sync_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let guard = Arc::clone(&self.index_sync_in_flight);
+        self.runtime.spawn_blocking(move || {
+            let dc = index.disk_changes(&[root]);
+            let mut changed = dc.created;
+            changed.extend(dc.modified);
+            if !changed.is_empty() || !dc.removed.is_empty() {
+                index.update(&changed, &dc.removed);
+            }
+            guard.store(false, Ordering::Release);
+        });
     }
 
     pub fn save_active_file(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -2310,6 +2355,7 @@ impl CodeWorkbenchView {
                     });
                 }
                 self.refresh_endpoint_index_for_file(path.clone());
+                self.update_project_index_paths(vec![path.clone()], Vec::new());
                 self.refresh_git(cx);
                 let name = path
                     .file_name()

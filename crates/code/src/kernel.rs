@@ -1,6 +1,6 @@
 //! Core facade over OpenIDEA's standalone Rust crates with lazy subproject LSP governance.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -517,6 +517,7 @@ impl CodeKernel {
     /// for in-workspace symbol definitions (instant in-memory lookup used while LSP is warming
     /// up, missing, or unresponsive).
     pub fn index_fallback_definitions(
+        &self,
         index: &ProjectIndex,
         text: &str,
         line: u32,
@@ -595,7 +596,9 @@ impl CodeKernel {
                 return false;
             };
             let norm = crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()));
-            sfxs.iter().any(|sfx| norm.contains(sfx.as_str()))
+            let norm_lower = norm.to_ascii_lowercase();
+            sfxs.iter()
+                .any(|sfx| norm_lower.contains(&sfx.to_ascii_lowercase()))
         };
         let matches_subproject = |m: &SymbolMatch| -> bool {
             subproject_norm.as_ref().is_some_and(|root| {
@@ -690,14 +693,41 @@ impl CodeKernel {
             let same_pkg: Vec<SymbolMatch> = hits
                 .iter()
                 .filter(|m| {
-                    let norm = crate::paths::normalize_comparable_path(Path::new(m.path.as_os_str()));
-                    package_prefixes.iter().any(|pfx| norm.contains(pfx.as_str()))
+                    let norm_lower = crate::paths::normalize_comparable_path(Path::new(
+                        m.path.as_os_str(),
+                    ))
+                    .to_ascii_lowercase();
+                    package_prefixes
+                        .iter()
+                        .any(|pfx| norm_lower.contains(&pfx.to_ascii_lowercase()))
                 })
                 .cloned()
                 .collect();
             if !same_pkg.is_empty() {
                 hits = same_pkg;
             }
+        }
+
+        // Verify candidate hits against live disk text so externally modified files (e.g.
+        // edited by an Agent or across WSL 9P) never surface stale/shifted line numbers.
+        // Whenever a stale hit is detected, re-parse that file via tree-sitter `self.syntax.tags`
+        // and queue `index.update(...)` so the index heals itself immediately.
+        let (mut hits, file_texts) = self.verify_and_refresh_index_hits(
+            index,
+            &ident,
+            &current_norm,
+            line,
+            col_utf16,
+            hits,
+        );
+        if hits.is_empty() {
+            return Vec::new();
+        }
+
+        // Narrow step 4: When overloaded methods exist (e.g. `pagePackages(id)` vs
+        // `pagePackages(id, query)`), match the call-site argument count when unambiguous.
+        if hits.len() > 1 {
+            hits = narrow_hits_by_call_arity(text, line, word_range.end.col, hits, &file_texts);
         }
 
         hits.sort_by_key(|m| (!matches_same_file(m), !matches_subproject(m), m.range.start.line));
@@ -805,6 +835,118 @@ impl CodeKernel {
         )
         .map_err(|e| anyhow::anyhow!("search_in_files failed: {e}"))?;
         Ok((results.into_inner().expect("results lock"), summary))
+    }
+
+    /// Fast ripgrep-backed definition fallback via OpenIDEA `ide-search` for when both LSP and
+    /// `ProjectIndex` miss a symbol (for example, a newly created file not yet indexed).
+    /// Only returns lines that actually *declare* the target type or method—never call sites.
+    pub fn find_definition_by_search(
+        &self,
+        search_root: &Path,
+        current_file: &Path,
+        language: &LanguageId,
+        text: &str,
+        line: u32,
+        col: u32,
+    ) -> Vec<Location> {
+        let Some((ident, _)) = identifier_at_pos(text, line, col) else {
+            return Vec::new();
+        };
+        if ident.len() < 2 {
+            return Vec::new();
+        }
+        let include = language_usage_file_masks(language);
+        let query = SearchQuery {
+            pattern: ident.clone(),
+            is_regex: false,
+            case_sensitive: true,
+            whole_word: true,
+            include,
+            exclude: DEFAULT_INDEX_EXCLUDES.iter().map(|s| (*s).to_owned()).collect(),
+            scope: SearchScope::Project,
+            max_matches: 200,
+            context: SearchContext::ExceptCommentsAndStringLiterals,
+            include_excluded: false,
+            skip_large_files: true,
+        };
+        let cancel = CancellationToken::new();
+        let results = std::sync::Mutex::new(Vec::new());
+        if ide_search::search(
+            search_root,
+            &query,
+            &|_| None,
+            &cancel,
+            &|file_matches| {
+                results.lock().expect("results lock").push(file_matches);
+            },
+        )
+        .is_err()
+        {
+            return Vec::new();
+        }
+
+        let current_norm = crate::paths::normalize_comparable_path(current_file);
+        let mut import_suffixes: Vec<String> = Vec::new();
+        for raw in text.lines().take(200) {
+            let trimmed = raw.trim();
+            if let Some(rest) = trimmed.strip_prefix("import ") {
+                let rest = rest.trim_end_matches(';').trim();
+                let rest = rest.strip_prefix("static ").unwrap_or(rest).trim();
+                if rest.ends_with(&format!(".{ident}")) {
+                    import_suffixes.push(rest.replace('.', "/").to_ascii_lowercase());
+                }
+            }
+        }
+
+        let mut decls: Vec<(bool, Location)> = Vec::new();
+        for fm in results.into_inner().expect("results lock") {
+            let file_path = PathBuf::from(fm.path.as_os_str());
+            let file_norm = crate::paths::normalize_comparable_path(&file_path);
+            let file_norm_lower = file_norm.to_ascii_lowercase();
+            let same_file = file_norm == current_norm;
+            let matches_import = !import_suffixes.is_empty()
+                && import_suffixes
+                    .iter()
+                    .any(|sfx| file_norm_lower.contains(sfx.as_str()));
+            let uri = ide_lsp::path_to_uri_string(&file_path);
+
+            for lm in fm.matches {
+                if same_file && lm.line == line {
+                    continue;
+                }
+                let trimmed = lm.text.trim();
+                if trimmed.starts_with("//")
+                    || trimmed.starts_with("/*")
+                    || trimmed.starts_with('*')
+                    || trimmed.starts_with('#')
+                {
+                    continue;
+                }
+                if !line_declares_symbol(trimmed, &ident, language) {
+                    continue;
+                }
+                let (start_col, end_col) = lm
+                    .ranges
+                    .iter()
+                    .copied()
+                    .find(|&(s, _)| !utf16_col_in_comment_or_string(&lm.text, s as usize))
+                    .map(|(s, e)| (s + lm.text_offset, e + lm.text_offset))
+                    .unwrap_or((0, ident.len() as u32));
+                decls.push((
+                    matches_import,
+                    Location {
+                        path: fm.path.clone(),
+                        uri: Some(uri.clone()),
+                        range: Range::new(Pos::new(lm.line, start_col), Pos::new(lm.line, end_col)),
+                    },
+                ));
+            }
+        }
+
+        if decls.iter().any(|(imp, _)| *imp) {
+            decls.retain(|(imp, _)| *imp);
+        }
+        decls.into_iter().take(24).map(|(_, loc)| loc).collect()
     }
 
     /// Parallel ripgrep-backed Find Usages / Callers fallback via OpenIDEA `ide-search`.
@@ -939,6 +1081,458 @@ impl CodeKernel {
         let utf16_offset: u32 = text[..clamped].encode_utf16().count() as u32;
         self.syntax.selection_ranges(language, text, utf16_offset)
     }
+}
+
+/// Returns true when the identifier under `(line, col_utf16)` is itself on a type/method/function
+/// declaration line (e.g. `public class Foo`, `public void bar(`, `fn bar(`, `def bar(`), so
+/// `Ctrl+Click` / `Ctrl+B` knows whether to pivot to Find Usages like JetBrains IDEA.
+pub fn is_declaration_at_pos(
+    text: &str,
+    line: u32,
+    col_utf16: u32,
+    language: &LanguageId,
+) -> bool {
+    let Some((ident, _)) = identifier_at_pos(text, line, col_utf16) else {
+        return false;
+    };
+    let Some(line_str) = text.split('\n').nth(line as usize) else {
+        return false;
+    };
+    line_declares_symbol(line_str.trim(), &ident, language)
+}
+
+fn line_declares_symbol(trimmed: &str, ident: &str, language: &LanguageId) -> bool {
+    if trimmed.is_empty()
+        || trimmed.starts_with("import ")
+        || trimmed.starts_with("package ")
+        || trimmed.starts_with("return ")
+        || trimmed.starts_with("new ")
+    {
+        return false;
+    }
+
+    // Type declarations across Java/Kotlin/Rust/Go/TS/JS/Python/C++
+    let type_keywords: &[&str] = &[
+        "class ",
+        "interface ",
+        "enum ",
+        "record ",
+        "@interface ",
+        "struct ",
+        "trait ",
+        "type ",
+        "object ",
+    ];
+    for kw in type_keywords {
+        if let Some(idx) = trimmed.find(kw) {
+            let boundary_ok = idx == 0
+                || !trimmed[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            if !boundary_ok {
+                continue;
+            }
+            let after = trimmed[idx + kw.len()..].trim_start();
+            let name_end = after
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(after.len());
+            if &after[..name_end] == ident {
+                return true;
+            }
+        }
+    }
+
+    // Explicit function keywords (Rust/Go/TS/JS/Python/Kotlin)
+    let fn_keywords: &[&str] = &["fn ", "func ", "function ", "def ", "fun "];
+    for kw in fn_keywords {
+        if let Some(idx) = trimmed.find(kw) {
+            let after = trimmed[idx + kw.len()..].trim_start();
+            // Handle Go receiver `func (s *Svc) MethodName(`
+            let after_recv = if kw == &"func " && after.starts_with('(') {
+                after
+                    .find(')')
+                    .map(|p| after[p + 1..].trim_start())
+                    .unwrap_or(after)
+            } else {
+                after
+            };
+            let name_end = after_recv
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(after_recv.len());
+            if &after_recv[..name_end] == ident {
+                return true;
+            }
+        }
+    }
+
+    // Java / C# / C++ method declarations: `[modifiers] ReturnType methodName(...)`
+    // Must have `ident(` NOT preceded by `.`, `::`, `->`, `new `, `=`, or control-flow keywords,
+    // and must have a return type / visibility modifier before `ident`.
+    if matches!(language.as_str(), "java" | "kotlin" | "csharp" | "c" | "cpp")
+        && let Some(pos) = find_whole_word(trimmed, ident)
+    {
+        let after = trimmed[pos + ident.len()..].trim_start();
+        if after.starts_with('(') {
+            let before = trimmed[..pos].trim_end();
+            if !before.is_empty()
+                && !before.ends_with("->")
+                && !before.ends_with(['.', ':', '=', '(', ',', '?', '!', '+', '-', '*', '/', '&', '|'])
+                && !before.ends_with("new")
+                && !before.ends_with("return")
+                && !before.ends_with("throw")
+                && !before.ends_with("case")
+                && !trimmed.starts_with("if ")
+                && !trimmed.starts_with("if(")
+                && !trimmed.starts_with("for ")
+                && !trimmed.starts_with("for(")
+                && !trimmed.starts_with("while ")
+                && !trimmed.starts_with("while(")
+                && !trimmed.starts_with("switch ")
+                && !trimmed.starts_with("switch(")
+                && !trimmed.starts_with("catch ")
+                && !trimmed.starts_with("catch(")
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+impl CodeKernel {
+    /// Verifies `ProjectIndex` candidate hits against the current file contents on disk.
+    /// If any candidate line drifted (e.g. external edits or Agent changes not yet reflected in
+    /// the index), re-parses the live file via tree-sitter (`self.syntax.tags`), queues an
+    /// incremental `index.update(...)`, and deduplicates hits by `(normalized_path, start.line)`.
+    fn verify_and_refresh_index_hits(
+        &self,
+        index: &ProjectIndex,
+        ident: &str,
+        current_norm: &str,
+        cursor_line: u32,
+        cursor_col_utf16: u32,
+        hits: Vec<SymbolMatch>,
+    ) -> (Vec<SymbolMatch>, HashMap<String, String>) {
+        let mut grouped: Vec<(String, PathBuf, Vec<SymbolMatch>)> = Vec::new();
+        let mut group_idx: HashMap<String, usize> = HashMap::new();
+        for hit in hits {
+            let path = PathBuf::from(hit.path.as_os_str());
+            let norm = crate::paths::normalize_comparable_path(&path);
+            if let Some(&idx) = group_idx.get(&norm) {
+                grouped[idx].2.push(hit);
+            } else if grouped.len() < 16 {
+                group_idx.insert(norm.clone(), grouped.len());
+                grouped.push((norm, path, vec![hit]));
+            }
+        }
+
+        let mut verified: Vec<SymbolMatch> = Vec::new();
+        let mut file_texts: HashMap<String, String> = HashMap::new();
+        let mut stale_changed: Vec<PathBuf> = Vec::new();
+        let mut stale_removed: Vec<PathBuf> = Vec::new();
+
+        for (norm, path, file_hits) in grouped {
+            match std::fs::read_to_string(&path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    stale_removed.push(path);
+                }
+                Err(_) => {
+                    verified.extend(file_hits);
+                }
+                Ok(disk_text) => {
+                    let any_stale = file_hits.iter().any(|h| {
+                        disk_text
+                            .split('\n')
+                            .nth(h.range.start.line as usize)
+                            .is_none_or(|line_str| find_whole_word(line_str, ident).is_none())
+                    });
+
+                    let mut resolved_hits = if any_stale || file_hits.len() > 1 {
+                        let lang = self.detect_language(&path, disk_text.lines().next());
+                        if self.syntax.has_symbols(&lang) {
+                            let live_tags = self.syntax.tags(&lang, &disk_text);
+                            let mut matching: Vec<_> = live_tags
+                                .into_iter()
+                                .filter(|t| t.name == ident)
+                                .filter(|t| {
+                                    !(norm == current_norm
+                                        && t.range.start.line == cursor_line
+                                        && cursor_col_utf16 >= t.range.start.col
+                                        && cursor_col_utf16 <= t.range.end.col)
+                                })
+                                .collect();
+                            if matching.iter().any(|t| t.definition) {
+                                matching.retain(|t| t.definition);
+                            }
+
+                            // Preserve container narrowing (e.g. `AppPackageService`) when the
+                            // incoming hit group was already narrowed to a single container.
+                            let unique_container = {
+                                let first = file_hits.first().and_then(|h| h.container.as_deref());
+                                if first.is_some()
+                                    && file_hits.iter().all(|h| h.container.as_deref() == first)
+                                {
+                                    first.map(str::to_owned)
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(ref wanted_container) = unique_container {
+                                let in_container: Vec<_> = matching
+                                    .iter()
+                                    .filter(|t| {
+                                        t.container.as_deref() == Some(wanted_container.as_str())
+                                    })
+                                    .cloned()
+                                    .collect();
+                                if !in_container.is_empty() {
+                                    matching = in_container;
+                                }
+                            }
+
+                            let template = &file_hits[0];
+                            let live_matches: Vec<SymbolMatch> = matching
+                                .into_iter()
+                                .map(|t| SymbolMatch {
+                                    name: t.name,
+                                    kind: t.kind,
+                                    container: t.container,
+                                    path: template.path.clone(),
+                                    rel_path: template.rel_path.clone(),
+                                    range: t.range,
+                                    definition: t.definition,
+                                    flavor: t.flavor,
+                                    score: template.score,
+                                    indices: template.indices.clone(),
+                                })
+                                .collect();
+
+                            let ranges_differ = any_stale
+                                || live_matches.len() != file_hits.len()
+                                || live_matches
+                                    .iter()
+                                    .zip(file_hits.iter())
+                                    .any(|(a, b)| a.range.start.line != b.range.start.line);
+                            if ranges_differ {
+                                stale_changed.push(path.clone());
+                            }
+                            live_matches
+                        } else if any_stale {
+                            // Parser unavailable and cached lines no longer contain the symbol.
+                            stale_changed.push(path.clone());
+                            Vec::new()
+                        } else {
+                            file_hits
+                        }
+                    } else {
+                        file_hits
+                    };
+
+                    // Deduplicate identical `(file, line)` entries.
+                    let mut seen_lines: HashSet<u32> = HashSet::new();
+                    resolved_hits.retain(|h| seen_lines.insert(h.range.start.line));
+
+                    if !resolved_hits.is_empty() {
+                        file_texts.insert(norm, disk_text);
+                        verified.extend(resolved_hits);
+                    }
+                }
+            }
+        }
+
+        if !stale_changed.is_empty() || !stale_removed.is_empty() {
+            index.update(&stale_changed, &stale_removed);
+        }
+
+        (verified, file_texts)
+    }
+}
+
+/// Narrows overloaded method/function candidates by matching call-site argument count against each
+/// declaration's formal parameter count. Conservative: returns `hits` unchanged if the call site
+/// or any candidate has varargs (`...`), complex generic tokens in arguments, or unparseable syntax.
+fn narrow_hits_by_call_arity(
+    caller_text: &str,
+    caller_line: u32,
+    caller_word_end_col_utf16: u32,
+    hits: Vec<SymbolMatch>,
+    file_texts: &HashMap<String, String>,
+) -> Vec<SymbolMatch> {
+    let Some(call_arity) =
+        extract_paren_arity(caller_text, caller_line, caller_word_end_col_utf16, false)
+    else {
+        return hits;
+    };
+
+    let mut matched = Vec::new();
+    for hit in &hits {
+        let norm = crate::paths::normalize_comparable_path(Path::new(hit.path.as_os_str()));
+        let Some(disk_text) = file_texts.get(&norm) else {
+            return hits;
+        };
+        let Some(decl_arity) =
+            extract_paren_arity(disk_text, hit.range.start.line, hit.range.end.col, true)
+        else {
+            return hits;
+        };
+        if decl_arity == call_arity {
+            matched.push(hit.clone());
+        }
+    }
+
+    if !matched.is_empty() && matched.len() < hits.len() {
+        matched
+    } else {
+        hits
+    }
+}
+
+/// Counts top-level comma-separated items inside the `(...)` immediately following
+/// `(line, col_utf16)` in `text`.
+/// When `is_param_list` is true, tracks `<...>` generic brackets and rejects varargs (`...`).
+/// When `is_param_list` is false (call site), bails out conservatively if `<` appears inside
+/// arguments alongside a comma so comparison/generic expressions are never miscounted.
+fn extract_paren_arity(
+    text: &str,
+    line: u32,
+    col_utf16: u32,
+    is_param_list: bool,
+) -> Option<usize> {
+    let mut byte_offset = 0usize;
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        if idx as u32 == line {
+            let mut col = 0u32;
+            let mut in_line_byte = raw_line.len();
+            for (b, ch) in raw_line.char_indices() {
+                if col >= col_utf16 {
+                    in_line_byte = b;
+                    break;
+                }
+                col += ch.len_utf16() as u32;
+            }
+            byte_offset += in_line_byte;
+            break;
+        }
+        byte_offset += raw_line.len() + 1;
+    }
+    let tail = text.get(byte_offset..)?;
+    let trimmed = tail.trim_start();
+    let after_open = trimmed.strip_prefix('(')?;
+
+    let mut depth_paren = 1usize;
+    let mut depth_bracket = 0usize;
+    let mut depth_brace = 0usize;
+    let mut depth_angle = 0usize;
+    let mut in_string: Option<char> = None;
+    let mut escaped = false;
+    let mut has_non_ws = false;
+    let mut commas = 0usize;
+    let mut saw_angle_in_call = false;
+
+    let chars: Vec<char> = after_open.chars().take(1024).collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                has_non_ws = true;
+                in_string = Some(ch);
+            }
+            '(' => {
+                has_non_ws = true;
+                depth_paren += 1;
+            }
+            ')' => {
+                depth_paren -= 1;
+                if depth_paren == 0 {
+                    if !is_param_list && saw_angle_in_call && commas > 0 {
+                        return None;
+                    }
+                    return Some(if has_non_ws { commas + 1 } else { 0 });
+                }
+            }
+            '[' => {
+                has_non_ws = true;
+                depth_bracket += 1;
+            }
+            ']' => {
+                depth_bracket = depth_bracket.saturating_sub(1);
+            }
+            '{' => {
+                has_non_ws = true;
+                depth_brace += 1;
+            }
+            '}' => {
+                depth_brace = depth_brace.saturating_sub(1);
+            }
+            '<' => {
+                has_non_ws = true;
+                if is_param_list {
+                    depth_angle += 1;
+                } else {
+                    saw_angle_in_call = true;
+                }
+            }
+            '>' => {
+                has_non_ws = true;
+                if is_param_list {
+                    depth_angle = depth_angle.saturating_sub(1);
+                }
+            }
+            '.' if is_param_list
+                && depth_paren == 1
+                && depth_bracket == 0
+                && depth_brace == 0
+                && depth_angle == 0
+                && chars.get(i + 1) == Some(&'.')
+                && chars.get(i + 2) == Some(&'.') =>
+            {
+                // Varargs parameter (`String... args`): skip arity narrowing.
+                return None;
+            }
+            ',' if depth_paren == 1
+                && depth_bracket == 0
+                && depth_brace == 0
+                && depth_angle == 0 =>
+            {
+                commas += 1;
+            }
+            c if !c.is_whitespace() => {
+                has_non_ws = true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    None
 }
 
 /// Extracts the receiver identifier immediately preceding `.`, `::`, or `->` before
@@ -1449,7 +2043,7 @@ public class DeployHandler {
             std::thread::sleep(Duration::from_millis(25));
         }
 
-        let locs = CodeKernel::index_fallback_definitions(
+        let locs = kernel.index_fallback_definitions(
             &index,
             caller_src,
             5,
@@ -1466,6 +2060,138 @@ public class DeployHandler {
         assert!(
             target.ends_with("RuntimeInstanceService.java"),
             "expected interface declaration, got: {target}"
+        );
+    }
+
+    #[test]
+    fn resolves_class_definition_from_parameter_type_without_showing_usages() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join(".cache");
+        let repo = dir.path().join("repo");
+        let dto_dir = repo.join("src/main/java/com/demo/dto");
+        let svc_dir = repo.join("src/main/java/com/demo/service");
+        std::fs::create_dir_all(&dto_dir).unwrap();
+        std::fs::create_dir_all(&svc_dir).unwrap();
+
+        let dto_file = dto_dir.join("AppPackageQueryDTO.java");
+        let dto_src = "\
+package com.demo.dto;
+public class AppPackageQueryDTO {
+    private String name;
+}
+";
+        std::fs::write(&dto_file, dto_src).unwrap();
+
+        let svc_file = svc_dir.join("AppPackageService.java");
+        let svc_src = "\
+package com.demo.service;
+import com.demo.dto.AppPackageQueryDTO;
+public interface AppPackageService {
+    PageResult<AppPackageVO> pagePackages(Long appId, AppPackageQueryDTO query);
+}
+";
+        std::fs::write(&svc_file, svc_src).unwrap();
+
+        let java = LanguageId::new("java");
+        // Parameter type reference `AppPackageQueryDTO` on an interface method line is NOT a declaration.
+        assert!(!is_declaration_at_pos(svc_src, 3, 58, &java));
+        // Generic return type `AppPackageVO` is NOT a declaration.
+        assert!(!is_declaration_at_pos(svc_src, 3, 18, &java));
+        // Interface method name `pagePackages` after generic return type IS a declaration.
+        assert!(is_declaration_at_pos(svc_src, 3, 32, &java));
+        // Class name `AppPackageQueryDTO` in `public class AppPackageQueryDTO` IS a declaration.
+        assert!(is_declaration_at_pos(dto_src, 1, 18, &java));
+
+        let kernel = CodeKernel::new(cache, LspPoolConfig::default()).unwrap();
+        let defs = kernel.find_definition_by_search(&repo, &svc_file, &java, svc_src, 3, 58);
+        assert_eq!(defs.len(), 1, "expected only the class declaration, got: {defs:?}");
+        let hit = defs[0].path.as_os_str().to_string_lossy();
+        assert!(hit.ends_with("AppPackageQueryDTO.java"), "unexpected hit: {hit}");
+        assert_eq!(defs[0].range.start.line, 1);
+    }
+
+    #[test]
+    fn refreshes_stale_index_hits_and_disambiguates_overloaded_methods() {
+        let dir = tempdir().unwrap();
+        let cache = dir.path().join(".cache");
+        let repo = dir.path().join("repo");
+        let svc_dir = repo.join("src/main/java/com/demo/service");
+        let ctrl_dir = repo.join("src/main/java/com/demo/web");
+        std::fs::create_dir_all(&svc_dir).unwrap();
+        std::fs::create_dir_all(&ctrl_dir).unwrap();
+
+        let svc_file = svc_dir.join("AppPackageService.java");
+        let initial_svc = "\
+package com.demo.service;
+public class AppPackageService {
+    public String pagePackages(Long appId) {
+        return \"one\";
+    }
+    public String pagePackages(Long appId, String query) {
+        return \"two\";
+    }
+}
+";
+        std::fs::write(&svc_file, initial_svc).unwrap();
+
+        let ctrl_file = ctrl_dir.join("AppController.java");
+        let ctrl_src = "\
+package com.demo.web;
+import com.demo.service.AppPackageService;
+public class AppController {
+    private final AppPackageService appPackageService;
+    public String list(Long id, String query) {
+        return appPackageService.pagePackages(id, query);
+    }
+}
+";
+        std::fs::write(&ctrl_file, ctrl_src).unwrap();
+
+        let kernel = CodeKernel::new(cache, LspPoolConfig::default()).unwrap();
+        let index = kernel.open_index(&repo).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while index.symbols_named("pagePackages", None, 16).len() < 2
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        // Modify `AppPackageService.java` on disk WITHOUT calling `index.update(...)` so the
+        // cached line numbers (lines 2 & 5) become stale (shifting onto a blank line and `.eq(...)`).
+        let updated_svc = "\
+package com.demo.service;
+public class AppPackageService {
+
+    // Added comments and query builder lines above so old line 2 is blank and line 5 is `.eq(...)`
+    private void helper() {
+        query.eq(true, \"status\");
+    }
+
+    public String pagePackages(Long appId) {
+        return \"one\";
+    }
+
+    public String pagePackages(Long appId, String query) {
+        return \"two\";
+    }
+}
+";
+        std::fs::write(&svc_file, updated_svc).unwrap();
+
+        // Ctrl+Click `pagePackages` on `return appPackageService.pagePackages(id, query);`
+        let defs = kernel.index_fallback_definitions(
+            &index,
+            ctrl_src,
+            5,
+            36,
+            &ctrl_file,
+            Some(&repo),
+        );
+        assert_eq!(defs.len(), 1, "expected single arity-matched live overload, got: {defs:?}");
+        assert_eq!(
+            defs[0].range.start.line, 12,
+            "expected live line 12 (2-param overload), got line {}",
+            defs[0].range.start.line
         );
     }
 }
