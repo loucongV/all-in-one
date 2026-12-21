@@ -7,6 +7,7 @@ pub mod dir_browser;
 pub mod hosts;
 pub mod inspector;
 pub mod markdown;
+pub mod markdown_editor;
 pub mod modals;
 pub mod settings;
 pub mod shortcuts;

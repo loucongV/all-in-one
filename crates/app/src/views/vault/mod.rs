@@ -13,6 +13,7 @@ use aio_workbench::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,
     VaultTerminalBinding, WorkbenchService, parse_tags, score_vault_entry,
 };
+use crate::views::markdown_editor::MarkdownEditorMode;
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 
@@ -59,7 +60,7 @@ pub struct VaultView {
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
     pub(super) form_show_extra_secrets: bool,
-    pub(super) form_note_preview: bool,
+    pub(super) form_md_mode: MarkdownEditorMode,
     pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_pinned: bool,
@@ -150,7 +151,7 @@ impl VaultView {
             editing: false,
             editing_id: None,
             form_show_extra_secrets: false,
-            form_note_preview: false,
+            form_md_mode: MarkdownEditorMode::Edit,
             form_kind: VaultEntryKind::Secret,
             form_env: None,
             form_pinned: false,
@@ -232,7 +233,7 @@ impl VaultView {
         self.editing = true;
         self.editing_id = None;
         self.form_show_extra_secrets = false;
-        self.form_note_preview = false;
+        self.form_md_mode = MarkdownEditorMode::Edit;
         self.form_kind = kind;
         self.form_env = None;
         self.form_pinned = false;
@@ -276,7 +277,7 @@ impl VaultView {
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
         self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
-        self.form_note_preview = false;
+        self.form_md_mode = MarkdownEditorMode::Edit;
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
