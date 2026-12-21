@@ -280,6 +280,8 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
     };
 
     div()
+        .flex_1()
+        .min_h(px(min_height_px))
         .w_full()
         .rounded(px(8.0))
         .bg(c(BG_CANVAS))
@@ -428,22 +430,28 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
                 ),
         )
         .child(
-            // Editor / Split / Preview body
+            // Editor / Split / Preview body fills 100% of remaining frame height dynamically
             div()
+                .flex_1()
+                .min_h_0()
                 .w_full()
-                .min_h(px(min_height_px))
                 .flex()
+                .overflow_hidden()
                 .when(mode != MarkdownEditorMode::Preview, |d| {
                     d.child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .h_full()
                             .p_3()
+                            .overflow_hidden()
                             .when(mode == MarkdownEditorMode::Split, |left| {
                                 left.border_r_1().border_color(c(BORDER_SUBTLE))
                             })
                             .child(
                                 Textarea::new(state)
+                                    .h(gpui::relative(1.0))
+                                    .w_full()
                                     .appearance(false)
                                     .bordered(false)
                                     .text_size(fs(13.0)),
@@ -455,8 +463,11 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
                         crate::views::markdown::normalize_cjk_markdown_emphasis(&preview_md);
                     d.child(
                         div()
+                            .id(SharedString::from(format!("{id_prefix}-preview-scroll")))
                             .flex_1()
                             .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
                             .p_4()
                             .child(if preview_md.trim().is_empty() {
                                 div()

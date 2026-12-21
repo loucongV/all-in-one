@@ -1211,11 +1211,15 @@ impl VaultView {
                             .min_w_0()
                             .h_full()
                             .bg(c(BG_CANVAS))
-                            .overflow_y_scroll()
+                            .overflow_hidden()
                             .px_8()
                             .py_6()
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_h_0()
                                     .w_full()
                                     .flex()
                                     .flex_col()
@@ -1337,6 +1341,8 @@ impl VaultView {
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_h(px(220.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
@@ -1345,7 +1351,7 @@ impl VaultView {
                                                     "vault-secret-notes",
                                                     &self.notes_input,
                                                     self.form_md_mode,
-                                                    180.0,
+                                                    200.0,
                                                     set_md_mode,
                                                     window,
                                                     cx,
@@ -1399,6 +1405,8 @@ impl VaultView {
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_h(px(200.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
@@ -1407,7 +1415,7 @@ impl VaultView {
                                                     "vault-cmd-notes",
                                                     &self.notes_input,
                                                     self.form_md_mode,
-                                                    160.0,
+                                                    180.0,
                                                     set_md_mode,
                                                     window,
                                                     cx,
@@ -1417,6 +1425,8 @@ impl VaultView {
                                     .when(kind == VaultEntryKind::Note, |d| {
                                         d.child(
                                             div()
+                                                .flex_1()
+                                                .min_h(px(280.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
@@ -1425,7 +1435,7 @@ impl VaultView {
                                                     "vault-note-body",
                                                     &self.content_input,
                                                     self.form_md_mode,
-                                                    340.0,
+                                                    260.0,
                                                     set_md_mode,
                                                     window,
                                                     cx,
@@ -1467,6 +1477,8 @@ impl VaultView {
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_h(px(220.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
