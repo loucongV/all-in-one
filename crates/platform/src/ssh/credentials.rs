@@ -9,7 +9,8 @@ use zeroize::Zeroizing;
 pub const ASKPASS_ID: &str = "AIO_SSH_ASKPASS_ID";
 
 fn entry(id: Uuid) -> Result<keyring::Entry> {
-    keyring::Entry::new("all-in-one.ssh", &id.to_string()).context("无法打开系统凭据管理器")
+    let service = crate::profile::keyring_service("ssh");
+    keyring::Entry::new(&service, &id.to_string()).context("无法打开系统凭据管理器")
 }
 
 pub(super) fn credential_prompt(host: &Host, value: &str) -> Result<String> {

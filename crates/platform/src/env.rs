@@ -270,7 +270,9 @@ impl ExecutionEnv {
 
 /// Shared host-OS temporary directory where pasted clipboard images are written.
 pub fn clipboard_temp_dir() -> PathBuf {
-    std::env::temp_dir().join("all-in-one").join("clipboard")
+    std::env::temp_dir()
+        .join(crate::profile::app_namespace())
+        .join("clipboard")
 }
 
 /// Returns `true` when `path` is already a Windows host path (drive-letter path

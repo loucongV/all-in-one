@@ -73,7 +73,22 @@ impl AioApp {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("All-in-One"),
-                            ),
+                            )
+                            .when_some(aio_platform::profile::profile_badge(), |d, badge| {
+                                d.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(c(crate::theme::ACCENT_AMBER_BG))
+                                        .border_1()
+                                        .border_color(c(0x4A3A18))
+                                        .text_size(crate::theme::fs(9.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(ACCENT_AMBER))
+                                        .child(badge),
+                                )
+                            }),
                     ),
             )
             .child(

@@ -149,10 +149,7 @@ pub struct DbKernel {
 
 impl DbKernel {
     pub fn default_data_dir() -> PathBuf {
-        dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("all-in-one")
-            .join("database")
+        aio_platform::profile::app_data_dir().join("database")
     }
 
     pub fn new(data_dir: PathBuf) -> Self {

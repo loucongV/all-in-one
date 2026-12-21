@@ -20,7 +20,7 @@ pub(super) fn running_in_wsl() -> bool {
 fn path(id: Uuid) -> Result<PathBuf> {
     Ok(dirs::data_local_dir()
         .context("无法定位本机凭据目录")?
-        .join("all-in-one")
+        .join(crate::profile::app_namespace())
         .join("ssh-credentials")
         .join(format!("{id}.dpapi")))
 }
@@ -35,6 +35,7 @@ fn dpapi(operation: Operation, id: Uuid, input: &[u8]) -> Result<Zeroizing<Vec<u
         Operation::Protect => "Protect",
         Operation::Unprotect => "Unprotect",
     };
+    let service = crate::profile::keyring_service("ssh");
     // Both interpolated values have closed formats. Never interpolate user input.
     let script = format!(
         r#"
@@ -42,7 +43,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 $buffer = New-Object System.IO.MemoryStream
 [Console]::OpenStandardInput().CopyTo($buffer)
-$purpose = [Text.Encoding]::UTF8.GetBytes('all-in-one.ssh.{id}')
+$purpose = [Text.Encoding]::UTF8.GetBytes('{service}.{id}')
 $bytes = [Security.Cryptography.ProtectedData]::{method}($buffer.ToArray(), $purpose, [Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
 "#

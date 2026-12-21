@@ -99,7 +99,7 @@ fn main() -> anyhow::Result<()> {
             is_movable: true,
             is_resizable: true,
             is_minimizable: true,
-            app_id: Some("all-in-one".to_string()),
+            app_id: Some(aio_platform::profile::app_namespace()),
             // On Windows, `Transparent` forces DWM alpha-blended DirectComposition across the
             // entire surface and degrades drag/scroll/paint responsiveness even for an opaque UI.
             window_background: if cfg!(target_os = "windows") {
@@ -109,7 +109,13 @@ fn main() -> anyhow::Result<()> {
             },
             window_decorations: Some(WindowDecorations::Client),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("All-in-One".into()),
+                title: Some(
+                    match aio_platform::profile::profile_badge() {
+                        Some(badge) => format!("All-in-One · {badge}"),
+                        None => "All-in-One".to_string(),
+                    }
+                    .into(),
+                ),
                 appears_transparent: true,
                 ..Default::default()
             }),

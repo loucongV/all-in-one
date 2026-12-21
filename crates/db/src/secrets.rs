@@ -22,7 +22,9 @@ use zeroize::Zeroizing;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-const KEYRING_SERVICE: &str = "all-in-one.db";
+fn keyring_service() -> String {
+    aio_platform::profile::keyring_service("db")
+}
 
 #[cfg(target_os = "linux")]
 const POWERSHELL: &str = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
@@ -74,7 +76,8 @@ impl DbSecretStore {
             return Ok(());
         }
 
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &sanitized)
+        let service = keyring_service();
+        let entry = keyring::Entry::new(&service, &sanitized)
             .context("无法打开系统凭据管理器")?;
         entry
             .set_password(secret)
@@ -103,7 +106,8 @@ impl DbSecretStore {
             return Ok(loaded);
         }
 
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &sanitized)
+        let service = keyring_service();
+        let entry = keyring::Entry::new(&service, &sanitized)
             .context("无法打开系统凭据管理器")?;
         match entry.get_password() {
             Ok(pw) => {
@@ -132,7 +136,8 @@ impl DbSecretStore {
             };
         }
 
-        let entry = keyring::Entry::new(KEYRING_SERVICE, &sanitized)
+        let service = keyring_service();
+        let entry = keyring::Entry::new(&service, &sanitized)
             .context("无法打开系统凭据管理器")?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -206,6 +211,7 @@ fn running_in_wsl() -> bool {
 fn wsl_dpapi(protect: bool, sanitized_id: &str, input: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     use std::process::{Command, Stdio};
 
+    let service = keyring_service();
     let method = if protect { "Protect" } else { "Unprotect" };
     let script = format!(
         r#"
@@ -213,7 +219,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
 $buffer = New-Object System.IO.MemoryStream
 [Console]::OpenStandardInput().CopyTo($buffer)
-$purpose = [Text.Encoding]::UTF8.GetBytes('all-in-one.db.{sanitized_id}')
+$purpose = [Text.Encoding]::UTF8.GetBytes('{service}.{sanitized_id}')
 $bytes = [Security.Cryptography.ProtectedData]::{method}($buffer.ToArray(), $purpose, [Security.Cryptography.DataProtectionScope]::CurrentUser)
 [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
 "#

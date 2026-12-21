@@ -16,10 +16,7 @@ pub struct Database {
 
 impl Database {
     pub fn open_default() -> Result<Self> {
-        let base = dirs::data_local_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let dir = base.join("all-in-one");
+        let dir = crate::profile::app_data_dir();
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("failed to create data dir '{}'", dir.display()))?;
         Self::open(&dir.join("aio.db"))
