@@ -361,23 +361,49 @@ impl HostsView {
                 row()
                     .text_color(c(TEXT_MUTED))
                     .px_3()
-                    .h(px(24.))
+                    .h(gpui::rems(1.75))
+                    .flex_shrink_0()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .child(div().w(px(FAVORITE_WIDTH)).flex_shrink_0())
-                    .child(div().flex_1().child("名称"))
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().truncate().child("名称"))
                     .when(layout != RowLayout::Stacked, |d| {
-                        d.child(div().flex_1().child("地址"))
+                        d.child(div().flex_1().min_w_0().whitespace_nowrap().truncate().child("地址"))
                     })
                     .when(!compact, |d| {
-                        d.child(div().w(px(120.)).flex_shrink_0().child("标签"))
+                        d.child(
+                            div()
+                                .w(gpui::rems(8.0))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child("标签"),
+                        )
                     })
-                    .child(div().w(px(70.)).child("状态 / 延迟"))
-                    .when(!compact, |d| d.child(div().w(px(74.)).child("上次连接")))
+                    .child(
+                        div()
+                            .w(gpui::rems(6.25))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child("状态 / 延迟"),
+                    )
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .w(gpui::rems(5.75))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child("上次连接"),
+                        )
+                    })
                     .child(
                         div()
                             .w(px(layout.actions_width()))
                             .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .truncate()
                             .child("操作"),
                     ),
             );
@@ -653,11 +679,17 @@ impl HostsView {
                 d.child(muted(h.endpoint()).flex_1().min_w_0().truncate())
             })
             .when(!compact, |d| {
-                d.child(tag_list(h).w(px(120.)).flex_shrink_0())
+                d.child(tag_list(h).w(gpui::rems(8.0)).flex_shrink_0())
             })
-            .child(status.w(px(70.)))
+            .child(status.w(gpui::rems(6.25)).flex_shrink_0().truncate())
             .when(!compact, |d| {
-                d.child(muted(last_used(h)).w(px(74.)).text_size(crate::theme::fs(11.)))
+                d.child(
+                    muted(last_used(h))
+                        .w(gpui::rems(5.75))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_size(crate::theme::fs(11.)),
+                )
             })
             .child(self.host_actions(id, layout, cx))
             .into_any_element()
