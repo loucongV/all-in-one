@@ -1,14 +1,15 @@
 use aio_workbench::{NoticeLevel, SessionStatus, TimelineItem, is_image_path};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::text::TextView;
+use gpui_component::text::{TextView, TextViewState};
 
 use super::tools::human_tool_action;
 use super::{plain_text_to_html, single_line_preview};
-use crate::app_view::{AioApp, CachedReplyMeta};
+use crate::app_view::{AioApp, CachedReplyMeta, CachedTimelineTextView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
@@ -371,6 +372,72 @@ pub(super) struct TimelineBlockContext<'a> {
 }
 
 impl AioApp {
+    /// Returns a retained `TextViewState` for a virtualized timeline block so GPUI's `ListState`
+    /// can check `is_parsing()` via `set_item_measurement_readiness`, keeping off-screen `> 4KB`
+    /// replies provisional until background parsing completes instead of caching a 0px height.
+    fn cached_timeline_text_view(
+        &self,
+        block_ix: usize,
+        key: String,
+        is_markdown: bool,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        {
+            let mut map = self.timeline_text_views.borrow_mut();
+            if let Some(entry) = map.get_mut(&block_ix)
+                && entry.key == key
+            {
+                if entry.text != text {
+                    let next_text = text.clone();
+                    entry.state.update(cx, |state, cx| {
+                        state.set_text(&next_text, cx);
+                    });
+                    entry.was_parsing.set(entry.state.read(cx).is_parsing());
+                    entry.text = text;
+                }
+                return entry.state.clone();
+            }
+        }
+
+        let initial_text = text.clone();
+        let state = cx.new(move |cx| {
+            if is_markdown {
+                TextViewState::markdown(&initial_text, cx)
+            } else {
+                TextViewState::html(&initial_text, cx)
+            }
+        });
+        let was_parsing = std::rc::Rc::new(std::cell::Cell::new(state.read(cx).is_parsing()));
+        let was_parsing_obs = std::rc::Rc::clone(&was_parsing);
+        let obs = cx.observe(&state, move |this, tv, cx| {
+            let parsing = tv.read(cx).is_parsing();
+            if was_parsing_obs.replace(parsing) && !parsing {
+                let matches_slot = this
+                    .timeline_text_views
+                    .borrow()
+                    .get(&block_ix)
+                    .is_some_and(|e| e.state.entity_id() == tv.entity_id());
+                if matches_slot && block_ix < this.timeline_list_state.item_count() {
+                    this.timeline_list_state
+                        .remeasure_items(block_ix..block_ix + 1);
+                    cx.notify();
+                }
+            }
+        });
+        self.timeline_text_views.borrow_mut().insert(
+            block_ix,
+            CachedTimelineTextView {
+                key,
+                text,
+                state: state.clone(),
+                was_parsing,
+                _obs: obs,
+            },
+        );
+        state
+    }
+
     fn render_timeline_item(
         &self,
         rctx: TimelineBlockContext<'_>,
@@ -434,20 +501,19 @@ impl AioApp {
                             )
                         })
                         .when(!text.is_empty(), |d| {
+                            let tv_state = self.cached_timeline_text_view(
+                                block_ix,
+                                format!("user-msg-{session_id}-{idx}"),
+                                false,
+                                plain_text_to_html(text),
+                                cx,
+                            );
                             d.child(
                                 div()
                                     .min_w_0()
                                     .text_sm()
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(
-                                        TextView::html(
-                                            SharedString::from(format!(
-                                                "user-msg-{session_id}-{idx}"
-                                            )),
-                                            plain_text_to_html(text),
-                                        )
-                                        .selectable(true),
-                                    ),
+                                    .child(TextView::new(&tv_state).selectable(true)),
                             )
                         })
                         .when(!image_paths.is_empty(), |d| {
@@ -459,10 +525,13 @@ impl AioApp {
                                     .children(image_paths.iter().enumerate().map(|(img_i, p)| {
                                         let click_p = p.clone();
                                         let img_src = self.resolve_attachment_host_path(p);
+                                        // Fixed thumbnail height keeps ListState's cached block
+                                        // height identical before and after async image decode.
                                         div()
                                             .id(SharedString::from(format!(
                                                 "user-msg-img-{idx}-{img_i}"
                                             )))
+                                            .h(px(140.0))
                                             .cursor_pointer()
                                             .rounded_lg()
                                             .border_1()
@@ -471,10 +540,19 @@ impl AioApp {
                                             .bg(c(BG_PANEL))
                                             .hover(|s| s.border_color(c(ACCENT_BLUE)))
                                             .tooltip(tip("点击预览大图"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_image_preview(click_p.clone(), cx);
                                             }))
-                                            .child(img(img_src).max_h(px(160.0)).rounded_md())
+                                            .child(
+                                                img(img_src)
+                                                    .h_full()
+                                                    .max_w(px(280.0))
+                                                    .object_fit(ObjectFit::Contain)
+                                                    .rounded_md(),
+                                            )
                                     })),
                             )
                         }),
@@ -642,24 +720,30 @@ impl AioApp {
                     .flex_col()
                     .gap_2p5()
                     .when(!markdown_body.trim().is_empty(), |d| {
+                        let tv_state = self.cached_timeline_text_view(
+                            block_ix,
+                            format!("md-{session_id}-{idx}"),
+                            true,
+                            markdown_body,
+                            cx,
+                        );
                         d.child(
-                            TextView::markdown(
-                                SharedString::from(format!("md-{session_id}-{idx}")),
-                                markdown_body,
-                            )
-                            .selectable(true)
-                            .on_link_click(move |href, _ev, window, cx| {
-                                let target = href.to_string();
-                                if target.starts_with("http://") || target.starts_with("https://") {
-                                    cx.open_url(&target);
-                                    return;
-                                }
-                                if let Some(app) = weak_app.upgrade() {
-                                    app.update(cx, |this, cx| {
-                                        this.open_preview(target, false, window, cx);
-                                    });
-                                }
-                            }),
+                            TextView::new(&tv_state)
+                                .selectable(true)
+                                .on_link_click(move |href, _ev, window, cx| {
+                                    let target = href.to_string();
+                                    if target.starts_with("http://")
+                                        || target.starts_with("https://")
+                                    {
+                                        cx.open_url(&target);
+                                        return;
+                                    }
+                                    if let Some(app) = weak_app.upgrade() {
+                                        app.update(cx, |this, cx| {
+                                            this.open_preview(target, false, window, cx);
+                                        });
+                                    }
+                                }),
                         )
                     })
                     .when_some(interactive_prompt, |d, mut prompt| {
@@ -1216,8 +1300,11 @@ impl AioApp {
                                 .children(inline_images.into_iter().enumerate().map(|(i, p)| {
                                     let click_p = p.clone();
                                     let img_src = self.resolve_attachment_host_path(&p);
+                                    // Fixed thumbnail height prevents async image decode from
+                                    // shifting cached ListState block heights while scrolling.
                                     div()
                                         .id(SharedString::from(format!("inline-img-{idx}-{i}")))
+                                        .h(px(180.0))
                                         .cursor_pointer()
                                         .rounded_lg()
                                         .border_1()
@@ -1226,10 +1313,19 @@ impl AioApp {
                                         .bg(c(BG_PANEL))
                                         .hover(|s| s.border_color(c(ACCENT_BLUE)))
                                         .tooltip(tip("点击预览大图"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_image_preview(click_p.clone(), cx);
                                         }))
-                                        .child(img(img_src).max_h(px(240.0)).rounded_md())
+                                        .child(
+                                            img(img_src)
+                                                .h_full()
+                                                .max_w(px(360.0))
+                                                .object_fit(ObjectFit::Contain)
+                                                .rounded_md(),
+                                        )
                                 })),
                         )
                     })

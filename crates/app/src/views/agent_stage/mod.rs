@@ -987,6 +987,7 @@ impl AioApp {
         {
             let mut sync = self.timeline_list_sync.borrow_mut();
             if sync.session_id != snap.record.id {
+                self.timeline_text_views.borrow_mut().clear();
                 self.timeline_list_state.reset_with_uniform_height(
                     block_count,
                     px(TIMELINE_ESTIMATED_BLOCK_HEIGHT),
@@ -998,6 +999,10 @@ impl AioApp {
             } else {
                 let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
                 if let Some((range, count)) = diff.splice {
+                    if count == 0 {
+                        let mut tvs = self.timeline_text_views.borrow_mut();
+                        tvs.retain(|&ix, _| ix < range.start);
+                    }
                     self.timeline_list_state.splice(range, count);
                 }
                 if let Some(range) = diff.remeasure {
@@ -1525,7 +1530,7 @@ mod tests {
     }
 }
 
-const TIMELINE_ESTIMATED_BLOCK_HEIGHT: f32 = 76.0;
+const TIMELINE_ESTIMATED_BLOCK_HEIGHT: f32 = 120.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TimelineListDiff {

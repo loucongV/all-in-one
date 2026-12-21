@@ -60,6 +60,17 @@ pub struct TimelineListSync {
     pub block_fingerprints: Vec<u64>,
 }
 
+/// Retained `TextViewState` for a virtualized timeline block so `ListState` can track async
+/// Markdown/HTML parsing readiness (`> 4KB` replies) via `set_item_measurement_readiness`
+/// and never cache a transient 0-height measurement during upward scrolling.
+pub struct CachedTimelineTextView {
+    pub key: String,
+    pub text: String,
+    pub state: Entity<gpui_component::text::TextViewState>,
+    pub was_parsing: std::rc::Rc<std::cell::Cell<bool>>,
+    pub _obs: Subscription,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainTab {
     Agent,
@@ -326,6 +337,8 @@ pub struct AioApp {
     /// sessions only lay out and paint visible viewport blocks (+ overdraw).
     pub timeline_list_state: ListState,
     pub timeline_list_sync: std::cell::RefCell<TimelineListSync>,
+    pub timeline_text_views:
+        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
     pub timeline_show_scroll_to_bottom: bool,
     /// Memoizes existence checks for inline image paths referenced inside Markdown replies
     /// so `render()` does not repeat `stat` syscalls on every paint frame.
@@ -737,6 +750,38 @@ impl AioApp {
         })
         .detach();
 
+        let timeline_text_views: std::rc::Rc<
+            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+        let timeline_list_state = {
+            // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
+            // short conversations start naturally at the top, long conversations follow the tail
+            // until the user scrolls up, and shrinking/collapsing tail items never clears
+            // `scroll_anchor` back to bottom.
+            let state = ListState::new(0, ListAlignment::Top, px(1200.0));
+            state.set_follow_mode(FollowMode::Tail);
+            let tv_ready = std::rc::Rc::clone(&timeline_text_views);
+            state.set_item_measurement_readiness(move |block_ix, cx| {
+                tv_ready
+                    .borrow()
+                    .get(&block_ix)
+                    .is_none_or(|entry| !entry.state.read(cx).is_parsing())
+            });
+            let weak_app = cx.entity().downgrade();
+            state.set_scroll_handler(move |ev, _window, cx| {
+                // Never borrow `app.timeline_list_state` inside `scroll_handler` — GPUI
+                // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
+                let show = !ev.is_following_tail;
+                let _ = weak_app.update(cx, |app, cx| {
+                    if app.timeline_show_scroll_to_bottom != show {
+                        app.timeline_show_scroll_to_bottom = show;
+                        cx.notify();
+                    }
+                });
+            });
+            state
+        };
+
         let session_agent = service.agent_settings().default;
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
@@ -829,28 +874,9 @@ impl AioApp {
             expanded_tool_groups: HashSet::new(),
             pending_choice_selections: HashMap::new(),
             slash_selection: ListSelection::new(),
-            timeline_list_state: {
-                // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
-                // short conversations start naturally at the top, long conversations follow the tail
-                // until the user scrolls up, and shrinking/collapsing tail items never clears
-                // `scroll_anchor` back to bottom.
-                let state = ListState::new(0, ListAlignment::Top, px(960.0));
-                state.set_follow_mode(FollowMode::Tail);
-                let weak_app = cx.entity().downgrade();
-                state.set_scroll_handler(move |ev, _window, cx| {
-                    // Never borrow `app.timeline_list_state` inside `scroll_handler` — GPUI
-                    // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
-                    let show = !ev.is_following_tail;
-                    let _ = weak_app.update(cx, |app, cx| {
-                        if app.timeline_show_scroll_to_bottom != show {
-                            app.timeline_show_scroll_to_bottom = show;
-                            cx.notify();
-                        }
-                    });
-                });
-                state
-            },
+            timeline_list_state,
             timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
+            timeline_text_views,
             timeline_show_scroll_to_bottom: false,
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
