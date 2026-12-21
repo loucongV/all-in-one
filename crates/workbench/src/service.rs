@@ -779,18 +779,35 @@ impl WorkbenchService {
                     break;
                 };
                 let exited = matches!(event, AgentEvent::ProcessExited { .. });
+                let mut auto_approve: Option<(Arc<dyn AgentClient>, RpcId, String)> = None;
                 {
                     let mut live = this.live.write().unwrap();
-                    if !live
+                    let Some(live_client) = live
                         .get(&sid)
-                        .is_some_and(|session| client.ptr_eq(&Arc::downgrade(&session.client)))
-                    {
+                        .filter(|session| client.ptr_eq(&Arc::downgrade(&session.client)))
+                        .map(|session| Arc::clone(&session.client))
+                    else {
                         break;
+                    };
+                    if let AgentEvent::PermissionRequested { request } = &event
+                        && this.is_session_full_access(&sid)
+                        && let Some(allow_id) = select_allow_option(request)
+                    {
+                        auto_approve = Some((live_client, request.request_id.clone(), allow_id));
+                    } else {
+                        this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
                     }
-                    this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
                     if exited {
                         live.remove(&sid);
                     }
+                }
+                if let Some((live_client, req_id, allow_id)) = auto_approve {
+                    if let Err(err) = live_client.respond_permission(req_id, &allow_id) {
+                        tracing::warn!(%err, session_id = %sid, "failed to auto-approve permission in full-access mode");
+                        this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
+                        this.persist_session(&sid);
+                    }
+                    continue;
                 }
                 let next_queued = match &event {
                     AgentEvent::TurnFinished {
@@ -1031,10 +1048,35 @@ impl WorkbenchService {
                 }
             });
             this.persist_session(&session_id);
+            if key == ConfigKey::Mode
+                && this.is_session_full_access(&session_id)
+                && let Some(snap) = this.session_snapshot(&session_id)
+            {
+                for req in snap.pending_permissions {
+                    if let Some(allow_id) = select_allow_option(&req) {
+                        let _ = this.respond_permission(&session_id, req.request_id, &allow_id);
+                    }
+                }
+            }
             if connection.is_none() {
                 let _ = this.ensure_connected(&session_id).await;
             }
         });
+    }
+
+    fn is_session_full_access(&self, session_id: &str) -> bool {
+        let Some(snap) = self.session_snapshot(session_id) else {
+            return false;
+        };
+        let Some(full_mode) = self.provider(snap.record.agent_kind).full_access_mode() else {
+            return false;
+        };
+        let active_mode = snap
+            .config
+            .mode
+            .as_deref()
+            .or(snap.record.mode_id.as_deref());
+        active_mode == Some(full_mode)
     }
 
     pub async fn changed_files(&self, session_id: &str) -> Result<Vec<ChangedFile>> {
@@ -1240,6 +1282,34 @@ pub fn is_image_path(path: &str) -> bool {
         || lower.ends_with(".jpeg")
         || lower.ends_with(".webp")
         || lower.ends_with(".gif")
+}
+
+fn select_allow_option(request: &aio_agent::PermissionRequest) -> Option<String> {
+    let is_reject = |opt: &aio_agent::PermissionOption| {
+        opt.kind
+            .as_deref()
+            .is_some_and(|k| k.to_ascii_lowercase().contains("reject"))
+            || opt.option_id.to_ascii_lowercase().contains("deny")
+            || opt.option_id.to_ascii_lowercase().contains("reject")
+    };
+    request
+        .options
+        .iter()
+        .find(|opt| {
+            !is_reject(opt)
+                && opt
+                    .kind
+                    .as_deref()
+                    .is_some_and(|k| k.to_ascii_lowercase().contains("allow"))
+        })
+        .or_else(|| {
+            request.options.iter().find(|opt| {
+                !is_reject(opt)
+                    && (opt.option_id.to_ascii_lowercase().contains("allow")
+                        || opt.option_id.to_ascii_lowercase().contains("accept"))
+            })
+        })
+        .map(|opt| opt.option_id.clone())
 }
 
 fn guess_image_mime(path: &str) -> &'static str {
@@ -1476,6 +1546,48 @@ mod tests {
                 .unwrap()
                 .contains(&session.id)
         );
+    }
+
+    #[test]
+    fn full_access_selects_allow_option_and_never_picks_deny() {
+        let req = aio_agent::PermissionRequest {
+            request_id: RpcId::Number(1),
+            session_id: "s1".into(),
+            tool_call: aio_agent::ToolCallState {
+                tool_call_id: "c1".into(),
+                name: "run_command".into(),
+                title: Some("kubectl delete pod".into()),
+                kind: None,
+                status: "pending".into(),
+                locations: Vec::new(),
+                raw_input: None,
+                raw_output: None,
+                diff_preview: None,
+            },
+            options: vec![
+                aio_agent::PermissionOption {
+                    option_id: "deny".into(),
+                    name: "Deny".into(),
+                    kind: Some("reject_once".into()),
+                },
+                aio_agent::PermissionOption {
+                    option_id: "allow".into(),
+                    name: "Allow".into(),
+                    kind: Some("allow_once".into()),
+                },
+            ],
+        };
+        assert_eq!(select_allow_option(&req).as_deref(), Some("allow"));
+
+        let deny_only = aio_agent::PermissionRequest {
+            options: vec![aio_agent::PermissionOption {
+                option_id: "deny".into(),
+                name: "Deny".into(),
+                kind: Some("reject_once".into()),
+            }],
+            ..req
+        };
+        assert_eq!(select_allow_option(&deny_only), None);
     }
 
     #[tokio::test]
