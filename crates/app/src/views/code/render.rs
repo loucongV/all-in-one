@@ -19,8 +19,8 @@ use gpui_component::text::TextView;
 
 use super::build::CODE_RIGHT_RAIL_WIDTH;
 use super::editor_chrome::{
-    build_code_area_context_menu, build_tab_context_menu, byte_offset_to_utf16_line_col,
-    selection_chip_label_fast, selection_toolbar_position,
+    build_code_area_context_menu, build_tab_context_menu, build_tree_row_context_menu,
+    byte_offset_to_utf16_line_col, selection_chip_label_fast, selection_toolbar_position,
 };
 use super::git::{CodeSideTool, GitRemoteOp};
 use super::icons::{
@@ -983,11 +983,15 @@ impl CodeWorkbenchView {
                     self.tree_rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         let active_file = this.active_file().cloned();
+                        let tree_view = cx.entity().downgrade();
                         range
                             .filter_map(|ix| this.tree_rows.get(ix).map(|row| (ix, row.clone())))
                             .map(|(ix, row)| {
                                 let row_path = row.path.clone();
+                                let menu_path = row.path.clone();
+                                let menu_view = tree_view.clone();
                                 let is_dir = row.is_dir;
+                                let is_expanded = row.expanded;
                                 let is_selected =
                                     active_file.as_deref() == Some(row.path.as_path());
                                 let is_excluded = row.dir_role == TreeDirRole::Excluded;
@@ -1089,6 +1093,17 @@ impl CodeWorkbenchView {
                                             .truncate()
                                             .child(row.display_name.clone()),
                                     )
+                                    .context_menu(move |menu, window, cx| {
+                                        build_tree_row_context_menu(
+                                            menu,
+                                            menu_path.clone(),
+                                            is_dir,
+                                            is_expanded,
+                                            menu_view.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    })
                             })
                             .collect()
                     }),

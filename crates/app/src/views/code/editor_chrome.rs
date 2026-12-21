@@ -10,48 +10,150 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use crate::theme::{IconName, TEXT_MUTED, c};
 
-use super::{CodeWorkbenchView, CopyPathKind, EditorPane, SplitDirection};
+use super::{CodeWorkbenchView, CopyPathOption, EditorPane, SplitDirection};
 
-/// Shared `"复制路径 / 引用"` submenu attached to both tab and editor/preview context menus.
+/// Shared IDEA-style `"复制路径 / 引用"` submenu attached to project tree rows (files and
+/// directories), open tabs, source editors, and Markdown previews, displaying a muted live preview
+/// of the exact string that will be copied for every variant.
 pub(super) fn append_copy_path_submenu(
     menu: PopupMenu,
     path: PathBuf,
+    is_dir: bool,
     view: WeakEntity<CodeWorkbenchView>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    menu.submenu("复制路径 / 引用", window, cx, move |sub, _, _| {
-        let p_abs = path.clone();
-        let p_rel = path.clone();
-        let p_name = path.clone();
-        let p_line = path.clone();
-        let v_abs = view.clone();
-        let v_rel = view.clone();
-        let v_name = view.clone();
-        let v_line = view.clone();
+    let options: Vec<CopyPathOption> = view
+        .upgrade()
+        .map(|entity| entity.read(cx).build_copy_path_options(&path, is_dir, cx))
+        .unwrap_or_default();
 
-        sub.item(PopupMenuItem::new("绝对路径").on_click(move |_, _, cx| {
-            let _ = v_abs.update(cx, |this, cx| {
-                this.copy_tab_path(&p_abs, CopyPathKind::Absolute, cx);
-            });
-        }))
-        .item(PopupMenuItem::new("相对路径").on_click(move |_, _, cx| {
-            let _ = v_rel.update(cx, |this, cx| {
-                this.copy_tab_path(&p_rel, CopyPathKind::Relative, cx);
-            });
-        }))
-        .item(PopupMenuItem::new("文件名").on_click(move |_, _, cx| {
-            let _ = v_name.update(cx, |this, cx| {
-                this.copy_tab_path(&p_name, CopyPathKind::FileName, cx);
-            });
-        }))
-        .item(PopupMenuItem::new("路径与行号").on_click(move |_, _, cx| {
-            let _ = v_line.update(cx, |this, cx| {
-                this.copy_tab_path(&p_line, CopyPathKind::PathWithLine, cx);
-            });
-        }))
-        .min_w(px(150.0))
+    menu.submenu("复制路径 / 引用", window, cx, move |mut sub, _, _| {
+        for option in options.clone() {
+            let view_ref = view.clone();
+            let label = option.label;
+            let toast = option.toast;
+            let value = option.value;
+            let preview = compact_menu_path_preview(&value, 44);
+            sub = sub.item(
+                PopupMenuItem::element(move |_, _| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .child(div().flex_shrink_0().child(label))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(280.0))
+                                .truncate()
+                                .text_size(crate::theme::fs(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(preview.clone()),
+                        )
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = view_ref.update(cx, |this, cx| {
+                        this.copy_path_value(value.clone(), toast, cx);
+                    });
+                }),
+            );
+        }
+        sub.min_w(px(280.0))
     })
+}
+
+/// Keeps the tail of long paths visible inside menu previews (e.g. `.../src/main/App.java`).
+fn compact_menu_path_preview(value: &str, max_chars: usize) -> String {
+    let count = value.chars().count();
+    if count <= max_chars {
+        return value.to_owned();
+    }
+    let tail_len = max_chars.saturating_sub(3);
+    let tail: String = value.chars().skip(count.saturating_sub(tail_len)).collect();
+    format!("...{tail}")
+}
+
+/// Builds the right-click context menu for a file or directory row in the Project Tree.
+pub(super) fn build_tree_row_context_menu(
+    menu: PopupMenu,
+    path: PathBuf,
+    is_dir: bool,
+    expanded: bool,
+    view: WeakEntity<CodeWorkbenchView>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let p_primary = path.clone();
+    let p_split = path.clone();
+    let p_quote = path.clone();
+    let p_copy = path;
+
+    let v_primary = view.clone();
+    let v_split = view.clone();
+    let v_quote = view.clone();
+    let v_copy = view.clone();
+    let v_refresh = view;
+
+    let menu = if is_dir {
+        menu.item(
+            PopupMenuItem::new(if expanded { "折叠目录" } else { "展开目录" }).on_click(
+                move |_, _, cx| {
+                    let _ = v_primary.update(cx, |this, cx| {
+                        this.toggle_tree_dir(p_primary.clone(), cx);
+                    });
+                },
+            ),
+        )
+        .separator()
+    } else {
+        menu.item(PopupMenuItem::new("打开").on_click(move |_, w, cx| {
+            let _ = v_primary.update(cx, |this, cx| {
+                this.open_file(p_primary.clone(), this.active_pane, None, true, w, cx);
+            });
+        }))
+        .item(
+            PopupMenuItem::new("向右分屏打开")
+                .icon(IconName::Columns2)
+                .on_click(move |_, w, cx| {
+                    let _ = v_split.update(cx, |this, cx| {
+                        this.split_open(
+                            p_split.clone(),
+                            this.active_pane,
+                            SplitDirection::Right,
+                            false,
+                            w,
+                            cx,
+                        );
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
+                .icon(IconName::Sparkles)
+                .on_click(move |_, _, cx| {
+                    let _ = v_quote.update(cx, |this, cx| {
+                        this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .separator()
+    };
+
+    append_copy_path_submenu(menu, p_copy, is_dir, v_copy, window, cx)
+        .separator()
+        .item(
+            PopupMenuItem::new("刷新项目树")
+                .icon(IconName::RefreshCw)
+                .on_click(move |_, _, cx| {
+                    let _ = v_refresh.update(cx, |this, cx| {
+                        this.rebuild_tree(None, cx);
+                    });
+                }),
+        )
+        .min_w(px(210.0))
 }
 
 /// Builds the right-click context menu for an open editor tab.
@@ -147,7 +249,7 @@ pub(super) fn build_tab_context_menu(
         )
         .separator();
 
-    append_copy_path_submenu(menu, p_copy, v_copy, window, cx)
+    append_copy_path_submenu(menu, p_copy, false, v_copy, window, cx)
         .item(
             PopupMenuItem::new("引用到 Agent 对话 (Ctrl+L)")
                 .icon(IconName::Sparkles)
@@ -254,7 +356,7 @@ pub(super) fn build_code_area_context_menu(
                 }),
         );
 
-    let mut menu = append_copy_path_submenu(menu, path, view.clone(), window, cx);
+    let mut menu = append_copy_path_submenu(menu, path, false, view.clone(), window, cx);
 
     if let Some(ed) = editor {
         let v_def = view.clone();
