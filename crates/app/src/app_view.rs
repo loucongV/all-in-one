@@ -12,10 +12,10 @@ use aio_workbench::{
     list_workspace_files,
 };
 use gpui::{
-    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, ImageFormat, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent, ParentElement, Render,
-    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, ImageFormat,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseMoveEvent,
+    ParentElement, Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{window_corner_radii, window_paddings};
@@ -1817,9 +1817,14 @@ impl AioApp {
             self.toggle_sidebar(cx);
             return true;
         }
-        // 输入框聚焦时 Ctrl+C 会被 Textarea 自己的 Copy 动作吞掉，
-        // 导致在回答区拖选的文本无法复制；有窗口级文本选区时优先复制选区。
-        if keystroke.key == "c"
+        // 输入框聚焦但没有框选文本时，Ctrl+C 仍会被 Textarea 自己的 Copy 动作吞掉，
+        // 导致在对话区划选的文本无法复制；仅在非弹窗且输入框自身无选区时优先复制窗口文本选区。
+        let composer_has_selection = self.domain == DomainTab::Agent
+            && self.composer.read(cx).focus_handle(cx).is_focused(window)
+            && !self.composer.read(cx).selected_range().is_empty();
+        if self.active_modal.is_none()
+            && !composer_has_selection
+            && keystroke.key == "c"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.shift
             && gpui_base::TextSelection::has_selection(window, cx)

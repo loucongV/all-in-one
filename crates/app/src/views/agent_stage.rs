@@ -1777,6 +1777,7 @@ impl AioApp {
                 .justify_end()
                 .child(
                     div()
+                        .min_w_0()
                         .max_w(px(640.0))
                         .px_4()
                         .py_2p5()
@@ -1787,12 +1788,23 @@ impl AioApp {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(text.clone()),
-                        )
+                        .when(!text.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(
+                                        TextView::html(
+                                            SharedString::from(format!(
+                                                "user-msg-{session_id}-{idx}"
+                                            )),
+                                            plain_text_to_html(text),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            )
+                        })
                         .when(!image_paths.is_empty(), |d| {
                             let env = self.current_project_env();
                             d.child(
@@ -1884,7 +1896,15 @@ impl AioApp {
                                 .border_color(c(BORDER_STRONG))
                                 .text_xs()
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(text.clone()),
+                                .child(
+                                    TextView::html(
+                                        SharedString::from(format!(
+                                            "thought-body-{session_id}-{idx}"
+                                        )),
+                                        plain_text_to_html(text),
+                                    )
+                                    .selectable(true),
+                                ),
                         )
                     })
                     .into_any_element()
@@ -2657,7 +2677,13 @@ impl AioApp {
                                             .p_2()
                                             .text_xs()
                                             .text_color(c(TEXT_SECONDARY))
-                                            .child(clipped),
+                                            .child(
+                                                TextView::html(
+                                                    SharedString::from(format!("tool-out-{key}")),
+                                                    plain_text_to_html(&clipped),
+                                                )
+                                                .selectable(true),
+                                            ),
                                     ),
                             )
                         })
@@ -2897,9 +2923,28 @@ fn single_line_preview(raw: &str, max_chars: usize) -> String {
     out
 }
 
+/// Escapes plain text into minimal HTML preserving line breaks so `TextView::html`
+/// renders verbatim conversation text with native drag-selection support.
+fn plain_text_to_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str("<p>");
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => {}
+            '\n' => out.push_str("<br/>"),
+            other => out.push(other),
+        }
+    }
+    out.push_str("</p>");
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::single_line_preview;
+    use super::{plain_text_to_html, single_line_preview};
 
     #[test]
     fn flattens_multiline_tool_commands_without_vertical_overflow() {
@@ -2914,5 +2959,13 @@ mod tests {
 
         let short = single_line_preview("第一行内容\n第二行内容", 6);
         assert_eq!(short, "第一行内容 …");
+    }
+
+    #[test]
+    fn escapes_plain_text_for_selectable_html_preserving_breaks() {
+        assert_eq!(
+            plain_text_to_html("a < b & c > d\r\n第二行"),
+            "<p>a &lt; b &amp; c &gt; d<br/>第二行</p>"
+        );
     }
 }
