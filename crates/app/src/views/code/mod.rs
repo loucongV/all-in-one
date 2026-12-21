@@ -24,8 +24,10 @@ pub use snippet::{
     CodeAgentSessionOption, CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -303,6 +305,10 @@ pub struct CodeWorkbenchView {
     pub(super) git: git::GitState,
     pub(super) build: build::BuildState,
     pub(super) panel_resize: Option<CodePanelResize>,
+    /// Measured left x-origin of the top workspace bar and branch trigger pill so
+    /// anchored popovers align pixel-accurately beneath auto-sized triggers.
+    pub(super) topbar_origin_x: Rc<Cell<f32>>,
+    pub(super) branch_pill_origin_x: Rc<Cell<f32>>,
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
     pub(super) editor_dragging_selection: bool,
     pub(super) disk_sync_in_flight: bool,
@@ -540,6 +546,8 @@ impl CodeWorkbenchView {
             git,
             build,
             panel_resize: None,
+            topbar_origin_x: Rc::new(Cell::new(0.0)),
+            branch_pill_origin_x: Rc::new(Cell::new(0.0)),
             hovered_gutter_nav: None,
             editor_dragging_selection: false,
             disk_sync_in_flight: false,

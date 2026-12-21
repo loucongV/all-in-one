@@ -24,11 +24,10 @@ use super::icons::{
     disambiguate_tab_names, file_name_of, is_markdown_path, project_badge_style, render_dir_icon,
     render_file_icon,
 };
-use super::git::branches_modal::CODE_BRANCH_TRIGGER_WIDTH;
 use super::{
     CodeAgentSessionOption, CodeAgentSplitProps, CodeOverlay, CodePanelResize,
     CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
-    MarkdownViewMode, SearchEverywhereTab, SplitDirection,
+    MarkdownViewMode, SplitDirection,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
@@ -340,10 +339,16 @@ impl CodeWorkbenchView {
         let (ws_initial, ws_badge_bg) = project_badge_style(&active_label);
         let git_busy = self.git.in_flight_op.is_some();
         let has_git = !self.git.repos.is_empty();
+        let active_git_snap = self.git.active_snapshot().cloned();
+        let active_ahead = active_git_snap.as_ref().map_or(0, |s| s.branch.ahead);
+        let active_behind = active_git_snap.as_ref().map_or(0, |s| s.branch.behind);
         let build_open = self.build.panel_open;
         let build_running = self.build.is_running();
+        let topbar_origin_slot = self.topbar_origin_x.clone();
+        let branch_origin_slot = self.branch_pill_origin_x.clone();
 
         div()
+            .relative()
             .h(px(36.0))
             .w_full()
             .flex_shrink_0()
@@ -357,40 +362,49 @@ impl CodeWorkbenchView {
             .justify_between()
             .gap_2()
             .child(
-                // Left: Project Switcher (`[W] repo ⌄`) + Git Branch (`🌿 branch ⌄`) + Pull/Push (`↓ ↑`)
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        topbar_origin_slot.set(f32::from(bounds.origin.x));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                // Left: IDEA New UI borderless auto-fit breadcrumbs (`[W] repo ⌄  /  🌿 branch ⌄  |  ↓ ↑`)
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .id("code-project-switcher-pill")
-                            .flex_1()
-                            .min_w(px(76.0))
-                            .max_w(px(CODE_PROJECT_SWITCHER_WIDTH))
+                            .min_w(px(64.0))
+                            .max_w(px(280.0))
                             .h(px(26.0))
                             .px_2()
                             .rounded_md()
+                            .overflow_hidden()
                             .cursor_pointer()
                             .bg(if switcher_open {
                                 c(BG_ACTIVE)
                             } else {
-                                c(BG_CARD)
+                                c(BG_CHROME)
                             })
-                            .border_1()
-                            .border_color(if switcher_open {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(BORDER_SUBTLE)
+                            .hover(|s| {
+                                s.bg(if switcher_open {
+                                    c(BG_ACTIVE)
+                                } else {
+                                    c(BG_HOVER)
+                                })
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                             .tooltip(tip("切换或打开代码工作空间"))
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap_1p5()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.store.workspaces.is_empty() {
@@ -408,71 +422,74 @@ impl CodeWorkbenchView {
                             }))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(4.0))
+                                    .flex_shrink_0()
+                                    .bg(c(ws_badge_bg))
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .w(px(18.0))
-                                            .h(px(18.0))
-                                            .rounded(px(4.0))
-                                            .flex_shrink_0()
-                                            .bg(c(ws_badge_bg))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(fs(11.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(c(0x1E1F22))
-                                            .child(ws_initial),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(fs(12.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(active_label),
-                                    ),
+                                    .justify_center()
+                                    .text_size(fs(11.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(c(0x1E1F22))
+                                    .child(ws_initial),
                             )
-                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(fs(12.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(active_label),
+                            )
+                            .child(
+                                icon(IconName::ChevronDown, 11.0)
+                                    .flex_shrink_0()
+                                    .text_color(c(TEXT_MUTED)),
+                            ),
                     )
                     // Git Branch Widget pill right beside the project switcher
-                    .when_some(self.git.active_snapshot().cloned(), |row, snap| {
+                    .when_some(active_git_snap, |row, snap| {
                         let branches_open = matches!(self.overlay, Some(CodeOverlay::GitBranches));
                         let branch_label = snap.branch.display_name();
                         row.child(
                             div()
+                                .px_0p5()
+                                .flex_shrink_0()
+                                .text_size(fs(12.0))
+                                .text_color(c(BORDER_STRONG))
+                                .child("/"),
+                        )
+                        .child(
+                            div()
                                 .id("code-vcs-branch-pill")
-                                .flex_1()
-                                .min_w(px(72.0))
-                                .max_w(px(CODE_BRANCH_TRIGGER_WIDTH))
+                                .relative()
+                                .min_w(px(64.0))
+                                .max_w(px(240.0))
                                 .h(px(26.0))
                                 .px_2()
                                 .rounded_md()
+                                .overflow_hidden()
                                 .bg(if branches_open {
                                     c(BG_ACTIVE)
                                 } else {
-                                    c(BG_CARD)
-                                })
-                                .border_1()
-                                .border_color(if branches_open {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(BORDER_SUBTLE)
+                                    c(BG_CHROME)
                                 })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .hover(|s| {
+                                    s.bg(if branches_open {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_HOVER)
+                                    })
+                                })
                                 .tooltip(tip("Git 分支与多仓库管理"))
                                 .flex()
                                 .items_center()
-                                .justify_between()
                                 .gap_1p5()
-                                .text_size(fs(11.5))
+                                .text_size(fs(12.0))
                                 .text_color(c(TEXT_PRIMARY))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if matches!(this.overlay, Some(CodeOverlay::GitBranches)) {
@@ -482,56 +499,61 @@ impl CodeWorkbenchView {
                                     }
                                 }))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            icon(IconName::GitBranch, 12.0)
-                                                .text_color(c(ACCENT_BLUE)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(branch_label),
-                                        ),
+                                    gpui::canvas(
+                                        move |bounds, _, _| {
+                                            branch_origin_slot.set(f32::from(bounds.origin.x));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
                                 )
                                 .child(
-                                    div()
+                                    icon(IconName::GitBranch, 12.5)
                                         .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .when(snap.branch.ahead > 0, |b| {
-                                            b.child(
-                                                div()
-                                                    .text_size(fs(10.5))
-                                                    .text_color(c(ACCENT_GREEN))
-                                                    .child(format!("↑{}", snap.branch.ahead)),
-                                            )
-                                        })
-                                        .when(snap.branch.behind > 0, |b| {
-                                            b.child(
-                                                div()
-                                                    .text_size(fs(10.5))
-                                                    .text_color(c(ACCENT_BLUE))
-                                                    .child(format!("↓{}", snap.branch.behind)),
-                                            )
-                                        })
-                                        .child(
-                                            icon(IconName::ChevronDown, 11.0)
-                                                .text_color(c(TEXT_MUTED)),
-                                        ),
+                                        .text_color(if branches_open {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        }),
+                                )
+                                .child(div().min_w_0().truncate().child(branch_label))
+                                .when(snap.branch.ahead > 0, |b| {
+                                    b.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(fs(10.5))
+                                            .text_color(c(ACCENT_GREEN))
+                                            .child(format!("↑{}", snap.branch.ahead)),
+                                    )
+                                })
+                                .when(snap.branch.behind > 0, |b| {
+                                    b.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(fs(10.5))
+                                            .text_color(c(ACCENT_BLUE))
+                                            .child(format!("↓{}", snap.branch.behind)),
+                                    )
+                                })
+                                .child(
+                                    icon(IconName::ChevronDown, 11.0)
+                                        .flex_shrink_0()
+                                        .text_color(c(TEXT_MUTED)),
                                 ),
                         )
                     })
-                    // Git Pull / Push colocated right beside the branch switcher
+                    // Git Pull / Push colocated right beside the branch switcher (monochrome unless pending)
                     .when(has_git, |row| {
                         row.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .mx_1()
+                                .flex_shrink_0()
+                                .bg(c(BORDER_SUBTLE)),
+                        )
+                        .child(
                             div()
                                 .id("code-vcs-pull-btn")
                                 .w(px(24.0))
@@ -551,8 +573,10 @@ impl CodeWorkbenchView {
                                 .justify_center()
                                 .child(icon(IconName::ArrowDown, 13.0).text_color(if git_busy {
                                     c(TEXT_MUTED)
-                                } else {
+                                } else if active_behind > 0 {
                                     c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
                                 })),
                         )
                         .child(
@@ -575,13 +599,15 @@ impl CodeWorkbenchView {
                                 .justify_center()
                                 .child(icon(IconName::ArrowUp, 13.0).text_color(if git_busy {
                                     c(TEXT_MUTED)
-                                } else {
+                                } else if active_ahead > 0 {
                                     c(ACCENT_GREEN)
+                                } else {
+                                    c(TEXT_SECONDARY)
                                 })),
                         )
                     }),
             )
-            // Right: Right-side panes (`m` Maven, `✨` Agent) | Search (`🔍`) & Settings (`⚙`)
+            // Right: Right-side panes (`m` Maven, `✨` Agent)
             .child(
                 div()
                     .flex()
@@ -686,45 +712,6 @@ impl CodeWorkbenchView {
                                         .bg(c(ACCENT_GREEN)),
                                 )
                             }),
-                    )
-                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
-                    .child(
-                        div()
-                            .id("code-top-search-everywhere")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("全局搜索 Search Everywhere (双击 Shift)"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_search_everywhere(
-                                    SearchEverywhereTab::All,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::Search, 13.5).text_color(c(TEXT_SECONDARY))),
-                    )
-                    .child(
-                        div()
-                            .id("code-top-build-settings")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("Maven / JDK 与构建工具设置"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_build_settings_modal(window, cx);
-                            }))
-                            .child(icon(IconName::Settings, 13.5).text_color(c(TEXT_SECONDARY))),
                     ),
             )
     }

@@ -63,9 +63,15 @@ impl CodeWorkbenchView {
                 .into_any_element();
         }
 
-        // IDEA New UI Git Branches widget opens anchored right below the top branch pill
-        // with exact 1:1 width alignment (`pl = 10px padding + 240px project + 8px gap = 258px`).
+        // IDEA New UI Git Branches widget opens anchored directly below the branch trigger's
+        // measured left edge (keeps popover spacious even though the top-bar pill is compact).
         if matches!(overlay, CodeOverlay::GitBranches) {
+            let measured = self.branch_pill_origin_x.get() - self.topbar_origin_x.get();
+            let branch_left = if measured > 10.0 {
+                measured
+            } else {
+                10.0 + 180.0
+            };
             return div()
                 .id("code-git-branches-backdrop")
                 .absolute()
@@ -74,7 +80,7 @@ impl CodeWorkbenchView {
                 .items_start()
                 .justify_start()
                 .pt(px(38.0))
-                .pl(px(10.0 + CODE_PROJECT_SWITCHER_WIDTH + 8.0))
+                .pl(px(branch_left))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {

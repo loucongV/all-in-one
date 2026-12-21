@@ -40,7 +40,6 @@ pub(super) fn repo_swatch_color(index: usize) -> u32 {
     REPO_SWATCH_PALETTE[index % REPO_SWATCH_PALETTE.len()]
 }
 
-pub(crate) const CODE_BRANCH_TRIGGER_WIDTH: f32 = 280.0;
 pub(crate) const CODE_BRANCH_POPOVER_WIDTH: f32 = 490.0;
 
 #[derive(Debug, Clone)]
