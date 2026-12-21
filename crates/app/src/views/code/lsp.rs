@@ -2,6 +2,7 @@
 //! for `Ctrl+Click` / `Ctrl+B` Go to Definition, `Ctrl+Alt+B` Go to Implementation,
 //! Hover popovers, virtual library documents (`jdt://` / `jar:`), and managed LSP auto-install.
 
+use std::ops::Range as StdRange;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -9,18 +10,61 @@ use aio_code::ide_core::{CancellationToken, LanguageId, Location, Pos, is_virtua
 use aio_code::ide_index::ProjectIndex;
 use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
 use aio_code::ide_tools::InstallEvent;
-use aio_code::{CodeKernel, OpenedDoc, SubprojectKey, identifier_at_pos};
+use aio_code::{
+    CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey,
+    find_implementations_in_workspace, find_super_declarations_in_workspace, identifier_at_pos,
+};
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
-use gpui_base::input::{DefinitionProvider, HoverProvider, RopeExt as _, ShowDocumentHandler};
+use gpui_base::input::{
+    DefinitionProvider, HoverProvider, LineDecoration, LineDecorationProvider, RopeExt as _,
+    ShowDocumentHandler,
+};
 use ropey::Rope;
 
 use super::{CodeOverlay, CodeWorkbenchView, NavCandidate};
+use crate::theme::c;
+
+const IDEA_GUTTER_IMPL_GREEN: u32 = 0x57965C;
 
 /// Per-buffer shared handle populated once the async `LspPool::open_file` completes.
 pub(super) type SharedOpenedDoc = Arc<Mutex<Option<OpenedDoc>>>;
 /// Workspace-scoped shared `ProjectIndex` handle for instant in-workspace symbol fallback.
 pub(super) type SharedProjectIndex = Arc<RwLock<Option<Arc<ProjectIndex>>>>;
+/// Per-buffer shared gutter navigation markers (`I↓` / `I↑`).
+pub(super) type SharedGutterNavMarkers = Arc<RwLock<Vec<GutterNavMarker>>>;
+
+/// Paints IDEA-style green downward/upward implementation icons in the editor gutter.
+pub(super) struct GutterNavDecorationProvider {
+    pub markers: SharedGutterNavMarkers,
+}
+
+impl LineDecorationProvider for GutterNavDecorationProvider {
+    fn has_gutter_icons(&self) -> bool {
+        self.markers
+            .read()
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn line_decorations(&self, rows: StdRange<usize>, _cx: &App) -> Vec<LineDecoration> {
+        let Ok(guard) = self.markers.read() else {
+            return Vec::new();
+        };
+        guard
+            .iter()
+            .filter(|m| rows.contains(&(m.line as usize)))
+            .map(|m| {
+                let icon_path = match m.direction {
+                    GutterNavDirection::ToImplementations => "icons/circle-arrow-down.svg",
+                    GutterNavDirection::ToSuper => "icons/circle-arrow-up.svg",
+                };
+                LineDecoration::new(m.line as usize)
+                    .with_gutter_icon(icon_path, c(IDEA_GUTTER_IMPL_GREEN))
+            })
+            .collect()
+    }
+}
 
 /// `gpui-base` `DefinitionProvider` powering `Ctrl+Hover` underline and `Ctrl+Click` navigation.
 pub(super) struct CodeDefinitionProvider {
@@ -28,7 +72,9 @@ pub(super) struct CodeDefinitionProvider {
     pub runtime: tokio::runtime::Handle,
     pub doc: SharedOpenedDoc,
     pub index: SharedProjectIndex,
+    pub workspace_root: PathBuf,
     pub file_path: PathBuf,
+    pub language: LanguageId,
 }
 
 impl DefinitionProvider for CodeDefinitionProvider {
@@ -48,21 +94,57 @@ impl DefinitionProvider for CodeDefinitionProvider {
         let runtime = self.runtime.clone();
         let opened = self.doc.lock().expect("doc lock").clone();
         let index = self.index.read().expect("index lock").clone();
+        let workspace_root = self.workspace_root.clone();
         let file_path = self.file_path.clone();
+        let language = self.language.clone();
 
         cx.background_executor().spawn(async move {
+            let lsp_pos = Pos::new(pos.line, pos.character);
             let mut locations = Vec::new();
-            if let Some(doc) = opened {
+            if let Some(ref doc) = opened {
                 let k = Arc::clone(&kernel);
+                let doc_def = doc.clone();
                 if let Ok(Ok(lsp_locs)) = runtime
-                    .spawn(async move {
-                        k.lsp_pool()
-                            .goto_definition(&doc, Pos::new(pos.line, pos.character))
-                            .await
-                    })
+                    .spawn(async move { k.lsp_pool().goto_definition(&doc_def, lsp_pos).await })
                     .await
                 {
                     locations = lsp_locs;
+                }
+            }
+
+            // If definition lands on the exact same line (e.g. Ctrl+Clicking an interface method
+            // declaration like `checkDelete(Long id);`), pivot to concrete implementations just like IDEA.
+            let only_self_line = !locations.is_empty()
+                && locations.iter().all(|loc| {
+                    std::path::Path::new(loc.path.as_ref()) == file_path.as_path()
+                        && loc.range.start.line == pos.line
+                });
+
+            if locations.is_empty() || only_self_line {
+                let mut impl_locs = Vec::new();
+                if let Some(doc) = opened {
+                    let k = Arc::clone(&kernel);
+                    if let Ok(Ok(lsp_impls)) = runtime
+                        .spawn(async move {
+                            k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                        })
+                        .await
+                    {
+                        impl_locs = lsp_impls;
+                    }
+                }
+                if impl_locs.is_empty() {
+                    impl_locs = find_implementations_in_workspace(
+                        &workspace_root,
+                        &file_path,
+                        &language,
+                        &full_text,
+                        pos.line,
+                        pos.character,
+                    );
+                }
+                if !impl_locs.is_empty() {
+                    locations = impl_locs;
                 }
             }
 
@@ -317,48 +399,199 @@ impl CodeWorkbenchView {
         let Some(buf) = self.buffers.get(&active_path) else {
             return;
         };
-        let (pos, text) = {
-            let st = buf.editor.read(cx);
-            (st.cursor_position(), st.value().to_string())
+        let pos = buf.editor.read(cx).cursor_position();
+        self.trigger_code_navigation_at(
+            active_path,
+            pos.line,
+            pos.character,
+            if implementations {
+                Some(GutterNavDirection::ToImplementations)
+            } else {
+                None
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Triggers navigation from an IDEA-style gutter icon (`I↓` or `I↑`) or `Ctrl+U` (Go to Super).
+    pub fn trigger_gutter_navigation(
+        &mut self,
+        path: PathBuf,
+        marker: GutterNavMarker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trigger_code_navigation_at(
+            path,
+            marker.line,
+            marker.col,
+            Some(marker.direction),
+            window,
+            cx,
+        );
+    }
+
+    /// Triggers Go to Super-Method / Interface declaration (`Ctrl+U`).
+    pub fn trigger_goto_super(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active_path) = self.active_file().cloned() else {
+            return;
         };
+        let Some(buf) = self.buffers.get(&active_path) else {
+            return;
+        };
+        let pos = buf.editor.read(cx).cursor_position();
+        self.trigger_code_navigation_at(
+            active_path,
+            pos.line,
+            pos.character,
+            Some(GutterNavDirection::ToSuper),
+            window,
+            cx,
+        );
+    }
+
+    fn trigger_code_navigation_at(
+        &mut self,
+        active_path: PathBuf,
+        line: u32,
+        character: u32,
+        direction: Option<GutterNavDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(buf) = self.buffers.get(&active_path) else {
+            return;
+        };
+        let text = buf.editor.read(cx).value().to_string();
         let lang = buf.language.clone();
         let opened = buf.lsp_doc.lock().expect("doc lock").clone();
         let index = self.workspace_index.read().expect("index lock").clone();
+        let ws_root = self
+            .active_workspace()
+            .map(|w| w.root())
+            .unwrap_or_else(|| {
+                active_path
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"))
+            });
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
 
         cx.spawn_in(window, async move |this, cx| {
-            let lsp_pos = Pos::new(pos.line, pos.character);
+            let lsp_pos = Pos::new(line, character);
             let mut locations = Vec::new();
             let mut subproject = opened.as_ref().map(|d| d.subproject.clone());
+            let mut effective_dir = direction;
 
-            if let Some(doc) = opened {
-                let k = Arc::clone(&kernel);
-                let res = runtime
-                    .spawn(async move {
-                        if implementations {
-                            k.lsp_pool().goto_implementation(&doc, lsp_pos).await
-                        } else {
-                            k.lsp_pool().goto_definition(&doc, lsp_pos).await
-                        }
-                    })
-                    .await;
-                if let Ok(Ok(locs)) = res {
-                    locations = locs;
+            match direction {
+                Some(GutterNavDirection::ToSuper) => {
+                    let ws = ws_root.clone();
+                    let fp = active_path.clone();
+                    let l = lang.clone();
+                    let t = text.clone();
+                    if let Ok(found) = runtime
+                        .spawn_blocking(move || {
+                            find_super_declarations_in_workspace(&ws, &fp, &l, &t, line, character)
+                        })
+                        .await
+                    {
+                        locations = found;
+                    }
                 }
-            }
+                Some(GutterNavDirection::ToImplementations) => {
+                    if let Some(doc) = opened {
+                        let k = Arc::clone(&kernel);
+                        if let Ok(Ok(locs)) = runtime
+                            .spawn(async move {
+                                k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                            })
+                            .await
+                        {
+                            locations = locs;
+                        }
+                    }
+                    if locations.is_empty() {
+                        let ws = ws_root.clone();
+                        let fp = active_path.clone();
+                        let l = lang.clone();
+                        let t = text.clone();
+                        if let Ok(found) = runtime
+                            .spawn_blocking(move || {
+                                find_implementations_in_workspace(&ws, &fp, &l, &t, line, character)
+                            })
+                            .await
+                        {
+                            locations = found;
+                        }
+                    }
+                }
+                None => {
+                    if let Some(ref doc) = opened {
+                        let k = Arc::clone(&kernel);
+                        let d = doc.clone();
+                        if let Ok(Ok(locs)) = runtime
+                            .spawn(async move { k.lsp_pool().goto_definition(&d, lsp_pos).await })
+                            .await
+                        {
+                            locations = locs;
+                        }
+                    }
 
-            if !implementations
-                && locations.is_empty()
-                && let Some(idx) = index
-            {
-                locations = CodeKernel::index_fallback_definitions(
-                    &idx,
-                    &text,
-                    pos.line,
-                    pos.character,
-                    &active_path,
-                );
+                    // If Ctrl+B on an interface method lands on itself, pivot to implementations.
+                    let only_self_line = !locations.is_empty()
+                        && locations.iter().all(|loc| {
+                            std::path::Path::new(loc.path.as_ref()) == active_path.as_path()
+                                && loc.range.start.line == line
+                        });
+                    if locations.is_empty() || only_self_line {
+                        let mut impl_locs = Vec::new();
+                        if let Some(doc) = opened {
+                            let k = Arc::clone(&kernel);
+                            if let Ok(Ok(locs)) = runtime
+                                .spawn(async move {
+                                    k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                                })
+                                .await
+                            {
+                                impl_locs = locs;
+                            }
+                        }
+                        if impl_locs.is_empty() {
+                            let ws = ws_root.clone();
+                            let fp = active_path.clone();
+                            let l = lang.clone();
+                            let t = text.clone();
+                            if let Ok(found) = runtime
+                                .spawn_blocking(move || {
+                                    find_implementations_in_workspace(
+                                        &ws, &fp, &l, &t, line, character,
+                                    )
+                                })
+                                .await
+                            {
+                                impl_locs = found;
+                            }
+                        }
+                        if !impl_locs.is_empty() {
+                            locations = impl_locs;
+                            effective_dir = Some(GutterNavDirection::ToImplementations);
+                        }
+                    }
+
+                    if locations.is_empty()
+                        && let Some(idx) = index
+                    {
+                        locations = CodeKernel::index_fallback_definitions(
+                            &idx,
+                            &text,
+                            line,
+                            character,
+                            &active_path,
+                        );
+                    }
+                }
             }
 
             let missing_tool = if locations.is_empty() {
@@ -395,10 +628,14 @@ impl CodeWorkbenchView {
                             );
                             cx.notify();
                         } else {
-                            let label = if implementations {
-                                "未找到实现（若语言服务刚启动，请稍候片刻再试）"
-                            } else {
-                                "未找到定义（若语言服务刚启动，请稍候片刻再试）"
+                            let label = match effective_dir {
+                                Some(GutterNavDirection::ToImplementations) => {
+                                    "未找到具体实现（请确认工作空间包含实现类或等待语言服务就绪）"
+                                }
+                                Some(GutterNavDirection::ToSuper) => {
+                                    "未找到对应的接口或父类声明"
+                                }
+                                None => "未找到定义（若语言服务刚启动，请稍候片刻再试）",
                             };
                             view.set_transient_notice(label, 4, cx);
                             cx.notify();
@@ -408,10 +645,14 @@ impl CodeWorkbenchView {
                         view.open_location(&locations[0], subproject, window, cx);
                     }
                     _ => {
-                        let title = if implementations {
-                            format!("选择实现 ({})", locations.len())
-                        } else {
-                            format!("选择定义 ({})", locations.len())
+                        let title = match effective_dir {
+                            Some(GutterNavDirection::ToImplementations) => {
+                                format!("选择实现 ({})", locations.len())
+                            }
+                            Some(GutterNavDirection::ToSuper) => {
+                                format!("选择接口 / 父类声明 ({})", locations.len())
+                            }
+                            None => format!("选择定义 ({})", locations.len()),
                         };
                         let items = locations
                             .into_iter()

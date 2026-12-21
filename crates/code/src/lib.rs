@@ -8,6 +8,7 @@ pub mod endpoints;
 pub mod git;
 pub mod highlight;
 pub mod history;
+pub mod implementations;
 pub mod kernel;
 pub mod state;
 pub mod subproject;
@@ -18,6 +19,10 @@ pub use git::{
     DiffLineKind, GitBranchItem, GitBranchSummary, GitChangeEntry, GitCommitEntry, GitCommitFile,
     GitFileKind, GitRepoInfo, GitRepoSnapshot, GitStashEntry, ParsedDiff, SideBySideCell,
     SideBySideRow, UnifiedDiffRow, discover_git_repos, parse_unified_diff,
+};
+pub use implementations::{
+    GutterNavDirection, GutterNavMarker, find_implementations_in_workspace,
+    find_super_declarations_in_workspace, scan_gutter_nav_markers,
 };
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};

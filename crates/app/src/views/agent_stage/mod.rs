@@ -460,6 +460,7 @@ impl AioApp {
                                         &snap.record.id,
                                         &snap.timeline,
                                         &snap.record.cwd,
+                                        is_running,
                                         cx,
                                     ))
                                     .when_some(running_status_text, |d, status_text| {
@@ -706,5 +707,29 @@ mod tests {
             plain_text_to_html("a < b & c > d\r\n第二行"),
             "<p>a &lt; b &amp; c &gt; d<br/>第二行</p>"
         );
+    }
+
+    #[test]
+    fn parses_agy_multiple_choice_prompt_and_ignores_normal_numbered_reports() {
+        let prompt_text = "\
+检测到本机已登录 registry.example.com，请确认要推送的镜像地址？（或选 Other 指定其他仓库与标签）
+
+- [1] (Recommended) registry.example.com/library/app:0.1.0（公共基础镜像库）
+- [2] registry.example.com/team/app:0.1.0（项目库）
+- [3] 同时推送生产版与轻量版";
+
+        let parsed = super::timeline::parse_interactive_choices(prompt_text)
+            .expect("should parse [1]..[3] choice prompt");
+        assert!(parsed.preamble.contains("请确认要推送的镜像地址"));
+        assert_eq!(parsed.options.len(), 3);
+        assert!(parsed.options[0].recommended);
+        assert_eq!(parsed.options[0].number, 1);
+        assert!(parsed.options[0].label.starts_with("registry.example.com/library/app:0.1.0"));
+        assert!(!parsed.options[1].recommended);
+        assert_eq!(parsed.options[2].number, 3);
+
+        // Regular numbered weekly summary without question/bracket format must stay plain Markdown.
+        let report = "本周主要完成了以下事项：\n\n1. 修复数据库连接超时\n2. 优化构建缓存";
+        assert!(super::timeline::parse_interactive_choices(report).is_none());
     }
 }

@@ -1553,6 +1553,39 @@ impl AioApp {
         self.scroll_timeline_to_bottom(cx);
     }
 
+    /// Sends a clicked interactive multiple-choice option directly to the active session.
+    pub fn submit_quick_choice(
+        &mut self,
+        choice_text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = choice_text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(sid) = self.selected_session_id.clone() else {
+            return;
+        };
+        if self.command_busy.contains(&sid) {
+            self.show_toast("请等待当前指令完成", cx);
+            return;
+        }
+        self.banner_message = None;
+        let queued = self
+            .service
+            .spawn_send_prompt(sid, trimmed.to_owned(), Vec::new());
+        if queued {
+            self.show_toast("已加入待发送队列，当前轮次完成后自动发送", cx);
+        }
+        self.scroll_timeline_to_bottom(cx);
+    }
+
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |st, cx| {
+            st.focus(window, cx);
+        });
+    }
+
     fn try_run_meta_command(
         &mut self,
         raw: &str,

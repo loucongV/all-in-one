@@ -21,21 +21,21 @@ use aio_code::{
     CodeKernel, CodeLanguage, CodeWorkbenchStoreState, CodeWorkspaceState, EndpointEntry,
     EndpointIndex, HttpMethod, LspPoolConfig, NavHistory, NavLocation, SavedCursor, SubprojectKey,
     TreeDirRole, TreeRow, detect_subproject_root, expand_ancestors_to_file, flatten_tree,
-    load_file_text, save_file_text,
+    load_file_text, save_file_text, scan_gutter_nav_markers,
 };
 use aio_platform::{Database, ExecutionEnv};
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Keystroke,
     ScrollStrategy, Subscription, UniformListScrollHandle, Window,
 };
-use gpui_base::input::InputHighlighterFactory;
+use gpui_base::input::{GutterColumn, InputHighlighterFactory, LineDecorationCollection};
 use gpui_component::input::{EditorState, InputEvent, InputState, Position};
 
 use super::code_highlight::openidea_highlighter_factory;
 use super::modals::ListSelection;
 use lsp::{
-    CodeDefinitionProvider, CodeHoverProvider, SharedOpenedDoc, SharedProjectIndex,
-    build_show_document_handler,
+    CodeDefinitionProvider, CodeHoverProvider, GutterNavDecorationProvider, SharedGutterNavMarkers,
+    SharedOpenedDoc, SharedProjectIndex, build_show_document_handler,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +197,8 @@ pub(super) struct OpenBuffer {
     pub description: Option<String>,
     pub virtual_uri: Option<String>,
     pub lsp_doc: SharedOpenedDoc,
+    pub gutter_nav_markers: SharedGutterNavMarkers,
+    _gutter_nav_decorations: LineDecorationCollection,
     pub selection_stack: Vec<std::ops::Range<usize>>,
     _sub: Subscription,
 }
@@ -1192,13 +1194,27 @@ impl CodeWorkbenchView {
         let readonly = loaded.readonly;
         let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
         let path_owned = path.to_path_buf();
+        let workspace_root = self
+            .active_workspace()
+            .map(CodeWorkspaceState::root)
+            .unwrap_or_else(|| {
+                path_owned
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/"))
+            });
+        let gutter_nav_markers: SharedGutterNavMarkers = Arc::new(RwLock::new(
+            scan_gutter_nav_markers(&language, &loaded.text),
+        ));
 
         let def_provider = Rc::new(CodeDefinitionProvider {
             kernel: Arc::clone(&self.kernel),
             runtime: self.runtime.clone(),
             doc: Arc::clone(&lsp_doc),
             index: Arc::clone(&self.workspace_index),
+            workspace_root,
             file_path: path_owned.clone(),
+            language: language.clone(),
         });
         let hover_provider = Rc::new(CodeHoverProvider {
             kernel: Arc::clone(&self.kernel),
@@ -1213,7 +1229,13 @@ impl CodeWorkbenchView {
                 .folding(true)
                 .searchable(true)
                 .soft_wrap(false)
-                .indent_guides(true);
+                .indent_guides(true)
+                .gutter_order([
+                    GutterColumn::FoldIcons,
+                    GutterColumn::Icons,
+                    GutterColumn::LineNumbers,
+                    GutterColumn::Decorations,
+                ]);
             st.set_highlighter_factory(factory, cx);
             st.set_highlighter(lang_str, cx);
             st.set_readonly(readonly, cx);
@@ -1222,7 +1244,7 @@ impl CodeWorkbenchView {
             st.lsp_mut().show_document = Some(show_document);
             st
         });
-        editor.update(cx, |st, cx| {
+        let gutter_nav_decorations = editor.update(cx, |st, cx| {
             st.set_value(loaded.text.clone(), window, cx);
             if let Some(cur) = saved_cursor {
                 st.set_cursor_position(
@@ -1237,6 +1259,12 @@ impl CodeWorkbenchView {
                     st.set_scroll_y_f64(cur.scroll_y, cx);
                 }
             }
+            st.create_line_decorations_collection(
+                Rc::new(GutterNavDecorationProvider {
+                    markers: Arc::clone(&gutter_nav_markers),
+                }),
+                cx,
+            )
         });
 
         let sub_path = path_owned.clone();
@@ -1249,6 +1277,9 @@ impl CodeWorkbenchView {
                 if buf.dirty != is_dirty {
                     buf.dirty = is_dirty;
                     cx.notify();
+                }
+                if let Ok(mut guard) = buf.gutter_nav_markers.write() {
+                    *guard = scan_gutter_nav_markers(&buf.language, current.as_ref());
                 }
                 buf.selection_stack.clear();
             }
@@ -1271,6 +1302,8 @@ impl CodeWorkbenchView {
                 description: None,
                 virtual_uri: None,
                 lsp_doc,
+                gutter_nav_markers,
+                _gutter_nav_decorations: gutter_nav_decorations,
                 selection_stack: Vec::new(),
                 _sub: sub,
             },
@@ -1293,13 +1326,22 @@ impl CodeWorkbenchView {
             let factory = self.highlighter_factory.clone();
             let lang_str = vdoc.language_id.as_str().to_owned();
             let lsp_doc: SharedOpenedDoc = Arc::new(Mutex::new(None));
+            let workspace_root = self
+                .active_workspace()
+                .map(CodeWorkspaceState::root)
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let gutter_nav_markers: SharedGutterNavMarkers = Arc::new(RwLock::new(
+                scan_gutter_nav_markers(&vdoc.language_id, &vdoc.text),
+            ));
 
             let def_provider = Rc::new(CodeDefinitionProvider {
                 kernel: Arc::clone(&self.kernel),
                 runtime: self.runtime.clone(),
                 doc: Arc::clone(&lsp_doc),
                 index: Arc::clone(&self.workspace_index),
+                workspace_root,
                 file_path: key.clone(),
+                language: vdoc.language_id.clone(),
             });
             let hover_provider = Rc::new(CodeHoverProvider {
                 kernel: Arc::clone(&self.kernel),
@@ -1315,7 +1357,13 @@ impl CodeWorkbenchView {
                     .folding(true)
                     .searchable(true)
                     .soft_wrap(false)
-                    .indent_guides(true);
+                    .indent_guides(true)
+                    .gutter_order([
+                        GutterColumn::FoldIcons,
+                        GutterColumn::Icons,
+                        GutterColumn::LineNumbers,
+                        GutterColumn::Decorations,
+                    ]);
                 st.set_highlighter_factory(factory, cx);
                 st.set_highlighter(lang_str, cx);
                 st.set_readonly(true, cx);
@@ -1324,8 +1372,14 @@ impl CodeWorkbenchView {
                 st.lsp_mut().show_document = Some(show_document);
                 st
             });
-            editor.update(cx, |st, cx| {
+            let gutter_nav_decorations = editor.update(cx, |st, cx| {
                 st.set_value(vdoc.text.clone(), window, cx);
+                st.create_line_decorations_collection(
+                    Rc::new(GutterNavDecorationProvider {
+                        markers: Arc::clone(&gutter_nav_markers),
+                    }),
+                    cx,
+                )
             });
             let sub = cx.subscribe(&editor, |_, _, _: &InputEvent, _| {});
 
@@ -1363,6 +1417,8 @@ impl CodeWorkbenchView {
                     description: vdoc.description,
                     virtual_uri: Some(vdoc.uri),
                     lsp_doc,
+                    gutter_nav_markers,
+                    _gutter_nav_decorations: gutter_nav_decorations,
                     selection_stack: Vec::new(),
                     _sub: sub,
                 },
@@ -2447,13 +2503,17 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
-        // Ctrl+B: Go to Definition; Ctrl+Alt+B: Go to Implementation.
+        // Ctrl+B: Go to Definition; Ctrl+Alt+B: Go to Implementation; Ctrl+U: Go to Super.
         if ctrl && !alt && !shift && key == "b" {
             self.trigger_code_navigation(false, window, cx);
             return CodeKeyOutcome::Handled;
         }
         if ctrl && alt && !shift && key == "b" {
             self.trigger_code_navigation(true, window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if ctrl && !alt && !shift && key == "u" {
+            self.trigger_goto_super(window, cx);
             return CodeKeyOutcome::Handled;
         }
 

@@ -7,9 +7,10 @@ use aio_code::{HttpMethod, TreeDirRole};
 use aio_platform::ExecutionEnv;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
+    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px, uniform_list,
 };
+use gpui_base::input::{GutterColumn, InputHitArea};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -1131,13 +1132,57 @@ impl CodeWorkbenchView {
                             MarkdownViewMode::Source
                         };
 
+                        let editor_path = path.clone();
                         let make_editor = || {
+                            let click_path = editor_path.clone();
                             div()
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
                                 .h_full()
                                 .bg(c(EDITOR_BG))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(
+                                        move |this, ev: &MouseDownEvent, window, cx| {
+                                            let hit = this
+                                                .buffers
+                                                .get(&click_path)
+                                                .and_then(|b| b.editor.read(cx).hit_test(ev.position));
+                                            if let Some(hit) = hit
+                                                && matches!(
+                                                    hit.area,
+                                                    InputHitArea::Gutter {
+                                                        column: Some(GutterColumn::Icons),
+                                                        ..
+                                                    }
+                                                )
+                                                && let Some(row) = hit.row
+                                                && let Some(marker) = this
+                                                    .buffers
+                                                    .get(&click_path)
+                                                    .and_then(|b| {
+                                                        b.gutter_nav_markers
+                                                            .read()
+                                                            .ok()
+                                                            .and_then(|m| {
+                                                                m.iter()
+                                                                    .find(|mk| mk.line == row as u32)
+                                                                    .cloned()
+                                                            })
+                                                    })
+                                            {
+                                                cx.stop_propagation();
+                                                this.trigger_gutter_navigation(
+                                                    click_path.clone(),
+                                                    marker,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    ),
+                                )
                                 .child(
                                     Editor::new(&buf.editor)
                                         .h(gpui::relative(1.0))

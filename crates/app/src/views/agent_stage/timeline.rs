@@ -10,10 +10,185 @@ use super::tools::human_tool_action;
 use super::{plain_text_to_html, single_line_preview};
 use crate::app_view::{AioApp, CachedReplyMeta};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, icon,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
+    BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChoiceOption {
+    pub number: usize,
+    pub label: String,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct InteractiveChoicePrompt {
+    pub preamble: String,
+    pub options: Vec<ChoiceOption>,
+}
+
+/// Detects numbered multiple-choice prompts emitted by agents (including `agy --acp`'s
+/// `ask_question` format: `- [1] (Recommended) ...`, `- [2] ...`, `• [1] ...`, `1. ...`).
+pub(super) fn parse_interactive_choices(text: &str) -> Option<InteractiveChoicePrompt> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 2 {
+        return None;
+    }
+
+    // Trim trailing blank lines.
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    if end < 2 {
+        return None;
+    }
+
+    // Walk backward collecting contiguous option blocks (supporting wrapped continuation lines).
+    let mut options_rev: Vec<ChoiceOption> = Vec::new();
+    let mut first_option_line = end;
+    let mut cur = end;
+    let mut continuation: Vec<&str> = Vec::new();
+    let mut has_bracket_style = false;
+    let mut has_recommended = false;
+
+    while cur > 0 {
+        cur -= 1;
+        let trimmed = lines[cur].trim();
+        if trimmed.is_empty() {
+            if !options_rev.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if let Some((num, rest, is_bracket)) = parse_choice_line(trimmed) {
+            let mut full = rest.to_owned();
+            if !continuation.is_empty() {
+                continuation.reverse();
+                for cont in &continuation {
+                    full.push(' ');
+                    full.push_str(cont);
+                }
+                continuation.clear();
+            }
+            let (label, recommended) = strip_recommended_tag(&full);
+            if label.is_empty() {
+                return None;
+            }
+            has_bracket_style |= is_bracket;
+            has_recommended |= recommended;
+            options_rev.push(ChoiceOption {
+                number: num,
+                label,
+                recommended,
+            });
+            first_option_line = cur;
+        } else if !options_rev.is_empty() {
+            // Stop before the question preamble once we have started collecting options.
+            break;
+        } else if continuation.len() < 2 && !trimmed.ends_with('？') && !trimmed.ends_with('?') {
+            // Allow at most 2 wrapped lines inside the last option.
+            continuation.push(trimmed);
+        } else {
+            return None;
+        }
+    }
+
+    if options_rev.len() < 2 || options_rev.len() > 8 {
+        return None;
+    }
+    options_rev.reverse();
+
+    // Must be strictly sequential starting at 1 (`1, 2, 3, ...`).
+    for (idx, opt) in options_rev.iter().enumerate() {
+        if opt.number != idx + 1 {
+            return None;
+        }
+    }
+
+    let preamble = lines[..first_option_line].join("\n").trim().to_owned();
+    if preamble.is_empty() {
+        return None;
+    }
+
+    // For plain `1. ...` lists (without `[1]` brackets), only convert into interactive buttons
+    // when the message explicitly looks like a choice prompt (has a Recommended tag or ends
+    // with a question / choice cue) so normal numbered reports are never hijacked.
+    let preamble_asks_choice = preamble.contains('？')
+        || preamble.contains('?')
+        || preamble.contains("请确认")
+        || preamble.contains("请选择")
+        || preamble.contains("选 Other")
+        || preamble.contains("希望")
+        || preamble.contains("哪一种")
+        || preamble.contains("哪个");
+
+    if !has_bracket_style && !has_recommended && !preamble_asks_choice {
+        return None;
+    }
+
+    Some(InteractiveChoicePrompt {
+        preamble,
+        options: options_rev,
+    })
+}
+
+fn parse_choice_line(trimmed: &str) -> Option<(usize, &str, bool)> {
+    // Strip optional Markdown bullet prefix (`- `, `* `, `• `).
+    let s = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("• "))
+        .unwrap_or(trimmed)
+        .trim_start();
+
+    // Bracket style: `[1] ...` (exact `agy --acp` ask_question output)
+    if let Some(after_open) = s.strip_prefix('[')
+        && let Some((num_str, rest)) = after_open.split_once(']')
+        && let Ok(num) = num_str.trim().parse::<usize>()
+    {
+        let body = rest.trim();
+        if !body.is_empty() {
+            return Some((num, body, true));
+        }
+    }
+
+    // Plain numbered style: `1. ...` or `1) ...`
+    let digit_len = s.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len > 0 && digit_len <= 2 {
+        let num = s[..digit_len].parse::<usize>().ok()?;
+        let rest = &s[digit_len..];
+        if let Some(body) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            let body = body.trim();
+            if !body.is_empty() {
+                return Some((num, body, false));
+            }
+        }
+    }
+
+    None
+}
+
+fn strip_recommended_tag(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    for tag in [
+        "(Recommended)",
+        "（Recommended）",
+        "(推荐)",
+        "（推荐）",
+        "[Recommended]",
+        "[推荐]",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(tag) {
+            return (rest.trim().to_owned(), true);
+        }
+        if let Some(rest) = trimmed.strip_suffix(tag) {
+            return (rest.trim().to_owned(), true);
+        }
+    }
+    (trimmed.to_owned(), false)
+}
 
 impl AioApp {
     fn render_timeline_item(
@@ -22,6 +197,7 @@ impl AioApp {
         idx: usize,
         item: &TimelineItem,
         cwd: &str,
+        allow_interactive_choices: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         match item {
@@ -201,6 +377,13 @@ impl AioApp {
                 let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
                 let copy_text = text.clone();
                 let copy_key_click = copy_key.clone();
+                let interactive_prompt = allow_interactive_choices
+                    .then(|| parse_interactive_choices(text))
+                    .flatten();
+                let markdown_body = interactive_prompt
+                    .as_ref()
+                    .map(|p| p.preamble.clone())
+                    .unwrap_or_else(|| text.clone());
 
                 // Clean borderless editorial column directly on canvas
                 div()
@@ -213,7 +396,7 @@ impl AioApp {
                     .child(
                         TextView::markdown(
                             SharedString::from(format!("md-{session_id}-{idx}")),
-                            text.clone(),
+                            markdown_body,
                         )
                         .selectable(true)
                         .on_link_click(move |href, _ev, _window, cx| {
@@ -229,6 +412,145 @@ impl AioApp {
                             }
                         }),
                     )
+                    .when_some(interactive_prompt, |d, prompt| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .children(prompt.options.into_iter().map(|opt| {
+                                    let reply = format!("[{}] {}", opt.number, opt.label);
+                                    let rec = opt.recommended;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "choice-opt-{session_id}-{idx}-{}",
+                                            opt.number
+                                        )))
+                                        .w_full()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .bg(if rec { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
+                                        .border_1()
+                                        .border_color(if rec {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(BORDER_STRONG)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(if rec {
+                                                c(0x1D3354)
+                                            } else {
+                                                c(BG_HOVER)
+                                            })
+                                            .border_color(c(ACCENT_BLUE))
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.submit_quick_choice(reply.clone(), cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .w(px(20.0))
+                                                        .h(px(20.0))
+                                                        .flex_shrink_0()
+                                                        .rounded_md()
+                                                        .bg(if rec {
+                                                            c(ACCENT_BLUE)
+                                                        } else {
+                                                            c(BG_PANEL)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if rec {
+                                                            c(ACCENT_BLUE)
+                                                        } else {
+                                                            c(BORDER_SUBTLE)
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(fs(11.0))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(if rec {
+                                                            c(0xFFFFFF)
+                                                        } else {
+                                                            c(TEXT_SECONDARY)
+                                                        })
+                                                        .child(opt.number.to_string()),
+                                                )
+                                                .when(rec, |b| {
+                                                    b.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py(px(1.0))
+                                                            .rounded_sm()
+                                                            .flex_shrink_0()
+                                                            .bg(c(ACCENT_GREEN_BG))
+                                                            .text_size(fs(10.5))
+                                                            .font_weight(
+                                                                gpui::FontWeight::MEDIUM,
+                                                            )
+                                                            .text_color(c(ACCENT_GREEN))
+                                                            .child("推荐"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(fs(13.0))
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(opt.label),
+                                                ),
+                                        )
+                                        .child(
+                                            icon(IconName::ArrowRight, 13.0)
+                                                .text_color(c(TEXT_MUTED)),
+                                        )
+                                }))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "choice-other-{session_id}-{idx}"
+                                        )))
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .bg(c(BG_PANEL))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .hover(|s| {
+                                            s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG))
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .text_size(fs(12.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.focus_composer(window, cx);
+                                        }))
+                                        .child(
+                                            icon(IconName::PenLine, 12.5)
+                                                .text_color(c(TEXT_MUTED)),
+                                        )
+                                        .child("其他（在下方输入框自定义回复）"),
+                                ),
+                        )
+                    })
                     .when(!inline_images.is_empty(), |d| {
                         d.child(
                             div()
@@ -515,8 +837,10 @@ impl AioApp {
         session_id: &str,
         timeline: &[TimelineItem],
         cwd: &str,
+        is_running: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let last_idx = timeline.len().checked_sub(1);
         let mut out = Vec::new();
         let mut i = 0;
         while i < timeline.len() {
@@ -555,8 +879,15 @@ impl AioApp {
                 };
                 for (offset, item) in timeline[tail_start..i].iter().enumerate() {
                     rows.push(
-                        self.render_timeline_item(session_id, tail_start + offset, item, cwd, cx)
-                            .into_any_element(),
+                        self.render_timeline_item(
+                            session_id,
+                            tail_start + offset,
+                            item,
+                            cwd,
+                            false,
+                            cx,
+                        )
+                        .into_any_element(),
                     );
                 }
                 out.push(
@@ -569,9 +900,17 @@ impl AioApp {
                         .into_any_element(),
                 );
             } else {
+                let allow_choices = !is_running && last_idx == Some(i);
                 out.push(
-                    self.render_timeline_item(session_id, i, &timeline[i], cwd, cx)
-                        .into_any_element(),
+                    self.render_timeline_item(
+                        session_id,
+                        i,
+                        &timeline[i],
+                        cwd,
+                        allow_choices,
+                        cx,
+                    )
+                    .into_any_element(),
                 );
                 i += 1;
             }
@@ -686,7 +1025,14 @@ impl AioApp {
                         .flex_col()
                         .gap_0p5()
                         .children(items.iter().enumerate().map(|(offset, item)| {
-                            self.render_timeline_item(session_id, start_idx + offset, item, cwd, cx)
+                            self.render_timeline_item(
+                                session_id,
+                                start_idx + offset,
+                                item,
+                                cwd,
+                                false,
+                                cx,
+                            )
                                 .into_any_element()
                         })),
                 )
