@@ -16,10 +16,12 @@ use aio_platform::Database;
 use gpui::{App, AppContext as _, Entity, Window};
 use gpui_component::input::InputState;
 
-use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, TEXT_SECONDARY};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, CODE_BOTTOM_PANEL_HEIGHT, CODE_SPLIT_PANEL_WIDTH,
+    TEXT_SECONDARY,
+};
 
 pub const CODE_RIGHT_RAIL_WIDTH: f32 = 40.0;
-pub const CODE_BUILD_PANEL_WIDTH: f32 = 280.0;
 pub const MAX_BUILD_OUTPUT_LINES: usize = 4_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,7 +73,7 @@ pub struct BuildState {
     pub projects: Vec<BuildProject>,
     pub loading: bool,
     pub discover_seq: u64,
-    pub collapsed_projects: HashSet<String>,
+    pub expanded_projects: HashSet<String>,
     pub collapsed_sections: HashSet<String>,
 
     pub toolchain_probe: Option<WorkspaceToolchainProbe>,
@@ -134,9 +136,9 @@ impl BuildState {
 
         Self {
             panel_open: false,
-            panel_width: CODE_BUILD_PANEL_WIDTH,
+            panel_width: CODE_SPLIT_PANEL_WIDTH,
             output_open: false,
-            output_height: 248.0,
+            output_height: CODE_BOTTOM_PANEL_HEIGHT,
             config_store,
             active_config: WorkspaceBuildConfig::default(),
             show_custom_goal_bar: false,
@@ -144,7 +146,7 @@ impl BuildState {
             projects: Vec::new(),
             loading: false,
             discover_seq: 0,
-            collapsed_projects: HashSet::new(),
+            expanded_projects: HashSet::new(),
             collapsed_sections: HashSet::new(),
             toolchain_probe: None,
             toolchain_probing: false,
@@ -176,7 +178,7 @@ impl BuildState {
         }
         self.projects.clear();
         self.show_custom_goal_bar = false;
-        self.collapsed_projects.clear();
+        self.expanded_projects.clear();
         self.collapsed_sections.clear();
         self.toolchain_probe = None;
         self.toolchain_probing = false;

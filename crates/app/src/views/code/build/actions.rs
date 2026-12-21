@@ -332,15 +332,15 @@ impl CodeWorkbenchView {
     }
 
     pub fn expand_all_build_tree(&mut self, cx: &mut Context<Self>) {
-        self.build.collapsed_projects.clear();
+        for proj in &self.build.projects {
+            self.build.expanded_projects.insert(proj.id.clone());
+        }
         self.build.collapsed_sections.clear();
         cx.notify();
     }
 
     pub fn collapse_all_build_tree(&mut self, cx: &mut Context<Self>) {
-        for proj in &self.build.projects {
-            self.build.collapsed_projects.insert(proj.id.clone());
-        }
+        self.build.expanded_projects.clear();
         cx.notify();
     }
 

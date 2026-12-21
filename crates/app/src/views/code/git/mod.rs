@@ -22,7 +22,10 @@ use aio_code::{
 use gpui::{App, AppContext as _, Entity, Window};
 use gpui_component::input::{InputState, TextareaState};
 
-use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, TEXT_SECONDARY};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT,
+    CODE_SPLIT_PANEL_WIDTH, TEXT_SECONDARY,
+};
 
 /// Left sidebar tool window active inside the Code workbench (IDEA left rail).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,10 +87,16 @@ pub struct GitState {
     pub checked_files: HashSet<(PathBuf, String)>,
     /// Files explicitly unchecked by the user so background refreshes don't re-check them.
     pub unchecked_files: HashSet<(PathBuf, String)>,
-    /// Collapsed repo groups in multi-repo Commit view.
-    pub collapsed_repos: HashSet<PathBuf>,
+    /// Collapsed repo sub-groups in Commit tree, keyed by `"changes:{root}"` / `"unversioned:{root}"`.
+    pub collapsed_change_repos: HashSet<String>,
+    /// Whether the top-level `Changes` changelist is collapsed.
+    pub changes_collapsed: bool,
     /// Whether the `Unversioned Files` group is collapsed.
     pub unversioned_collapsed: bool,
+    /// IDEA Commit View Options: group changes by repository in multi-repo workspaces.
+    pub group_commit_by_repo: bool,
+    /// IDEA Commit View Options: show/hide the `Unversioned Files` group.
+    pub show_unversioned: bool,
 
     pub commit_msg_input: Entity<TextareaState>,
     pub commit_box_height: f32,
@@ -95,10 +104,14 @@ pub struct GitState {
     pub stash_msg_input: Entity<InputState>,
     pub stash_include_untracked: bool,
 
-    /// Expanded stash ref -> loaded file list `(repo_root, stash_ref)`.
+    /// Selected stash ref -> loaded file list `(repo_root, stash_ref)` for IDEA Stash preview pane.
     pub expanded_stash: Option<(PathBuf, String)>,
     pub stash_files_cache: HashMap<(PathBuf, String), Vec<GitCommitFile>>,
     pub stash_files_loading: bool,
+    pub collapsed_stash_repos: HashSet<PathBuf>,
+    pub stash_files_collapsed: bool,
+    pub stash_files_height: f32,
+    pub show_create_stash_form: bool,
 
     pub active_diff: Option<ActiveDiffView>,
     pub diff_seq: u64,
@@ -124,7 +137,6 @@ pub struct GitState {
     pub log_branches_width: f32,
     pub log_details_width: f32,
     pub log_meta_height: f32,
-    pub log_repo_menu_open: bool,
     pub log_all_branches: bool,
     pub log_branch_filter: Option<String>,
     pub log_show_branches_pane: bool,
@@ -180,8 +192,11 @@ impl GitState {
             active_repo_root: None,
             checked_files: HashSet::new(),
             unchecked_files: HashSet::new(),
-            collapsed_repos: HashSet::new(),
+            collapsed_change_repos: HashSet::new(),
+            changes_collapsed: false,
             unversioned_collapsed: false,
+            group_commit_by_repo: true,
+            show_unversioned: true,
             commit_msg_input,
             commit_box_height: 156.0,
             amend: false,
@@ -190,6 +205,10 @@ impl GitState {
             expanded_stash: None,
             stash_files_cache: HashMap::new(),
             stash_files_loading: false,
+            collapsed_stash_repos: HashSet::new(),
+            stash_files_collapsed: false,
+            stash_files_height: 260.0,
+            show_create_stash_form: false,
             active_diff: None,
             diff_seq: 0,
             branch_filter_input,
@@ -206,11 +225,10 @@ impl GitState {
             branches_loading: false,
             branches_seq: 0,
             log_open: false,
-            log_height: 290.0,
-            log_branches_width: 236.0,
-            log_details_width: 340.0,
+            log_height: CODE_BOTTOM_PANEL_HEIGHT,
+            log_branches_width: CODE_SPLIT_PANEL_WIDTH,
+            log_details_width: CODE_SPLIT_PANEL_WIDTH,
             log_meta_height: 96.0,
-            log_repo_menu_open: false,
             log_all_branches: false,
             log_branch_filter: None,
             log_show_branches_pane: true,
@@ -236,9 +254,13 @@ impl GitState {
         self.active_repo_root = None;
         self.checked_files.clear();
         self.unchecked_files.clear();
-        self.collapsed_repos.clear();
+        self.collapsed_change_repos.clear();
+        self.changes_collapsed = false;
         self.expanded_stash = None;
         self.stash_files_cache.clear();
+        self.collapsed_stash_repos.clear();
+        self.stash_files_collapsed = false;
+        self.show_create_stash_form = false;
         self.active_diff = None;
         self.branches.clear();
         self.log_commits.clear();

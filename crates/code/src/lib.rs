@@ -30,7 +30,8 @@ pub use git::{
 };
 pub use implementations::{
     GutterNavDirection, GutterNavMarker, find_implementations_in_workspace,
-    find_super_declarations_in_workspace, scan_gutter_nav_markers,
+    find_implementations_indexed, find_super_declarations_in_workspace,
+    find_super_declarations_indexed, scan_gutter_nav_markers,
 };
 
 pub use highlight::{HighlightEngine, HighlightSpan, theme_token_name, utf16_highlights_to_byte_spans};

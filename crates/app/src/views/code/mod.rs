@@ -197,6 +197,7 @@ pub(super) enum CodePanelResizeTarget {
     GitLogLeftPane,
     GitLogRightPane,
     GitLogMetaPane,
+    GitStashFilesPane,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -286,6 +287,7 @@ pub struct CodeWorkbenchView {
     pub(super) git: git::GitState,
     pub(super) build: build::BuildState,
     pub(super) panel_resize: Option<CodePanelResize>,
+    pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -517,6 +519,7 @@ impl CodeWorkbenchView {
             git,
             build,
             panel_resize: None,
+            hovered_gutter_nav: None,
             _subscriptions: vec![
                 sub_ws,
                 sub_search,
@@ -550,36 +553,48 @@ impl CodeWorkbenchView {
             return;
         };
         let viewport = window.viewport_size();
+        let min_split = crate::theme::CODE_SPLIT_PANEL_MIN_WIDTH;
+        let min_bottom = crate::theme::CODE_BOTTOM_PANEL_MIN_HEIGHT;
         match drag.target {
             CodePanelResizeTarget::BuildRightPanel => {
                 let max_w = (f32::from(viewport.width) - 420.0).max(260.0);
                 self.build.panel_width =
-                    (drag.start_size + f32::from(drag.start_pos.x - position.x)).clamp(220.0, max_w);
+                    (drag.start_size + f32::from(drag.start_pos.x - position.x))
+                        .clamp(min_split, max_w);
             }
             CodePanelResizeTarget::BuildBottomOutput => {
                 let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
                 self.build.output_height =
-                    (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(120.0, max_h);
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y))
+                        .clamp(min_bottom, max_h);
             }
             CodePanelResizeTarget::GitBottomLog => {
                 let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
-                self.git.log_height =
-                    (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(140.0, max_h);
+                self.git.log_height = (drag.start_size + f32::from(drag.start_pos.y - position.y))
+                    .clamp(min_bottom, max_h);
             }
             CodePanelResizeTarget::GitLogLeftPane => {
-                let max_w = (f32::from(viewport.width) * 0.42).max(240.0);
+                let max_w = (f32::from(viewport.width) * 0.45).max(280.0);
                 self.git.log_branches_width =
-                    (drag.start_size + f32::from(position.x - drag.start_pos.x)).clamp(160.0, max_w);
+                    (drag.start_size + f32::from(position.x - drag.start_pos.x))
+                        .clamp(min_split, max_w);
             }
             CodePanelResizeTarget::GitLogRightPane => {
                 let max_w = (f32::from(viewport.width) * 0.5).max(280.0);
                 self.git.log_details_width =
-                    (drag.start_size + f32::from(drag.start_pos.x - position.x)).clamp(220.0, max_w);
+                    (drag.start_size + f32::from(drag.start_pos.x - position.x))
+                        .clamp(min_split, max_w);
             }
             CodePanelResizeTarget::GitLogMetaPane => {
                 let max_h = (self.git.log_height - 100.0).max(80.0);
                 self.git.log_meta_height =
                     (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(64.0, max_h);
+            }
+            CodePanelResizeTarget::GitStashFilesPane => {
+                let max_h = (f32::from(viewport.height) * 0.65).max(260.0);
+                self.git.stash_files_height =
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y))
+                        .clamp(110.0, max_h);
             }
         }
     }

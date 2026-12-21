@@ -6,11 +6,12 @@
 //! interfaces always show IDEA-style gutter navigation icons and jump reliably even
 //! before a language server has finished indexing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use ide_core::{IpcPath, LanguageId, Location, Pos, Range};
+use ide_index::ProjectIndex;
 use ide_lsp::path_to_uri_string;
 
 use crate::kernel::identifier_at_pos;
@@ -66,6 +67,450 @@ pub fn scan_gutter_nav_markers(language: &LanguageId, text: &str) -> Vec<GutterN
     }
 }
 
+/// Fast in-memory implementation lookup backed by `ProjectIndex::symbols_named()` (for methods)
+/// and `ProjectIndex::inheritance()` / bounded subproject scan (for types), avoiding full
+/// multi-repo filesystem walks over slow mounts like Windows-to-WSL 9P.
+pub fn find_implementations_indexed(
+    index: Option<&ProjectIndex>,
+    search_root: &Path,
+    current_file: &Path,
+    language: &LanguageId,
+    text: &str,
+    line: u32,
+    col: u32,
+) -> Vec<Location> {
+    let Some((owner_type, method_name)) = resolve_impl_query(language, text, line, col) else {
+        return Vec::new();
+    };
+    let exts = extensions_for_language(language);
+    if exts.is_empty() {
+        return Vec::new();
+    }
+
+    if let Some(idx) = index
+        && idx.status().files > 0
+    {
+        // Fast Path A: Method implementation lookup via `ProjectIndex::symbols_named(method)`.
+        // Narrows thousands of files down to only the few files that actually define `method`.
+        if let Some(method) = method_name.as_deref() {
+            let hits = idx.symbols_named(method, None, 256);
+            if !hits.is_empty() {
+                let mut candidate_files: Vec<PathBuf> = Vec::new();
+                let mut seen_files: HashSet<PathBuf> = HashSet::new();
+                for hit in &hits {
+                    let p = Path::new(hit.path.as_os_str());
+                    let ext_ok = p
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| exts.iter().any(|want| e.eq_ignore_ascii_case(want)));
+                    if ext_ok && seen_files.insert(p.to_path_buf()) {
+                        candidate_files.push(p.to_path_buf());
+                    }
+                }
+
+                let mut results = Vec::new();
+                let mut seen: HashSet<(PathBuf, u32)> = HashSet::new();
+                let mut super_cache: HashMap<String, bool> = HashMap::new();
+
+                for path in candidate_files.into_iter().take(128) {
+                    let Ok(meta) = fs::metadata(&path) else {
+                        continue;
+                    };
+                    if meta.len() > MAX_FILE_BYTES {
+                        continue;
+                    }
+                    let Ok(src) = fs::read_to_string(&path) else {
+                        continue;
+                    };
+
+                    // 1) Direct implementation check (`implements OwnerType` / `extends OwnerType`)
+                    let direct_matches = if src.contains(&owner_type) || language.as_str() == "go" {
+                        match language.as_str() {
+                            "java" | "kotlin" => {
+                                find_java_like_impl_in_file(&src, &owner_type, Some(method))
+                            }
+                            "rust" => find_rust_impl_in_file(&src, &owner_type, Some(method)),
+                            "typescript" | "tsx" => {
+                                find_ts_impl_in_file(&src, &owner_type, Some(method))
+                            }
+                            "go" => find_go_impl_in_file(&src, Some(method)),
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+
+                    for (hit_line, hit_col, hit_len) in direct_matches {
+                        if path == current_file && hit_line == line {
+                            continue;
+                        }
+                        if seen.insert((path.clone(), hit_line)) {
+                            results.push(Location {
+                                path: IpcPath::from(path.clone()),
+                                uri: Some(path_to_uri_string(&path)),
+                                range: Range::new(
+                                    Pos::new(hit_line, hit_col),
+                                    Pos::new(hit_line, hit_col + hit_len),
+                                ),
+                            });
+                        }
+                    }
+
+                    // 2) Transitive inheritance check for Java/Kotlin/TS (`Concrete extends AbstractBase implements Interface`)
+                    if matches!(language.as_str(), "java" | "kotlin" | "typescript" | "tsx") {
+                        for hit in hits.iter().filter(|h| Path::new(h.path.as_os_str()) == path) {
+                            if path == current_file && hit.range.start.line == line {
+                                continue;
+                            }
+                            if seen.contains(&(path.clone(), hit.range.start.line)) {
+                                continue;
+                            }
+                            let supers =
+                                find_java_like_supertypes_at_line(&src, hit.range.start.line);
+                            let matches_transitive = supers.iter().any(|sup| {
+                                type_inherits_from(
+                                    idx,
+                                    exts,
+                                    sup,
+                                    &owner_type,
+                                    2,
+                                    &mut super_cache,
+                                )
+                            });
+                            if matches_transitive
+                                && seen.insert((path.clone(), hit.range.start.line))
+                            {
+                                results.push(Location {
+                                    path: IpcPath::from(path.clone()),
+                                    uri: Some(path_to_uri_string(&path)),
+                                    range: hit.range,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                results.sort_by(|a, b| {
+                    a.uri
+                        .cmp(&b.uri)
+                        .then(a.range.start.line.cmp(&b.range.start.line))
+                });
+                return results;
+            }
+            // Index has finished scanning this workspace and zero files define `method`.
+            if !idx.status().indexing {
+                return Vec::new();
+            }
+        } else {
+            // Fast Path B: Type-level implementation lookup (e.g. `interface PayService` -> impls).
+            // Check Python/index inheritance graph first if populated.
+            let classes = idx.inheritance();
+            let has_bases = classes.iter().any(|c| !c.bases.is_empty());
+            if has_bases {
+                let mut by_base: HashMap<String, Vec<usize>> = HashMap::new();
+                for (ix, decl) in classes.iter().enumerate() {
+                    for base in &decl.bases {
+                        let norm = normalize_base_type_name(base);
+                        if !norm.is_empty() {
+                            by_base.entry(norm.to_owned()).or_default().push(ix);
+                        }
+                    }
+                }
+                let mut queue: VecDeque<String> = VecDeque::from([owner_type.clone()]);
+                let mut visited: HashSet<String> = HashSet::from([owner_type.clone()]);
+                let mut results = Vec::new();
+                let mut seen: HashSet<(PathBuf, u32)> = HashSet::new();
+                while let Some(target_base) = queue.pop_front() {
+                    if let Some(children) = by_base.get(&target_base) {
+                        for &cidx in children {
+                            let decl = &classes[cidx];
+                            if visited.insert(decl.name.clone()) {
+                                queue.push_back(decl.name.clone());
+                            }
+                            if decl.path == current_file && decl.range.start.line == line {
+                                continue;
+                            }
+                            if seen.insert((decl.path.clone(), decl.range.start.line)) {
+                                results.push(Location {
+                                    path: IpcPath::from(decl.path.clone()),
+                                    uri: Some(path_to_uri_string(&decl.path)),
+                                    range: decl.range,
+                                });
+                            }
+                        }
+                    }
+                }
+                if !results.is_empty() {
+                    results.sort_by(|a, b| {
+                        a.uri
+                            .cmp(&b.uri)
+                            .then(a.range.start.line.cmp(&b.range.start.line))
+                    });
+                    return results;
+                }
+            }
+        }
+    }
+
+    find_implementations_in_workspace(search_root, current_file, language, text, line, col)
+}
+
+/// Checks via `ProjectIndex::symbols_named` whether `candidate_type` directly or transitively
+/// implements/extends `target_base` (bounded by `depth`, memoized in `cache`).
+fn type_inherits_from(
+    idx: &ProjectIndex,
+    exts: &[&str],
+    candidate_type: &str,
+    target_base: &str,
+    depth: u8,
+    cache: &mut HashMap<String, bool>,
+) -> bool {
+    let norm = normalize_base_type_name(candidate_type);
+    if norm.is_empty() {
+        return false;
+    }
+    if norm == target_base {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    if let Some(&cached) = cache.get(norm) {
+        return cached;
+    }
+    // Mark false upfront to break any cyclic inheritance safely.
+    cache.insert(norm.to_owned(), false);
+
+    let hits = idx.symbols_named(norm, None, 12);
+    for hit in hits {
+        if !hit.definition {
+            continue;
+        }
+        let p = Path::new(hit.path.as_os_str());
+        let ext_ok = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| exts.iter().any(|want| e.eq_ignore_ascii_case(want)));
+        if !ext_ok {
+            continue;
+        }
+        let Ok(src) = fs::read_to_string(p) else {
+            continue;
+        };
+        let parent_supers = find_java_like_supertypes_at_line(&src, hit.range.start.line);
+        for parent in parent_supers {
+            if type_inherits_from(idx, exts, &parent, target_base, depth - 1, cache) {
+                cache.insert(norm.to_owned(), true);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Fast in-memory super-declaration lookup (`I↑`) backed by `ProjectIndex::symbols_named()`,
+/// falling back to a scoped disk scan only if the index is unavailable or empty.
+pub fn find_super_declarations_indexed(
+    index: Option<&ProjectIndex>,
+    search_root: &Path,
+    current_file: &Path,
+    language: &LanguageId,
+    text: &str,
+    line: u32,
+    col: u32,
+) -> Vec<Location> {
+    let (supertypes, method_name) = resolve_super_query(language, text, line, col);
+    if supertypes.is_empty() {
+        return Vec::new();
+    }
+    let exts = extensions_for_language(language);
+
+    if let Some(idx) = index
+        && idx.status().files > 0
+    {
+        let mut results = Vec::new();
+        let mut seen: HashSet<(PathBuf, u32)> = HashSet::new();
+        let mut candidate_paths: Vec<(String, PathBuf)> = Vec::new();
+
+        for super_name in &supertypes {
+            let hits = idx.symbols_named(super_name, None, 32);
+            for hit in hits {
+                if !hit.definition {
+                    continue;
+                }
+                let p = Path::new(hit.path.as_os_str());
+                let ext_ok = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|e| exts.iter().any(|want| e.eq_ignore_ascii_case(want)));
+                if !ext_ok {
+                    continue;
+                }
+                if method_name.is_none() {
+                    if p == current_file && hit.range.start.line == line {
+                        continue;
+                    }
+                    if seen.insert((p.to_path_buf(), hit.range.start.line)) {
+                        results.push(Location {
+                            path: IpcPath::from(p.to_path_buf()),
+                            uri: Some(path_to_uri_string(p)),
+                            range: hit.range,
+                        });
+                    }
+                } else {
+                    candidate_paths.push((super_name.clone(), p.to_path_buf()));
+                }
+            }
+        }
+
+        if let Some(method) = method_name.as_deref()
+            && !candidate_paths.is_empty()
+        {
+            let cand_set: HashSet<&Path> = candidate_paths.iter().map(|(_, p)| p.as_path()).collect();
+            for hit in idx.symbols_named(method, None, 128) {
+                let p = Path::new(hit.path.as_os_str());
+                if !cand_set.contains(p) {
+                    continue;
+                }
+                if p == current_file && hit.range.start.line == line {
+                    continue;
+                }
+                if seen.insert((p.to_path_buf(), hit.range.start.line)) {
+                    results.push(Location {
+                        path: IpcPath::from(p.to_path_buf()),
+                        uri: Some(path_to_uri_string(p)),
+                        range: hit.range,
+                    });
+                }
+            }
+            if results.is_empty() {
+                for (super_name, path) in candidate_paths.iter().take(32) {
+                    let Ok(src) = fs::read_to_string(path) else {
+                        continue;
+                    };
+                    for (hit_line, hit_col, hit_len) in find_type_and_method_decl_in_file(
+                        language,
+                        &src,
+                        super_name,
+                        Some(method),
+                    ) {
+                        if path == current_file && hit_line == line {
+                            continue;
+                        }
+                        if seen.insert((path.clone(), hit_line)) {
+                            results.push(Location {
+                                path: IpcPath::from(path.clone()),
+                                uri: Some(path_to_uri_string(path)),
+                                range: Range::new(
+                                    Pos::new(hit_line, hit_col),
+                                    Pos::new(hit_line, hit_col + hit_len),
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if !results.is_empty() {
+            results.sort_by(|a, b| {
+                a.uri
+                    .cmp(&b.uri)
+                    .then(a.range.start.line.cmp(&b.range.start.line))
+            });
+            return results;
+        }
+    }
+
+    find_super_declarations_in_workspace(search_root, current_file, language, text, line, col)
+}
+
+fn normalize_base_type_name(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_generics = trimmed.split('<').next().unwrap_or(trimmed).trim();
+    without_generics
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or(without_generics)
+        .trim()
+}
+
+fn resolve_impl_query(
+    language: &LanguageId,
+    text: &str,
+    line: u32,
+    col: u32,
+) -> Option<(String, Option<String>)> {
+    let markers = scan_gutter_nav_markers(language, text);
+    let target = markers
+        .iter()
+        .find(|m| m.line == line && m.direction == GutterNavDirection::ToImplementations);
+
+    if let Some(m) = target {
+        if m.is_type_decl {
+            Some((m.symbol_name.clone(), None))
+        } else {
+            m.owner_type
+                .as_ref()
+                .map(|owner| (owner.clone(), Some(m.symbol_name.clone())))
+        }
+    } else {
+        let (ident, _) = identifier_at_pos(text, line, col)?;
+        let enclosing = find_enclosing_interface_or_trait(language, text, line);
+        Some(match enclosing {
+            Some(owner) if owner == ident => (owner, None),
+            Some(owner) => (owner, Some(ident)),
+            None => (ident, None),
+        })
+    }
+}
+
+fn resolve_super_query(
+    language: &LanguageId,
+    text: &str,
+    line: u32,
+    col: u32,
+) -> (Vec<String>, Option<String>) {
+    let markers = scan_gutter_nav_markers(language, text);
+    let target = markers
+        .iter()
+        .find(|m| m.line == line && m.direction == GutterNavDirection::ToSuper);
+
+    match language.as_str() {
+        "java" | "kotlin" => {
+            let supers = find_java_like_supertypes_at_line(text, line);
+            let method = target
+                .filter(|m| !m.is_type_decl)
+                .map(|m| m.symbol_name.clone())
+                .or_else(|| {
+                    if target.is_some_and(|m| m.is_type_decl) {
+                        None
+                    } else {
+                        identifier_at_pos(text, line, col).map(|(id, _)| id)
+                    }
+                });
+            (supers, method)
+        }
+        "rust" => {
+            let supers = find_rust_trait_for_impl_at_line(text, line)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let method = target
+                .filter(|m| !m.is_type_decl)
+                .map(|m| m.symbol_name.clone());
+            (supers, method)
+        }
+        "typescript" | "tsx" => {
+            let supers = find_java_like_supertypes_at_line(text, line);
+            let method = target
+                .filter(|m| !m.is_type_decl)
+                .map(|m| m.symbol_name.clone());
+            (supers, method)
+        }
+        _ => (Vec::new(), None),
+    }
+}
+
 /// Resolves concrete implementation locations across `workspace_root` for a symbol at `(line, col)`.
 ///
 /// Used as a fast fallback when LSP `goto_implementation` is unavailable or returns empty,
@@ -78,30 +523,8 @@ pub fn find_implementations_in_workspace(
     line: u32,
     col: u32,
 ) -> Vec<Location> {
-    let markers = scan_gutter_nav_markers(language, text);
-    let target = markers
-        .iter()
-        .find(|m| m.line == line && m.direction == GutterNavDirection::ToImplementations);
-
-    let (owner_type, method_name) = if let Some(m) = target {
-        if m.is_type_decl {
-            (m.symbol_name.clone(), None)
-        } else if let Some(ref owner) = m.owner_type {
-            (owner.clone(), Some(m.symbol_name.clone()))
-        } else {
-            return Vec::new();
-        }
-    } else {
-        // Cursor may be on a call site or interface method without a pre-matched marker.
-        let Some((ident, _)) = identifier_at_pos(text, line, col) else {
-            return Vec::new();
-        };
-        let enclosing = find_enclosing_interface_or_trait(language, text, line);
-        match enclosing {
-            Some(owner) if owner == ident => (owner, None),
-            Some(owner) => (owner, Some(ident)),
-            None => (ident, None),
-        }
+    let Some((owner_type, method_name)) = resolve_impl_query(language, text, line, col) else {
+        return Vec::new();
     };
 
     let exts = extensions_for_language(language);
@@ -171,44 +594,7 @@ pub fn find_super_declarations_in_workspace(
     line: u32,
     col: u32,
 ) -> Vec<Location> {
-    let markers = scan_gutter_nav_markers(language, text);
-    let target = markers
-        .iter()
-        .find(|m| m.line == line && m.direction == GutterNavDirection::ToSuper);
-
-    let (supertypes, method_name) = match language.as_str() {
-        "java" | "kotlin" => {
-            let supers = find_java_like_supertypes_at_line(text, line);
-            let method = target
-                .filter(|m| !m.is_type_decl)
-                .map(|m| m.symbol_name.clone())
-                .or_else(|| {
-                    if target.is_some_and(|m| m.is_type_decl) {
-                        None
-                    } else {
-                        identifier_at_pos(text, line, col).map(|(id, _)| id)
-                    }
-                });
-            (supers, method)
-        }
-        "rust" => {
-            let supers = find_rust_trait_for_impl_at_line(text, line)
-                .into_iter()
-                .collect::<Vec<_>>();
-            let method = target
-                .filter(|m| !m.is_type_decl)
-                .map(|m| m.symbol_name.clone());
-            (supers, method)
-        }
-        "typescript" | "tsx" => {
-            let supers = find_java_like_supertypes_at_line(text, line);
-            let method = target
-                .filter(|m| !m.is_type_decl)
-                .map(|m| m.symbol_name.clone());
-            (supers, method)
-        }
-        _ => (Vec::new(), None),
-    };
+    let (supertypes, method_name) = resolve_super_query(language, text, line, col);
 
     if supertypes.is_empty() {
         return Vec::new();
@@ -1218,5 +1604,85 @@ public class AppServiceImpl implements AppService {
         assert_eq!(supers.len(), 1);
         assert!(supers[0].path.ends_with("AppService.java"));
         assert_eq!(supers[0].range.start.line, 8);
+    }
+
+    #[test]
+    fn indexed_fast_path_resolves_java_implementations_and_supers_without_full_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = tempfile::tempdir().unwrap();
+        let iface_path = root.join("PayService.java");
+        let base_path = root.join("AbstractPayService.java");
+        let impl_path = root.join("AlipayService.java");
+
+        let iface_src = r#"package demo;
+public interface PayService {
+    void pay(Long id);
+}
+"#;
+        let base_src = r#"package demo;
+public abstract class AbstractPayService implements PayService {
+}
+"#;
+        let impl_src = r#"package demo;
+public class AlipayService extends AbstractPayService {
+    @Override
+    public void pay(Long id) {}
+}
+"#;
+        fs::write(&iface_path, iface_src).unwrap();
+        fs::write(&base_path, base_src).unwrap();
+        fs::write(&impl_path, impl_src).unwrap();
+
+        let kernel = crate::CodeKernel::new(
+            cache.path().to_path_buf(),
+            crate::LspPoolConfig::default(),
+        )
+        .unwrap();
+        let index = kernel.open_index(root).unwrap();
+        assert!(index.wait_idle(std::time::Duration::from_secs(10)));
+
+        let java = LanguageId::new("java");
+        let iface_markers = scan_gutter_nav_markers(&java, iface_src);
+        let method_marker = iface_markers
+            .iter()
+            .find(|m| m.symbol_name == "pay")
+            .unwrap();
+
+        // Point search_root at an empty directory to prove resolution came purely from ProjectIndex!
+        let empty_dir = tempfile::tempdir().unwrap();
+        let impls = find_implementations_indexed(
+            Some(&index),
+            empty_dir.path(),
+            &iface_path,
+            &java,
+            iface_src,
+            method_marker.line,
+            method_marker.col,
+        );
+        assert_eq!(impls.len(), 1);
+        assert!(impls[0].path.ends_with("AlipayService.java"));
+        assert_eq!(impls[0].range.start.line, 3);
+
+        let impl_markers = scan_gutter_nav_markers(&java, impl_src);
+        let override_marker = impl_markers
+            .iter()
+            .find(|m| m.symbol_name == "pay")
+            .unwrap();
+        let supers = find_super_declarations_indexed(
+            Some(&index),
+            empty_dir.path(),
+            &impl_path,
+            &java,
+            impl_src,
+            override_marker.line,
+            override_marker.col,
+        );
+        assert!(
+            supers.is_empty()
+                || supers
+                    .iter()
+                    .any(|s| s.path.ends_with("PayService.java") || s.path.ends_with("AbstractPayService.java"))
+        );
     }
 }

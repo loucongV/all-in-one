@@ -5,6 +5,7 @@
 use std::ops::Range as StdRange;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use aio_code::ide_core::{CancellationToken, LanguageId, Location, Pos, is_virtual_uri};
 use aio_code::ide_index::ProjectIndex;
@@ -12,7 +13,8 @@ use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
 use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey,
-    find_implementations_in_workspace, find_super_declarations_in_workspace, identifier_at_pos,
+    find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
+    scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -100,16 +102,44 @@ impl DefinitionProvider for CodeDefinitionProvider {
 
         cx.background_executor().spawn(async move {
             let lsp_pos = Pos::new(pos.line, pos.character);
+            let scope_root = opened
+                .as_ref()
+                .map(|d| d.subproject.root.clone())
+                .unwrap_or_else(|| workspace_root.clone());
+            let is_impl_decl = scan_gutter_nav_markers(&language, &full_text)
+                .iter()
+                .any(|m| m.line == pos.line && m.direction == GutterNavDirection::ToImplementations);
+
             let mut locations = Vec::new();
             if let Some(ref doc) = opened {
                 let k = Arc::clone(&kernel);
                 let doc_def = doc.clone();
-                if let Ok(Ok(lsp_locs)) = runtime
-                    .spawn(async move { k.lsp_pool().goto_definition(&doc_def, lsp_pos).await })
+                if let Ok(lsp_locs) = runtime
+                    .spawn(async move {
+                        k.lsp_pool()
+                            .goto_definition_fast(&doc_def, lsp_pos, Duration::from_millis(800))
+                            .await
+                    })
                     .await
                 {
                     locations = lsp_locs;
                 }
+            }
+
+            // Instant in-memory ProjectIndex lookup (<1ms) BEFORE any implementation search when
+            // cursor is not directly on an interface/abstract declaration.
+            if locations.is_empty()
+                && !is_impl_decl
+                && let Some(ref idx) = index
+            {
+                locations = CodeKernel::index_fallback_definitions(
+                    idx,
+                    &full_text,
+                    pos.line,
+                    pos.character,
+                    &file_path,
+                    Some(&scope_root),
+                );
             }
 
             // If definition lands on the exact same line (e.g. Ctrl+Clicking an interface method
@@ -120,13 +150,15 @@ impl DefinitionProvider for CodeDefinitionProvider {
                         && loc.range.start.line == pos.line
                 });
 
-            if locations.is_empty() || only_self_line {
+            if only_self_line || (locations.is_empty() && is_impl_decl) {
                 let mut impl_locs = Vec::new();
                 if let Some(doc) = opened {
                     let k = Arc::clone(&kernel);
-                    if let Ok(Ok(lsp_impls)) = runtime
+                    if let Ok(lsp_impls) = runtime
                         .spawn(async move {
-                            k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                            k.lsp_pool()
+                                .goto_implementation_fast(&doc, lsp_pos, Duration::from_millis(800))
+                                .await
                         })
                         .await
                     {
@@ -134,8 +166,9 @@ impl DefinitionProvider for CodeDefinitionProvider {
                     }
                 }
                 if impl_locs.is_empty() {
-                    impl_locs = find_implementations_in_workspace(
-                        &workspace_root,
+                    impl_locs = find_implementations_indexed(
+                        index.as_deref(),
+                        &scope_root,
                         &file_path,
                         &language,
                         &full_text,
@@ -149,14 +182,15 @@ impl DefinitionProvider for CodeDefinitionProvider {
             }
 
             if locations.is_empty()
-                && let Some(idx) = index
+                && let Some(ref idx) = index
             {
                 locations = CodeKernel::index_fallback_definitions(
-                    &idx,
+                    idx,
                     &full_text,
                     pos.line,
                     pos.character,
                     &file_path,
+                    Some(&scope_root),
                 );
             }
 
@@ -481,19 +515,32 @@ impl CodeWorkbenchView {
 
         cx.spawn_in(window, async move |this, cx| {
             let lsp_pos = Pos::new(line, character);
+            let scope_root = opened
+                .as_ref()
+                .map(|d| d.subproject.root.clone())
+                .unwrap_or_else(|| ws_root.clone());
             let mut locations = Vec::new();
             let mut subproject = opened.as_ref().map(|d| d.subproject.clone());
             let mut effective_dir = direction;
 
             match direction {
                 Some(GutterNavDirection::ToSuper) => {
-                    let ws = ws_root.clone();
+                    let scope = scope_root.clone();
                     let fp = active_path.clone();
                     let l = lang.clone();
                     let t = text.clone();
+                    let idx_c = index.clone();
                     if let Ok(found) = runtime
                         .spawn_blocking(move || {
-                            find_super_declarations_in_workspace(&ws, &fp, &l, &t, line, character)
+                            find_super_declarations_indexed(
+                                idx_c.as_deref(),
+                                &scope,
+                                &fp,
+                                &l,
+                                &t,
+                                line,
+                                character,
+                            )
                         })
                         .await
                     {
@@ -503,9 +550,15 @@ impl CodeWorkbenchView {
                 Some(GutterNavDirection::ToImplementations) => {
                     if let Some(doc) = opened {
                         let k = Arc::clone(&kernel);
-                        if let Ok(Ok(locs)) = runtime
+                        if let Ok(locs) = runtime
                             .spawn(async move {
-                                k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                                k.lsp_pool()
+                                    .goto_implementation_fast(
+                                        &doc,
+                                        lsp_pos,
+                                        Duration::from_millis(1500),
+                                    )
+                                    .await
                             })
                             .await
                         {
@@ -513,13 +566,22 @@ impl CodeWorkbenchView {
                         }
                     }
                     if locations.is_empty() {
-                        let ws = ws_root.clone();
+                        let scope = scope_root.clone();
                         let fp = active_path.clone();
                         let l = lang.clone();
                         let t = text.clone();
+                        let idx_c = index.clone();
                         if let Ok(found) = runtime
                             .spawn_blocking(move || {
-                                find_implementations_in_workspace(&ws, &fp, &l, &t, line, character)
+                                find_implementations_indexed(
+                                    idx_c.as_deref(),
+                                    &scope,
+                                    &fp,
+                                    &l,
+                                    &t,
+                                    line,
+                                    character,
+                                )
                             })
                             .await
                         {
@@ -528,15 +590,41 @@ impl CodeWorkbenchView {
                     }
                 }
                 None => {
+                    let is_impl_decl = scan_gutter_nav_markers(&lang, &text)
+                        .iter()
+                        .any(|m| {
+                            m.line == line && m.direction == GutterNavDirection::ToImplementations
+                        });
+
                     if let Some(ref doc) = opened {
                         let k = Arc::clone(&kernel);
                         let d = doc.clone();
-                        if let Ok(Ok(locs)) = runtime
-                            .spawn(async move { k.lsp_pool().goto_definition(&d, lsp_pos).await })
+                        if let Ok(locs) = runtime
+                            .spawn(async move {
+                                k.lsp_pool()
+                                    .goto_definition_fast(&d, lsp_pos, Duration::from_millis(1500))
+                                    .await
+                            })
                             .await
                         {
                             locations = locs;
                         }
+                    }
+
+                    // Instant in-memory ProjectIndex definition lookup (<1ms) before any
+                    // implementation search when cursor is not directly on an interface decl.
+                    if locations.is_empty()
+                        && !is_impl_decl
+                        && let Some(ref idx) = index
+                    {
+                        locations = CodeKernel::index_fallback_definitions(
+                            idx,
+                            &text,
+                            line,
+                            character,
+                            &active_path,
+                            Some(&scope_root),
+                        );
                     }
 
                     // If Ctrl+B on an interface method lands on itself, pivot to implementations.
@@ -545,13 +633,19 @@ impl CodeWorkbenchView {
                             std::path::Path::new(loc.path.as_ref()) == active_path.as_path()
                                 && loc.range.start.line == line
                         });
-                    if locations.is_empty() || only_self_line {
+                    if only_self_line || (locations.is_empty() && is_impl_decl) {
                         let mut impl_locs = Vec::new();
                         if let Some(doc) = opened {
                             let k = Arc::clone(&kernel);
-                            if let Ok(Ok(locs)) = runtime
+                            if let Ok(locs) = runtime
                                 .spawn(async move {
-                                    k.lsp_pool().goto_implementation(&doc, lsp_pos).await
+                                    k.lsp_pool()
+                                        .goto_implementation_fast(
+                                            &doc,
+                                            lsp_pos,
+                                            Duration::from_millis(1500),
+                                        )
+                                        .await
                                 })
                                 .await
                             {
@@ -559,14 +653,21 @@ impl CodeWorkbenchView {
                             }
                         }
                         if impl_locs.is_empty() {
-                            let ws = ws_root.clone();
+                            let scope = scope_root.clone();
                             let fp = active_path.clone();
                             let l = lang.clone();
                             let t = text.clone();
+                            let idx_c = index.clone();
                             if let Ok(found) = runtime
                                 .spawn_blocking(move || {
-                                    find_implementations_in_workspace(
-                                        &ws, &fp, &l, &t, line, character,
+                                    find_implementations_indexed(
+                                        idx_c.as_deref(),
+                                        &scope,
+                                        &fp,
+                                        &l,
+                                        &t,
+                                        line,
+                                        character,
                                     )
                                 })
                                 .await
@@ -581,14 +682,15 @@ impl CodeWorkbenchView {
                     }
 
                     if locations.is_empty()
-                        && let Some(idx) = index
+                        && let Some(ref idx) = index
                     {
                         locations = CodeKernel::index_fallback_definitions(
-                            &idx,
+                            idx,
                             &text,
                             line,
                             character,
                             &active_path,
+                            Some(&scope_root),
                         );
                     }
                 }

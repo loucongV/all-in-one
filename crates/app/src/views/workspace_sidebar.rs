@@ -267,7 +267,7 @@ mod tests {
     fn shared_width_and_independent_visibility() {
         let mut bars = Sidebars::from_prefs(&UiPrefs::default());
         for page in [DomainTab::Agent, DomainTab::Settings, DomainTab::Ssh] {
-            assert_eq!(width(&bars, page, 1200.), Some(252.));
+            assert_eq!(width(&bars, page, 1200.), Some(SIDEBAR_WIDTH));
         }
         bars.width = 320.;
         bars.toggle(DomainTab::Settings);

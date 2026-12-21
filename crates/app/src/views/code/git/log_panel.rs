@@ -7,10 +7,13 @@
 use aio_code::GitBranchItem;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
+use gpui_component::popover::Popover;
 
 use super::branches_modal::{BranchTreeNode, build_branch_tree};
 use super::{git_kind_color, ref_badge_color};
@@ -44,14 +47,24 @@ impl CodeWorkbenchView {
             format!("Log: {active_branch_name}")
         };
 
-        let repo_menu_open = self.git.log_repo_menu_open && self.git.repos.len() > 1;
         let active_repo_name = active_repo
             .as_ref()
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "选择仓库".to_owned());
+        let repo_items: Vec<(String, std::path::PathBuf, bool)> = self
+            .git
+            .repos
+            .iter()
+            .map(|repo| {
+                let is_active = active_repo
+                    .as_ref()
+                    .is_some_and(|r| r.host_root == repo.host_root);
+                (repo.name.clone(), repo.host_root.clone(), is_active)
+            })
+            .collect();
+        let weak_view = cx.entity().downgrade();
 
         div()
-            .relative()
             .h(px(self.git.log_height))
             .w_full()
             .flex_shrink_0()
@@ -95,64 +108,136 @@ impl CodeWorkbenchView {
                                     ),
                             )
                             .when(self.git.repos.len() > 1, |d| {
+                                let items = repo_items.clone();
+                                let view = weak_view.clone();
                                 d.child(
-                                    div()
-                                        .id("code-log-repo-dropdown-trigger")
-                                        .w(px(236.0))
-                                        .h(px(22.0))
-                                        .px_2()
-                                        .rounded_sm()
-                                        .flex_shrink_0()
-                                        .cursor_pointer()
-                                        .bg(if repo_menu_open {
-                                            c(BG_ACTIVE)
-                                        } else {
-                                            c(BG_CARD)
-                                        })
-                                        .border_1()
-                                        .border_color(if repo_menu_open {
-                                            c(ACCENT_BLUE)
-                                        } else {
-                                            c(BORDER_SUBTLE)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
-                                        })
-                                        .tooltip(tip("切换当前查看的 Git 仓库"))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_1p5()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.git.log_repo_menu_open =
-                                                !this.git.log_repo_menu_open;
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    icon(IconName::Folder, 11.0)
-                                                        .text_color(c(ACCENT_BLUE)),
-                                                )
+                                    Popover::new("code-log-repo-popover")
+                                        .anchor(Anchor::TopLeft)
+                                        .appearance(false)
+                                        .trigger(
+                                            Button::new("code-log-repo-dropdown-trigger")
+                                                .ghost()
+                                                .xsmall()
+                                                .compact()
+                                                .w(px(260.0))
+                                                .h(px(22.0))
+                                                .px_2()
+                                                .rounded_sm()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(BORDER_SUBTLE))
+                                                .tooltip("切换当前查看的 Git 仓库")
                                                 .child(
                                                     div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(fs(11.0))
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child(active_repo_name),
+                                                        .w_full()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .child(
+                                                                    icon(IconName::Folder, 11.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_size(fs(11.0))
+                                                                        .text_color(c(TEXT_PRIMARY))
+                                                                        .child(active_repo_name),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            icon(IconName::ChevronDown, 10.5)
+                                                                .text_color(c(TEXT_MUTED)),
+                                                        ),
                                                 ),
                                         )
-                                        .child(
-                                            icon(IconName::ChevronDown, 10.5)
-                                                .text_color(c(TEXT_MUTED)),
-                                        ),
+                                        .content(move |_, _, cx| {
+                                            let pop = cx.entity();
+                                            let items_c = items.clone();
+                                            let view_c = view.clone();
+                                            div()
+                                                .w(px(260.0))
+                                                .max_h(px(240.0))
+                                                .rounded_lg()
+                                                .bg(c(BG_PANEL))
+                                                .border_1()
+                                                .border_color(c(BORDER_STRONG))
+                                                .shadow(crate::views::modals::modal_shadow())
+                                                .p_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_0p5()
+                                                .children(items_c.into_iter().enumerate().map(
+                                                    move |(ix, (name, root, is_active))| {
+                                                        let pop_item = pop.clone();
+                                                        let view_item = view_c.clone();
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "code-log-repo-opt-{ix}"
+                                                            )))
+                                                            .w_full()
+                                                            .px_2()
+                                                            .py_1()
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .bg(if is_active {
+                                                                c(ACCENT_BLUE_BG)
+                                                            } else {
+                                                                c(BG_PANEL)
+                                                            })
+                                                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap_2()
+                                                            .on_click(move |_, window, cx| {
+                                                                pop_item.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                let r = root.clone();
+                                                                let _ = view_item.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.git.log_branch_filter =
+                                                                            None;
+                                                                        this.select_active_git_repo(
+                                                                            r, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .text_size(fs(11.5))
+                                                                    .text_color(if is_active {
+                                                                        c(ACCENT_BLUE)
+                                                                    } else {
+                                                                        c(TEXT_PRIMARY)
+                                                                    })
+                                                                    .child(name),
+                                                            )
+                                                            .when(is_active, |row| {
+                                                                row.child(
+                                                                    icon(IconName::Check, 11.5)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            })
+                                                    },
+                                                ))
+                                        }),
                                 )
                             })
                             .child(
@@ -314,99 +399,6 @@ impl CodeWorkbenchView {
                         cx,
                     )),
             )
-            // Equal-width inline dropdown menu for multi-repo selection when opened
-            .when(repo_menu_open, |d| {
-                d.child(
-                    div()
-                        .id("code-log-repo-dropdown-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .pt(px(30.0))
-                        .pl(px(52.0))
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.git.log_repo_menu_open = false;
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(236.0))
-                                .max_h(px(220.0))
-                                .rounded_lg()
-                                .bg(c(BG_PANEL))
-                                .border_1()
-                                .border_color(c(BORDER_STRONG))
-                                .shadow(crate::views::modals::modal_shadow())
-                                .p_1()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation()
-                                })
-                                .children(self.git.repos.iter().enumerate().map(|(ix, repo)| {
-                                    let is_active = active_repo
-                                        .as_ref()
-                                        .is_some_and(|r| r.host_root == repo.host_root);
-                                    let root = repo.host_root.clone();
-                                    let branch_hint = self
-                                        .git
-                                        .snapshots
-                                        .iter()
-                                        .find(|s| s.repo.host_root == repo.host_root)
-                                        .map(|s| s.branch.display_name());
-                                    div()
-                                        .id(SharedString::from(format!("code-log-repo-opt-{ix}")))
-                                        .w_full()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .bg(if is_active {
-                                            c(ACCENT_BLUE_BG)
-                                        } else {
-                                            c(BG_PANEL)
-                                        })
-                                        .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_1p5()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.git.log_repo_menu_open = false;
-                                            this.git.log_branch_filter = None;
-                                            this.select_active_git_repo(root.clone(), cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(fs(11.5))
-                                                .text_color(if is_active {
-                                                    c(ACCENT_BLUE)
-                                                } else {
-                                                    c(TEXT_PRIMARY)
-                                                })
-                                                .child(repo.name.clone()),
-                                        )
-                                        .when_some(branch_hint, |r, br| {
-                                            r.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .max_w(px(90.0))
-                                                    .truncate()
-                                                    .text_size(fs(10.0))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(br),
-                                            )
-                                        })
-                                })),
-                        ),
-                )
-            })
     }
 
     fn render_git_log_branches_column(&self, cx: &mut Context<Self>) -> impl IntoElement {

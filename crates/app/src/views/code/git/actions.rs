@@ -35,7 +35,46 @@ impl CodeWorkbenchView {
     pub fn select_commit_panel_tab(&mut self, tab: CommitPanelTab, cx: &mut Context<Self>) {
         self.git.commit_tab = tab;
         self.git.feedback = None;
+        if tab == CommitPanelTab::Stash {
+            self.ensure_default_stash_selected(cx);
+        }
         cx.notify();
+    }
+
+    pub fn open_create_stash_in_tab(&mut self, cx: &mut Context<Self>) {
+        self.git.commit_tab = CommitPanelTab::Stash;
+        self.git.show_create_stash_form = true;
+        self.git.feedback = None;
+        self.ensure_default_stash_selected(cx);
+        cx.notify();
+    }
+
+    /// Ensures the first available stash across all repositories is selected and its file
+    /// preview is loaded when entering the IDEA Stash tab.
+    pub fn ensure_default_stash_selected(&mut self, cx: &mut Context<Self>) {
+        let current_valid = self.git.expanded_stash.as_ref().is_some_and(|(root, r)| {
+            self.git
+                .snapshots
+                .iter()
+                .any(|s| &s.repo.host_root == root && s.stashes.iter().any(|st| &st.reference == r))
+        });
+        if current_valid {
+            if let Some((root, r)) = self.git.expanded_stash.clone()
+                && !self.git.stash_files_cache.contains_key(&(root.clone(), r.clone()))
+            {
+                self.select_stash(root, r, cx);
+            }
+            return;
+        }
+        if let Some((root, r)) = self.git.snapshots.iter().find_map(|s| {
+            s.stashes
+                .first()
+                .map(|st| (s.repo.host_root.clone(), st.reference.clone()))
+        }) {
+            self.select_stash(root, r, cx);
+        } else {
+            self.git.expanded_stash = None;
+        }
     }
 
     pub fn set_diff_view_mode(&mut self, mode: DiffViewMode, cx: &mut Context<Self>) {
@@ -123,6 +162,10 @@ impl CodeWorkbenchView {
                 }
 
                 this.git.sync_checked_with_snapshots();
+
+                if this.git.commit_tab == CommitPanelTab::Stash {
+                    this.ensure_default_stash_selected(cx);
+                }
 
                 if this.git.log_open && this.git.log_commits.is_empty() && !this.git.repos.is_empty()
                 {
@@ -566,19 +609,15 @@ impl CodeWorkbenchView {
         .detach();
     }
 
-    pub fn toggle_stash_expand(
+    pub fn select_stash(
         &mut self,
         repo_root: PathBuf,
         stash_ref: String,
         cx: &mut Context<Self>,
     ) {
         let key = (repo_root.clone(), stash_ref.clone());
-        if self.git.expanded_stash.as_ref() == Some(&key) {
-            self.git.expanded_stash = None;
-            cx.notify();
-            return;
-        }
         self.git.expanded_stash = Some(key.clone());
+        self.git.stash_files_collapsed = false;
         if self.git.stash_files_cache.contains_key(&key) {
             cx.notify();
             return;

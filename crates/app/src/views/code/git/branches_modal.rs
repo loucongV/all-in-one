@@ -36,7 +36,7 @@ const REPO_SWATCH_PALETTE: &[u32] = &[
     0x5B82C4, // slate blue
 ];
 
-fn repo_swatch_color(index: usize) -> u32 {
+pub(super) fn repo_swatch_color(index: usize) -> u32 {
     REPO_SWATCH_PALETTE[index % REPO_SWATCH_PALETTE.len()]
 }
 

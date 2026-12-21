@@ -247,12 +247,36 @@ impl LspPool {
         }
     }
 
+    pub async fn has_ready_server(&self, subproject: &SubprojectKey) -> bool {
+        self.servers_for(subproject)
+            .await
+            .iter()
+            .any(|s| matches!(s.status, ide_core::event::ServerStatus::Ready))
+    }
+
     pub async fn goto_definition(&self, doc: &OpenedDoc, pos: Pos) -> Result<Vec<Location>> {
         let manager = self.get_or_create(&doc.subproject).await;
         manager
             .goto(doc.doc_id, pos, GotoKind::Definition)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Interactive `goto_definition` bounded by `timeout`; returns immediately when no server
+    /// for this subproject is `Ready` so jumps never stall behind a cold or missing LSP.
+    pub async fn goto_definition_fast(
+        &self,
+        doc: &OpenedDoc,
+        pos: Pos,
+        timeout: Duration,
+    ) -> Vec<Location> {
+        if !self.has_ready_server(&doc.subproject).await {
+            return Vec::new();
+        }
+        match tokio::time::timeout(timeout, self.goto_definition(doc, pos)).await {
+            Ok(Ok(locs)) => locs,
+            _ => Vec::new(),
+        }
     }
 
     pub async fn goto_implementation(&self, doc: &OpenedDoc, pos: Pos) -> Result<Vec<Location>> {
@@ -263,12 +287,37 @@ impl LspPool {
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
+    /// Interactive `goto_implementation` bounded by `timeout`; skips immediately if no server
+    /// is `Ready`.
+    pub async fn goto_implementation_fast(
+        &self,
+        doc: &OpenedDoc,
+        pos: Pos,
+        timeout: Duration,
+    ) -> Vec<Location> {
+        if !self.has_ready_server(&doc.subproject).await {
+            return Vec::new();
+        }
+        match tokio::time::timeout(timeout, self.goto_implementation(doc, pos)).await {
+            Ok(Ok(locs)) => locs,
+            _ => Vec::new(),
+        }
+    }
+
     pub async fn hover(&self, doc: &OpenedDoc, pos: Pos) -> Result<Option<Hover>> {
+        if !self.has_ready_server(&doc.subproject).await {
+            return Ok(None);
+        }
         let manager = self.get_or_create(&doc.subproject).await;
-        manager
-            .hover(doc.doc_id, pos, CancellationToken::new())
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))
+        match tokio::time::timeout(
+            Duration::from_millis(700),
+            manager.hover(doc.doc_id, pos, CancellationToken::new()),
+        )
+        .await
+        {
+            Ok(res) => res.map_err(|e| anyhow::anyhow!("{e}")),
+            Err(_) => Ok(None),
+        }
     }
 
     pub async fn document_symbols(&self, doc: &OpenedDoc) -> Result<Option<Vec<OutlineItem>>> {
@@ -436,20 +485,56 @@ impl CodeKernel {
     }
 
     /// Extracts the identifier under 0-based `(line, col_utf16)` and queries `ProjectIndex`
-    /// for in-workspace symbol definitions (useful while LSP is warming up or installing).
+    /// for in-workspace symbol definitions (instant in-memory lookup used while LSP is warming
+    /// up, missing, or unresponsive).
     pub fn index_fallback_definitions(
         index: &ProjectIndex,
         text: &str,
         line: u32,
         col_utf16: u32,
         current_path: &Path,
+        subproject_root: Option<&Path>,
     ) -> Vec<Location> {
         let Some((ident, _word_range)) = identifier_at_pos(text, line, col_utf16) else {
             return Vec::new();
         };
-        let mut hits = index.symbols_named(&ident, None, 24);
-        // Prefer actual definitions over forward declarations / prototypes.
-        hits.sort_by_key(|m| !m.definition);
+        let mut hits = index.symbols_named(&ident, None, 48);
+        if hits.is_empty() {
+            return Vec::new();
+        }
+        // Extract imported package hints (e.g. `import com.foo.bar.MyService;` -> `com/foo/bar/MyService`)
+        // so Java / Kotlin / TS jumps prefer the exact imported file in multi-repo workspaces.
+        let import_suffixes: Vec<String> = text
+            .lines()
+            .take(160)
+            .filter_map(|raw| {
+                let trimmed = raw.trim();
+                let rest = trimmed.strip_prefix("import ")?.trim_end_matches(';').trim();
+                let rest = rest.strip_prefix("static ").unwrap_or(rest).trim();
+                if rest.ends_with(&format!(".{ident}")) {
+                    Some(rest.replace('.', "/"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        hits.sort_by_key(|m| {
+            let p = Path::new(m.path.as_os_str());
+            let norm = p.to_string_lossy().replace('\\', "/");
+            let matches_import = !import_suffixes.is_empty()
+                && import_suffixes
+                    .iter()
+                    .any(|sfx| norm.contains(sfx.as_str()));
+            let in_same_file = p == current_path;
+            let in_subproject = subproject_root.is_some_and(|root| p.starts_with(root));
+            (
+                !matches_import,
+                !m.definition,
+                !in_same_file,
+                !in_subproject,
+            )
+        });
         hits.into_iter()
             .filter(|m| {
                 !(Path::new(m.path.as_os_str()) == current_path
@@ -457,6 +542,7 @@ impl CodeKernel {
                     && col_utf16 >= m.range.start.col
                     && col_utf16 <= m.range.end.col)
             })
+            .take(24)
             .map(|m| Location::file(m.path.into_path_buf(), m.range))
             .collect()
     }

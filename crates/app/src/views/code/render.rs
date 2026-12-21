@@ -1390,14 +1390,55 @@ impl CodeWorkbenchView {
                         };
 
                         let editor_path = path.clone();
+                        let hovering_gutter_icon = self
+                            .hovered_gutter_nav
+                            .as_ref()
+                            .is_some_and(|(p, _)| p == &path);
                         let make_editor = || {
                             let click_path = editor_path.clone();
+                            let move_path = editor_path.clone();
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
                                 .h_full()
                                 .bg(c(EDITOR_BG))
+                                .on_mouse_move(cx.listener(
+                                    move |this, ev: &gpui::MouseMoveEvent, _window, cx| {
+                                        let hit = this
+                                            .buffers
+                                            .get(&move_path)
+                                            .and_then(|b| b.editor.read(cx).hit_test(ev.position));
+                                        let next = if let Some(hit) = hit
+                                            && matches!(
+                                                hit.area,
+                                                InputHitArea::Gutter {
+                                                    column: Some(GutterColumn::Icons),
+                                                    ..
+                                                }
+                                            )
+                                            && let Some(row) = hit.row
+                                            && this
+                                                .buffers
+                                                .get(&move_path)
+                                                .and_then(|b| {
+                                                    b.gutter_nav_markers.read().ok().map(|m| {
+                                                        m.iter().any(|mk| mk.line == row as u32)
+                                                    })
+                                                })
+                                                .unwrap_or(false)
+                                        {
+                                            Some((move_path.clone(), row as u32))
+                                        } else {
+                                            None
+                                        };
+                                        if this.hovered_gutter_nav != next {
+                                            this.hovered_gutter_nav = next;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(
@@ -1448,6 +1489,28 @@ impl CodeWorkbenchView {
                                         .bordered(false)
                                         .readonly(buf.readonly),
                                 )
+                                // Paint a non-blocking pointing-hand cursor over clickable gutter nav icons
+                                // (`I↓` / `I↑`) after `Editor` so it overrides the default gutter arrow.
+                                .when(hovering_gutter_icon, |d| {
+                                    d.child(
+                                        gpui::canvas(
+                                            |bounds, window, _cx| {
+                                                window.insert_hitbox(
+                                                    bounds,
+                                                    gpui::HitboxBehavior::Normal,
+                                                )
+                                            },
+                                            |_bounds, hitbox, window, _cx| {
+                                                window.set_cursor_style(
+                                                    gpui::CursorStyle::PointingHand,
+                                                    &hitbox,
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                })
                         };
 
                         match md_mode {

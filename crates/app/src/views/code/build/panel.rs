@@ -343,7 +343,7 @@ impl CodeWorkbenchView {
         proj: &BuildProject,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let collapsed = self.build.collapsed_projects.contains(&proj.id);
+        let collapsed = !self.build.expanded_projects.contains(&proj.id);
         let toggle_id = proj.id.clone();
         let kind_color = build_kind_color(proj.kind);
         let quick_proj = proj.clone();
@@ -385,8 +385,8 @@ impl CodeWorkbenchView {
                     .items_center()
                     .gap_1p5()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.build.collapsed_projects.remove(&toggle_id) {
-                            this.build.collapsed_projects.insert(toggle_id.clone());
+                        if !this.build.expanded_projects.remove(&toggle_id) {
+                            this.build.expanded_projects.insert(toggle_id.clone());
                         }
                         cx.notify();
                     }))
