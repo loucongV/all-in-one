@@ -835,9 +835,21 @@ impl WorkbenchService {
                 .ok_or_else(|| anyhow!("project not found"))?
         };
 
+        let clipboard_dir = std::env::temp_dir().join("all-in-one").join("clipboard");
         let mut images = Vec::new();
         for p in &image_paths {
-            let bytes = project.env.read_file_bytes(p, 15 * 1024 * 1024).await?;
+            // Clipboard images are always materialized on the host OS; when a Linux host
+            // drives another WSL distro, read them locally instead of through the target distro.
+            let bytes = if project.env.is_wsl()
+                && !cfg!(windows)
+                && std::path::Path::new(p).starts_with(&clipboard_dir)
+            {
+                aio_platform::env::ExecutionEnv::Local
+                    .read_file_bytes(p, 15 * 1024 * 1024)
+                    .await?
+            } else {
+                project.env.read_file_bytes(p, 15 * 1024 * 1024).await?
+            };
             let mime = guess_image_mime(p).to_string();
             let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
             images.push(ImageAttachment {
@@ -966,11 +978,12 @@ impl WorkbenchService {
             };
         };
 
-        let resolved = if raw_path.starts_with('/') {
-            raw_path.to_string()
-        } else {
-            format!("{}/{}", snap.record.cwd.trim_end_matches('/'), raw_path)
-        };
+        let resolved =
+            if raw_path.starts_with('/') || aio_platform::env::is_windows_host_path(raw_path) {
+                raw_path.to_string()
+            } else {
+                format!("{}/{}", snap.record.cwd.trim_end_matches('/'), raw_path)
+            };
 
         if is_image_path(&resolved) {
             let host_path = project.env.to_host_path(&resolved);

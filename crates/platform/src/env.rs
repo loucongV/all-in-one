@@ -295,8 +295,21 @@ impl ExecutionEnv {
     }
 }
 
+/// Returns `true` when `path` is already a Windows host path (drive-letter path
+/// like `C:\...` / `C:/...` or UNC / extended path like `\\wsl.localhost\...` / `\\?\...`).
+pub fn is_windows_host_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.starts_with(br"\\") {
+        return true;
+    }
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/'))
+}
+
 pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool) -> PathBuf {
-    if !is_windows_host {
+    if !is_windows_host || is_windows_host_path(env_path) {
         return PathBuf::from(env_path);
     }
     let trimmed = env_path.trim_start_matches('/');
@@ -417,6 +430,34 @@ mod tests {
     fn maps_legacy_wsl_dollar_unc_to_posix() {
         let posix = map_host_to_wsl_path("Ubuntu", r"\\wsl$\Ubuntu\tmp\chart.png");
         assert_eq!(posix, "/tmp/chart.png");
+    }
+
+    #[test]
+    fn preserves_existing_windows_host_paths_when_mapping_for_wsl() {
+        let clipboard =
+            r"C:\Users\alice\AppData\Local\Temp\all-in-one\clipboard\paste-1700000000000-0.png";
+        assert!(is_windows_host_path(clipboard));
+        assert_eq!(
+            map_wsl_to_host_path("Ubuntu-24.04", clipboard, true).to_string_lossy(),
+            clipboard
+        );
+
+        let forward_drive = "D:/screenshots/demo.png";
+        assert!(is_windows_host_path(forward_drive));
+        assert_eq!(
+            map_wsl_to_host_path("Ubuntu-24.04", forward_drive, true).to_string_lossy(),
+            forward_drive
+        );
+
+        let unc = r"\\wsl.localhost\Ubuntu-24.04\home\liqin\shot.png";
+        assert!(is_windows_host_path(unc));
+        assert_eq!(
+            map_wsl_to_host_path("Ubuntu-24.04", unc, true).to_string_lossy(),
+            unc
+        );
+
+        assert!(!is_windows_host_path("/home/liqin/shot.png"));
+        assert!(!is_windows_host_path("relative/path.png"));
     }
 
     #[test]

@@ -643,16 +643,26 @@ impl AioApp {
     }
 
     pub fn open_attach_image_modal(&mut self, cx: &mut Context<Self>) {
-        let start = self
+        let project = self
             .current_snapshot()
-            .map(|s| s.record.cwd)
+            .and_then(|s| self.service.get_project(&s.record.project_id))
             .or_else(|| {
                 self.selected_project_id
                     .as_deref()
                     .and_then(|pid| self.service.get_project(pid))
-                    .map(|p| p.root_path)
+            });
+        let raw_start = self
+            .current_snapshot()
+            .map(|s| s.record.cwd)
+            .or_else(|| project.as_ref().map(|p| p.root_path.clone()));
+        let start = raw_start
+            .map(|dir| {
+                project
+                    .as_ref()
+                    .map(|p| p.env.to_host_path(&dir).to_string_lossy().into_owned())
+                    .unwrap_or(dir)
             })
-            .or_else(|| std::env::var("HOME").ok())
+            .or_else(|| dirs::home_dir().map(|d| d.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "/".to_string());
         self.image_browse_dir = start;
         self.modal_error = None;

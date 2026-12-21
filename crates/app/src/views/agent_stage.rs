@@ -921,7 +921,9 @@ impl AioApp {
                                         .gap_2()
                                         .children(self.pending_images.iter().enumerate().map(
                                             |(idx, path)| {
-                                                let fname = std::path::Path::new(path)
+                                                let host_path =
+                                                    self.current_project_env().to_host_path(path);
+                                                let fname = host_path
                                                     .file_name()
                                                     .and_then(|n| n.to_str())
                                                     .unwrap_or("image")
@@ -941,7 +943,7 @@ impl AioApp {
                                                     .items_center()
                                                     .gap_2()
                                                     .child(
-                                                        img(PathBuf::from(path))
+                                                        img(host_path)
                                                             .w(px(30.0))
                                                             .h(px(30.0))
                                                             .rounded_md(),
@@ -1790,13 +1792,14 @@ impl AioApp {
                                 .child(text.clone()),
                         )
                         .when(!image_paths.is_empty(), |d| {
+                            let env = self.current_project_env();
                             d.child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .gap_2()
                                     .children(image_paths.iter().map(|p| {
-                                        img(PathBuf::from(p))
+                                        img(env.to_host_path(p))
                                             .max_h(px(160.0))
                                             .rounded_md()
                                     })),
