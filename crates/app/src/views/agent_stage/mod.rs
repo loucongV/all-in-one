@@ -1420,13 +1420,53 @@ mod tests {
 
         let parsed = super::timeline::parse_interactive_choices(prompt_text)
             .expect("should parse [1]..[3] choice prompt");
-        assert!(parsed.preamble.contains("请确认要推送的镜像地址"));
-        assert_eq!(parsed.options.len(), 3);
-        assert!(parsed.options[0].recommended);
-        assert_eq!(parsed.options[0].number, 1);
-        assert!(parsed.options[0].label.starts_with("registry.example.com/library/app:0.1.0"));
-        assert!(!parsed.options[1].recommended);
-        assert_eq!(parsed.options[2].number, 3);
+        assert_eq!(parsed.questions.len(), 1);
+        assert!(parsed.questions[0].prompt.contains("请确认要推送的镜像地址"));
+        assert_eq!(parsed.questions[0].options.len(), 3);
+        assert!(parsed.questions[0].options[0].recommended);
+        assert_eq!(parsed.questions[0].options[0].number, 1);
+        assert!(
+            parsed.questions[0].options[0]
+                .label
+                .starts_with("registry.example.com/library/app:0.1.0")
+        );
+        assert!(!parsed.questions[0].options[1].recommended);
+        assert_eq!(parsed.questions[0].options[2].number, 3);
+
+        // Multi-question ask_question prompt must parse EVERY question instead of only the last one.
+        let multi = "\
+知识库首版（MVP）包含哪些条目类型？
+
+- [1] (Recommended) 4 种全带：凭证 + 命令 + 笔记 + 常用链接
+- [2] 只做 3 种：凭证 + 命令 + 笔记
+
+密码/凭证的加密与解锁方式偏好？
+
+- [1] (Recommended) 本机系统加密静默读取
+- [2] 增加主密码解锁
+
+将凭证引用给 AI Agent 时，聊天界面如何展示？
+
+- [1] (Recommended) 聊天记录脱敏展示
+- [2] 按普通文本明文插入
+
+敲定以上选项后的下一步？
+
+- [1] (Recommended) 确认后直接开始分步实现
+- [2] 先输出详细设计方案";
+
+        let multi_parsed = super::timeline::parse_interactive_choices(multi)
+            .expect("should parse all 4 ask_question blocks");
+        assert!(multi_parsed.preamble.is_empty());
+        assert_eq!(multi_parsed.questions.len(), 4);
+        assert!(multi_parsed.questions[0].prompt.contains("条目类型"));
+        assert!(multi_parsed.questions[1].prompt.contains("加密与解锁"));
+        assert!(multi_parsed.questions[2].prompt.contains("聊天界面"));
+        assert!(multi_parsed.questions[3].prompt.contains("下一步"));
+        for q in &multi_parsed.questions {
+            assert_eq!(q.options.len(), 2);
+            assert!(q.options[0].recommended);
+        }
 
         // Regular numbered weekly summary without question/bracket format must stay plain Markdown.
         let report = "本周主要完成了以下事项：\n\n1. 修复数据库连接超时\n2. 优化构建缓存";

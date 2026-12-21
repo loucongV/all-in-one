@@ -82,13 +82,28 @@ pub(super) struct ChoiceOption {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct InteractiveChoicePrompt {
-    pub preamble: String,
+pub(super) struct ChoiceQuestion {
+    pub prompt: String,
     pub options: Vec<ChoiceOption>,
 }
 
-/// Detects numbered multiple-choice prompts emitted by agents (including `agy --acp`'s
-/// `ask_question` format: `- [1] (Recommended) ...`, `- [2] ...`, `• [1] ...`, `1. ...`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct InteractiveChoicePrompt {
+    pub preamble: String,
+    pub questions: Vec<ChoiceQuestion>,
+}
+
+struct RawChoiceBlock {
+    start_line: usize,
+    end_line: usize,
+    options: Vec<ChoiceOption>,
+    has_bracket_style: bool,
+    has_recommended: bool,
+}
+
+/// Detects single- or multi-question numbered multiple-choice prompts emitted by agents
+/// (including `agy --acp`'s `ask_question` format: `- [1] (Recommended) ...`, `- [2] ...`,
+/// `• [1] ...`, `1. ...`).
 pub(super) fn parse_interactive_choices(text: &str) -> Option<InteractiveChoicePrompt> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() < 2 {
@@ -104,93 +119,189 @@ pub(super) fn parse_interactive_choices(text: &str) -> Option<InteractiveChoiceP
         return None;
     }
 
-    // Walk backward collecting contiguous option blocks (supporting wrapped continuation lines).
-    let mut options_rev: Vec<ChoiceOption> = Vec::new();
-    let mut first_option_line = end;
-    let mut cur = end;
-    let mut continuation: Vec<&str> = Vec::new();
-    let mut has_bracket_style = false;
-    let mut has_recommended = false;
+    // Forward scan collecting every contiguous sequential `1..=N` option block.
+    let mut blocks: Vec<RawChoiceBlock> = Vec::new();
+    let mut i = 0;
+    while i < end {
+        let trimmed = lines[i].trim();
+        if let Some((1, first_rest, first_bracket)) = parse_choice_line(trimmed) {
+            let start_line = i;
+            let mut options: Vec<ChoiceOption> = Vec::new();
+            let mut has_bracket_style = first_bracket;
+            let mut has_recommended = false;
+            let mut cur_num: usize = 1;
+            let mut cur_text = first_rest.to_owned();
+            let mut cont_lines = 0usize;
+            let mut last_opt_line = i;
+            i += 1;
 
-    while cur > 0 {
-        cur -= 1;
-        let trimmed = lines[cur].trim();
-        if trimmed.is_empty() {
-            if !options_rev.is_empty() {
+            while i < end {
+                let t = lines[i].trim();
+                if t.is_empty() {
+                    // Allow a single blank line inside a loose Markdown list ONLY when the next
+                    // non-empty line continues the sequential numbering (`cur_num + 1`).
+                    let mut look = i + 1;
+                    while look < end && lines[look].trim().is_empty() {
+                        look += 1;
+                    }
+                    if look < end
+                        && let Some((next_num, _, _)) = parse_choice_line(lines[look].trim())
+                        && next_num == cur_num + 1
+                    {
+                        i = look;
+                        continue;
+                    }
+                    break;
+                }
+
+                if let Some((num, rest, is_bracket)) = parse_choice_line(t) {
+                    if num == cur_num + 1 && options.len() < 8 {
+                        let (label, rec) = strip_recommended_tag(&cur_text);
+                        if label.is_empty() {
+                            options.clear();
+                            break;
+                        }
+                        has_recommended |= rec;
+                        options.push(ChoiceOption {
+                            number: cur_num,
+                            label,
+                            recommended: rec,
+                        });
+                        has_bracket_style |= is_bracket;
+                        cur_num = num;
+                        cur_text = rest.to_owned();
+                        cont_lines = 0;
+                        last_opt_line = i;
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+
+                // Wrapped continuation line inside the current option (never swallow a question
+                // heading ending with `?`/`？` or a line immediately preceding `[1]`).
+                let next_starts_new_block = (i + 1..end)
+                    .find(|&k| !lines[k].trim().is_empty())
+                    .and_then(|k| parse_choice_line(lines[k].trim()))
+                    .is_some_and(|(n, _, _)| n == 1);
+                if cont_lines < 2
+                    && !t.ends_with('?')
+                    && !t.ends_with('？')
+                    && !next_starts_new_block
+                {
+                    cur_text.push(' ');
+                    cur_text.push_str(t);
+                    cont_lines += 1;
+                    last_opt_line = i;
+                    i += 1;
+                    continue;
+                }
                 break;
             }
-            continue;
+
+            let (label, rec) = strip_recommended_tag(&cur_text);
+            if !label.is_empty() {
+                has_recommended |= rec;
+                options.push(ChoiceOption {
+                    number: cur_num,
+                    label,
+                    recommended: rec,
+                });
+            }
+
+            if options.len() >= 2 && options.len() <= 8 {
+                blocks.push(RawChoiceBlock {
+                    start_line,
+                    end_line: last_opt_line + 1,
+                    options,
+                    has_bracket_style,
+                    has_recommended,
+                });
+                i = last_opt_line + 1;
+                continue;
+            }
         }
-        if let Some((num, rest, is_bracket)) = parse_choice_line(trimmed) {
-            let mut full = rest.to_owned();
-            if !continuation.is_empty() {
-                continuation.reverse();
-                for cont in &continuation {
-                    full.push(' ');
-                    full.push_str(cont);
-                }
-                continuation.clear();
-            }
-            let (label, recommended) = strip_recommended_tag(&full);
-            if label.is_empty() {
-                return None;
-            }
-            has_bracket_style |= is_bracket;
-            has_recommended |= recommended;
-            options_rev.push(ChoiceOption {
-                number: num,
-                label,
-                recommended,
-            });
-            first_option_line = cur;
-        } else if !options_rev.is_empty() {
-            // Stop before the question preamble once we have started collecting options.
-            break;
-        } else if continuation.len() < 2 && !trimmed.ends_with('？') && !trimmed.ends_with('?') {
-            // Allow at most 2 wrapped lines inside the last option.
-            continuation.push(trimmed);
+        i += 1;
+    }
+
+    // Must have at least one valid choice block, and the last block must reach the end of
+    // non-empty content so numbered lists embedded mid-report are never hijacked.
+    let last_end = blocks.last()?.end_line;
+    if last_end < end {
+        return None;
+    }
+
+    let mut preamble = String::new();
+    let mut questions = Vec::with_capacity(blocks.len());
+    let mut prev_end = 0usize;
+
+    for (idx, block) in blocks.into_iter().enumerate() {
+        let header_slice = &lines[prev_end..block.start_line];
+        let (block_preamble, prompt) = if idx == 0 {
+            split_preamble_and_question(header_slice)
         } else {
+            (String::new(), header_slice.join("\n").trim().to_owned())
+        };
+        if idx == 0 {
+            preamble = block_preamble;
+        }
+        if prompt.is_empty() {
             return None;
         }
-    }
 
-    if options_rev.len() < 2 || options_rev.len() > 8 {
-        return None;
-    }
-    options_rev.reverse();
+        // For plain `1. ...` lists (without `[1]` brackets or `(Recommended)`), require explicit
+        // choice cues so ordinary numbered reports stay plain Markdown.
+        let cue_source = if idx == 0 && !preamble.is_empty() {
+            format!("{preamble}\n{prompt}")
+        } else {
+            prompt.clone()
+        };
+        let asks_choice = cue_source.contains('？')
+            || cue_source.contains('?')
+            || cue_source.contains("请确认")
+            || cue_source.contains("请选择")
+            || cue_source.contains("选 Other")
+            || cue_source.contains("希望")
+            || cue_source.contains("哪一种")
+            || cue_source.contains("哪个");
 
-    // Must be strictly sequential starting at 1 (`1, 2, 3, ...`).
-    for (idx, opt) in options_rev.iter().enumerate() {
-        if opt.number != idx + 1 {
+        if !block.has_bracket_style && !block.has_recommended && !asks_choice {
             return None;
         }
+
+        questions.push(ChoiceQuestion {
+            prompt,
+            options: block.options,
+        });
+        prev_end = block.end_line;
     }
 
-    let preamble = lines[..first_option_line].join("\n").trim().to_owned();
-    if preamble.is_empty() {
-        return None;
-    }
-
-    // For plain `1. ...` lists (without `[1]` brackets), only convert into interactive buttons
-    // when the message explicitly looks like a choice prompt (has a Recommended tag or ends
-    // with a question / choice cue) so normal numbered reports are never hijacked.
-    let preamble_asks_choice = preamble.contains('？')
-        || preamble.contains('?')
-        || preamble.contains("请确认")
-        || preamble.contains("请选择")
-        || preamble.contains("选 Other")
-        || preamble.contains("希望")
-        || preamble.contains("哪一种")
-        || preamble.contains("哪个");
-
-    if !has_bracket_style && !has_recommended && !preamble_asks_choice {
+    if questions.is_empty() {
         return None;
     }
 
     Some(InteractiveChoicePrompt {
         preamble,
-        options: options_rev,
+        questions,
     })
+}
+
+/// Splits leading lines before the first option block into `(optional_preamble, question_prompt)`.
+fn split_preamble_and_question(lines: &[&str]) -> (String, String) {
+    let mut end = lines.len();
+    while end > 0 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    if end == 0 {
+        return (String::new(), String::new());
+    }
+    let mut q_start = end;
+    while q_start > 0 && !lines[q_start - 1].trim().is_empty() {
+        q_start -= 1;
+    }
+    let prompt = lines[q_start..end].join("\n").trim().to_owned();
+    let preamble = lines[..q_start].join("\n").trim().to_owned();
+    (preamble, prompt)
 }
 
 fn parse_choice_line(trimmed: &str) -> Option<(usize, &str, bool)> {
@@ -493,11 +604,20 @@ impl AioApp {
                     .then(|| parse_interactive_choices(text))
                     .flatten();
                 let markdown_body = match interactive_prompt.as_ref() {
+                    Some(prompt) if prompt.questions.len() == 1 => {
+                        let combined = if prompt.preamble.is_empty() {
+                            prompt.questions[0].prompt.clone()
+                        } else {
+                            format!("{}\n\n{}", prompt.preamble, prompt.questions[0].prompt)
+                        };
+                        crate::views::markdown::normalize_cjk_markdown_emphasis(&combined)
+                    }
                     Some(prompt) => {
                         crate::views::markdown::normalize_cjk_markdown_emphasis(&prompt.preamble)
                     }
                     None => cached_markdown,
                 };
+                let choice_key = format!("{session_id}:{idx}");
 
                 // Clean borderless editorial column directly on canvas
                 div()
@@ -507,163 +627,570 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_2p5()
-                    .child(
-                        TextView::markdown(
-                            SharedString::from(format!("md-{session_id}-{idx}")),
-                            markdown_body,
-                        )
-                        .selectable(true)
-                        .on_link_click(move |href, _ev, window, cx| {
-                            let target = href.to_string();
-                            if target.starts_with("http://") || target.starts_with("https://") {
-                                cx.open_url(&target);
-                                return;
-                            }
-                            if let Some(app) = weak_app.upgrade() {
-                                app.update(cx, |this, cx| {
-                                    this.open_preview(target, false, window, cx);
-                                });
-                            }
-                        }),
-                    )
-                    .when_some(interactive_prompt, |d, prompt| {
+                    .when(!markdown_body.trim().is_empty(), |d| {
                         d.child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap_1p5()
-                                .children(prompt.options.into_iter().map(|opt| {
-                                    let reply = format!("[{}] {}", opt.number, opt.label);
-                                    let rec = opt.recommended;
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "choice-opt-{session_id}-{idx}-{}",
-                                            opt.number
-                                        )))
-                                        .w_full()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_lg()
-                                        .cursor_pointer()
-                                        .bg(if rec { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-                                        .border_1()
-                                        .border_color(if rec {
-                                            c(ACCENT_BLUE)
-                                        } else {
-                                            c(BORDER_STRONG)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(if rec {
-                                                c(0x1D3354)
+                            TextView::markdown(
+                                SharedString::from(format!("md-{session_id}-{idx}")),
+                                markdown_body,
+                            )
+                            .selectable(true)
+                            .on_link_click(move |href, _ev, window, cx| {
+                                let target = href.to_string();
+                                if target.starts_with("http://") || target.starts_with("https://") {
+                                    cx.open_url(&target);
+                                    return;
+                                }
+                                if let Some(app) = weak_app.upgrade() {
+                                    app.update(cx, |this, cx| {
+                                        this.open_preview(target, false, window, cx);
+                                    });
+                                }
+                            }),
+                        )
+                    })
+                    .when_some(interactive_prompt, |d, mut prompt| {
+                        if prompt.questions.len() == 1 {
+                            let Some(q) = prompt.questions.pop() else {
+                                return d;
+                            };
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1p5()
+                                    .children(q.options.into_iter().map(|opt| {
+                                        let reply = format!("[{}] {}", opt.number, opt.label);
+                                        let rec = opt.recommended;
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "choice-opt-{session_id}-{idx}-{}",
+                                                opt.number
+                                            )))
+                                            .w_full()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .bg(if rec { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
+                                            .border_1()
+                                            .border_color(if rec {
+                                                c(ACCENT_BLUE)
                                             } else {
-                                                c(BG_HOVER)
+                                                c(BORDER_STRONG)
                                             })
-                                            .border_color(c(ACCENT_BLUE))
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.submit_quick_choice(reply.clone(), cx);
-                                        }))
-                                        .child(
+                                            .hover(|s| {
+                                                s.bg(if rec {
+                                                    c(0x1D3354)
+                                                } else {
+                                                    c(BG_HOVER)
+                                                })
+                                                .border_color(c(ACCENT_BLUE))
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.submit_quick_choice(reply.clone(), cx);
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .w(px(20.0))
+                                                            .h(px(20.0))
+                                                            .flex_shrink_0()
+                                                            .rounded_md()
+                                                            .bg(if rec {
+                                                                c(ACCENT_BLUE)
+                                                            } else {
+                                                                c(BG_PANEL)
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if rec {
+                                                                c(ACCENT_BLUE)
+                                                            } else {
+                                                                c(BORDER_SUBTLE)
+                                                            })
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .text_size(fs(11.0))
+                                                            .font_weight(
+                                                                gpui::FontWeight::SEMIBOLD,
+                                                            )
+                                                            .text_color(if rec {
+                                                                c(0xFFFFFF)
+                                                            } else {
+                                                                c(TEXT_SECONDARY)
+                                                            })
+                                                            .child(opt.number.to_string()),
+                                                    )
+                                                    .when(rec, |b| {
+                                                        b.child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.0))
+                                                                .rounded_sm()
+                                                                .flex_shrink_0()
+                                                                .bg(c(ACCENT_GREEN_BG))
+                                                                .text_size(fs(10.5))
+                                                                .font_weight(
+                                                                    gpui::FontWeight::MEDIUM,
+                                                                )
+                                                                .text_color(c(ACCENT_GREEN))
+                                                                .child("推荐"),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(fs(13.0))
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(opt.label),
+                                                    ),
+                                            )
+                                            .child(
+                                                icon(IconName::ArrowRight, 13.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            )
+                                    }))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "choice-other-{session_id}-{idx}"
+                                            )))
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .bg(c(BG_PANEL))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .hover(|s| {
+                                                s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG))
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_size(fs(12.0))
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.focus_composer(window, cx);
+                                            }))
+                                            .child(
+                                                icon(IconName::PenLine, 12.5)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            )
+                                            .child("其他（在下方输入框自定义回复）"),
+                                    ),
+                            )
+                        } else {
+                            // Multi-question prompt: select per question, then submit all answers together.
+                            let total_q = prompt.questions.len();
+                            let selections = self
+                                .pending_choice_selections
+                                .get(&choice_key)
+                                .cloned()
+                                .unwrap_or_else(|| vec![None; total_q]);
+                            let answered_count = (0..total_q)
+                                .filter(|&qi| selections.get(qi).copied().flatten().is_some())
+                                .count();
+                            let all_answered = answered_count == total_q;
+                            let recommended_nums: Vec<Option<usize>> = prompt
+                                .questions
+                                .iter()
+                                .map(|q| {
+                                    q.options
+                                        .iter()
+                                        .find(|o| o.recommended)
+                                        .map(|o| o.number)
+                                })
+                                .collect();
+                            let has_any_rec = recommended_nums.iter().any(Option::is_some);
+                            let submit_payload: Vec<(String, Vec<(usize, String)>)> = prompt
+                                .questions
+                                .iter()
+                                .map(|q| {
+                                    (
+                                        q.prompt.clone(),
+                                        q.options
+                                            .iter()
+                                            .map(|o| (o.number, o.label.clone()))
+                                            .collect(),
+                                    )
+                                })
+                                .collect();
+                            let key_rec = choice_key.clone();
+                            let key_submit = choice_key.clone();
+
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(fs(12.0))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!(
+                                                        "共 {total_q} 个问题，请逐题选择后统一提交（已选 {answered_count}/{total_q}）"
+                                                    )),
+                                            )
+                                            .when(has_any_rec, |row| {
+                                                let recs = recommended_nums.clone();
+                                                row.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "choice-rec-all-{session_id}-{idx}"
+                                                        )))
+                                                        .px_2p5()
+                                                        .py(px(3.0))
+                                                        .rounded_md()
+                                                        .cursor_pointer()
+                                                        .bg(c(ACCENT_GREEN_BG))
+                                                        .border_1()
+                                                        .border_color(c(0x1E4B32))
+                                                        .hover(|s| s.border_color(c(ACCENT_GREEN)))
+                                                        .text_size(fs(11.5))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(ACCENT_GREEN))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.select_all_recommended_choices(
+                                                                    key_rec.clone(),
+                                                                    recs.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child("一键选全部推荐"),
+                                                )
+                                            }),
+                                    )
+                                    .children(prompt.questions.into_iter().enumerate().map(
+                                        |(q_idx, q)| {
+                                            let chosen =
+                                                selections.get(q_idx).copied().flatten();
+                                            let key_q = choice_key.clone();
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
+                                                .w_full()
+                                                .p_3()
+                                                .rounded_xl()
+                                                .bg(c(BG_PANEL))
+                                                .border_1()
+                                                .border_color(if chosen.is_some() {
+                                                    c(0x2B4D7E)
+                                                } else {
+                                                    c(BORDER_SUBTLE)
+                                                })
                                                 .flex()
-                                                .items_center()
+                                                .flex_col()
                                                 .gap_2()
                                                 .child(
                                                     div()
-                                                        .w(px(20.0))
-                                                        .h(px(20.0))
-                                                        .flex_shrink_0()
-                                                        .rounded_md()
-                                                        .bg(if rec {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(BG_PANEL)
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if rec {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(BORDER_SUBTLE)
-                                                        })
                                                         .flex()
                                                         .items_center()
-                                                        .justify_center()
-                                                        .text_size(fs(11.0))
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .text_color(if rec {
-                                                            c(0xFFFFFF)
-                                                        } else {
-                                                            c(TEXT_SECONDARY)
-                                                        })
-                                                        .child(opt.number.to_string()),
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .px_1p5()
+                                                                .py(px(1.5))
+                                                                .rounded_sm()
+                                                                .flex_shrink_0()
+                                                                .bg(if chosen.is_some() {
+                                                                    c(ACCENT_GREEN_BG)
+                                                                } else {
+                                                                    c(BG_CARD)
+                                                                })
+                                                                .border_1()
+                                                                .border_color(if chosen.is_some() {
+                                                                    c(0x1E4B32)
+                                                                } else {
+                                                                    c(BORDER_STRONG)
+                                                                })
+                                                                .text_size(fs(10.5))
+                                                                .font_weight(
+                                                                    gpui::FontWeight::SEMIBOLD,
+                                                                )
+                                                                .text_color(if chosen.is_some() {
+                                                                    c(ACCENT_GREEN)
+                                                                } else {
+                                                                    c(TEXT_SECONDARY)
+                                                                })
+                                                                .child(format!(
+                                                                    "Q{}",
+                                                                    q_idx + 1
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(fs(13.0))
+                                                                .font_weight(
+                                                                    gpui::FontWeight::MEDIUM,
+                                                                )
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child(q.prompt),
+                                                        ),
                                                 )
-                                                .when(rec, |b| {
-                                                    b.child(
-                                                        div()
-                                                            .px_1p5()
-                                                            .py(px(1.0))
-                                                            .rounded_sm()
-                                                            .flex_shrink_0()
-                                                            .bg(c(ACCENT_GREEN_BG))
-                                                            .text_size(fs(10.5))
-                                                            .font_weight(
-                                                                gpui::FontWeight::MEDIUM,
-                                                            )
-                                                            .text_color(c(ACCENT_GREEN))
-                                                            .child("推荐"),
-                                                    )
-                                                })
                                                 .child(
                                                     div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_size(fs(13.0))
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child(opt.label),
-                                                ),
-                                        )
-                                        .child(
-                                            icon(IconName::ArrowRight, 13.0)
-                                                .text_color(c(TEXT_MUTED)),
-                                        )
-                                }))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "choice-other-{session_id}-{idx}"
-                                        )))
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_lg()
-                                        .cursor_pointer()
-                                        .bg(c(BG_PANEL))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .hover(|s| {
-                                            s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG))
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_size(fs(12.0))
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.focus_composer(window, cx);
-                                        }))
-                                        .child(
-                                            icon(IconName::PenLine, 12.5)
-                                                .text_color(c(TEXT_MUTED)),
-                                        )
-                                        .child("其他（在下方输入框自定义回复）"),
-                                ),
-                        )
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1p5()
+                                                        .children(q.options.into_iter().map(
+                                                            |opt| {
+                                                                let is_sel =
+                                                                    chosen == Some(opt.number);
+                                                                let rec = opt.recommended;
+                                                                let opt_num = opt.number;
+                                                                let key_opt = key_q.clone();
+                                                                div()
+                                                                    .id(SharedString::from(
+                                                                        format!(
+                                                                            "mq-{session_id}-{idx}-{q_idx}-{opt_num}"
+                                                                        ),
+                                                                    ))
+                                                                    .w_full()
+                                                                    .px_3()
+                                                                    .py_2()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .bg(if is_sel {
+                                                                        c(ACCENT_BLUE_BG)
+                                                                    } else {
+                                                                        c(BG_CARD)
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(if is_sel {
+                                                                        c(ACCENT_BLUE)
+                                                                    } else {
+                                                                        c(BORDER_SUBTLE)
+                                                                    })
+                                                                    .hover(|s| {
+                                                                        s.bg(if is_sel {
+                                                                            c(0x1D3354)
+                                                                        } else {
+                                                                            c(BG_HOVER)
+                                                                        })
+                                                                        .border_color(c(
+                                                                            ACCENT_BLUE,
+                                                                        ))
+                                                                    })
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_2()
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.select_multi_choice_option(
+                                                                                key_opt.clone(),
+                                                                                total_q,
+                                                                                q_idx,
+                                                                                opt_num,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                div()
+                                                                                    .w(px(20.0))
+                                                                                    .h(px(20.0))
+                                                                                    .flex_shrink_0()
+                                                                                    .rounded_md()
+                                                                                    .bg(if is_sel {
+                                                                                        c(ACCENT_BLUE)
+                                                                                    } else {
+                                                                                        c(BG_PANEL)
+                                                                                    })
+                                                                                    .border_1()
+                                                                                    .border_color(
+                                                                                        if is_sel {
+                                                                                            c(ACCENT_BLUE)
+                                                                                        } else {
+                                                                                            c(BORDER_SUBTLE)
+                                                                                        },
+                                                                                    )
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .justify_center()
+                                                                                    .text_size(fs(11.0))
+                                                                                    .font_weight(
+                                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                                    )
+                                                                                    .text_color(
+                                                                                        if is_sel {
+                                                                                            c(0xFFFFFF)
+                                                                                        } else {
+                                                                                            c(TEXT_SECONDARY)
+                                                                                        },
+                                                                                    )
+                                                                                    .child(
+                                                                                        opt_num
+                                                                                            .to_string(),
+                                                                                    ),
+                                                                            )
+                                                                            .when(rec, |b| {
+                                                                                b.child(
+                                                                                    div()
+                                                                                        .px_1p5()
+                                                                                        .py(px(1.0))
+                                                                                        .rounded_sm()
+                                                                                        .flex_shrink_0()
+                                                                                        .bg(c(ACCENT_GREEN_BG))
+                                                                                        .text_size(fs(10.5))
+                                                                                        .font_weight(
+                                                                                            gpui::FontWeight::MEDIUM,
+                                                                                        )
+                                                                                        .text_color(c(ACCENT_GREEN))
+                                                                                        .child("推荐"),
+                                                                                )
+                                                                            })
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .text_size(fs(12.5))
+                                                                                    .text_color(c(
+                                                                                        TEXT_PRIMARY,
+                                                                                    ))
+                                                                                    .child(
+                                                                                        opt.label,
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .when(is_sel, |row| {
+                                                                        row.child(
+                                                                            icon(
+                                                                                IconName::Check,
+                                                                                13.5,
+                                                                            )
+                                                                            .text_color(c(
+                                                                                ACCENT_BLUE,
+                                                                            )),
+                                                                        )
+                                                                    })
+                                                            },
+                                                        )),
+                                                )
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .pt_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "choice-other-{session_id}-{idx}"
+                                                    )))
+                                                    .px_3()
+                                                    .py_1p5()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .bg(c(BG_PANEL))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_CARD))
+                                                            .border_color(c(BORDER_STRONG))
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .text_size(fs(12.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.focus_composer(window, cx);
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        icon(IconName::PenLine, 12.5)
+                                                            .text_color(c(TEXT_MUTED)),
+                                                    )
+                                                    .child("自定义回复"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "choice-submit-all-{session_id}-{idx}"
+                                                    )))
+                                                    .px_4()
+                                                    .py_1p5()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .bg(if all_answered {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(BG_CARD)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if all_answered {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(BORDER_STRONG)
+                                                    })
+                                                    .hover(|s| {
+                                                        s.bg(if all_answered {
+                                                            c(0x2563EB)
+                                                        } else {
+                                                            c(BG_HOVER)
+                                                        })
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .text_size(fs(12.5))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(if all_answered {
+                                                        c(0xFFFFFF)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.submit_multi_choice_answers(
+                                                                &key_submit,
+                                                                &submit_payload,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(format!(
+                                                        "提交全部选择 ({answered_count}/{total_q})"
+                                                    ))
+                                                    .child(icon(IconName::ArrowRight, 13.0)),
+                                            ),
+                                    ),
+                            )
+                        }
                     })
                     .when(!inline_images.is_empty(), |d| {
                         d.child(

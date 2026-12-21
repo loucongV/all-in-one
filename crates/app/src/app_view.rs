@@ -320,6 +320,8 @@ pub struct AioApp {
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub expanded_tool_groups: HashSet<String>,
+    /// Draft selections for multi-question interactive choice prompts (`"{session_id}:{idx}"` -> option number per question).
+    pub pending_choice_selections: HashMap<String, Vec<Option<usize>>>,
     pub slash_selection: ListSelection,
     /// Virtualized variable-height list for the Agent conversation timeline so long-context
     /// sessions only lay out and paint visible viewport blocks (+ overdraw).
@@ -826,6 +828,7 @@ impl AioApp {
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
+            pending_choice_selections: HashMap::new(),
             slash_selection: ListSelection::new(),
             timeline_list_state: {
                 let state = ListState::new(0, ListAlignment::Bottom, px(480.0));
@@ -2204,6 +2207,88 @@ impl AioApp {
             self.show_toast("已加入待发送队列，当前轮次完成后自动发送", cx);
         }
         self.scroll_timeline_to_bottom(cx);
+    }
+
+    pub fn select_multi_choice_option(
+        &mut self,
+        key: String,
+        question_count: usize,
+        q_idx: usize,
+        option_number: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self
+            .pending_choice_selections
+            .entry(key)
+            .or_insert_with(|| vec![None; question_count]);
+        if entry.len() != question_count {
+            entry.resize(question_count, None);
+        }
+        if q_idx < entry.len() {
+            entry[q_idx] = Some(option_number);
+        }
+        cx.notify();
+    }
+
+    pub fn select_all_recommended_choices(
+        &mut self,
+        key: String,
+        recommended: Vec<Option<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self
+            .pending_choice_selections
+            .entry(key)
+            .or_insert_with(|| vec![None; recommended.len()]);
+        if entry.len() != recommended.len() {
+            entry.resize(recommended.len(), None);
+        }
+        for (slot, rec) in entry.iter_mut().zip(recommended) {
+            if let Some(num) = rec {
+                *slot = Some(num);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn submit_multi_choice_answers(
+        &mut self,
+        key: &str,
+        questions: &[(String, Vec<(usize, String)>)],
+        cx: &mut Context<Self>,
+    ) {
+        let selections = self
+            .pending_choice_selections
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| vec![None; questions.len()]);
+        let unanswered: Vec<usize> = (0..questions.len())
+            .filter(|&i| selections.get(i).copied().flatten().is_none())
+            .map(|i| i + 1)
+            .collect();
+        if !unanswered.is_empty() {
+            let list = unanswered
+                .iter()
+                .map(|n| format!("Q{n}"))
+                .collect::<Vec<_>>()
+                .join("、");
+            self.show_toast(format!("请先完成所有问题的选择（未选：{list}）"), cx);
+            return;
+        }
+
+        let mut lines = Vec::with_capacity(questions.len());
+        for (i, (_prompt, options)) in questions.iter().enumerate() {
+            if let Some(chosen_num) = selections.get(i).copied().flatten()
+                && let Some((_, label)) = options.iter().find(|(n, _)| *n == chosen_num)
+            {
+                lines.push(format!("A{}: [{}] {}", i + 1, chosen_num, label));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        self.pending_choice_selections.remove(key);
+        self.submit_quick_choice(lines.join("\n"), cx);
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
