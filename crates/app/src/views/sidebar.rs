@@ -549,8 +549,7 @@ impl AioApp {
                                                     sess.id
                                                 )))
                                                 .group(sess_group.clone())
-                                                .when(has_wt, |d| d.py_1p5())
-                                                .when(!has_wt, |d| d.h(px(28.0)))
+                                                .h(px(28.0))
                                                 .pl_2()
                                                 .pr(px(5.0))
                                                 .rounded_md()
@@ -568,8 +567,8 @@ impl AioApp {
                                                 })
                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                 .flex()
-                                                .flex_col()
-                                                .justify_center()
+                                                .items_center()
+                                                .justify_between()
                                                 .gap_1()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.selected_project_id =
@@ -578,111 +577,130 @@ impl AioApp {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w_full()
+                                                        .flex_1()
                                                         .min_w_0()
                                                         .flex()
                                                         .items_center()
-                                                        .justify_between()
-                                                        .gap_1()
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_1p5()
-                                                                .child(
-                                                                    div()
-                                                                        .flex_shrink_0()
-                                                                        .w(px(6.0))
-                                                                        .h(px(6.0))
-                                                                        .rounded_full()
-                                                                        .bg(status_color(
-                                                                            sess.status,
-                                                                        )),
-                                                                )
-                                                                .when(multiple, |d| {
-                                                                    d.child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .px_1()
-                                                                            .rounded_sm()
-                                                                            .bg(c(BG_CARD))
-                                                                            .text_size(
-                                                                                crate::theme::fs(
-                                                                                    10.0,
-                                                                                ),
-                                                                            )
-                                                                            .text_color(c(
-                                                                                TEXT_SECONDARY,
-                                                                            ))
-                                                                            .child(
-                                                                                sess.agent_kind
-                                                                                    .name(),
-                                                                            ),
-                                                                    )
-                                                                })
-                                                                .when(is_pinned, |d| {
-                                                                    d.child(
-                                                                        icon(IconName::Pin, 10.0)
-                                                                            .text_color(c(
-                                                                                TEXT_MUTED,
-                                                                            )),
-                                                                    )
-                                                                })
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .truncate()
-                                                                        .text_xs()
-                                                                        .font_weight(if selected {
-                                                                            gpui::FontWeight::MEDIUM
-                                                                        } else {
-                                                                            gpui::FontWeight::NORMAL
-                                                                        })
-                                                                        .text_color(if is_archived {
-                                                                            c(TEXT_MUTED)
-                                                                        } else if selected {
-                                                                            c(TEXT_PRIMARY)
-                                                                        } else {
-                                                                            c(TEXT_SECONDARY)
-                                                                        })
-                                                                        .child(sess.title),
-                                                                )
-                                                                .when(is_archived, |d| {
-                                                                    d.child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .px_1()
-                                                                            .rounded_sm()
-                                                                            .bg(c(BG_CARD))
-                                                                            .text_size(
-                                                                                crate::theme::fs(
-                                                                                    9.0,
-                                                                                ),
-                                                                            )
-                                                                            .text_color(c(
-                                                                                TEXT_MUTED,
-                                                                            ))
-                                                                            .child("归档"),
-                                                                    )
-                                                                }),
-                                                        )
+                                                        .gap_1p5()
                                                         .child(
                                                             div()
                                                                 .flex_shrink_0()
-                                                                .opacity(0.0)
-                                                                .group_hover(sess_group, |s| {
-                                                                    s.opacity(1.0)
+                                                                .w(px(6.0))
+                                                                .h(px(6.0))
+                                                                .rounded_full()
+                                                                .bg(status_color(sess.status)),
+                                                        )
+                                                        .when(multiple, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .px_1()
+                                                                    .rounded_sm()
+                                                                    .bg(c(BG_CARD))
+                                                                    .text_size(crate::theme::fs(
+                                                                        10.0,
+                                                                    ))
+                                                                    .text_color(c(TEXT_SECONDARY))
+                                                                    .child(sess.agent_kind.name()),
+                                                            )
+                                                        })
+                                                        .when(is_pinned, |d| {
+                                                            d.child(
+                                                                icon(IconName::Pin, 10.0)
+                                                                    .flex_shrink_0()
+                                                                    .text_color(c(TEXT_MUTED)),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w(px(52.0))
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .font_weight(if selected {
+                                                                    gpui::FontWeight::MEDIUM
+                                                                } else {
+                                                                    gpui::FontWeight::NORMAL
                                                                 })
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
-                                                                .child(
+                                                                .text_color(if is_archived {
+                                                                    c(TEXT_MUTED)
+                                                                } else if selected {
+                                                                    c(TEXT_PRIMARY)
+                                                                } else {
+                                                                    c(TEXT_SECONDARY)
+                                                                })
+                                                                .child(sess.title),
+                                                        )
+                                                        .when(is_archived, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .px_1()
+                                                                    .rounded_sm()
+                                                                    .bg(c(BG_CARD))
+                                                                    .text_size(crate::theme::fs(
+                                                                        9.0,
+                                                                    ))
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child("归档"),
+                                                            )
+                                                        })
+                                                        .when_some(wt_branch, |d, br| {
+                                                            let br_tip = br.clone();
+                                                            let wt_id = SharedString::from(
+                                                                format!("tree-sess-wt-{}", sess.id),
+                                                            );
+                                                            d.child(
+                                                                div()
+                                                                    .id(wt_id)
+                                                                    .min_w_0()
+                                                                    .max_w(px(160.0))
+                                                                    .px_1p5()
+                                                                    .py(px(1.0))
+                                                                    .rounded_sm()
+                                                                    .bg(c(ACCENT_AMBER_BG))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_0p5()
+                                                                    .text_size(crate::theme::fs(
+                                                                        9.5,
+                                                                    ))
+                                                                    .text_color(c(ACCENT_AMBER))
+                                                                    .tooltip(move |window, cx| {
+                                                                        Tooltip::new(format!(
+                                                                            "Worktree 分支：{br_tip}"
+                                                                        ))
+                                                                        .build(window, cx)
+                                                                    })
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::GitBranch,
+                                                                            9.5,
+                                                                        )
+                                                                        .flex_shrink_0()
+                                                                        .text_color(c(ACCENT_AMBER)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .child(br),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .opacity(0.0)
+                                                        .group_hover(sess_group, |s| s.opacity(1.0))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| {
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .child(
                                                             Popover::new(SharedString::from(
                                                                 format!("sess-pop-{sid_menu}"),
                                                             ))
@@ -1046,59 +1064,7 @@ impl AioApp {
                                                                     )
                                                             }),
                                                         ),
-                                                        ),
                                                 )
-                                                .when_some(wt_branch, |d, br| {
-                                                    let br_tip = br.clone();
-                                                    let wt_id = SharedString::from(format!(
-                                                        "tree-sess-wt-{}",
-                                                        sess.id
-                                                    ));
-                                                    d.child(
-                                                        div()
-                                                            .w_full()
-                                                            .min_w_0()
-                                                            .pl(px(12.0))
-                                                            .pr_1()
-                                                            .flex()
-                                                            .child(
-                                                                div()
-                                                                    .id(wt_id)
-                                                                    .max_w_full()
-                                                                    .px_1p5()
-                                                                    .py(px(1.5))
-                                                                    .rounded_sm()
-                                                                    .bg(c(ACCENT_AMBER_BG))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap_1()
-                                                                    .text_size(crate::theme::fs(
-                                                                        10.0,
-                                                                    ))
-                                                                    .text_color(c(ACCENT_AMBER))
-                                                                    .tooltip(move |window, cx| {
-                                                                        Tooltip::new(format!(
-                                                                            "Worktree 分支：{br_tip}"
-                                                                        ))
-                                                                        .build(window, cx)
-                                                                    })
-                                                                    .child(
-                                                                        icon(
-                                                                            IconName::GitBranch,
-                                                                            10.0,
-                                                                        )
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(ACCENT_AMBER)),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .min_w_0()
-                                                                            .truncate()
-                                                                            .child(br),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                })
                                         })),
                                 )
                             })
