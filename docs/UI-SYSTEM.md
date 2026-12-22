@@ -21,6 +21,12 @@
   - 浮层默认使用 `width_probe` 实时对齐触发框宽度（左右边缘齐平），不写死脱节的固定像素宽度。
 - **紧凑状态徽章（`ui::badge(label, BadgeTone)`）**：
   - 统一 `px_1p5 py(1px) rounded_sm 10px`，通过 `BadgeTone::{Neutral, Blue, Green, Amber, Red}` 约束色板，禁止手写散落色值。
+- **紧凑工具栏按钮家族（`theme::compact_*_button`）**：
+  - `38px` 顶部子工具栏内的操作按钮统一使用 `xsmall()` + `26px` 高度 + `12px` 字号 + `6px` 圆角，禁止在同一工具栏混用 `small()` 与 `xsmall()`：
+    - 取消/弱操作：`compact_ghost_button`（无描边，次色文字）
+    - 次操作：`compact_button`（`BG_CARD` + `1px BORDER_SUBTLE`）
+    - 主操作：`compact_primary_button`（低亮度蓝底 `ACCENT_BLUE_BG` + `#264470` 细描边 + `#97C4FF` 浅蓝字，避免高饱和实心蓝在暗色工具栏刺眼）
+    - 危险确认：`compact_danger_button`（暗红底 + `#52232B` 细描边）
 - **阴影（`ui::popover_shadow` / `ui::modal_shadow`）**：
   - 浮层菜单统一用 `ui::popover_shadow()`，模态弹窗统一用 `ui::modal_shadow()`，禁止在视图文件里内联构造 `BoxShadow`。
 

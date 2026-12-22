@@ -16,8 +16,8 @@ use super::{VaultEvent, VaultView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
-    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c,
-    compact_button, compact_danger_button, compact_primary_button, field_input, fs, icon,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button,
+    compact_danger_button, compact_ghost_button, compact_primary_button, field_input, fs, icon,
     icon_button, primary_button, search_input, tip,
 };
 use crate::views::markdown_editor::{
@@ -614,9 +614,7 @@ impl VaultView {
                                 cx,
                             ))
                             .child(
-                                action_button("capture-cancel")
-                                    .h(px(26.))
-                                    .text_size(fs(12.0))
+                                compact_ghost_button("capture-cancel")
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.capture_open = false;
@@ -771,9 +769,7 @@ impl VaultView {
                                     cx,
                                 ))
                                 .child(
-                                    action_button("wiki-cancel-edit-btn")
-                                        .h(px(26.))
-                                        .text_size(fs(12.0))
+                                    compact_ghost_button("wiki-cancel-edit-btn")
                                         .label("取消")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.doc_editing = false;
@@ -813,9 +809,7 @@ impl VaultView {
                                 }
                             })
                             .child(
-                                action_button("wiki-toggle-ai-panel")
-                                    .h(px(26.))
-                                    .text_size(fs(12.0))
+                                compact_ghost_button("wiki-toggle-ai-panel")
                                     .icon(IconName::Sparkles)
                                     .label(if ai_open {
                                         "收起 AI"

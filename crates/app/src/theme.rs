@@ -123,6 +123,18 @@ pub fn secondary_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.5))
 }
 
+/// Compact toolbar ghost button (`26px` height, matches `compact_button` baseline).
+pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .ghost()
+        .h(px(26.))
+        .px_2()
+        .rounded(px(6.))
+        .text_size(fs(12.0))
+        .text_color(c(TEXT_SECONDARY))
+}
+
 /// Compact toolbar secondary button (`26px` height, generous padding for CJK labels).
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
@@ -136,15 +148,20 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.0))
 }
 
-/// Compact toolbar primary button (`26px` height, cobalt accent fill).
+/// Compact toolbar primary button (`26px` height, restrained low-luminance blue tint + hairline
+/// border so inline `38px` toolbars stay calm and cohesive with Carbon surfaces).
 pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
-        .primary()
+        .ghost()
         .h(px(26.))
         .px_2p5()
         .rounded(px(6.))
+        .bg(c(ACCENT_BLUE_BG))
+        .border_1()
+        .border_color(c(0x264470))
         .text_size(fs(12.0))
+        .text_color(c(0x97C4FF))
 }
 
 /// Compact inline danger button (`26px` height, restrained crimson tint + hairline border).
