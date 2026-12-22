@@ -7,6 +7,7 @@ use gpui::{Context, Entity, ParentElement, Styled, WeakEntity, Window, div, px};
 use gpui_base::input::RopeExt;
 use gpui_component::input::EditorState;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use ropey::Rope;
 
 use crate::theme::{IconName, TEXT_MUTED, c};
 
@@ -445,15 +446,7 @@ pub(super) fn selection_toolbar_position(editor: &EditorState) -> Option<(f32, f
     if sel.is_empty() {
         return None;
     }
-    let rope = editor.text();
-    let total_bytes = rope.len();
-    let start = sel.start.min(total_bytes);
-    let end = sel.end.min(total_bytes);
-    if start >= end {
-        return None;
-    }
-    let has_non_ws = rope.slice(start..end).chars().any(|ch| !ch.is_whitespace());
-    if !has_non_ws {
+    if !selection_has_non_whitespace(editor.text(), sel.start, sel.end) {
         return None;
     }
 
@@ -499,17 +492,42 @@ pub(super) fn selection_chip_label_fast(editor: &EditorState, path: &Path) -> Op
     if sel.is_empty() {
         return None;
     }
-    let rope = editor.text();
+    selection_chip_label_for_rope(editor.text(), sel.start, sel.end, path)
+}
+
+/// Returns `true` if `[start, end)` in `rope` contains at least one non-whitespace char,
+/// clamping offsets to valid UTF-8 char boundaries so multi-byte characters never panic.
+fn selection_has_non_whitespace(rope: &Rope, start: usize, end: usize) -> bool {
     let total_bytes = rope.len();
-    let start = sel.start.min(total_bytes);
-    let mut end = sel.end.min(total_bytes);
+    let start = rope.floor_char_boundary(start.min(total_bytes));
+    let end = rope.ceil_char_boundary(end.min(total_bytes));
+    if start >= end {
+        return false;
+    }
+    rope.slice(start..end).chars().any(|ch| !ch.is_whitespace())
+}
+
+/// Pure Rope implementation of [`selection_chip_label_fast`].
+/// Uses raw-byte inspection (`b'\n'` / `b'\r'`) when trimming a trailing line break because
+/// `rope.slice(end - 1..end)` panics whenever `end - 1` lands inside a multi-byte UTF-8 character
+/// (e.g. selecting a Chinese keyword or a line ending with Chinese text before `\n`).
+fn selection_chip_label_for_rope(
+    rope: &Rope,
+    start: usize,
+    end: usize,
+    path: &Path,
+) -> Option<String> {
+    let total_bytes = rope.len();
+    let start = rope.floor_char_boundary(start.min(total_bytes));
+    let mut end = rope.ceil_char_boundary(end.min(total_bytes));
     if start >= end {
         return None;
     }
-    // Trim a single trailing line break so whole-line selections report the last selected line.
-    if end > start && rope.slice(end - 1..end).chars().next() == Some('\n') {
+    // ASCII `\n` (0x0A) and `\r` (0x0D) never occur as UTF-8 continuation bytes, so raw-byte
+    // checks are O(1), UTF-8-boundary-safe, and keep `end` on a valid char boundary.
+    if end > start && rope.get_byte(end - 1) == Some(b'\n') {
         end -= 1;
-        if end > start && rope.slice(end - 1..end).chars().next() == Some('\r') {
+        if end > start && rope.get_byte(end - 1) == Some(b'\r') {
             end -= 1;
         }
     }
@@ -523,5 +541,74 @@ pub(super) fn selection_chip_label_fast(editor: &EditorState, path: &Path) -> Op
         Some(format!("{file_name}:{start_line}"))
     } else {
         Some(format!("{file_name}:{start_line}-{end_line}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_helpers_handle_multibyte_utf8_keywords_without_panicking() {
+        let text = "fn main() {\n    let keyword = \"中文关键词\";\n    println!(\"完成\");\n}\n";
+        let rope = Rope::from_str(text);
+        let path = Path::new("/workspace/src/main.rs");
+
+        // Selecting a pure Chinese keyword (ends on a 3-byte UTF-8 character).
+        let kw_start = text.find("中文关键词").unwrap();
+        let kw_end = kw_start + "中文关键词".len();
+        assert!(selection_has_non_whitespace(&rope, kw_start, kw_end));
+        assert_eq!(
+            selection_chip_label_for_rope(&rope, kw_start, kw_end, path).as_deref(),
+            Some("main.rs:2")
+        );
+
+        // Mid-character byte offsets must clamp safely rather than panic.
+        assert!(selection_has_non_whitespace(
+            &rope,
+            kw_start + 1,
+            kw_end - 1
+        ));
+        assert_eq!(
+            selection_chip_label_for_rope(&rope, kw_start + 1, kw_end - 1, path).as_deref(),
+            Some("main.rs:2")
+        );
+    }
+
+    #[test]
+    fn selection_chip_trims_trailing_lf_and_crlf_after_chinese_chars() {
+        let path = Path::new("notes.md");
+
+        let lf_text = "第一行中文\n第二行中文\n";
+        let lf_rope = Rope::from_str(lf_text);
+        let first_line_with_lf = "第一行中文\n".len();
+        assert_eq!(
+            selection_chip_label_for_rope(&lf_rope, 0, first_line_with_lf, path).as_deref(),
+            Some("notes.md:1")
+        );
+        assert_eq!(
+            selection_chip_label_for_rope(&lf_rope, 0, lf_text.len(), path).as_deref(),
+            Some("notes.md:1-2")
+        );
+
+        let crlf_text = "第一行中文\r\n第二行中文\r\n";
+        let crlf_rope = Rope::from_str(crlf_text);
+        let first_line_with_crlf = "第一行中文\r\n".len();
+        assert_eq!(
+            selection_chip_label_for_rope(&crlf_rope, 0, first_line_with_crlf, path).as_deref(),
+            Some("notes.md:1")
+        );
+        assert_eq!(
+            selection_chip_label_for_rope(&crlf_rope, 0, crlf_text.len(), path).as_deref(),
+            Some("notes.md:1-2")
+        );
+    }
+
+    #[test]
+    fn selection_has_non_whitespace_rejects_empty_and_whitespace() {
+        let rope = Rope::from_str("   \t\n  ");
+        assert!(!selection_has_non_whitespace(&rope, 0, rope.len()));
+        assert!(!selection_has_non_whitespace(&rope, 3, 3));
+        assert!(selection_chip_label_for_rope(&rope, 3, 3, Path::new("a.txt")).is_none());
     }
 }

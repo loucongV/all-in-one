@@ -117,10 +117,10 @@ pub fn compute_smart_backspace_on_rope(
     if !selection.is_empty() || selection.start == 0 {
         return None;
     }
-    let cursor = selection.start.min(rope.len());
+    let cursor = rope.floor_char_boundary(selection.start.min(rope.len()));
     let row = rope.offset_to_position(cursor).line as usize;
-    let cur_line_start = rope.line_start_offset(row);
-    let cur_line_end = rope.line_end_offset(row).min(rope.len());
+    let cur_line_start = rope.floor_char_boundary(rope.line_start_offset(row).min(rope.len()));
+    let cur_line_end = rope.ceil_char_boundary(rope.line_end_offset(row).min(rope.len()));
 
     // Fast path: if any byte before the cursor on the current line is non-whitespace, Smart
     // Backspace never triggers—return immediately with zero allocations!
@@ -160,10 +160,10 @@ pub fn compute_smart_enter_on_rope(
     if !selection.is_empty() {
         return None;
     }
-    let cursor = selection.start.min(rope.len());
+    let cursor = rope.floor_char_boundary(selection.start.min(rope.len()));
     let row = rope.offset_to_position(cursor).line as usize;
-    let line_start = rope.line_start_offset(row);
-    let line_end = rope.line_end_offset(row).min(rope.len());
+    let line_start = rope.floor_char_boundary(rope.line_start_offset(row).min(rope.len()));
+    let line_end = rope.ceil_char_boundary(rope.line_end_offset(row).min(rope.len()));
     let line_text = rope.slice(line_start..line_end).to_string();
     let local_cursor = cursor.saturating_sub(line_start);
     let mut edit = compute_smart_enter(&line_text, local_cursor..local_cursor, lang, tab)?;
