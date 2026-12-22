@@ -1,6 +1,6 @@
 //! Developer AI Knowledge Base (LLM Wiki) & Encrypted Secret Vault modal state (`DomainTab::Vault`):
 //! - Main page (`DomainTab::Vault`): 100% pure native Markdown LLM Wiki (`raw/`, `wiki/`,
-//!   `index.md`, `log.md`, `SCHEMA.md`), FTS5 search, backlinks, and Diff-gated AI curation.
+//!   `index.md`, `log.md`, `SCHEMA.md`), FTS5 search, backlinks, and live AgentStage curation.
 //! - Global modal (`Ctrl+Shift+K` or sidebar/badge trigger): Encrypted Secret Vault for
 //!   OS-encrypted passwords/tokens/API keys, terminal `sudo` autofill, and `secret://` refs.
 
@@ -10,37 +10,19 @@ mod wiki_render;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aio_agent::AgentKind;
 use aio_platform::ssh::Host;
 use aio_workbench::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,
-    VaultTerminalBinding, WikiAiStreamEvent, WikiAiTaskKind, WikiChangeKind, WikiChangeProposal,
-    WikiDocument, WikiDocumentSummary, WikiSearchHit, WorkbenchService, append_log_entry,
-    apply_proposal, compute_line_diff, create_raw_capture, delete_wiki_document,
-    ensure_wiki_layout, list_wiki_documents, parse_tags, read_wiki_document,
-    resolve_wikilink_path, scan_plaintext_secrets, score_vault_entry, search_wiki,
-    write_wiki_document,
+    VaultTerminalBinding, WikiDocument, WikiDocumentSummary, WikiSearchHit, WikiSection,
+    WorkbenchService, create_raw_capture, delete_wiki_document, ensure_wiki_layout,
+    list_wiki_documents, parse_tags, read_wiki_document, resolve_wikilink_path, score_vault_entry,
+    search_wiki, write_wiki_document,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, new_markdown_editor_state};
 use crate::views::modals::vault_picker::VaultPickerContext;
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Window};
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WikiAiRole {
-    User,
-    Assistant,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct WikiAiMessage {
-    pub id: String,
-    pub role: WikiAiRole,
-    pub kind: WikiAiTaskKind,
-    pub text: String,
-    pub tool_logs: Vec<String>,
-}
 
 pub enum VaultEvent {
     FillSecretToTerminal {
@@ -54,6 +36,11 @@ pub enum VaultEvent {
         ref_name: Option<String>,
     },
     CloseSecretsModal,
+    TriggerWikiIngest {
+        raw_paths: Vec<String>,
+    },
+    ToggleWikiAiPanel,
+    WikiRootChanged,
     Toast(String),
 }
 
@@ -83,20 +70,6 @@ pub struct VaultView {
     pub(super) capture_body_input: Entity<EditorState>,
     pub(super) capture_editor_mode: MarkdownEditorMode,
     pub(super) capture_error: Option<String>,
-
-    // Right AI Knowledge Base Manager + Diff Proposal review queue
-    pub(super) wiki_ai_open: bool,
-    pub(super) wiki_ai_agent: AgentKind,
-    pub(super) wiki_ai_model: Option<String>,
-    pub(super) wiki_ai_input: Entity<InputState>,
-    pub(super) wiki_ai_running: bool,
-    pub(super) wiki_ai_status: Option<String>,
-    pub(super) wiki_ai_active_kind: Option<WikiAiTaskKind>,
-    pub(super) wiki_ai_messages: Vec<WikiAiMessage>,
-    pub(super) pending_proposals: Vec<WikiChangeProposal>,
-    pub(super) reviewing_proposals: bool,
-    pub(super) selected_proposal_id: Option<String>,
-    pub(super) staging_dir: Option<PathBuf>,
 
     // Encrypted Secret Vault state (DPAPI / Keychain / sudo autofill)
     pub(super) entries: Vec<VaultEntry>,
@@ -145,17 +118,6 @@ impl VaultView {
             .find(|e| e.kind == VaultEntryKind::Secret)
             .map(|e| e.id.clone());
 
-        let settings = service.agent_settings();
-        let wiki_ai_agent = if settings.agents.get(&settings.default).is_some_and(|c| c.enabled) {
-            settings.default
-        } else {
-            settings.enabled().next().unwrap_or(settings.default)
-        };
-        let wiki_ai_model = settings
-            .agents
-            .get(&wiki_ai_agent)
-            .and_then(|c| c.model.clone());
-
         let wiki_root = service.wiki_root();
         let _ = ensure_wiki_layout(&wiki_root);
         let wiki_docs = list_wiki_documents(&wiki_root).unwrap_or_default();
@@ -193,9 +155,6 @@ impl VaultView {
                 window,
                 cx,
             )
-        });
-        let wiki_ai_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("向 AI 提问或下达整理指令...")
         });
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("检索凭据名 / 账号 / 标签..."));
@@ -265,18 +224,6 @@ impl VaultView {
                     _ => {}
                 }
             });
-        let sub_wiki_ai =
-            cx.subscribe_in(&wiki_ai_input, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::PressEnter { .. } if !this.wiki_ai_running => {
-                        this.submit_wiki_ai_prompt(WikiAiTaskKind::Custom, window, cx);
-                    }
-                    InputEvent::Change => {
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            });
         let sub_search = cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 let filtered = this.filtered_secrets(cx);
@@ -334,18 +281,6 @@ impl VaultView {
             capture_body_input,
             capture_editor_mode: MarkdownEditorMode::Edit,
             capture_error: None,
-            wiki_ai_open: true,
-            wiki_ai_agent,
-            wiki_ai_model,
-            wiki_ai_input,
-            wiki_ai_running: false,
-            wiki_ai_status: None,
-            wiki_ai_active_kind: None,
-            wiki_ai_messages: Vec::new(),
-            pending_proposals: Vec::new(),
-            reviewing_proposals: false,
-            selected_proposal_id: None,
-            staging_dir: None,
             entries,
             ssh_hosts,
             env_filter: None,
@@ -376,7 +311,6 @@ impl VaultView {
                 sub_doc_editor,
                 sub_capture_body,
                 sub_wiki_root,
-                sub_wiki_ai,
                 sub_search,
                 sub_secret,
                 sub_tags,
@@ -385,15 +319,15 @@ impl VaultView {
         }
     }
 
-    pub fn is_ai_panel_open(&self) -> bool {
-        self.wiki_ai_open
+    pub fn raw_doc_count(&self) -> usize {
+        self.wiki_docs
+            .iter()
+            .filter(|d| d.section == WikiSection::Raw)
+            .count()
     }
 
-    pub fn set_ai_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.wiki_ai_open != open {
-            self.wiki_ai_open = open;
-            cx.notify();
-        }
+    pub fn open_wiki_doc_by_path(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        self.open_wiki_doc(rel_path, cx);
     }
 
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
@@ -405,11 +339,6 @@ impl VaultView {
         if self.capture_open {
             self.capture_open = false;
             self.capture_error = None;
-            cx.notify();
-            return true;
-        }
-        if self.reviewing_proposals {
-            self.reviewing_proposals = false;
             cx.notify();
             return true;
         }
@@ -454,7 +383,7 @@ impl VaultView {
         self.reload_wiki(cx);
     }
 
-    pub(super) fn reload_wiki(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_wiki(&mut self, cx: &mut Context<Self>) {
         self.wiki_root = self.service.wiki_root();
         let _ = ensure_wiki_layout(&self.wiki_root);
         self.wiki_docs = list_wiki_documents(&self.wiki_root).unwrap_or_default();
@@ -499,7 +428,6 @@ impl VaultView {
 
     pub(super) fn open_wiki_doc(&mut self, rel_path: String, cx: &mut Context<Self>) {
         self.capture_open = false;
-        self.reviewing_proposals = false;
         self.doc_editing = false;
         self.doc_dirty = false;
         self.confirm_delete_doc = None;
@@ -551,7 +479,6 @@ impl VaultView {
 
     pub(super) fn open_raw_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capture_open = true;
-        self.reviewing_proposals = false;
         self.doc_editing = false;
         self.capture_editor_mode = MarkdownEditorMode::Edit;
         self.capture_error = None;
@@ -567,7 +494,7 @@ impl VaultView {
     pub(super) fn save_raw_capture(
         &mut self,
         trigger_ai_ingest: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let title = self.capture_title_input.read(cx).value().to_string();
@@ -584,14 +511,9 @@ impl VaultView {
                 self.reload_wiki(cx);
                 self.open_wiki_doc(rel_path.clone(), cx);
                 if trigger_ai_ingest {
-                    self.wiki_ai_open = true;
-                    self.run_wiki_ai_task(
-                        WikiAiTaskKind::Ingest,
-                        String::new(),
-                        vec![rel_path],
-                        window,
-                        cx,
-                    );
+                    cx.emit(VaultEvent::TriggerWikiIngest {
+                        raw_paths: vec![rel_path],
+                    });
                 } else {
                     cx.emit(VaultEvent::Toast("已保存到收件箱 (raw/)".to_owned()));
                 }
@@ -613,8 +535,8 @@ impl VaultView {
                 self.wiki_root_input.update(cx, |s, cx| {
                     s.set_value(resolved.to_string_lossy().into_owned(), window, cx);
                 });
-                self.discard_all_proposals(cx);
                 self.reload_wiki(cx);
+                cx.emit(VaultEvent::WikiRootChanged);
                 cx.emit(VaultEvent::Toast(format!(
                     "已切换知识库目录：{}",
                     resolved.display()
@@ -637,305 +559,6 @@ impl VaultView {
             Err(err) => {
                 cx.emit(VaultEvent::Toast(format!("{err}")));
             }
-        }
-    }
-
-    pub(super) fn select_wiki_ai_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
-        if self.wiki_ai_agent == kind {
-            return;
-        }
-        self.wiki_ai_agent = kind;
-        self.wiki_ai_model = self
-            .service
-            .agent_settings()
-            .agents
-            .get(&kind)
-            .and_then(|c| c.model.clone());
-        cx.notify();
-    }
-
-    pub(super) fn select_wiki_ai_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
-        if self.wiki_ai_model == model {
-            return;
-        }
-        self.wiki_ai_model = model;
-        cx.notify();
-    }
-
-    pub(super) fn submit_wiki_ai_prompt(
-        &mut self,
-        kind: WikiAiTaskKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.wiki_ai_input.read(cx).value().trim().to_owned();
-        if matches!(kind, WikiAiTaskKind::Query | WikiAiTaskKind::Custom) && text.is_empty() {
-            return;
-        }
-        self.wiki_ai_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        self.run_wiki_ai_task(kind, text, Vec::new(), window, cx);
-    }
-
-    pub(super) fn run_wiki_ai_task(
-        &mut self,
-        kind: WikiAiTaskKind,
-        user_input: String,
-        raw_targets: Vec<String>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.wiki_ai_running {
-            cx.emit(VaultEvent::Toast("AI 知识库管理员正在执行任务，请稍候".to_owned()));
-            return;
-        }
-        self.wiki_ai_open = true;
-        self.wiki_ai_running = true;
-        self.wiki_ai_active_kind = Some(kind);
-        self.wiki_ai_status = Some(format!("正在启动「{}」...", kind.label_zh()));
-
-        let user_label = if !user_input.trim().is_empty() {
-            user_input.trim().to_owned()
-        } else if !raw_targets.is_empty() {
-            format!("{}：{}", kind.label_zh(), raw_targets.join("、"))
-        } else {
-            kind.label_zh().to_owned()
-        };
-        self.wiki_ai_messages.push(WikiAiMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            role: WikiAiRole::User,
-            kind,
-            text: user_label,
-            tool_logs: Vec::new(),
-        });
-        let assistant_msg_id = uuid::Uuid::new_v4().to_string();
-        self.wiki_ai_messages.push(WikiAiMessage {
-            id: assistant_msg_id.clone(),
-            role: WikiAiRole::Assistant,
-            kind,
-            text: String::new(),
-            tool_logs: Vec::new(),
-        });
-        cx.notify();
-
-        let mut rx = self.service.spawn_wiki_agent_task(
-            kind,
-            user_input,
-            raw_targets,
-            Some(self.wiki_ai_agent),
-            self.wiki_ai_model.clone(),
-        );
-
-        cx.spawn(async move |weak, cx| {
-            while let Some(ev) = rx.recv().await {
-                let msg_id = assistant_msg_id.clone();
-                let updated = weak.update(cx, |this, cx| match ev {
-                    WikiAiStreamEvent::Status(s) => {
-                        this.wiki_ai_status = Some(s);
-                        cx.notify();
-                    }
-                    WikiAiStreamEvent::Delta(chunk) => {
-                        if let Some(m) = this.wiki_ai_messages.iter_mut().find(|m| m.id == msg_id) {
-                            m.text.push_str(&chunk);
-                        }
-                        cx.notify();
-                    }
-                    WikiAiStreamEvent::ToolActivity(act) => {
-                        this.wiki_ai_status = Some(act.clone());
-                        if let Some(m) = this.wiki_ai_messages.iter_mut().find(|m| m.id == msg_id)
-                            && m.tool_logs.last().map(String::as_str) != Some(act.as_str())
-                        {
-                            m.tool_logs.push(act);
-                        }
-                        cx.notify();
-                    }
-                    WikiAiStreamEvent::Completed {
-                        answer,
-                        proposals,
-                        staging_dir,
-                    } => {
-                        this.wiki_ai_running = false;
-                        this.wiki_ai_status = None;
-                        this.wiki_ai_active_kind = None;
-                        if let Some(m) = this.wiki_ai_messages.iter_mut().find(|m| m.id == msg_id)
-                            && m.text.trim().is_empty()
-                        {
-                            m.text = if answer.trim().is_empty() {
-                                "已完成处理。".to_owned()
-                            } else {
-                                answer
-                            };
-                        }
-                        if !proposals.is_empty() {
-                            if let Some(old_stage) = this.staging_dir.take() {
-                                let _ = std::fs::remove_dir_all(old_stage);
-                            }
-                            let count = proposals.len();
-                            this.selected_proposal_id = proposals.first().map(|p| p.id.clone());
-                            this.pending_proposals = proposals;
-                            this.staging_dir = Some(staging_dir);
-                            this.reviewing_proposals = true;
-                            cx.emit(VaultEvent::Toast(format!(
-                                "AI 生成了 {count} 处 Wiki 变更，请审阅 Diff 后采纳"
-                            )));
-                        }
-                        cx.notify();
-                    }
-                    WikiAiStreamEvent::Failed(err) => {
-                        this.wiki_ai_running = false;
-                        this.wiki_ai_status = None;
-                        this.wiki_ai_active_kind = None;
-                        if let Some(m) = this.wiki_ai_messages.iter_mut().find(|m| m.id == msg_id) {
-                            if !m.text.is_empty() {
-                                m.text.push_str("\n\n");
-                            }
-                            m.text.push_str(&format!("**执行失败**：{err}"));
-                        }
-                        cx.emit(VaultEvent::Toast(format!("AI 知识库任务失败：{err}")));
-                        cx.notify();
-                    }
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-            let _ = weak.update(cx, |this, cx| {
-                if this.wiki_ai_running {
-                    this.wiki_ai_running = false;
-                    this.wiki_ai_status = None;
-                    this.wiki_ai_active_kind = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn save_ai_answer_as_proposal(&mut self, answer_text: &str, cx: &mut Context<Self>) {
-        let trimmed = answer_text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let today = chrono::Local::now().format("%Y-%m-%d");
-        let slug = format!("query-note-{}", chrono::Local::now().format("%H%M%S"));
-        let rel_path = format!("wiki/{today}-{slug}.md");
-        let content = format!(
-            "---\ntitle: \"问答沉淀 ({today})\"\ntype: synthesis\ntags: [query]\nupdated: \"{today}\"\n---\n\n# 问答沉淀\n\n{trimmed}\n"
-        );
-        let diff_lines = compute_line_diff("", &content);
-        let added_lines = diff_lines.len();
-        let secret_warnings = scan_plaintext_secrets(&content);
-        let proposal = WikiChangeProposal {
-            id: uuid::Uuid::new_v4().to_string(),
-            rel_path,
-            kind: WikiChangeKind::Create,
-            old_content: String::new(),
-            new_content: content,
-            added_lines,
-            removed_lines: 0,
-            diff_lines,
-            secret_warnings,
-        };
-        self.selected_proposal_id = Some(proposal.id.clone());
-        self.pending_proposals.push(proposal);
-        self.reviewing_proposals = true;
-        cx.emit(VaultEvent::Toast("已生成 Wiki 新增提案，请在 Diff 视图确认落盘".to_owned()));
-        cx.notify();
-    }
-
-    pub(super) fn accept_proposal(&mut self, proposal_id: &str, cx: &mut Context<Self>) {
-        let Some(pos) = self.pending_proposals.iter().position(|p| p.id == proposal_id) else {
-            return;
-        };
-        let proposal = self.pending_proposals[pos].clone();
-        if let Err(err) = apply_proposal(&self.wiki_root, &proposal) {
-            cx.emit(VaultEvent::Toast(format!("采纳失败：{err}")));
-            return;
-        }
-        self.pending_proposals.remove(pos);
-        if self.pending_proposals.is_empty() {
-            self.cleanup_staging();
-            self.reviewing_proposals = false;
-            self.selected_proposal_id = None;
-        } else {
-            self.selected_proposal_id = self.pending_proposals.first().map(|p| p.id.clone());
-        }
-        self.reload_wiki(cx);
-        if proposal.kind != WikiChangeKind::Delete {
-            self.selected_doc_path = Some(proposal.rel_path.clone());
-            self.active_doc =
-                read_wiki_document(&self.wiki_root, &proposal.rel_path, &self.wiki_docs).ok();
-        }
-        cx.emit(VaultEvent::Toast(format!("已采纳变更：{}", proposal.rel_path)));
-        cx.notify();
-    }
-
-    pub(super) fn reject_proposal(&mut self, proposal_id: &str, cx: &mut Context<Self>) {
-        self.pending_proposals.retain(|p| p.id != proposal_id);
-        if self.pending_proposals.is_empty() {
-            self.cleanup_staging();
-            self.reviewing_proposals = false;
-            self.selected_proposal_id = None;
-        } else if self.selected_proposal_id.as_deref() == Some(proposal_id) {
-            self.selected_proposal_id = self.pending_proposals.first().map(|p| p.id.clone());
-        }
-        cx.notify();
-    }
-
-    pub(super) fn accept_all_proposals(&mut self, cx: &mut Context<Self>) {
-        let mut applied = 0usize;
-        let mut blocked = 0usize;
-        let mut touched_log = false;
-        let mut remaining = Vec::new();
-        let all = std::mem::take(&mut self.pending_proposals);
-        for p in all {
-            if p.rel_path == "log.md" {
-                touched_log = true;
-            }
-            match apply_proposal(&self.wiki_root, &p) {
-                Ok(()) => applied += 1,
-                Err(_) => {
-                    blocked += 1;
-                    remaining.push(p);
-                }
-            }
-        }
-        if applied > 0 && !touched_log {
-            let _ = append_log_entry(
-                &self.wiki_root,
-                WikiAiTaskKind::Ingest,
-                &format!("采纳 {applied} 处 AI Wiki 变更"),
-            );
-        }
-        self.pending_proposals = remaining;
-        if self.pending_proposals.is_empty() {
-            self.cleanup_staging();
-            self.reviewing_proposals = false;
-            self.selected_proposal_id = None;
-        } else {
-            self.selected_proposal_id = self.pending_proposals.first().map(|p| p.id.clone());
-        }
-        self.reload_wiki(cx);
-        let msg = if blocked > 0 {
-            format!("已采纳 {applied} 处变更，{blocked} 处因含疑似明文密钥被拦截")
-        } else {
-            format!("已全部采纳 {applied} 处 AI Wiki 变更")
-        };
-        cx.emit(VaultEvent::Toast(msg));
-        cx.notify();
-    }
-
-    pub(super) fn discard_all_proposals(&mut self, cx: &mut Context<Self>) {
-        self.pending_proposals.clear();
-        self.selected_proposal_id = None;
-        self.reviewing_proposals = false;
-        self.cleanup_staging();
-        cx.notify();
-    }
-
-    fn cleanup_staging(&mut self) {
-        if let Some(dir) = self.staging_dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

@@ -29,7 +29,7 @@ use crate::theme::{
 };
 use crate::views::modals::modal_shadow;
 use crate::views::modals::vault_picker::VaultPickerContext;
-use crate::views::workspace_sidebar::{InspectorLayout, SidebarLayout};
+use crate::views::workspace_sidebar::SidebarLayout;
 
 fn env_badge_colors(env: VaultEnv) -> (u32, u32, u32) {
     match env {
@@ -45,11 +45,11 @@ impl VaultView {
     pub fn render_workspace(
         &mut self,
         sidebar: Option<SidebarLayout>,
-        inspector: InspectorLayout,
+        ai_split_pane: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        self.render_wiki_workspace(sidebar, inspector, window, cx)
+        self.render_wiki_workspace(sidebar, ai_split_pane, window, cx)
     }
 
     pub fn render_secrets_modal(

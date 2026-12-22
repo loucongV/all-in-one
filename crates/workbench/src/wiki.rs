@@ -17,6 +17,10 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Reserved internal project ID binding the Knowledge Base local directory (`wiki_root`)
+/// to the standard Coding Agent session engine while keeping it hidden from user dev project lists.
+pub const WIKI_PROJECT_ID: &str = "__aio_wiki_workspace__";
+
 const INDEX_DB_FILE: &str = ".aio-wiki-index.sqlite";
 
 const DEFAULT_INDEX_MD: &str = r#"# 知识库总目录（Index）

@@ -1,46 +1,37 @@
 //! Native 3-column resizable AI Knowledge Base (LLM Wiki) UI inside All-in-One:
-//! - Left column (resizable): Wiki/Secrets mode switch, FTS5 live search, `raw/` Inbox, `wiki/` pages, `index.md/log.md/SCHEMA.md`, local folder switcher
-//! - Center stage: Markdown Reading view (clickable `[[wikilinks]]`, backlinks, `secret://` badges), integrated Markdown Toolbar Editor, Quick Raw Capture, and AI Diff Proposal Review
-//! - Right column (resizable): AI Knowledge Base Manager (Ingest / Query / Lint / custom chat + Save Answer to Wiki)
+//! - Left column (resizable): FTS5 live search, `raw/` Inbox, `wiki/` pages, `index.md/log.md/SCHEMA.md`, local folder switcher
+//! - Center stage: Markdown Reading view (clickable `[[wikilinks]]`, backlinks, `secret://` badges), integrated Markdown Toolbar Editor, Quick Raw Capture
+//! - Right column (resizable): Reused main `AgentStage` split pane injected by `AioApp`
 
-use aio_agent::AgentKind;
-use aio_workbench::{
-    DiffLineKind, WikiAiTaskKind, WikiChangeKind, WikiChangeProposal, WikiDocument,
-    WikiDocumentSummary, WikiSection,
-};
+use aio_workbench::{WikiDocument, WikiDocumentSummary, WikiSection};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::{Disableable as _, Sizable as _};
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
-use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
-use super::{VaultEvent, VaultView, WikiAiRole};
+use super::{VaultEvent, VaultView};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, agent_icon, c, compact_button, compact_danger_button,
-    compact_primary_button, field_input, fs, icon, icon_button, primary_button, search_input,
-    secondary_button, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
+    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c,
+    compact_button, compact_danger_button, compact_primary_button, field_input, fs, icon,
+    icon_button, primary_button, search_input, secondary_button, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
-use crate::views::modals::modal_shadow;
-use crate::views::workspace_sidebar::{InspectorLayout, SidebarLayout};
+use crate::views::workspace_sidebar::SidebarLayout;
 
 impl VaultView {
     pub(super) fn render_wiki_workspace(
         &mut self,
         sidebar: Option<SidebarLayout>,
-        inspector: InspectorLayout,
+        ai_split_pane: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ai_open = self.wiki_ai_open;
+        let ai_open = ai_split_pane.is_some();
 
         div()
             .id("wiki-workspace")
@@ -54,10 +45,8 @@ impl VaultView {
             .when_some(sidebar, |row, layout| {
                 row.child(self.render_wiki_left_sidebar(layout, cx))
             })
-            .child(self.render_wiki_center_stage(window, cx))
-            .when(ai_open, |row| {
-                row.child(self.render_wiki_ai_panel(inspector, cx))
-            })
+            .child(self.render_wiki_center_stage(ai_open, window, cx))
+            .when_some(ai_split_pane, |row, pane| row.child(pane))
             .into_any_element()
     }
 
@@ -166,7 +155,6 @@ impl VaultView {
                         .children(self.wiki_search_hits.iter().enumerate().map(|(i, hit)| {
                             let path = hit.rel_path.clone();
                             let active = self.selected_doc_path.as_deref() == Some(path.as_str())
-                                && !self.reviewing_proposals
                                 && !self.capture_open;
                             div()
                                 .id(("wiki-hit", i))
@@ -408,7 +396,6 @@ impl VaultView {
             .children(docs.iter().enumerate().map(|(i, doc)| {
                 let path = doc.rel_path.clone();
                 let active = self.selected_doc_path.as_deref() == Some(path.as_str())
-                    && !self.reviewing_proposals
                     && !self.capture_open;
                 let (display_title, trailing_badge) = match doc.rel_path.as_str() {
                     "index.md" => ("总目录".to_owned(), Some("index.md".to_owned())),
@@ -492,11 +479,10 @@ impl VaultView {
 
     fn render_wiki_center_stage(
         &mut self,
+        ai_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let proposal_count = self.pending_proposals.len();
-
         div()
             .flex_1()
             .min_w_0()
@@ -505,69 +491,10 @@ impl VaultView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(proposal_count > 0 && !self.reviewing_proposals, |col| {
-                col.child(
-                    div()
-                        .px_5()
-                        .py_2()
-                        .bg(c(ACCENT_BLUE_BG))
-                        .border_b_1()
-                        .border_color(c(0x264470))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(0x97C4FF))
-                                .child(icon(IconName::Sparkles, 13.0).text_color(c(ACCENT_BLUE)))
-                                .child(format!(
-                                    "AI 提出了 {proposal_count} 处 Wiki 变更等待你审阅（原始文件尚未改动）"
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    compact_primary_button("wiki-banner-review")
-                                        .label("审阅 Diff")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reviewing_proposals = true;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    compact_button("wiki-banner-accept-all")
-                                        .label("全部采纳")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.accept_all_proposals(cx);
-                                        })),
-                                )
-                                .child(
-                                    action_button("wiki-banner-discard")
-                                        .h(px(26.))
-                                        .text_size(fs(12.0))
-                                        .label("忽略")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.discard_all_proposals(cx);
-                                        })),
-                                ),
-                        ),
-                )
-            })
-            .child(if self.reviewing_proposals && !self.pending_proposals.is_empty() {
-                self.render_wiki_diff_review(cx)
-            } else if self.capture_open {
+            .child(if self.capture_open {
                 self.render_wiki_capture_view(window, cx)
             } else if let Some(doc) = self.active_doc.clone() {
-                self.render_wiki_document_view(&doc, window, cx)
+                self.render_wiki_document_view(&doc, ai_open, window, cx)
             } else {
                 self.render_wiki_empty_stage(cx)
             })
@@ -597,7 +524,7 @@ impl VaultView {
                     .text_center()
                     .text_xs()
                     .text_color(c(TEXT_MUTED))
-                    .child("把零散笔记、报错日志或文档丢进「收件箱」，点击右侧 AI 知识库助手即可自动归档整理、建立双向链接并生成可审阅的 Diff。"),
+                    .child("把零散笔记、报错日志或文档丢进「收件箱」，在右侧 AI 知识库助手选中「整理收件箱」即可自动归档整理并建立双向链接。"),
             )
             .child(
                 primary_button("wiki-empty-capture")
@@ -730,256 +657,10 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_diff_review(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected_id = self
-            .selected_proposal_id
-            .as_deref()
-            .or_else(|| self.pending_proposals.first().map(|p| p.id.as_str()));
-        let active: Option<&WikiChangeProposal> = selected_id
-            .and_then(|id| self.pending_proposals.iter().find(|p| p.id == id))
-            .or_else(|| self.pending_proposals.first());
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                // Diff review top bar
-                div()
-                    .h(px(SUBBAR_HEIGHT))
-                    .px_4()
-                    .bg(c(BG_PANEL))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                icon_button("diff-back-btn")
-                                    .icon(IconName::ArrowLeft)
-                                    .tooltip("返回文档阅读")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reviewing_proposals = false;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(icon(IconName::GitCompare, 14.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_size(fs(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(format!(
-                                        "AI 变更提案审阅（共 {} 个文件）",
-                                        self.pending_proposals.len()
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                secondary_button("diff-discard-all")
-                                    .label("全部拒绝")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.discard_all_proposals(cx);
-                                    })),
-                            )
-                            .child(
-                                primary_button("diff-accept-all")
-                                    .icon(IconName::Check)
-                                    .label("全部采纳落盘")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.accept_all_proposals(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                // File pill tabs
-                div()
-                    .px_5()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_wrap()
-                    .gap_1p5()
-                    .children(self.pending_proposals.iter().enumerate().map(|(i, p)| {
-                        let pid = p.id.clone();
-                        let is_sel = active.is_some_and(|a| a.id == p.id);
-                        let (badge, col) = match p.kind {
-                            WikiChangeKind::Create => ("+", ACCENT_GREEN),
-                            WikiChangeKind::Modify => ("~", ACCENT_BLUE),
-                            WikiChangeKind::Delete => ("-", ACCENT_RED),
-                        };
-                        div()
-                            .id(("diff-file-tab", i))
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if is_sel { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                            .border_1()
-                            .border_color(if !p.secret_warnings.is_empty() {
-                                c(ACCENT_RED)
-                            } else if is_sel {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(BORDER_SUBTLE)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_proposal_id = Some(pid.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(fs(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(c(col))
-                                    .child(badge),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(11.5))
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(p.rel_path.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(10.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("+{} -{}", p.added_lines, p.removed_lines)),
-                            )
-                    })),
-            )
-            .when_some(active.cloned(), |col, proposal| {
-                let pid_accept = proposal.id.clone();
-                let pid_reject = proposal.id.clone();
-                let has_secrets = !proposal.secret_warnings.is_empty();
-                col.child(
-                    div()
-                        .px_5()
-                        .py_2()
-                        .bg(c(BG_PANEL))
-                        .border_b_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.0))
-                                        .rounded_sm()
-                                        .bg(c(ACCENT_BLUE_BG))
-                                        .text_size(fs(10.5))
-                                        .text_color(c(0x97C4FF))
-                                        .child(proposal.kind.label_zh()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("JetBrains Mono")
-                                        .text_size(fs(12.0))
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(proposal.rel_path.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    compact_button("diff-reject-one")
-                                        .label("拒绝此文件")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.reject_proposal(&pid_reject, cx);
-                                        })),
-                                )
-                                .child(
-                                    compact_primary_button("diff-accept-one")
-                                        .disabled(has_secrets)
-                                        .label("采纳此文件")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.accept_proposal(&pid_accept, cx);
-                                        })),
-                                ),
-                        ),
-                )
-                .when(has_secrets, |d| {
-                    d.child(
-                        div()
-                            .mx_5()
-                            .mt_3()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(c(ACCENT_RED_BG))
-                            .border_1()
-                            .border_color(c(ACCENT_RED))
-                            .text_xs()
-                            .text_color(c(0xFF9DA5))
-                            .child(format!(
-                                "安全门禁已拦截：{}（请拒绝此提案并将密钥存入「加密凭据」）",
-                                proposal.secret_warnings.join("；")
-                            )),
-                    )
-                })
-                .child(
-                    div()
-                        .id("wiki-diff-lines-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .font_family("JetBrains Mono")
-                        .text_size(fs(12.0))
-                        .flex()
-                        .flex_col()
-                        .children(proposal.diff_lines.iter().map(|line| {
-                            let (bg, fg, prefix) = match line.kind {
-                                DiffLineKind::Added => (ACCENT_GREEN_BG, 0x8CE99A, "+ "),
-                                DiffLineKind::Removed => (ACCENT_RED_BG, 0xFF9DA5, "- "),
-                                DiffLineKind::Context => (BG_CANVAS, TEXT_SECONDARY, "  "),
-                            };
-                            div()
-                                .w_full()
-                                .px_2()
-                                .py(px(1.5))
-                                .bg(c(bg))
-                                .text_color(c(fg))
-                                .child(format!("{prefix}{}", line.text))
-                        })),
-                )
-            })
-            .into_any_element()
-    }
-
     fn render_wiki_document_view(
         &self,
         doc: &WikiDocument,
+        ai_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1058,17 +739,12 @@ impl VaultView {
                                 let target_path = rel_path.clone();
                                 row.child(
                                     compact_primary_button("wiki-ingest-current-raw")
-                                        .disabled(self.wiki_ai_running)
                                         .icon(IconName::Sparkles)
                                         .label("AI 整理此素材")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.run_wiki_ai_task(
-                                                WikiAiTaskKind::Ingest,
-                                                String::new(),
-                                                vec![target_path.clone()],
-                                                window,
-                                                cx,
-                                            );
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(VaultEvent::TriggerWikiIngest {
+                                                raw_paths: vec![target_path.clone()],
+                                            });
                                         })),
                                 )
                             })
@@ -1130,14 +806,13 @@ impl VaultView {
                                     .h(px(26.))
                                     .text_size(fs(12.0))
                                     .icon(IconName::Sparkles)
-                                    .label(if self.wiki_ai_open {
+                                    .label(if ai_open {
                                         "收起 AI"
                                     } else {
                                         "AI 助手"
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.wiki_ai_open = !this.wiki_ai_open;
-                                        cx.notify();
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(VaultEvent::ToggleWikiAiPanel);
                                     })),
                             ),
                     ),
@@ -1370,600 +1045,4 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_ai_panel(
-        &self,
-        inspector: InspectorLayout,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let running = self.wiki_ai_running;
-        let raw_count = self
-            .wiki_docs
-            .iter()
-            .filter(|d| d.section == WikiSection::Raw)
-            .count();
-
-        let has_draft = !self.wiki_ai_input.read(cx).value().trim().is_empty();
-        let agent_settings = self.service.agent_settings();
-        let active_agent = self.wiki_ai_agent;
-        let active_model = self.wiki_ai_model.clone();
-        let available_models = self.service.provider(active_agent).options().available_models;
-        let active_model_label = active_model
-            .as_deref()
-            .and_then(|val| {
-                available_models
-                    .iter()
-                    .find(|opt| opt.value == val)
-                    .map(|opt| opt.name.clone())
-                    .or_else(|| Some(val.to_owned()))
-            })
-            .unwrap_or_else(|| "默认模型".to_owned());
-
-        let weak_agent = cx.entity().downgrade();
-        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
-            .into_iter()
-            .map(|k| {
-                let enabled = agent_settings.agents.get(&k).is_some_and(|cfg| cfg.enabled);
-                (k, enabled)
-            })
-            .collect();
-        let agent_selector = Popover::new("wiki-ai-agent-popover")
-            .anchor(Anchor::BottomLeft)
-            .appearance(false)
-            .trigger(
-                Button::new("wiki-ai-agent-trigger")
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .disabled(running)
-                    .tooltip("切换知识库 AI Agent")
-                    .child(
-                        div()
-                            .px_1p5()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(agent_icon(active_agent, 13.5))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(active_agent.name()),
-                            )
-                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .content(move |_, _, cx| {
-                let pop = cx.entity();
-                let weak = weak_agent.clone();
-                div()
-                    .w(px(210.0))
-                    .p_1p5()
-                    .rounded_xl()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .shadow(modal_shadow())
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .px_2p5()
-                            .py_1()
-                            .text_size(fs(11.0))
-                            .text_color(c(TEXT_MUTED))
-                            .child("选择 Agent"),
-                    )
-                    .children(agent_choices.iter().map(move |&(kind, enabled)| {
-                        let selected = kind == active_agent;
-                        let pop_c = pop.clone();
-                        let weak_c = weak.clone();
-                        div()
-                            .id(SharedString::from(format!("wiki-agent-opt-{}", kind.id())))
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_lg()
-                            .when(enabled, |d| {
-                                d.cursor_pointer()
-                                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .on_click(move |_, window, cx| {
-                                        pop_c.update(cx, |st, cx| st.dismiss(window, cx));
-                                        let _ = weak_c.update(cx, |this, cx| {
-                                            this.select_wiki_ai_agent(kind, cx);
-                                        });
-                                    })
-                            })
-                            .when(!enabled, |d| d.opacity(0.45))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(agent_icon(kind, 15.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(if enabled {
-                                                kind.name().to_owned()
-                                            } else {
-                                                format!("{} (未启用)", kind.name())
-                                            }),
-                                    ),
-                            )
-                            .when(selected, |d| {
-                                d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
-                            })
-                    }))
-            });
-
-        let weak_model = cx.entity().downgrade();
-        let model_selector = (!available_models.is_empty()).then(|| {
-            let current_model = active_model.clone();
-            let models = available_models.clone();
-            Popover::new("wiki-ai-model-popover")
-                .anchor(Anchor::BottomRight)
-                .appearance(false)
-                .trigger(
-                    Button::new("wiki-ai-model-trigger")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .disabled(running)
-                        .tooltip("切换模型")
-                        .child(
-                            div()
-                                .max_w(px(148.0))
-                                .px_1p5()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child(active_model_label),
-                                )
-                                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
-                        ),
-                )
-                .content(move |_, _, cx| {
-                    let pop = cx.entity();
-                    let weak = weak_model.clone();
-                    let cur = current_model.clone();
-                    let pop_def = pop.clone();
-                    let weak_def = weak.clone();
-                    let is_default = cur.is_none();
-                    div()
-                        .id("wiki-model-popover-scroll")
-                        .w(px(248.0))
-                        .max_h(px(280.0))
-                        .overflow_y_scroll()
-                        .p_1p5()
-                        .rounded_xl()
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_STRONG))
-                        .shadow(modal_shadow())
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .px_2p5()
-                                .py_1()
-                                .text_size(fs(11.0))
-                                .text_color(c(TEXT_MUTED))
-                                .child("选择模型"),
-                        )
-                        .child(
-                            div()
-                                .id("wiki-model-opt-default")
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .bg(if is_default { c(BG_ACTIVE) } else { c(BG_CARD) })
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .on_click(move |_, window, cx| {
-                                    pop_def.update(cx, |st, cx| st.dismiss(window, cx));
-                                    let _ = weak_def.update(cx, |this, cx| {
-                                        this.select_wiki_ai_model(None, cx);
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child("跟随默认"),
-                                )
-                                .when(is_default, |d| {
-                                    d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
-                                }),
-                        )
-                        .children(models.iter().map(move |opt| {
-                            let selected = cur.as_deref() == Some(opt.value.as_str());
-                            let val = opt.value.clone();
-                            let name = opt.name.clone();
-                            let pop_c = pop.clone();
-                            let weak_c = weak.clone();
-                            div()
-                                .id(SharedString::from(format!("wiki-model-opt-{val}")))
-                                .px_2p5()
-                                .py_1p5()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .on_click(move |_, window, cx| {
-                                    pop_c.update(cx, |st, cx| st.dismiss(window, cx));
-                                    let _ = weak_c.update(cx, |this, cx| {
-                                        this.select_wiki_ai_model(Some(val.clone()), cx);
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(name),
-                                )
-                                .when(selected, |d| {
-                                    d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
-                                })
-                        }))
-                })
-        });
-
-        inspector
-            .panel()
-            .bg(c(BG_PANEL))
-            .overflow_hidden()
-            .child(
-                // Unified right panel subbar header (matches Inspector & Code split panels)
-                div()
-                    .h(px(SUBBAR_HEIGHT))
-                    .px_4()
-                    .bg(c(BG_PANEL))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Sparkles, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("AI 知识库管理员"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(!self.wiki_ai_messages.is_empty() && !running, |row| {
-                                row.child(
-                                    icon_button("wiki-ai-clear")
-                                        .icon(IconName::Trash)
-                                        .tooltip("清空对话记录")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.wiki_ai_messages.clear();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                icon_button("wiki-ai-close")
-                                    .icon(IconName::X)
-                                    .tooltip("收起右侧面板")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.wiki_ai_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                // Conversation / activity feed
-                div()
-                    .id("wiki-ai-feed-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(self.wiki_ai_messages.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .p_3()
-                                .rounded_lg()
-                                .bg(c(BG_CARD))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .flex_col()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_size(fs(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child("让 AI 替你读、替你管知识库"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(fs(11.5))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("• 整理收件箱 (Ingest)：读取 raw/ 原素材，自动编译更新 wiki/ 专题页、双向链接与 index.md\n• 知识库问答 (Query)：先查 index.md 精准定位，好结论可一键沉淀为 Wiki 页\n• 知识库体检 (Lint)：找出矛盾、过期、重复与孤儿页面\n• 所有写入先在隔离沙箱生成 Diff，经你确认后才落盘"),
-                                ),
-                        )
-                    })
-                    .children(self.wiki_ai_messages.iter().enumerate().map(|(i, msg)| {
-                        let is_user = msg.role == WikiAiRole::User;
-                        let can_save = !is_user && !running && !msg.text.trim().is_empty();
-                        let save_text = msg.text.clone();
-                        let normalized =
-                            crate::views::markdown::normalize_cjk_markdown_emphasis(&msg.text);
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .p_2p5()
-                                    .rounded_lg()
-                                    .bg(c(if is_user { BG_CARD } else { BG_CHROME }))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(fs(10.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(if is_user {
-                                                        TEXT_SECONDARY
-                                                    } else {
-                                                        ACCENT_BLUE
-                                                    }))
-                                                    .child(if is_user {
-                                                        format!("你 · {}", msg.kind.label_zh())
-                                                    } else {
-                                                        "AI 管理员".to_owned()
-                                                    }),
-                                            )
-                                            .when(can_save, |hdr| {
-                                                hdr.child(
-                                                    action_button(("wiki-save-ans", i))
-                                                        .h(px(24.))
-                                                        .px_2()
-                                                        .text_size(fs(11.0))
-                                                        .label("沉淀为 Wiki 页")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.save_ai_answer_as_proposal(
-                                                                    &save_text, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                            }),
-                                    )
-                                    .when(!msg.tool_logs.is_empty(), |box_d| {
-                                        box_d.child(
-                                            div()
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_sm()
-                                                .bg(c(BG_CANVAS))
-                                                .text_size(fs(10.5))
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(format!(
-                                                    "执行步骤 ({})：{}",
-                                                    msg.tool_logs.len(),
-                                                    msg.tool_logs
-                                                        .last()
-                                                        .cloned()
-                                                        .unwrap_or_default()
-                                                )),
-                                        )
-                                    })
-                                    .when(!msg.text.trim().is_empty(), |box_d| {
-                                        box_d.child(
-                                            div().text_xs().text_color(c(TEXT_PRIMARY)).child(
-                                                TextView::markdown(
-                                                    SharedString::from(format!(
-                                                        "wiki-ai-msg-{}",
-                                                        msg.id
-                                                    )),
-                                                    normalized,
-                                                )
-                                                .selectable(true),
-                                            ),
-                                        )
-                                    }),
-                            )
-                    }))
-                    .when_some(self.wiki_ai_status.clone(), |col, status| {
-                        col.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_full()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .border_1()
-                                .border_color(c(0x264470))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(6.0))
-                                        .h(px(6.0))
-                                        .rounded_full()
-                                        .bg(c(ACCENT_BLUE)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(fs(11.0))
-                                        .text_color(c(0x97C4FF))
-                                        .child(status),
-                                ),
-                        )
-                    }),
-            )
-            .child(
-                // Unified Agent-style composer card + whisper-quiet quick command pills underneath
-                div()
-                    .px_3()
-                    .pt_2p5()
-                    .pb_3()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .rounded_xl()
-                            .bg(c(BG_CANVAS))
-                            .border_1()
-                            .border_color(c(BORDER_STRONG))
-                            .px_3()
-                            .pt_2p5()
-                            .pb_2()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                Input::new(&self.wiki_ai_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .h(px(32.0))
-                                    .px_0()
-                                    .text_size(fs(12.5)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1p5()
-                                    .child(agent_selector)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .when_some(model_selector, |row, picker| {
-                                                row.child(picker)
-                                            })
-                                            .child(
-                                                Button::new("wiki-ai-send-btn")
-                                                    .small()
-                                                    .primary()
-                                                    .size(px(28.))
-                                                    .rounded(px(14.))
-                                                    .disabled(running || !has_draft)
-                                                    .tooltip("发送 (Enter)")
-                                                    .icon(IconName::ArrowUp)
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.submit_wiki_ai_prompt(
-                                                            WikiAiTaskKind::Custom,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        // Minimal ghost quick-action triggers underneath the composer
-                        div()
-                            .px_1()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                action_button("wiki-ai-ingest-all")
-                                    .h(px(24.))
-                                    .px_2()
-                                    .text_size(fs(11.5))
-                                    .disabled(running)
-                                    .icon(IconName::Sparkles)
-                                    .label(if raw_count > 0 {
-                                        format!("整理收件箱 ({raw_count})")
-                                    } else {
-                                        "整理收件箱".to_owned()
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_wiki_ai_task(
-                                            WikiAiTaskKind::Ingest,
-                                            String::new(),
-                                            Vec::new(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                action_button("wiki-ai-lint")
-                                    .h(px(24.))
-                                    .px_2()
-                                    .text_size(fs(11.5))
-                                    .disabled(running)
-                                    .icon(IconName::ShieldCheck)
-                                    .label("知识库体检")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_wiki_ai_task(
-                                            WikiAiTaskKind::Lint,
-                                            String::new(),
-                                            Vec::new(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    ),
-            )
-            .into_any_element()
-    }
 }

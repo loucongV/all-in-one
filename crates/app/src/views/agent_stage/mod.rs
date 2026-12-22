@@ -4,7 +4,8 @@ mod tools;
 
 use std::rc::Rc;
 
-use aio_workbench::{SessionStatus, SessionViewSnapshot, TimelineItem};
+use aio_agent::AgentKind;
+use aio_workbench::{SessionStatus, SessionViewSnapshot, TimelineItem, WIKI_PROJECT_ID};
 use gpui::{
     Anchor, BoxShadow, Context, FollowMode, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla, list, point,
@@ -19,9 +20,10 @@ use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, status_color,
-    tip,
+    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, agent_icon, c, icon,
+    icon_button, primary_button, status_color, tip,
 };
+use crate::views::workspace_sidebar::InspectorLayout;
 use timeline::build_timeline_blocks;
 pub use tools::render_diff_block;
 use tools::shorten_path;
@@ -29,6 +31,436 @@ use tools::shorten_path;
 impl AioApp {
     pub fn render_agent_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_agent_stage_inner(false, cx)
+    }
+
+    pub fn render_wiki_agent_split_pane(
+        &self,
+        inspector: InspectorLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let snap = self
+            .current_snapshot()
+            .filter(|s| s.record.project_id == WIKI_PROJECT_ID);
+        let active_sid = snap.as_ref().map(|s| s.record.id.clone());
+        let wiki_sessions: Vec<_> = self
+            .service
+            .list_sessions(Some(WIKI_PROJECT_ID))
+            .into_iter()
+            .filter(|s| !s.archived)
+            .collect();
+        let agent_settings = self.service.agent_settings();
+        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
+            .into_iter()
+            .map(|k| {
+                let enabled = agent_settings.agents.get(&k).is_some_and(|cfg| cfg.enabled);
+                (k, enabled)
+            })
+            .collect();
+
+        let header_title = snap
+            .as_ref()
+            .map(|s| s.record.title.clone())
+            .unwrap_or_else(|| "AI 知识库助手".to_string());
+        let header_status = snap.as_ref().map(|s| s.record.status);
+        let header_agent = snap.as_ref().map(|s| s.record.agent_kind);
+        let needs_reconnect = snap.as_ref().is_some_and(|s| {
+            !s.connected
+                || matches!(
+                    s.record.status,
+                    SessionStatus::Interrupted | SessionStatus::Error
+                )
+        });
+        let enabled = snap
+            .as_ref()
+            .is_none_or(|s| agent_settings.agents[&s.record.agent_kind].enabled);
+        let sid_reconnect = snap.as_ref().map(|s| s.record.id.clone());
+
+        let weak_app = cx.entity().downgrade();
+        let trigger_width = (inspector.width - 116.0).clamp(140.0, 320.0);
+        let popover_width = trigger_width.max(264.0);
+
+        inspector
+            .panel()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(SUBBAR_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .bg(c(BG_PANEL))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        Popover::new("wiki-agent-session-popover")
+                            .anchor(Anchor::TopLeft)
+                            .appearance(false)
+                            .trigger(
+                                Button::new("wiki-agent-session-trigger")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .w(px(trigger_width))
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(match header_status {
+                                                Some(st) => div()
+                                                    .flex_shrink_0()
+                                                    .w(px(7.0))
+                                                    .h(px(7.0))
+                                                    .rounded_full()
+                                                    .bg(status_color(st))
+                                                    .into_any_element(),
+                                                None => icon(IconName::Sparkles, 12.0)
+                                                    .text_color(c(ACCENT_BLUE))
+                                                    .into_any_element(),
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(header_title),
+                                            )
+                                            .when_some(header_agent, |d, kind| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .bg(c(BG_PANEL))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(agent_icon(kind, 11.0))
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::theme::fs(9.5))
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(kind.name()),
+                                                        ),
+                                                )
+                                            })
+                                            .child(
+                                                icon(IconName::ChevronDown, 12.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            ),
+                                    ),
+                            )
+                            .content(move |_, _, cx| {
+                                let pop = cx.entity();
+                                let sessions_list = wiki_sessions.clone();
+                                let active_id = active_sid.clone();
+                                let weak = weak_app.clone();
+                                let agents = agent_choices.clone();
+
+                                div()
+                                    .w(px(popover_width))
+                                    .rounded_xl()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_STRONG))
+                                    .shadow(popover_shadow())
+                                    .p_1p5()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .pt_1()
+                                            .pb_0p5()
+                                            .text_size(crate::theme::fs(10.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("知识库会话（工作区已固定为本地知识库）"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("wiki-agent-session-list")
+                                            .max_h(px(240.0))
+                                            .overflow_y_scroll()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .when(sessions_list.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .px_2p5()
+                                                        .py_3()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child("暂无知识库会话，请在下方新建"),
+                                                )
+                                            })
+                                            .children(sessions_list.into_iter().map(|rec| {
+                                                let is_active =
+                                                    active_id.as_deref() == Some(rec.id.as_str());
+                                                let sid = rec.id.clone();
+                                                let title = rec.title.clone();
+                                                let kind = rec.agent_kind;
+                                                let status = rec.status;
+                                                let pop_item = pop.clone();
+                                                let app_item = weak.clone();
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "wiki-split-sess-{}",
+                                                        rec.id
+                                                    )))
+                                                    .w_full()
+                                                    .px_2p5()
+                                                    .py_1p5()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .bg(if is_active {
+                                                        c(BG_ACTIVE)
+                                                    } else {
+                                                        c(BG_CARD)
+                                                    })
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_item.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = app_item.update(cx, |app, cx| {
+                                                            app.select_wiki_session(
+                                                                sid.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .w(px(7.0))
+                                                                    .h(px(7.0))
+                                                                    .rounded_full()
+                                                                    .bg(status_color(status)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .child(
+                                                                        div()
+                                                                            .truncate()
+                                                                            .text_xs()
+                                                                            .font_weight(
+                                                                                if is_active {
+                                                                                    gpui::FontWeight::SEMIBOLD
+                                                                                } else {
+                                                                                    gpui::FontWeight::NORMAL
+                                                                                },
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .child(title),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_1()
+                                                                            .child(agent_icon(
+                                                                                kind, 10.5,
+                                                                            ))
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_size(crate::theme::fs(10.0))
+                                                                                    .text_color(c(TEXT_MUTED))
+                                                                                    .child(kind.name()),
+                                                                            ),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .when(is_active, |d| {
+                                                        d.child(
+                                                            icon(IconName::Check, 12.5)
+                                                                .text_color(c(ACCENT_BLUE)),
+                                                        )
+                                                    })
+                                            })),
+                                    )
+                                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                                    .children(agents.into_iter().map(|(kind, is_enabled)| {
+                                        let pop_new = pop.clone();
+                                        let app_new = weak.clone();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "wiki-split-new-{}",
+                                                kind.name()
+                                            )))
+                                            .w_full()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .on_click(move |_, window, cx| {
+                                                pop_new.update(cx, |st, cx| {
+                                                    st.dismiss(window, cx);
+                                                });
+                                                let _ = app_new.update(cx, |app, cx| {
+                                                    if is_enabled {
+                                                        app.create_wiki_session(
+                                                            Some(kind),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        app.open_settings(window, cx);
+                                                    }
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(agent_icon(kind, 13.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(if is_enabled {
+                                                                c(ACCENT_BLUE)
+                                                            } else {
+                                                                c(TEXT_MUTED)
+                                                            })
+                                                            .child(format!(
+                                                                "新建 {} 会话",
+                                                                kind.name()
+                                                            )),
+                                                    ),
+                                            )
+                                            .when(!is_enabled, |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(crate::theme::fs(10.0))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child("未启用"),
+                                                )
+                                            })
+                                    }))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(
+                                needs_reconnect.then_some(sid_reconnect).flatten(),
+                                |d, sid| {
+                                    d.child(
+                                        Button::new("wiki-split-reconnect")
+                                            .xsmall()
+                                            .primary()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if enabled {
+                                                    this.connect_session(sid.clone(), cx);
+                                                } else {
+                                                    this.open_settings(window, cx);
+                                                }
+                                            }))
+                                            .label(if enabled { "重连" } else { "设置" }),
+                                    )
+                                },
+                            )
+                            .child(
+                                icon_button("wiki-split-header-new")
+                                    .icon(IconName::MessageSquarePlus)
+                                    .tooltip("新建知识库会话")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.create_wiki_session(header_agent, window, cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("wiki-split-header-close")
+                                    .icon(IconName::X)
+                                    .tooltip("收起 AI 知识库助手")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_wiki_ai_open(false, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(if snap.is_some() {
+                self.render_agent_stage_inner(true, cx).into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(c(BG_CANVAS))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_6()
+                    .child(icon(IconName::Sparkles, 24.0).text_color(c(ACCENT_BLUE)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("启用 AI 知识库助手"),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_xs()
+                            .text_color(c(TEXT_MUTED))
+                            .child("请先在设置中启用至少一个 Agent（Antigravity / Codex），或点击下方新建知识库会话。"),
+                    )
+                    .child(
+                        primary_button("wiki-split-empty-start")
+                            .icon(IconName::Plus)
+                            .label("新建知识库会话")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.create_wiki_session(None, window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            })
     }
 
     pub fn render_code_agent_split_pane(

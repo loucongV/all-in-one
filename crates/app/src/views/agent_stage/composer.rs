@@ -1,5 +1,5 @@
 use aio_agent::{ConfigKey, SelectOption};
-use aio_workbench::SessionViewSnapshot;
+use aio_workbench::{SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
     Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, hsla, img, point,
@@ -11,7 +11,7 @@ use gpui_component::popover::Popover;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use super::{popover_shadow, single_line_preview};
-use crate::app_view::{AioApp, is_ui_meta_command};
+use crate::app_view::{AioApp, DomainTab, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
@@ -70,10 +70,22 @@ impl AioApp {
         let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
 
         let draft = self.composer.read(cx).value().to_string();
+        let is_wiki_domain = self.domain == DomainTab::Vault;
+        let wiki_mode = if is_wiki_domain {
+            self.wiki_composer_mode
+        } else {
+            None
+        };
+        let wiki_raw_count = if is_wiki_domain {
+            self.vault.read(cx).raw_doc_count()
+        } else {
+            0
+        };
         let has_draft = !draft.trim().is_empty()
             || !self.pending_images.is_empty()
             || !self.pending_code_refs.is_empty()
-            || !self.pending_vault_refs.is_empty();
+            || !self.pending_vault_refs.is_empty()
+            || wiki_mode.is_some();
 
         let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
@@ -813,6 +825,92 @@ impl AioApp {
                                     .min_h(px(44.0))
                                     .child(Textarea::new(&self.composer).appearance(false)),
                             )
+                            .when(is_wiki_domain, |card| {
+                                let ingest_active = wiki_mode == Some(WikiAiTaskKind::Ingest);
+                                let lint_active = wiki_mode == Some(WikiAiTaskKind::Lint);
+                                let ingest_label = if wiki_raw_count > 0 {
+                                    format!("整理收件箱 ({wiki_raw_count})")
+                                } else {
+                                    "整理收件箱".to_owned()
+                                };
+                                let pill_chip = |id: &'static str,
+                                                 ic: IconName,
+                                                 label: String,
+                                                 active: bool,
+                                                 tooltip_text: &'static str,
+                                                 kind: WikiAiTaskKind| {
+                                    div()
+                                        .id(id)
+                                        .h(px(26.0))
+                                        .px_2p5()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .bg(if active {
+                                            c(ACCENT_BLUE_BG)
+                                        } else {
+                                            c(BG_CARD)
+                                        })
+                                        .border_color(if active {
+                                            c(0x264470)
+                                        } else {
+                                            c(BORDER_SUBTLE)
+                                        })
+                                        .when(!active, |d| {
+                                            d.hover(|s| {
+                                                s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                                            })
+                                        })
+                                        .tooltip(tip(tooltip_text))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_weight(if active {
+                                            gpui::FontWeight::MEDIUM
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active {
+                                            c(0x97C4FF)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.toggle_wiki_composer_mode(kind, window, cx);
+                                        }))
+                                        .child(icon(ic, 12.0).text_color(if active {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_MUTED)
+                                        }))
+                                        .child(label)
+                                };
+                                card.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(pill_chip(
+                                            "wiki-mode-pill-ingest",
+                                            IconName::Sparkles,
+                                            ingest_label,
+                                            ingest_active,
+                                            "选中后按 Enter 或发送按钮，自动编译 raw/ 原始素材进 Wiki（可附带补充要求）",
+                                            WikiAiTaskKind::Ingest,
+                                        ))
+                                        .child(pill_chip(
+                                            "wiki-mode-pill-lint",
+                                            IconName::ShieldCheck,
+                                            "知识库体检".to_owned(),
+                                            lint_active,
+                                            "选中后按 Enter 或发送按钮，检查矛盾、过期、重复、孤儿页与断链",
+                                            WikiAiTaskKind::Lint,
+                                        )),
+                                )
+                            })
                             .child(
                                 // Compact integrated composer toolbar with upward Popover pickers
                                 div()

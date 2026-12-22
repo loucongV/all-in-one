@@ -25,10 +25,17 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.domain == DomainTab::Code && domain != DomainTab::Code {
+        let prev_domain = self.domain;
+        if prev_domain == DomainTab::Code && domain != DomainTab::Code {
             self.code.update(cx, |view, cx| view.persist_state(cx));
         }
+        if prev_domain == DomainTab::Vault && domain != DomainTab::Vault {
+            self.leave_wiki_domain(cx);
+        }
         self.domain = domain;
+        if domain == DomainTab::Vault && prev_domain != DomainTab::Vault {
+            self.enter_wiki_domain(cx);
+        }
         if domain == DomainTab::Agent {
             self.scroll_timeline_to_bottom(cx);
             if self.dock_open {

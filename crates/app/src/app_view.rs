@@ -9,8 +9,9 @@ use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
     PreviewContent, PromptDelivery, PromptDispatchOutcome, SessionStatus, SessionViewSnapshot,
-    UiPrefs, VaultEntry, WorkbenchEvent, WorkbenchService,
-    format_vault_entry_for_agent, format_vault_ref_badge, list_workspace_files,
+    UiPrefs, VaultEntry, WIKI_PROJECT_ID, WikiAiTaskKind, WorkbenchEvent, WorkbenchService,
+    build_wiki_ai_prompt, format_vault_entry_for_agent, format_vault_ref_badge,
+    list_workspace_files,
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, FollowMode,
@@ -313,6 +314,11 @@ pub struct AioApp {
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
     pub code_agent_split_width: f32,
+    pub wiki_ai_open: bool,
+    pub wiki_session_id: Option<String>,
+    pub wiki_composer_mode: Option<WikiAiTaskKind>,
+    pub agent_last_project_id: Option<String>,
+    pub agent_last_session_id: Option<String>,
     pub image_browse_dir: String,
     pub image_browse_entries: Vec<(String, String, bool)>,
     image_browse_seq: u64,
@@ -469,6 +475,15 @@ impl AioApp {
                 }
                 VaultEvent::CloseSecretsModal => {
                     this.close_modal(cx);
+                }
+                VaultEvent::TriggerWikiIngest { raw_paths } => {
+                    this.trigger_wiki_ingest(raw_paths.clone(), window, cx);
+                }
+                VaultEvent::ToggleWikiAiPanel => {
+                    this.set_wiki_ai_open(!this.wiki_ai_open, cx);
+                }
+                VaultEvent::WikiRootChanged => {
+                    this.handle_wiki_root_changed(cx);
                 }
                 VaultEvent::Toast(msg) => {
                     this.show_toast(msg.clone(), cx);
@@ -710,6 +725,15 @@ impl AioApp {
                             .selected_session_id
                             .as_deref()
                             .is_some_and(|sid| updated_sessions.contains(sid));
+                        let wiki_settled = updated_sessions.iter().any(|sid| {
+                            app.service.session_snapshot(sid).is_some_and(|s| {
+                                s.record.project_id == WIKI_PROJECT_ID
+                                    && s.record.status == SessionStatus::Idle
+                            })
+                        });
+                        if wiki_settled {
+                            app.vault.update(cx, |v, cx| v.reload_wiki(cx));
+                        }
                         if active_updated {
                             // Only refresh `git status` and sync open Code buffers when the turn
                             // settles to Idle, never on every streaming token chunk.
@@ -769,6 +793,14 @@ impl AioApp {
             state
         };
 
+        let saved_wiki_ai_open = prefs.wiki_ai_open.unwrap_or(true);
+        let initial_wiki_session_id = service
+            .list_sessions(Some(WIKI_PROJECT_ID))
+            .into_iter()
+            .find(|s| !s.archived)
+            .map(|s| s.id);
+        let initial_agent_project_id = selected_project_id.clone();
+        let initial_agent_session_id = selected_session_id.clone();
         let session_agent = service.agent_settings().default;
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
@@ -844,6 +876,11 @@ impl AioApp {
             code_agent_split_open: false,
             code_split_awaiting_session: false,
             code_agent_split_width: saved_code_agent_split_width,
+            wiki_ai_open: saved_wiki_ai_open,
+            wiki_session_id: initial_wiki_session_id,
+            wiki_composer_mode: None,
+            agent_last_project_id: initial_agent_project_id,
+            agent_last_session_id: initial_agent_session_id,
             image_browse_dir: dirs::home_dir()
                 .map(|d| d.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "/".to_string()),
@@ -1963,6 +2000,19 @@ impl AioApp {
 
     pub fn save_ui_prefs(&self) {
         let prev = self.service.load_ui_prefs();
+        let (saved_project_id, saved_session_id) = if self.domain == DomainTab::Vault
+            || self.selected_project_id.as_deref() == Some(WIKI_PROJECT_ID)
+        {
+            (
+                self.agent_last_project_id.clone(),
+                self.agent_last_session_id.clone(),
+            )
+        } else {
+            (
+                self.selected_project_id.clone(),
+                self.selected_session_id.clone(),
+            )
+        };
         self.service.save_ui_prefs(&UiPrefs {
             terminal: self.terminal_prefs.clone(),
             side_parents: self.side_parents.clone(),
@@ -1973,14 +2023,211 @@ impl AioApp {
             sql_sidebar_open: Some(self.sidebars.sql_open),
             vault_sidebar_open: Some(self.sidebars.vault_open),
             wiki_root: prev.wiki_root,
-            wiki_ai_open: prev.wiki_ai_open,
+            wiki_ai_open: Some(self.wiki_ai_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             code_agent_split_width: Some(self.code_agent_split_width),
             ui_font_size: self.ui_font_size,
-            selected_project_id: self.selected_project_id.clone(),
-            selected_session_id: self.selected_session_id.clone(),
+            selected_project_id: saved_project_id,
+            selected_session_id: saved_session_id,
         });
+    }
+
+    pub fn enter_wiki_domain(&mut self, cx: &mut Context<Self>) {
+        if self.selected_project_id.as_deref() != Some(WIKI_PROJECT_ID) {
+            self.agent_last_project_id = self.selected_project_id.clone();
+            self.agent_last_session_id = self.selected_session_id.clone();
+        }
+        let _ = self.service.ensure_wiki_project();
+        self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
+        self.at_file_cache = None;
+
+        let target_sid = self
+            .wiki_session_id
+            .clone()
+            .filter(|sid| {
+                self.service.session_snapshot(sid).is_some_and(|s| {
+                    s.record.project_id == WIKI_PROJECT_ID && !s.record.archived
+                })
+            })
+            .or_else(|| {
+                self.service
+                    .list_sessions(Some(WIKI_PROJECT_ID))
+                    .into_iter()
+                    .find(|s| !s.archived)
+                    .map(|s| s.id)
+            })
+            .or_else(|| self.service.create_wiki_session(None, None).ok().map(|r| r.id));
+
+        self.wiki_session_id = target_sid.clone();
+        self.selected_session_id = target_sid.clone();
+        self.dock_open = false;
+        self.refresh_current_agent(false);
+        if let Some(sid) = target_sid {
+            self.scroll_timeline_to_bottom(cx);
+            self.connect_session(sid, cx);
+        }
+    }
+
+    pub fn leave_wiki_domain(&mut self, cx: &mut Context<Self>) {
+        if self.selected_project_id.as_deref() == Some(WIKI_PROJECT_ID) {
+            self.wiki_session_id = self.selected_session_id.clone();
+        }
+        self.wiki_composer_mode = None;
+        self.at_file_cache = None;
+        self.selected_project_id = self.agent_last_project_id.clone();
+        self.selected_session_id = self.agent_last_session_id.clone();
+        self.refresh_current_agent(false);
+        cx.notify();
+    }
+
+    pub fn set_wiki_ai_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.wiki_ai_open != open {
+            self.wiki_ai_open = open;
+            self.save_ui_prefs();
+            cx.notify();
+        }
+    }
+
+    pub fn select_wiki_session(
+        &mut self,
+        sid: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.wiki_session_id = Some(sid.clone());
+        self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
+        self.selected_session_id = Some(sid.clone());
+        self.scroll_timeline_to_bottom(cx);
+        self.refresh_current_agent(false);
+        self.connect_session(sid, cx);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn create_wiki_session(
+        &mut self,
+        agent_kind: Option<AgentKind>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.service.create_wiki_session(agent_kind, None) {
+            Ok(rec) => {
+                self.wiki_session_id = Some(rec.id.clone());
+                self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
+                self.selected_session_id = Some(rec.id.clone());
+                self.scroll_timeline_to_bottom(cx);
+                self.refresh_current_agent(false);
+                self.connect_session(rec.id, cx);
+                self.focus_composer(window, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("新建知识库会话失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn toggle_wiki_composer_mode(
+        &mut self,
+        kind: WikiAiTaskKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wiki_composer_mode == Some(kind) {
+            self.wiki_composer_mode = None;
+        } else {
+            self.wiki_composer_mode = Some(kind);
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub fn handle_wiki_root_changed(&mut self, cx: &mut Context<Self>) {
+        self.at_file_cache = None;
+        if self.domain == DomainTab::Vault {
+            let _ = self.service.ensure_wiki_project();
+            // Create a fresh session pointing at the new wiki_root directory so the CLI cwd matches.
+            if let Ok(rec) = self.service.create_wiki_session(None, None) {
+                self.wiki_session_id = Some(rec.id.clone());
+                self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
+                self.selected_session_id = Some(rec.id.clone());
+                self.refresh_current_agent(false);
+                self.connect_session(rec.id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn vault_secret_titles(&self) -> Vec<String> {
+        self.service
+            .list_vault_entries()
+            .into_iter()
+            .filter(|e| e.kind == aio_workbench::VaultEntryKind::Secret)
+            .map(|e| e.title)
+            .collect()
+    }
+
+    pub fn trigger_wiki_ingest(
+        &mut self,
+        raw_paths: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wiki_ai_open {
+            self.wiki_ai_open = true;
+            self.save_ui_prefs();
+        }
+        let sid = match self.ensure_active_wiki_session(cx) {
+            Some(sid) => sid,
+            None => {
+                self.show_toast("请先在设置中启用至少一个 AI Agent", cx);
+                return;
+            }
+        };
+        let secret_titles = self.vault_secret_titles();
+        let display_text = if raw_paths.is_empty() {
+            "整理收件箱".to_owned()
+        } else {
+            format!("整理收件箱：{}", raw_paths.join("、"))
+        };
+        let wire_text = build_wiki_ai_prompt(
+            WikiAiTaskKind::Ingest,
+            "",
+            &raw_paths,
+            &secret_titles,
+        );
+        self.banner_message = None;
+        let outcome = self.service.spawn_send_prompt_masked(
+            sid,
+            display_text,
+            wire_text,
+            Vec::new(),
+            Vec::new(),
+            PromptDelivery::QueueIfBusy,
+        );
+        self.notify_prompt_dispatch_outcome(outcome, cx);
+        self.scroll_timeline_to_bottom(cx);
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    fn ensure_active_wiki_session(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let existing = self.selected_session_id.clone().filter(|sid| {
+            self.service.session_snapshot(sid).is_some_and(|s| {
+                s.record.project_id == WIKI_PROJECT_ID && !s.record.archived
+            })
+        });
+        if let Some(sid) = existing {
+            return Some(sid);
+        }
+        let rec = self.service.create_wiki_session(None, None).ok()?;
+        self.wiki_session_id = Some(rec.id.clone());
+        self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
+        self.selected_session_id = Some(rec.id.clone());
+        self.refresh_current_agent(false);
+        self.connect_session(rec.id.clone(), cx);
+        Some(rec.id)
     }
 
     pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {
@@ -2112,24 +2359,43 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let text = self.composer.read(cx).value().trim().to_string();
+        let is_wiki_domain = self.domain == DomainTab::Vault;
+        let has_wiki_pill = is_wiki_domain && self.wiki_composer_mode.is_some();
         if text.is_empty()
             && self.pending_images.is_empty()
             && self.pending_code_refs.is_empty()
             && self.pending_vault_refs.is_empty()
+            && !has_wiki_pill
         {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
-        if self.pending_code_refs.is_empty()
+        if !has_wiki_pill
+            && self.pending_code_refs.is_empty()
             && self.pending_vault_refs.is_empty()
             && self.try_run_meta_command(&text, window, cx)
         {
             return;
         }
-        let Some(sid) = self.selected_session_id.clone() else {
-            self.banner_message = Some("请先新建或选择一个会话".to_string());
-            cx.notify();
-            return;
+        let sid = if is_wiki_domain {
+            match self.ensure_active_wiki_session(cx) {
+                Some(sid) => sid,
+                None => {
+                    self.banner_message =
+                        Some("请先在设置中启用至少一个 AI Agent 再管理知识库".to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            match self.selected_session_id.clone() {
+                Some(sid) => sid,
+                None => {
+                    self.banner_message = Some("请先新建或选择一个会话".to_string());
+                    cx.notify();
+                    return;
+                }
+            }
         };
         if self.command_busy.contains(&sid) {
             self.show_toast("请等待当前指令完成", cx);
@@ -2143,11 +2409,28 @@ impl AioApp {
         let images = std::mem::take(&mut self.pending_images);
         let code_refs = std::mem::take(&mut self.pending_code_refs);
         let vault_refs = std::mem::take(&mut self.pending_vault_refs);
-        let display_text = compose_prompt_with_code_refs(
-            &code_refs,
-            &text,
-            !images.is_empty() || !vault_refs.is_empty(),
-        );
+        let wiki_mode = if is_wiki_domain {
+            self.wiki_composer_mode.take()
+        } else {
+            None
+        };
+        let display_text = if is_wiki_domain {
+            match wiki_mode {
+                Some(kind) if text.is_empty() => kind.label_zh().to_owned(),
+                Some(kind) => format!("{}：{text}", kind.label_zh()),
+                None => compose_prompt_with_code_refs(
+                    &code_refs,
+                    &text,
+                    !images.is_empty() || !vault_refs.is_empty(),
+                ),
+            }
+        } else {
+            compose_prompt_with_code_refs(
+                &code_refs,
+                &text,
+                !images.is_empty() || !vault_refs.is_empty(),
+            )
+        };
         let mut vault_badges = Vec::with_capacity(vault_refs.len());
         let mut wire_blocks = Vec::with_capacity(vault_refs.len() + 1);
         for entry in &vault_refs {
@@ -2156,10 +2439,21 @@ impl AioApp {
             vault_badges.push(format_vault_ref_badge(entry));
             self.service.record_vault_use(&entry.id);
         }
-        if !display_text.is_empty() {
-            wire_blocks.push(display_text.clone());
+        let main_wire_body = if is_wiki_domain {
+            let secret_titles = self.vault_secret_titles();
+            build_wiki_ai_prompt(
+                wiki_mode.unwrap_or(WikiAiTaskKind::Custom),
+                &text,
+                &[],
+                &secret_titles,
+            )
+        } else {
+            display_text.clone()
+        };
+        if !main_wire_body.is_empty() {
+            wire_blocks.push(main_wire_body);
         }
-        let wire_text = if vault_refs.is_empty() {
+        let wire_text = if wire_blocks.is_empty() {
             display_text.clone()
         } else {
             wire_blocks.join("\n\n")
@@ -2784,7 +3078,10 @@ impl AioApp {
             }
         }
         let agent_composer_domain = self.domain == DomainTab::Agent
-            || (self.domain == DomainTab::Code && self.code_agent_split_open);
+            || (self.domain == DomainTab::Code && self.code_agent_split_open)
+            || (self.domain == DomainTab::Vault
+                && self.wiki_ai_open
+                && self.composer.read(cx).focus_handle(cx).is_focused(window));
         // 输入框聚焦但没有框选文本时，Ctrl+C 仍会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在对话区划选的文本无法复制；仅在非弹窗且输入框自身无选区时优先复制窗口文本选区。
         let composer_has_selection = agent_composer_domain
@@ -2930,6 +3227,30 @@ impl AioApp {
             return;
         };
         let (clean, target_range) = parse_preview_target(&raw_path);
+        // In Knowledge Base split mode, clicking a Markdown file link inside the AI reply opens
+        // that document directly in the center Wiki reader instead of opening a Code inspector.
+        if self.domain == DomainTab::Vault && self.wiki_ai_open && !is_diff {
+            let wiki_root = self.service.wiki_root();
+            let candidate_rel = if is_absolute_any_os_path(&clean) {
+                let env = self.current_project_env();
+                let host = resolve_attachment_host_path_for_env(&env, &clean);
+                host.strip_prefix(&wiki_root)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+            } else {
+                Some(clean.trim_start_matches("./").replace('\\', "/"))
+            };
+            if let Some(rel) = candidate_rel
+                && rel.ends_with(".md")
+                && wiki_root.join(&rel).is_file()
+            {
+                self.vault.update(cx, |v, cx| {
+                    v.reload_wiki(cx);
+                    v.open_wiki_doc_by_path(rel, cx);
+                });
+                return;
+            }
+        }
         // In Code + Agent side-by-side split mode, clicking a file/line link in an Agent reply
         // opens and jumps directly inside the left Code editor instead of opening the Inspector.
         if self.domain == DomainTab::Code && self.code_agent_split_open && !is_diff {
@@ -3227,13 +3548,13 @@ impl Render for AioApp {
                         let show_right_seam = !inspector.overlay && match self.domain {
                             DomainTab::Agent => self.inspector_open,
                             DomainTab::Ssh => self.hosts.read(cx).can_resize_details(cx),
-                            DomainTab::Vault => self.vault.read(cx).is_ai_panel_open(),
+                            DomainTab::Vault => self.wiki_ai_open,
                             _ => false,
                         };
                         let show_vault_right_expand = self.domain == DomainTab::Vault
                             && self.active_modal.is_none()
                             && self.resizing.is_none()
-                            && !self.vault.read(cx).is_ai_panel_open();
+                            && !self.wiki_ai_open;
                         let right_seam_r = inspector.width - seam_w / 2.0;
                         let show_right_btn =
                             self.inspector_seam_hovered && self.resizing.is_none();
@@ -3310,10 +3631,21 @@ impl Render for AioApp {
                                             view.render_workbench(sidebar, window, cx)
                                                 .into_any_element()
                                         }),
-                                        DomainTab::Vault => self.vault.update(cx, |view, cx| {
-                                            view.render_workspace(sidebar, inspector, window, cx)
+                                        DomainTab::Vault => {
+                                            let ai_split_pane = self.wiki_ai_open.then(|| {
+                                                self.render_wiki_agent_split_pane(inspector, cx)
+                                                    .into_any_element()
+                                            });
+                                            self.vault.update(cx, |view, cx| {
+                                                view.render_workspace(
+                                                    sidebar,
+                                                    ai_split_pane,
+                                                    window,
+                                                    cx,
+                                                )
                                                 .into_any_element()
-                                        }),
+                                            })
+                                        }
                                         DomainTab::Settings => {
                                             self.render_settings_view(sidebar, cx).into_any_element()
                                         }
@@ -3388,9 +3720,7 @@ impl Render for AioApp {
                                                                 });
                                                             }
                                                             DomainTab::Vault => {
-                                                                this.vault.update(cx, |view, cx| {
-                                                                    view.set_ai_panel_open(false, cx);
-                                                                });
+                                                                this.set_wiki_ai_open(false, cx);
                                                             }
                                                             _ => {
                                                                 this.inspector_open = false;
@@ -3439,9 +3769,7 @@ impl Render for AioApp {
                                                 .justify_center()
                                                 .tooltip(tip("展开 AI 知识库管理员"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.vault.update(cx, |view, cx| {
-                                                        view.set_ai_panel_open(true, cx);
-                                                    });
+                                                    this.set_wiki_ai_open(true, cx);
                                                 }))
                                                 .child(
                                                     icon(IconName::ChevronLeft, 13.0)

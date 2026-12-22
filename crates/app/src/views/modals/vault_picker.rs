@@ -41,6 +41,7 @@ impl AioApp {
             VaultPickerContext::Terminal
         } else if self.domain == DomainTab::Agent
             || (self.domain == DomainTab::Code && self.code_agent_split_open)
+            || (self.domain == DomainTab::Vault && self.wiki_ai_open)
         {
             VaultPickerContext::Agent
         } else {
@@ -136,8 +137,9 @@ impl AioApp {
         }
         if self.domain != DomainTab::Agent
             && !(self.domain == DomainTab::Code && self.code_agent_split_open)
+            && !(self.domain == DomainTab::Vault && self.wiki_ai_open)
         {
-            self.domain = DomainTab::Agent;
+            self.select_domain(DomainTab::Agent, window, cx);
         }
         self.composer.update(cx, |st, cx| st.focus(window, cx));
         self.show_toast(
