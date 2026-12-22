@@ -282,6 +282,7 @@ pub struct AioApp {
     pub project_name_input: Entity<InputState>,
     pub session_title_input: Entity<InputState>,
     pub worktree_branch_input: Entity<InputState>,
+    pub worktree_base_ref_input: Entity<InputState>,
     pub search_input: Entity<InputState>,
     pub shortcuts_search_input: Entity<InputState>,
     pub shortcuts_category: ShortcutCategory,
@@ -302,6 +303,10 @@ pub struct AioApp {
     project_browse_seq: u64,
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
+    pub worktree_fetch_remote: bool,
+    pub worktree_base_refs: Vec<String>,
+    pub worktree_base_refs_loading: bool,
+    pub worktree_busy_repo: Option<String>,
     pub selected_worktree_repos: HashSet<String>,
     pub delete_worktree_on_remove: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
@@ -567,6 +572,9 @@ impl AioApp {
         });
         let worktree_branch_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("feat/auth-refactor")
+        });
+        let worktree_base_ref_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("留空从当前 HEAD 切出，或填 origin/main")
         });
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索会话或快速操作...")
@@ -834,6 +842,7 @@ impl AioApp {
             project_name_input,
             session_title_input,
             worktree_branch_input,
+            worktree_base_ref_input,
             search_input,
             shortcuts_search_input,
             shortcuts_category: ShortcutCategory::All,
@@ -871,6 +880,10 @@ impl AioApp {
             project_browse_seq: 0,
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
+            worktree_fetch_remote: false,
+            worktree_base_refs: Vec::new(),
+            worktree_base_refs_loading: false,
+            worktree_busy_repo: None,
             selected_worktree_repos: HashSet::new(),
             delete_worktree_on_remove: false,
             native_sessions: Vec::new(),
@@ -1714,11 +1727,14 @@ impl AioApp {
         self.expanded_projects.insert(project_id.clone());
         self.modal_error = None;
         self.selected_worktree_repos.clear();
+        self.worktree_fetch_remote = false;
+        self.worktree_base_refs.clear();
         self.session_agent = self.service.agent_settings().default;
         for kind in self.service.agent_settings().enabled() {
             self.service
                 .refresh_agent(kind, Some(project_id.clone()), false);
         }
+        let pid_refs = project_id.clone();
         self.active_modal = Some(ActiveModal::NewSession { project_id });
         self.session_title_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -1726,7 +1742,123 @@ impl AioApp {
         self.worktree_branch_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
+        self.worktree_base_ref_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.refresh_worktree_base_refs(pid_refs, cx);
         cx.notify();
+    }
+
+    pub fn refresh_worktree_base_refs(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let selected: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
+        self.worktree_base_refs_loading = true;
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let pid = project_id.clone();
+            let refs = rt
+                .spawn(async move { svc.list_worktree_base_refs(&pid, selected).await })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_base_refs_loading = false;
+                if matches!(&app.active_modal, Some(ActiveModal::NewSession { project_id: cur }) if cur == &project_id) {
+                    app.worktree_base_refs = refs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn promote_worktree_repo(
+        &mut self,
+        session_id: String,
+        repo_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_busy_repo.is_some() {
+            return;
+        }
+        let fetch_remote = self.worktree_fetch_remote;
+        self.worktree_busy_repo = Some(repo_name.clone());
+        let svc = Arc::clone(&self.service);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid = session_id.clone();
+            let rname = repo_name.clone();
+            let res = rt
+                .spawn(async move {
+                    svc.promote_session_worktree_repo(&sid, &rname, None, fetch_remote)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_busy_repo = None;
+                match res {
+                    Ok(Ok(_)) => {
+                        app.show_toast(
+                            format!("已将子仓库「{repo_name}」纳入当前 Worktree 隔离"),
+                            cx,
+                        );
+                        app.refresh_changed_files(cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.show_toast(format!("纳入子仓库失败：{err}"), cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(format!("纳入子仓库异常：{err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn demote_worktree_repo(
+        &mut self,
+        session_id: String,
+        repo_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_busy_repo.is_some() {
+            return;
+        }
+        self.worktree_busy_repo = Some(repo_name.clone());
+        let svc = Arc::clone(&self.service);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid = session_id.clone();
+            let rname = repo_name.clone();
+            let res = rt
+                .spawn(async move { svc.demote_session_worktree_repo(&sid, &rname).await })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_busy_repo = None;
+                match res {
+                    Ok(Ok(_)) => {
+                        app.show_toast(
+                            format!("已将子仓库「{repo_name}」移回只读软链"),
+                            cx,
+                        );
+                        app.refresh_changed_files(cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.show_toast(format!("{err}"), cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(format!("移除子仓库隔离异常：{err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn open_new_session_modal_for_current(
@@ -1859,6 +1991,12 @@ impl AioApp {
             .value()
             .trim()
             .to_string();
+        let base_ref_raw = self
+            .worktree_base_ref_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let title = if title_raw.is_empty() {
             None
         } else {
@@ -1868,6 +2006,10 @@ impl AioApp {
             None
         } else {
             Some(branch_raw)
+        };
+        let worktree_opts = aio_platform::worktree::WorktreeCreateOptions {
+            base_ref: (!base_ref_raw.is_empty()).then_some(base_ref_raw),
+            fetch_remote: self.worktree_fetch_remote,
         };
         let use_wt = self.use_worktree_for_new;
         let mut selected_repos: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
@@ -1901,7 +2043,15 @@ impl AioApp {
             let pid_inner = project_id.clone();
             let handle = rt.spawn(async move {
                 let rec = svc
-                    .create_session(&pid_inner, kind, title, use_wt, branch, selected_repos)
+                    .create_session_with_options(
+                        &pid_inner,
+                        kind,
+                        title,
+                        use_wt,
+                        branch,
+                        selected_repos,
+                        worktree_opts,
+                    )
                     .await?;
                 let sid = rec.id.clone();
                 let svc_conn = Arc::clone(&svc);

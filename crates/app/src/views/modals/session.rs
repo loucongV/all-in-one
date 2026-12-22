@@ -9,9 +9,9 @@ use gpui_component::Disableable as _;
 use super::{field_label, form_input, inline_error, modal_shadow};
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
-    ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c,
-    icon,
+    ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, action_button, c, icon,
 };
 
 impl AioApp {
@@ -269,6 +269,16 @@ impl AioApp {
                         let all_repos_for_select = multi_repos.clone();
                         let selected_count = self.selected_worktree_repos.len();
                         let total_count = multi_repos.len();
+                        let cur_base = self
+                            .worktree_base_ref_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_string();
+                        let base_ref_chips: Vec<String> =
+                            self.worktree_base_refs.iter().take(8).cloned().collect();
+                        let is_wsl_proj = proj.as_ref().is_some_and(|p| p.env.is_wsl());
+                        let fetch_on = self.worktree_fetch_remote;
                         d.child(
                             // Recessed nested container for Worktree-specific options
                             div()
@@ -283,10 +293,176 @@ impl AioApp {
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(field_label("分支名", Some("留空自动生成"), false))
-                                        .child(form_input(&self.worktree_branch_input, false)),
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1p5()
+                                                .child(field_label("新分支名", Some("留空自动生成"), false))
+                                                .child(form_input(&self.worktree_branch_input, false)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1p5()
+                                                .child(field_label("基准分支", Some("留空用当前 HEAD"), false))
+                                                .child(form_input(&self.worktree_base_ref_input, false)),
+                                        ),
+                                )
+                                .when(!base_ref_chips.is_empty(), |inner| {
+                                    inner.child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .id("wt-base-head")
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_full()
+                                                    .cursor_pointer()
+                                                    .bg(if cur_base.is_empty() {
+                                                        c(ACCENT_BLUE_BG)
+                                                    } else {
+                                                        c(BG_PANEL)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if cur_base.is_empty() {
+                                                        c(0x264470)
+                                                    } else {
+                                                        c(BORDER_SUBTLE)
+                                                    })
+                                                    .text_size(crate::theme::fs(10.5))
+                                                    .text_color(if cur_base.is_empty() {
+                                                        c(0x97C4FF)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    })
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.worktree_base_ref_input.update(
+                                                            cx,
+                                                            |st, cx| st.set_value("", window, cx),
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child("当前 HEAD"),
+                                            )
+                                            .children(base_ref_chips.into_iter().enumerate().map(
+                                                |(i, r)| {
+                                                    let active = cur_base == r;
+                                                    let r_click = r.clone();
+                                                    div()
+                                                        .id(("wt-base-chip", i))
+                                                        .px_2()
+                                                        .py(px(2.0))
+                                                        .rounded_full()
+                                                        .cursor_pointer()
+                                                        .bg(if active {
+                                                            c(ACCENT_BLUE_BG)
+                                                        } else {
+                                                            c(BG_PANEL)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if active {
+                                                            c(0x264470)
+                                                        } else {
+                                                            c(BORDER_SUBTLE)
+                                                        })
+                                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                                        .text_size(crate::theme::fs(10.5))
+                                                        .text_color(if active {
+                                                            c(0x97C4FF)
+                                                        } else {
+                                                            c(TEXT_SECONDARY)
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                let val = r_click.clone();
+                                                                if val.contains('/') {
+                                                                    this.worktree_fetch_remote =
+                                                                        true;
+                                                                }
+                                                                this.worktree_base_ref_input
+                                                                    .update(cx, |st, cx| {
+                                                                        st.set_value(
+                                                                            val, window, cx,
+                                                                        );
+                                                                    });
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(r)
+                                                },
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("wt-fetch-remote-toggle")
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.worktree_fetch_remote = !this.worktree_fetch_remote;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .size(px(15.0))
+                                                        .rounded_sm()
+                                                        .bg(if fetch_on {
+                                                            c(ACCENT_BLUE)
+                                                        } else {
+                                                            c(BG_CANVAS)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if fetch_on {
+                                                            c(ACCENT_BLUE)
+                                                        } else {
+                                                            c(BORDER_STRONG)
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .when(fetch_on, |box_d| {
+                                                            box_d.child(
+                                                                icon(IconName::Check, 10.5)
+                                                                    .text_color(c(0xFFFFFF)),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child("创建前先 git fetch 拉取最新远端代码"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::theme::fs(10.5))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(if is_wsl_proj {
+                                                    "落盘于 WSL ~/.aio/worktrees/"
+                                                } else {
+                                                    "落盘于本地 worktrees 目录"
+                                                }),
+                                        ),
                                 )
                                 .when(is_multi_repo, |inner| {
                                     inner.child(
@@ -471,7 +647,7 @@ impl AioApp {
                                                 div()
                                                     .text_size(crate::theme::fs(11.0))
                                                     .text_color(c(TEXT_MUTED))
-                                                    .child("未勾选目录以只读软链挂载，保持项目结构完整"),
+                                                    .child("未勾选目录以原生软链/联接挂载；会话创建后仍可点击顶栏 Worktree 随时动态纳入"),
                                             ),
                                     )
                                 }),

@@ -79,6 +79,32 @@ impl ExecutionEnv {
         }
     }
 
+    /// Resolves the user's home directory inside the target execution environment.
+    /// For WSL environments this always returns the POSIX home inside the distro (e.g. `/home/user`),
+    /// never the Windows host profile directory.
+    pub async fn home_dir(&self) -> Result<String> {
+        match self {
+            Self::Local => dirs::home_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .ok_or_else(|| anyhow::anyhow!("无法确定当前用户主目录")),
+            Self::Wsl { .. } => {
+                let out = self
+                    .exec("sh", &["-lc", "printf '%s' \"$HOME\""], None)
+                    .await?;
+                let home = out.stdout.trim();
+                if out.success() && home.starts_with('/') {
+                    Ok(home.to_owned())
+                } else {
+                    bail!(
+                        "无法获取 {} 内的用户主目录: {}",
+                        self.label(),
+                        out.stderr.trim()
+                    )
+                }
+            }
+        }
+    }
+
     /// Resolves a binary's absolute path inside the target environment.
     /// Uses login shell lookup + common user bin fallback so WSL non-login shells
     /// still locate binaries like `~/.local/bin/agy`.
@@ -366,6 +392,15 @@ pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
             return format!("/{}", rest.replace('\\', "/"));
         }
     }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let tail = normalized[2..].trim_start_matches(['\\', '/']).replace('\\', "/");
+        if tail.is_empty() {
+            return format!("/mnt/{drive}");
+        }
+        return format!("/mnt/{drive}/{tail}");
+    }
     normalized.replace('\\', "/")
 }
 
@@ -561,6 +596,16 @@ mod tests {
     fn maps_legacy_wsl_dollar_unc_to_posix() {
         let posix = map_host_to_wsl_path("Ubuntu", r"\\wsl$\Ubuntu\tmp\chart.png");
         assert_eq!(posix, "/tmp/chart.png");
+    }
+
+    #[test]
+    fn maps_windows_drive_paths_to_wsl_mnt_paths() {
+        assert_eq!(
+            map_host_to_wsl_path("Ubuntu", r"C:\Users\alice\AppData\Local\aio"),
+            "/mnt/c/Users/alice/AppData/Local/aio"
+        );
+        assert_eq!(map_host_to_wsl_path("Ubuntu", "D:/work/repo"), "/mnt/d/work/repo");
+        assert_eq!(map_host_to_wsl_path("Ubuntu", "C:\\"), "/mnt/c");
     }
 
     #[test]

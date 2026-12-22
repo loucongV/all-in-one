@@ -1420,6 +1420,13 @@ impl AioApp {
             .map(|b| format!("Worktree: {b}"))
             .unwrap_or_else(|| self.current_project_env().label());
         let is_wt = snap.record.worktree_branch.is_some();
+        let multi_wt_status = is_wt
+            .then(|| self.service.inspect_session_multi_worktree(&snap.record.id))
+            .flatten();
+        let wt_sid = snap.record.id.clone();
+        let wt_busy_repo = self.worktree_busy_repo.clone();
+        let wt_fetch_on = self.worktree_fetch_remote;
+        let weak_wt = cx.entity().downgrade();
 
         let short_cwd = shorten_path(&snap.record.cwd);
         let slash_suggestions_empty = self.current_slash_suggestions(cx).is_empty();
@@ -1549,7 +1556,375 @@ impl AioApp {
                                 .when(snap.config.fast_mode == Some(true), |d| {
                                     d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
                                 })
-                                .child(
+                                .child(if let Some(wt_status) = multi_wt_status {
+                                    let isolated_count = wt_status.isolated_repos.len();
+                                    let trigger_label = format!(
+                                        "{env_tag} · {isolated_count} 仓库"
+                                    );
+                                    Popover::new("subbar-worktree-repos-popover")
+                                        .anchor(Anchor::TopLeft)
+                                        .appearance(false)
+                                        .trigger(
+                                            Button::new("subbar-worktree-repos-trigger")
+                                                .ghost()
+                                                .xsmall()
+                                                .compact()
+                                                .h(px(21.0))
+                                                .px_1p5()
+                                                .rounded_sm()
+                                                .bg(c(ACCENT_AMBER_BG))
+                                                .tooltip("管理多仓库 Worktree（可动态纳入或移回子仓库）")
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .text_size(crate::theme::fs(10.0))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(ACCENT_AMBER))
+                                                        .child(trigger_label)
+                                                        .child(
+                                                            icon(IconName::ChevronDown, 10.5)
+                                                                .text_color(c(ACCENT_AMBER)),
+                                                        ),
+                                                ),
+                                        )
+                                        .content(move |_, _, cx| {
+                                            let pop = cx.entity();
+                                            let st = wt_status.clone();
+                                            let sid = wt_sid.clone();
+                                            let busy = wt_busy_repo.clone();
+                                            let weak = weak_wt.clone();
+                                            let can_demote = st.isolated_repos.len() > 1;
+                                            let weak_fetch = weak.clone();
+                                            div()
+                                                .w(px(336.0))
+                                                .p_3()
+                                                .rounded_xl()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(BORDER_STRONG))
+                                                .shadow(popover_shadow())
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2p5()
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(
+                                                                    gpui::FontWeight::SEMIBOLD,
+                                                                )
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child("多仓库 Worktree 管理"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::theme::fs(10.5))
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(match &st.base_ref {
+                                                                    Some(b) => format!(
+                                                                        "分支 {} · 基准 {}",
+                                                                        st.branch, b
+                                                                    ),
+                                                                    None => format!(
+                                                                        "分支 {} · 动态调整子仓库隔离",
+                                                                        st.branch
+                                                                    ),
+                                                                }),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_size(crate::theme::fs(10.5))
+                                                                .font_weight(
+                                                                    gpui::FontWeight::MEDIUM,
+                                                                )
+                                                                .text_color(c(TEXT_SECONDARY))
+                                                                .child(format!(
+                                                                    "已隔离的子仓库 ({})",
+                                                                    st.isolated_repos.len()
+                                                                )),
+                                                        )
+                                                        .children(
+                                                            st.isolated_repos.iter().map(|repo| {
+                                                                let r = repo.clone();
+                                                                let sid_d = sid.clone();
+                                                                let weak_d = weak.clone();
+                                                                let pop_d = pop.clone();
+                                                                let is_busy = busy.as_deref()
+                                                                    == Some(repo.as_str());
+                                                                div()
+                                                                    .px_2p5()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .bg(c(BG_PANEL))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        div()
+                                                                            .min_w_0()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                div()
+                                                                                    .size(px(6.0))
+                                                                                    .rounded_full()
+                                                                                    .bg(c(ACCENT_GREEN)),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(
+                                                                                        TEXT_PRIMARY,
+                                                                                    ))
+                                                                                    .child(r.clone()),
+                                                                            ),
+                                                                    )
+                                                                    .when(can_demote, |row| {
+                                                                        row.child(
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "wt-demote-{r}"
+                                                                                    ),
+                                                                                ))
+                                                                                .px_2()
+                                                                                .py(px(2.0))
+                                                                                .rounded_md()
+                                                                                .cursor_pointer()
+                                                                                .hover(|s| {
+                                                                                    s.bg(c(BG_HOVER))
+                                                                                })
+                                                                                .text_size(
+                                                                                    crate::theme::fs(
+                                                                                        10.5,
+                                                                                    ),
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                ))
+                                                                                .on_click(
+                                                                                    move |_,
+                                                                                          window,
+                                                                                          cx| {
+                                                                                        pop_d.update(
+                                                                                            cx,
+                                                                                            |p, cx| {
+                                                                                                p.dismiss(
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                        let _ = weak_d.update(
+                                                                                            cx,
+                                                                                            |app, cx| {
+                                                                                                app.demote_worktree_repo(
+                                                                                                    sid_d.clone(),
+                                                                                                    r.clone(),
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    },
+                                                                                )
+                                                                                .child(if is_busy {
+                                                                                    "处理中…"
+                                                                                } else {
+                                                                                    "移回软链"
+                                                                                }),
+                                                                        )
+                                                                    })
+                                                            }),
+                                                        ),
+                                                )
+                                                .when(!st.available_repos.is_empty(), |col| {
+                                                    col.child(
+                                                        div()
+                                                            .h(px(1.0))
+                                                            .w_full()
+                                                            .bg(c(BORDER_SUBTLE)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .child(
+                                                                div()
+                                                                    .text_size(crate::theme::fs(
+                                                                        10.5,
+                                                                    ))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::MEDIUM,
+                                                                    )
+                                                                    .text_color(c(TEXT_SECONDARY))
+                                                                    .child(format!(
+                                                                        "可额外纳入的子仓库 ({})",
+                                                                        st.available_repos.len()
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("wt-pop-fetch-toggle")
+                                                                    .cursor_pointer()
+                                                                    .text_size(crate::theme::fs(
+                                                                        10.5,
+                                                                    ))
+                                                                    .text_color(if wt_fetch_on {
+                                                                        c(ACCENT_BLUE)
+                                                                    } else {
+                                                                        c(TEXT_MUTED)
+                                                                    })
+                                                                    .on_click(
+                                                                        move |_, _, cx| {
+                                                                            let _ = weak_fetch
+                                                                                .update(
+                                                                                    cx,
+                                                                                    |app, cx| {
+                                                                                        app.worktree_fetch_remote = !app.worktree_fetch_remote;
+                                                                                        cx.notify();
+                                                                                    },
+                                                                                );
+                                                                        },
+                                                                    )
+                                                                    .child(if wt_fetch_on {
+                                                                        "✓ 纳入前 fetch"
+                                                                    } else {
+                                                                        "纳入前 fetch"
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("wt-available-repos-scroll")
+                                                            .max_h(px(180.0))
+                                                            .overflow_y_scroll()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .children(
+                                                                st.available_repos.iter().map(
+                                                                    |repo| {
+                                                                        let r = repo.clone();
+                                                                        let sid_p = sid.clone();
+                                                                        let weak_p = weak.clone();
+                                                                        let pop_p = pop.clone();
+                                                                        let is_busy = busy.as_deref()
+                                                                            == Some(repo.as_str());
+                                                                        div()
+                                                                            .px_2p5()
+                                                                            .py_1p5()
+                                                                            .rounded_lg()
+                                                                            .bg(c(BG_PANEL))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                div()
+                                                                                    .min_w_0()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2()
+                                                                                    .child(
+                                                                                        icon(
+                                                                                            IconName::Link2,
+                                                                                            11.5,
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            c(TEXT_MUTED),
+                                                                                        ),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .truncate()
+                                                                                            .text_xs()
+                                                                                            .text_color(c(
+                                                                                                TEXT_SECONDARY,
+                                                                                            ))
+                                                                                            .child(r.clone()),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(
+                                                                                        format!(
+                                                                                            "wt-promote-{r}"
+                                                                                        ),
+                                                                                    ))
+                                                                                    .px_2()
+                                                                                    .py(px(2.0))
+                                                                                    .rounded_md()
+                                                                                    .cursor_pointer()
+                                                                                    .bg(c(crate::theme::ACCENT_BLUE_BG))
+                                                                                    .hover(|s| {
+                                                                                        s.bg(c(BG_HOVER))
+                                                                                    })
+                                                                                    .text_size(
+                                                                                        crate::theme::fs(
+                                                                                            10.5,
+                                                                                        ),
+                                                                                    )
+                                                                                    .font_weight(
+                                                                                        gpui::FontWeight::MEDIUM,
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        0x97C4FF,
+                                                                                    ))
+                                                                                    .on_click(
+                                                                                        move |_,
+                                                                                              window,
+                                                                                              cx| {
+                                                                                            pop_p.update(
+                                                                                                cx,
+                                                                                                |p, cx| {
+                                                                                                    p.dismiss(
+                                                                                                        window,
+                                                                                                        cx,
+                                                                                                    );
+                                                                                                },
+                                                                                            );
+                                                                                            let _ = weak_p.update(
+                                                                                                cx,
+                                                                                                |app, cx| {
+                                                                                                    app.promote_worktree_repo(
+                                                                                                        sid_p.clone(),
+                                                                                                        r.clone(),
+                                                                                                        cx,
+                                                                                                    );
+                                                                                                },
+                                                                                            );
+                                                                                        },
+                                                                                    )
+                                                                                    .child(if is_busy {
+                                                                                        "纳入中…"
+                                                                                    } else {
+                                                                                        "+ 纳入隔离"
+                                                                                    }),
+                                                                            )
+                                                                    },
+                                                                ),
+                                                            ),
+                                                    )
+                                                })
+                                        })
+                                        .into_any_element()
+                                } else {
                                     div()
                                         .flex_shrink_0()
                                         .px_1p5()
@@ -1567,8 +1942,9 @@ impl AioApp {
                                         } else {
                                             c(TEXT_SECONDARY)
                                         })
-                                        .child(env_tag),
-                                )
+                                        .child(env_tag)
+                                        .into_any_element()
+                                })
                                 .child(
                                     div()
                                         .id("subbar-cwd-copy")

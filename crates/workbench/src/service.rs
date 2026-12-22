@@ -786,6 +786,68 @@ impl WorkbenchService {
         worktree::detect_repo_kind(&project.env, &project.root_path)
     }
 
+    pub async fn list_worktree_base_refs(
+        &self,
+        project_id: &str,
+        selected_repos: Vec<String>,
+    ) -> Vec<String> {
+        let Some(project) = self.get_project(project_id) else {
+            return Vec::new();
+        };
+        worktree::list_base_refs(&project.env, &project.root_path, &selected_repos).await
+    }
+
+    pub fn inspect_session_multi_worktree(
+        &self,
+        session_id: &str,
+    ) -> Option<worktree::MultiWorktreeStatus> {
+        let snap = self.session_snapshot(session_id)?;
+        snap.record.worktree_branch.as_ref()?;
+        let project = self.get_project(&snap.record.project_id)?;
+        worktree::inspect_multi_worktree(&project.env, &snap.record.cwd)
+            .ok()
+            .flatten()
+    }
+
+    pub async fn promote_session_worktree_repo(
+        &self,
+        session_id: &str,
+        repo_name: &str,
+        base_ref: Option<String>,
+        fetch_remote: bool,
+    ) -> Result<worktree::MultiWorktreeStatus> {
+        let snap = self
+            .session_snapshot(session_id)
+            .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
+        let project = self
+            .get_project(&snap.record.project_id)
+            .ok_or_else(|| anyhow!("project not found"))?;
+        worktree::promote_subrepo_to_worktree(
+            &project.env,
+            &snap.record.cwd,
+            repo_name,
+            &worktree::WorktreeCreateOptions {
+                base_ref,
+                fetch_remote,
+            },
+        )
+        .await
+    }
+
+    pub async fn demote_session_worktree_repo(
+        &self,
+        session_id: &str,
+        repo_name: &str,
+    ) -> Result<worktree::MultiWorktreeStatus> {
+        let snap = self
+            .session_snapshot(session_id)
+            .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
+        let project = self
+            .get_project(&snap.record.project_id)
+            .ok_or_else(|| anyhow!("project not found"))?;
+        worktree::demote_subrepo_from_worktree(&project.env, &snap.record.cwd, repo_name).await
+    }
+
     pub async fn create_session(
         self: &Arc<Self>,
         project_id: &str,
@@ -794,6 +856,29 @@ impl WorkbenchService {
         use_worktree: bool,
         branch_name: Option<String>,
         selected_repos: Vec<String>,
+    ) -> Result<SessionRecord> {
+        self.create_session_with_options(
+            project_id,
+            agent_kind,
+            title,
+            use_worktree,
+            branch_name,
+            selected_repos,
+            worktree::WorktreeCreateOptions::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_with_options(
+        self: &Arc<Self>,
+        project_id: &str,
+        agent_kind: AgentKind,
+        title: Option<String>,
+        use_worktree: bool,
+        branch_name: Option<String>,
+        selected_repos: Vec<String>,
+        worktree_opts: worktree::WorktreeCreateOptions,
     ) -> Result<SessionRecord> {
         let project = self
             .get_project(project_id)
@@ -805,16 +890,13 @@ impl WorkbenchService {
             let branch = branch_name
                 .filter(|b| !b.trim().is_empty())
                 .unwrap_or_else(|| format!("aio/session-{short_id}"));
-            let safe_branch = branch.replace('/', "-");
-            let base = dirs::data_local_dir()
-                .or_else(dirs::home_dir)
-                .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-            let target_dir = base
-                .join("all-in-one")
-                .join("worktrees")
-                .join(&project.name)
-                .join(&safe_branch);
-            let target_str = project.env.to_env_path(&target_dir);
+            let target_str = worktree::resolve_worktree_target_dir(
+                &project.env,
+                &project.root_path,
+                &project.name,
+                &branch,
+            )
+            .await?;
 
             match worktree::detect_repo_kind(&project.env, &project.root_path) {
                 RepoKind::SingleGit => {
@@ -823,6 +905,7 @@ impl WorkbenchService {
                         &project.root_path,
                         &branch,
                         &target_str,
+                        &worktree_opts,
                     )
                     .await?;
                     (wt.path, wt.branch)
@@ -834,6 +917,7 @@ impl WorkbenchService {
                         &selected_repos,
                         &branch,
                         &target_str,
+                        &worktree_opts,
                     )
                     .await?;
                     (wt.path, wt.branch)
