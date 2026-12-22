@@ -798,6 +798,14 @@ impl VaultView {
                     break;
                 }
             }
+            let _ = weak.update(cx, |this, cx| {
+                if this.wiki_ai_running {
+                    this.wiki_ai_running = false;
+                    this.wiki_ai_status = None;
+                    this.wiki_ai_active_kind = None;
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

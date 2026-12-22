@@ -1561,51 +1561,6 @@ impl VaultView {
                     ),
             )
             .child(
-                // 1-click LLM Wiki core workflow triggers: Ingest | Lint
-                div()
-                    .px_3()
-                    .py_2p5()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_wrap()
-                    .gap_1p5()
-                    .child(
-                        compact_primary_button("wiki-ai-ingest-all")
-                            .disabled(running)
-                            .icon(IconName::Sparkles)
-                            .label(if raw_count > 0 {
-                                format!("整理收件箱 ({raw_count})")
-                            } else {
-                                "整理收件箱".to_owned()
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.run_wiki_ai_task(
-                                    WikiAiTaskKind::Ingest,
-                                    String::new(),
-                                    Vec::new(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        compact_button("wiki-ai-lint")
-                            .disabled(running)
-                            .icon(IconName::ShieldCheck)
-                            .label("知识库体检 (Lint)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.run_wiki_ai_task(
-                                    WikiAiTaskKind::Lint,
-                                    String::new(),
-                                    Vec::new(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            .child(
                 // Conversation / activity feed
                 div()
                     .id("wiki-ai-feed-scroll")
@@ -1766,11 +1721,14 @@ impl VaultView {
                     }),
             )
             .child(
-                // Unified Carbon AI composer card matching the main Agent composer surface
+                // Bottom composer card + 1-click quick command strip underneath
                 div()
                     .p_3()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .child(
                         div()
                             .rounded_lg()
@@ -1819,6 +1777,48 @@ impl VaultView {
                                                 );
                                             })),
                                     ),
+                            ),
+                    )
+                    .child(
+                        // Quick preset workflow triggers right below the composer
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                compact_button("wiki-ai-ingest-all")
+                                    .disabled(running)
+                                    .icon(IconName::Sparkles)
+                                    .label(if raw_count > 0 {
+                                        format!("整理收件箱 ({raw_count})")
+                                    } else {
+                                        "整理收件箱".to_owned()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_wiki_ai_task(
+                                            WikiAiTaskKind::Ingest,
+                                            String::new(),
+                                            Vec::new(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                compact_button("wiki-ai-lint")
+                                    .disabled(running)
+                                    .icon(IconName::ShieldCheck)
+                                    .label("知识库体检")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_wiki_ai_task(
+                                            WikiAiTaskKind::Lint,
+                                            String::new(),
+                                            Vec::new(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
                             ),
                     ),
             )
