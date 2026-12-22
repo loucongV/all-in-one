@@ -54,13 +54,14 @@ impl CodeWorkbenchView {
         let show_document =
             build_show_document_handler(cx.entity().downgrade(), Arc::clone(lsp_doc));
         let editor_tab_size = editing::tab_size_for_language(language);
+        let soft_wrap = self.soft_wrap;
 
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
                 .folding(true)
                 .searchable(true)
-                .soft_wrap(false)
+                .soft_wrap(soft_wrap)
                 .indent_guides(true)
                 .tab_size(editor_tab_size)
                 .context_menu(false)

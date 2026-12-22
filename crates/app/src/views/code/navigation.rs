@@ -583,6 +583,10 @@ impl CodeWorkbenchView {
             cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
             return CodeKeyOutcome::Handled;
         }
+        if alt && !ctrl && !shift && key.eq_ignore_ascii_case("z") {
+            self.toggle_soft_wrap(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
 
         // Ctrl+L: Quote active selection (or current line) into right-side AI Agent conversation.
         if ctrl && !alt && !shift && key.eq_ignore_ascii_case("l") {

@@ -1212,7 +1212,7 @@ impl CodeWorkbenchView {
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
-                                .h_full()
+                                .overflow_hidden()
                                 .bg(c(EDITOR_BG))
                                 // Capture Ctrl+Left Click before `Editor` handles it so multi-target
                                 // declarations/implementations/callers open the full IDEA popup.
@@ -1629,6 +1629,43 @@ impl CodeWorkbenchView {
                                 ),
                         )
                     })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("code-wrap-toggle-{pane:?}")))
+                            .h(px(19.0))
+                            .px_1p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if self.soft_wrap {
+                                c(BG_ACTIVE)
+                            } else {
+                                c(BG_CARD)
+                            })
+                            .border_1()
+                            .border_color(if self.soft_wrap {
+                                c(BORDER_STRONG)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip(if self.soft_wrap {
+                                "自动换行已开启 (Alt+Z 切换为横向滚动)"
+                            } else {
+                                "自动换行已关闭 (Alt+Z 开启完整显示长行)"
+                            }))
+                            .flex()
+                            .items_center()
+                            .text_size(crate::theme::fs(10.0))
+                            .text_color(if self.soft_wrap {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_soft_wrap(window, cx);
+                            }))
+                            .child("换行"),
+                    )
                     .child(quote_popover)
                     .when_some(subproject, |d, (lang, name)| {
                         d.child(

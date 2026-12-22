@@ -357,6 +357,7 @@ pub struct AioApp {
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
     pub preview_raw: bool,
+    pub preview_soft_wrap: bool,
     pub preview_editor: Entity<EditorState>,
     pub preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>>,
     _preview_line_decorations: LineDecorationCollection,
@@ -429,7 +430,7 @@ impl AioApp {
                 .line_number(true)
                 .folding(true)
                 .searchable(true)
-                .soft_wrap(false)
+                .soft_wrap(true)
                 .indent_guides(true);
             st.set_highlighter_factory(preview_factory, cx);
             st.set_readonly(true, cx);
@@ -912,6 +913,7 @@ impl AioApp {
             inspector_tab: InspectorTab::Telemetry,
             preview: None,
             preview_raw: false,
+            preview_soft_wrap: true,
             preview_editor,
             preview_highlight_lines,
             _preview_line_decorations: preview_line_decorations,

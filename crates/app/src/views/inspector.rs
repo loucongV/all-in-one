@@ -153,6 +153,54 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
+                            .when(
+                                matches!(
+                                    &self.preview,
+                                    Some(PreviewContent::Text {
+                                        path,
+                                        is_diff: false,
+                                        ..
+                                    }) if self.preview_raw || !is_markdown_path(path)
+                                ),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .id("preview-wrap-toggle")
+                                            .h(px(22.0))
+                                            .px_2()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(if self.preview_soft_wrap {
+                                                c(BG_ACTIVE)
+                                            } else {
+                                                c(BG_PANEL)
+                                            })
+                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                            .tooltip(tip(if self.preview_soft_wrap {
+                                                "关闭自动换行（横向滚动查看长行）"
+                                            } else {
+                                                "开启自动换行（完整显示长行代码）"
+                                            }))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(if self.preview_soft_wrap {
+                                                c(TEXT_PRIMARY)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.preview_soft_wrap = !this.preview_soft_wrap;
+                                                let wrap = this.preview_soft_wrap;
+                                                this.preview_editor.update(cx, |st, cx| {
+                                                    st.set_soft_wrap(wrap, window, cx);
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child("换行"),
+                                    )
+                                },
+                            )
                             .when(can_toggle_raw, |d| {
                                 d.child(
                                     div()
@@ -600,7 +648,6 @@ impl AioApp {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .h_full()
                     .bg(c(EDITOR_BG))
                     .overflow_hidden()
                     .child(

@@ -264,6 +264,7 @@ pub struct CodeWorkbenchView {
     tree_rebuild_seq: u64,
 
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
+    pub(super) soft_wrap: bool,
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
     pub(super) primary_tabs: Vec<PathBuf>,
     pub(super) active_primary: Option<PathBuf>,
@@ -506,6 +507,7 @@ impl CodeWorkbenchView {
             tree_scroll: UniformListScrollHandle::new(),
             tree_rebuild_seq: 0,
             buffers: HashMap::new(),
+            soft_wrap: true,
             markdown_modes: HashMap::new(),
             primary_tabs: Vec::new(),
             active_primary: None,
@@ -598,6 +600,25 @@ impl CodeWorkbenchView {
         .detach();
 
         view
+    }
+
+    pub fn toggle_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.soft_wrap = !self.soft_wrap;
+        let wrap = self.soft_wrap;
+        let editors: Vec<Entity<EditorState>> =
+            self.buffers.values().map(|b| b.editor.clone()).collect();
+        for ed in editors {
+            ed.update(cx, |st, cx| st.set_soft_wrap(wrap, window, cx));
+        }
+        self.set_notice(
+            if wrap {
+                "已开启代码自动换行 (Alt+Z)"
+            } else {
+                "已关闭代码自动换行，支持横向滚动 (Alt+Z)"
+            },
+            false,
+        );
+        cx.notify();
     }
 
     pub(super) fn resize_code_panel(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window) {
