@@ -30,7 +30,7 @@ use gpui_component::{
 
 use crate::app_view::AioApp;
 use crate::theme::*;
-use crate::ui::{BadgeTone, badge};
+use crate::ui::{BadgeTone, badge, modal_shadow};
 
 /// Per-Agent installation lifecycle displayed on both the Onboarding cards and Settings page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,16 +449,17 @@ impl AioApp {
         cx.notify();
     }
 
-    /// Full-screen welcome & one-click Agent installation view shown on first launch when no
-    /// Agent CLI is detected (and also reopenable from Settings → "安装向导").
-    /// Uses a lightweight, single-column data-driven list so scaling from 2 to 10+ Agents stays clean.
+    /// Full-screen flagship onboarding view using a balanced two-column welcome stage:
+    /// - Left editorial brand rail (auto-hides on narrow viewports `< 760px`)
+    /// - Right scrollable, data-driven Agent list scaling cleanly from 2 to 12+ Agents.
     pub fn render_onboarding_view(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let env = self.onboarding.env.clone();
         let settings = self.service.agent_settings();
+        let show_brand_rail = f32::from(window.viewport_size().width) >= 760.0;
         let installed_count = AgentKind::ALL
             .into_iter()
             .filter(|k| self.onboarding.card(*k).phase == InstallPhase::Installed)
@@ -475,13 +476,13 @@ impl AioApp {
         let any_installing = self.onboarding.any_installing();
 
         let env_options: Vec<(ExecutionEnv, String)> = {
-            let mut opts = vec![(ExecutionEnv::Local, ExecutionEnv::current_local_label())];
+            let mut opts = vec![(ExecutionEnv::Local, "本机".to_owned())];
             for distro in &self.wsl_distros {
                 opts.push((
                     ExecutionEnv::Wsl {
                         distro: distro.clone(),
                     },
-                    format!("WSL: {distro}"),
+                    format!("WSL · {distro}"),
                 ));
             }
             if !opts.iter().any(|(e, _)| e == &env) {
@@ -490,30 +491,140 @@ impl AioApp {
             opts
         };
 
-        let header = div()
-            .w_full()
+        let brand_rail = div()
+            .w(px(284.0))
+            .flex_shrink_0()
+            .bg(c(BG_CHROME))
+            .border_r_1()
+            .border_color(c(BORDER_SUBTLE))
+            .p_7()
             .flex()
-            .items_end()
+            .flex_col()
             .justify_between()
-            .flex_wrap()
+            .gap_6()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    // Brand lockup
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .rounded_lg()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_STRONG))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        icon(IconName::Sparkles, 15.0)
+                                            .text_color(c(TEXT_PRIMARY)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(fs(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("All-in-One"),
+                            ),
+                    )
+                    // Editorial headline + lead
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(fs(21.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .line_height(px(28.0))
+                                    .child("一体化 AI 工程工作台"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(fs(12.5))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .line_height(px(19.0))
+                                    .child("在一个原生工作台内完成智能体协作、代码阅读、终端运维与知识沉淀。"),
+                            ),
+                    )
+                    // Subtle 3-line capability index (no boxes, clean outline icons)
+                    .child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_2p5()
+                            .children([
+                                (IconName::Bot, "多智能体协同与上下文交接"),
+                                (IconName::Terminal, "原生穿透本机与 WSL 环境"),
+                                (IconName::Lock, "本地加密凭据与私有知识库"),
+                            ]
+                            .into_iter()
+                            .map(|(ic, label)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .text_size(fs(12.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(
+                                        icon(ic, 13.5)
+                                            .flex_shrink_0()
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child(label)
+                            })),
+                    ),
+            )
+            // Quiet bottom privacy / local-first note
+            .child(
+                div()
+                    .text_size(fs(11.0))
+                    .text_color(c(TEXT_MUTED))
+                    .child("本地 CLI 驱动 · 数据与凭据留在本机"),
+            );
+
+        let stage_header = div()
+            .px_6()
+            .py_4()
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
             .gap_3()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_0p5()
+                    .min_w_0()
                     .child(
                         div()
-                            .text_size(fs(20.0))
+                            .text_size(fs(14.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
-                            .child("配置 AI 智能体"),
+                            .child("连接 AI 智能体"),
                     )
                     .child(
                         div()
-                            .text_size(fs(12.5))
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("安装任意一个即可开始使用，后续可随时在「设置 → 智能体」中增减。"),
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("安装任意一个即可开始，后续随时可扩展"),
                     ),
             )
             .child(
@@ -525,9 +636,9 @@ impl AioApp {
                     .when(env_options.len() > 1, |row| {
                         row.child(
                             div()
-                                .p(px(2.5))
+                                .p(px(2.0))
                                 .rounded_lg()
-                                .bg(c(BG_PANEL))
+                                .bg(c(BG_CANVAS))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
                                 .flex()
@@ -541,12 +652,12 @@ impl AioApp {
                                             opt_env.label()
                                         )))
                                         .px_2p5()
-                                        .py(px(3.5))
+                                        .py(px(3.0))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
+                                        .bg(if active { c(BG_CARD) } else { c(BG_CANVAS) })
                                         .when(!active, |s| s.hover(|h| h.bg(c(BG_HOVER))))
-                                        .text_xs()
+                                        .text_size(fs(11.5))
                                         .font_weight(if active {
                                             FontWeight::MEDIUM
                                         } else {
@@ -555,7 +666,7 @@ impl AioApp {
                                         .text_color(c(if active {
                                             TEXT_PRIMARY
                                         } else {
-                                            TEXT_SECONDARY
+                                            TEXT_MUTED
                                         }))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.select_onboarding_env(opt_env.clone(), cx);
@@ -570,7 +681,7 @@ impl AioApp {
                             .ghost()
                             .icon(IconName::RefreshCw)
                             .loading(self.onboarding.probing)
-                            .tooltip("重新检测当前环境的 CLI 状态")
+                            .tooltip("重新检测当前环境")
                             .disabled(self.onboarding.probing || any_installing)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let env = this.onboarding.env.clone();
@@ -581,45 +692,59 @@ impl AioApp {
 
         let agent_rows = div()
             .id("onboarding-agent-list")
-            .w_full()
-            .max_h(px(440.0))
+            .flex_1()
+            .min_h(px(240.0))
+            .max_h(px(380.0))
             .overflow_y_scroll()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
+            .p_3()
             .flex()
             .flex_col()
-            .children(AgentKind::ALL.into_iter().enumerate().map(|(idx, kind)| {
+            .gap_1()
+            .children(AgentKind::ALL.into_iter().map(|kind| {
                 self.render_onboarding_agent_row(
                     kind,
-                    idx > 0,
                     settings.default == kind,
                     installed_count > 1,
                     cx,
                 )
             }));
 
-        let footer_summary = if ready_count > 0 {
-            format!("已就绪 {ready_count} / {}", AgentKind::ALL.len())
+        let footer_status = if ready_count > 0 {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(fs(12.0))
+                .text_color(c(TEXT_SECONDARY))
+                .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_GREEN)))
+                .child(format!("已就绪 {ready_count} / {} 个智能体", AgentKind::ALL.len()))
         } else if installed_count > 0 {
-            format!("已安装 {installed_count} / {}，建议先完成登录", AgentKind::ALL.len())
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(fs(12.0))
+                .text_color(c(TEXT_MUTED))
+                .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_AMBER)))
+                .child(format!("已安装 {installed_count} 个，建议完成登录"))
         } else {
-            format!("当前环境：{}", env.label())
+            div()
+                .text_size(fs(12.0))
+                .text_color(c(TEXT_MUTED))
+                .child("点击右侧安装按钮一键部署官方 CLI")
         };
 
-        let footer = div()
-            .w_full()
+        let stage_footer = div()
+            .px_6()
+            .py_4()
+            .bg(c(BG_CHROME))
+            .border_t_1()
+            .border_color(c(BORDER_SUBTLE))
             .flex()
             .items_center()
             .justify_between()
             .gap_4()
-            .child(
-                div()
-                    .text_size(fs(12.0))
-                    .text_color(c(TEXT_MUTED))
-                    .child(footer_summary),
-            )
+            .child(footer_status)
             .child(
                 div()
                     .flex_shrink_0()
@@ -650,15 +775,54 @@ impl AioApp {
                     })
                     .when(any_signed_in, |d| {
                         d.child(
-                            action_button("onboarding-start")
-                                .primary()
-                                .label("开始使用")
-                                .disabled(any_installing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.finish_onboarding(cx);
-                                })),
+                            div()
+                                .id("onboarding-start")
+                                .h(px(32.0))
+                                .px_4()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .bg(c(TEXT_PRIMARY))
+                                .hover(|s| s.opacity(0.9))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(fs(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(BG_CANVAS))
+                                .when(!any_installing, |btn| {
+                                    btn.on_click(cx.listener(|this, _, _, cx| {
+                                        this.finish_onboarding(cx);
+                                    }))
+                                })
+                                .child("进入工作台")
+                                .child(
+                                    icon(IconName::ArrowRight, 13.5).text_color(c(BG_CANVAS)),
+                                ),
                         )
                     }),
+            );
+
+        let stage_shell = div()
+            .w_full()
+            .max_w(px(if show_brand_rail { 880.0 } else { 580.0 }))
+            .min_h(px(456.0))
+            .rounded(px(16.0))
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .overflow_hidden()
+            .flex()
+            .when(show_brand_rail, |s| s.child(brand_rail))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(stage_header)
+                    .child(agent_rows)
+                    .child(stage_footer),
             );
 
         let login_drawer = self.onboarding.login_terminal_kind.map(|login_kind| {
@@ -757,33 +921,22 @@ impl AioApp {
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .px_6()
+                    .px_8()
                     .py_8()
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(640.0))
-                            .flex()
-                            .flex_col()
-                            .gap_5()
-                            .child(header)
-                            .child(agent_rows)
-                            .child(footer),
-                    ),
+                    .child(stage_shell),
             )
             .when_some(login_drawer, |d, drawer| d.child(drawer))
     }
 
-    /// Data-driven compact row for any registered `AgentKind`. Keeps idle rows to ~56px and
-    /// progressively reveals logs/errors inline only while installing or when an install fails.
+    /// Data-driven tactile row for any registered `AgentKind` with consistent optical weight
+    /// and strict right-column alignment across all installation/login states.
     fn render_onboarding_agent_row(
         &self,
         kind: AgentKind,
-        top_divider: bool,
         is_default: bool,
         show_set_default: bool,
         cx: &mut Context<Self>,
@@ -801,13 +954,7 @@ impl AioApp {
         let auth_env = env.clone();
         let resolved_bin = card.binary_path.clone();
 
-        let secondary_line = match &card.phase {
-            InstallPhase::Installed => match card.version.as_deref() {
-                Some(ver) => format!("v{ver} · {}", spec.tagline),
-                None => spec.tagline.to_owned(),
-            },
-            _ => spec.tagline.to_owned(),
-        };
+        let version_badge = card.version.as_deref().map(|v| format!("v{v}"));
         let row_tooltip = card
             .binary_path
             .clone()
@@ -843,12 +990,12 @@ impl AioApp {
                             })),
                     )
                     .child(
-                        compact_primary_button(SharedString::from(format!(
+                        compact_button(SharedString::from(format!(
                             "onboarding-install-{}",
                             kind.id()
                         )))
                         .icon(IconName::Download)
-                        .label("一键安装")
+                        .label("安装")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.start_agent_install(kind, install_env.clone(), cx);
                         })),
@@ -860,16 +1007,6 @@ impl AioApp {
                 .items_center()
                 .gap_2()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .text_color(c(ACCENT_BLUE))
-                        .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_BLUE)))
-                        .child("安装中…"),
-                )
-                .child(
                     compact_ghost_button(SharedString::from(format!(
                         "onboarding-cancel-{}",
                         kind.id()
@@ -879,6 +1016,20 @@ impl AioApp {
                         this.cancel_agent_install(kind, cx);
                     })),
                 )
+                .child(
+                    div()
+                        .h(px(26.0))
+                        .px_2p5()
+                        .rounded_md()
+                        .bg(c(ACCENT_BLUE_BG))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(fs(11.5))
+                        .text_color(c(ACCENT_BLUE))
+                        .child(div().size(px(5.5)).rounded_full().bg(c(ACCENT_BLUE)))
+                        .child("安装中"),
+                )
                 .into_any_element(),
             InstallPhase::Failed(_) => div()
                 .flex()
@@ -886,9 +1037,9 @@ impl AioApp {
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(fs(11.5))
                         .text_color(c(ACCENT_RED))
-                        .child("安装失败"),
+                        .child("失败"),
                 )
                 .child(
                     compact_button(SharedString::from(format!(
@@ -928,12 +1079,17 @@ impl AioApp {
                         })
                         .child(
                             div()
+                                .h(px(26.0))
+                                .px_2p5()
+                                .rounded_md()
+                                .bg(c(ACCENT_GREEN_BG))
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .text_xs()
+                                .text_size(fs(11.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(ACCENT_GREEN))
-                                .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_GREEN)))
+                                .child(div().size(px(5.5)).rounded_full().bg(c(ACCENT_GREEN)))
                                 .child("已就绪"),
                         )
                         .into_any_element()
@@ -947,7 +1103,7 @@ impl AioApp {
                                 "onboarding-check-auth-{}",
                                 kind.id()
                             )))
-                            .label(if card.checking_auth { "检测中…" } else { "检测" })
+                            .label(if card.checking_auth { "检测中" } else { "检测" })
                             .disabled(card.checking_auth)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.check_onboarding_agent_auth(kind, auth_env.clone(), cx);
@@ -978,9 +1134,10 @@ impl AioApp {
         div()
             .id(SharedString::from(format!("onboarding-row-{}", kind.id())))
             .w_full()
-            .when(top_divider, |d| d.border_t_1().border_color(c(BORDER_SUBTLE)))
-            .px_4()
-            .py_3p5()
+            .px_3p5()
+            .py_3()
+            .rounded_lg()
+            .hover(|s| s.bg(c(BG_CARD)))
             .flex()
             .flex_col()
             .gap_2p5()
@@ -1004,7 +1161,20 @@ impl AioApp {
                                     .max_w(px(520.0))
                                     .build(window, cx)
                             })
-                            .child(div().flex_shrink_0().child(agent_icon(kind, 22.0)))
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .h(px(34.0))
+                                    .rounded_lg()
+                                    .flex_shrink_0()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(agent_icon(kind, 19.0)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -1016,7 +1186,7 @@ impl AioApp {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_1p5()
+                                            .gap_2()
                                             .child(
                                                 div()
                                                     .text_size(fs(13.5))
@@ -1024,6 +1194,15 @@ impl AioApp {
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(kind.name()),
                                             )
+                                            .when_some(version_badge, |r, ver| {
+                                                r.child(
+                                                    div()
+                                                        .font_family(mono_font.clone())
+                                                        .text_size(fs(11.0))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(ver),
+                                                )
+                                            })
                                             .when(
                                                 is_default && card.phase == InstallPhase::Installed,
                                                 |r| r.child(badge("默认", BadgeTone::Blue)),
@@ -1034,7 +1213,7 @@ impl AioApp {
                                             .truncate()
                                             .text_size(fs(11.5))
                                             .text_color(c(TEXT_MUTED))
-                                            .child(secondary_line),
+                                            .child(spec.tagline),
                                     ),
                             ),
                     )
