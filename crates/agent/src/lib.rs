@@ -34,6 +34,14 @@ impl AgentKind {
             Self::Codex => "codex",
         }
     }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "agy" => Some(Self::Agy),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

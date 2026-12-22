@@ -107,25 +107,35 @@ impl WorkbenchRepo {
     }
 
     pub fn list_sessions(&self, project_id: Option<&str>) -> Result<Vec<SessionRecord>> {
+        const SESSION_COLUMNS: &str = "id, project_id, native_session_id, title, cwd, worktree_branch, status,
+            model_id, thought_level, mode_id, context_used, context_size,
+            total_input_tokens, total_output_tokens, total_thought_tokens,
+            total_cached_tokens, last_error, pinned, archived, title_locked,
+            created_at, updated_at, agent_kind";
         self.db.with_conn(|conn| {
             let sql = if project_id.is_some() {
-                "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
-                        model_id, thought_level, mode_id, context_used, context_size,
-                        total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, pinned, archived, title_locked,
-                        created_at, updated_at, agent_kind
-                 FROM sessions WHERE project_id = ?1 ORDER BY pinned DESC, updated_at DESC"
+                format!(
+                    "SELECT {SESSION_COLUMNS} FROM sessions WHERE project_id = ?1 ORDER BY pinned DESC, updated_at DESC"
+                )
             } else {
-                "SELECT id, project_id, native_session_id, title, cwd, worktree_branch, status,
-                        model_id, thought_level, mode_id, context_used, context_size,
-                        total_input_tokens, total_output_tokens, total_thought_tokens,
-                        total_cached_tokens, last_error, pinned, archived, title_locked,
-                        created_at, updated_at, agent_kind
-                 FROM sessions ORDER BY pinned DESC, updated_at DESC"
+                format!(
+                    "SELECT {SESSION_COLUMNS} FROM sessions ORDER BY pinned DESC, updated_at DESC"
+                )
             };
-            let mut stmt = conn.prepare(sql)?;
+            let mut stmt = conn.prepare(&sql)?;
             let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<SessionRecord> {
                 let status_str: String = row.get(6)?;
+                let agent_raw: String = row.get(22)?;
+                let agent_kind = AgentKind::from_id(&agent_raw).ok_or_else(|| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        22,
+                        rusqlite::types::Type::Text,
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("unknown agent_kind: {agent_raw}"),
+                        )),
+                    )
+                })?;
                 Ok(SessionRecord {
                     id: row.get(0)?,
                     project_id: row.get(1)?,
@@ -149,16 +159,7 @@ impl WorkbenchRepo {
                     title_locked: row.get::<_, i64>(19)? != 0,
                     created_at: row.get(20)?,
                     updated_at: row.get(21)?,
-                    agent_kind: serde_json::from_value::<AgentKind>(
-                        row.get::<_, String>(22)?.into(),
-                    )
-                    .map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            22,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?,
+                    agent_kind,
                 })
             };
             let mut out = Vec::new();
@@ -276,8 +277,12 @@ impl WorkbenchRepo {
             let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
             let mut out = Vec::new();
             for raw in rows {
-                if let Ok(item) = serde_json::from_str::<TimelineItem>(&raw?) {
-                    out.push(item);
+                let json = raw?;
+                match serde_json::from_str::<TimelineItem>(&json) {
+                    Ok(item) => out.push(item),
+                    Err(err) => {
+                        tracing::warn!(%err, session_id, "skipping malformed timeline_item row");
+                    }
                 }
             }
             Ok(out)
@@ -364,12 +369,20 @@ impl WorkbenchRepo {
     }
 
     pub fn load_ui_prefs(&self) -> UiPrefs {
-        self.db
-            .get_kv(UI_PREFS_KEY)
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        match self.db.get_kv(UI_PREFS_KEY) {
+            Ok(Some(raw)) => match serde_json::from_str(&raw) {
+                Ok(prefs) => prefs,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to deserialize ui_prefs, falling back to default");
+                    UiPrefs::default()
+                }
+            },
+            Ok(None) => UiPrefs::default(),
+            Err(err) => {
+                tracing::warn!(%err, "failed to read ui_prefs from sqlite");
+                UiPrefs::default()
+            }
+        }
     }
 
     pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
@@ -385,38 +398,126 @@ impl WorkbenchRepo {
             std::collections::HashMap<AgentKind, crate::AgentThreadState>,
         >,
     > {
-        let Some(raw) = self.db.get_kv("workbench.session_agent_threads")? else {
-            return Ok(std::collections::HashMap::new());
-        };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, agent_kind, native_session_id, synced_timeline_len
+                 FROM session_agent_threads",
+            )?;
+            let mut out: std::collections::HashMap<
+                String,
+                std::collections::HashMap<AgentKind, crate::AgentThreadState>,
+            > = std::collections::HashMap::new();
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?.max(0) as usize,
+                ))
+            })?;
+            for row in rows {
+                let (sid, kind_raw, native_session_id, synced_timeline_len) = row?;
+                let Some(kind) = AgentKind::from_id(&kind_raw) else {
+                    tracing::warn!(session_id = %sid, agent_kind = %kind_raw, "skipping unknown agent_kind in session_agent_threads");
+                    continue;
+                };
+                out.entry(sid).or_default().insert(
+                    kind,
+                    crate::AgentThreadState {
+                        native_session_id,
+                        synced_timeline_len,
+                    },
+                );
+            }
+            Ok(out)
+        })
     }
 
-    pub fn save_session_agent_threads(
+    pub fn upsert_session_agent_thread(
         &self,
-        threads: &std::collections::HashMap<
-            String,
-            std::collections::HashMap<AgentKind, crate::AgentThreadState>,
-        >,
+        session_id: &str,
+        agent_kind: AgentKind,
+        state: &crate::AgentThreadState,
     ) -> Result<()> {
-        let json = serde_json::to_string(threads)?;
-        self.db.set_kv("workbench.session_agent_threads", &json)
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO session_agent_threads
+                    (session_id, agent_kind, native_session_id, synced_timeline_len)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, agent_kind) DO UPDATE SET
+                    native_session_id = excluded.native_session_id,
+                    synced_timeline_len = excluded.synced_timeline_len",
+                params![
+                    session_id,
+                    agent_kind.id(),
+                    state.native_session_id,
+                    state.synced_timeline_len as i64,
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn load_session_ref_summaries(
         &self,
     ) -> Result<std::collections::HashMap<String, crate::CachedSessionSummary>> {
-        let Some(raw) = self.db.get_kv("workbench.session_ref_summaries")? else {
-            return Ok(std::collections::HashMap::new());
-        };
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, timeline_len, summary, updated_at
+                 FROM session_ref_summaries",
+            )?;
+            let mut out = std::collections::HashMap::new();
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    crate::CachedSessionSummary {
+                        timeline_len: row.get::<_, i64>(1)?.max(0) as usize,
+                        summary: row.get::<_, String>(2)?,
+                        updated_at: row.get::<_, String>(3)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (sid, cached) = row?;
+                out.insert(sid, cached);
+            }
+            Ok(out)
+        })
     }
 
-    pub fn save_session_ref_summaries(
+    pub fn upsert_session_ref_summary(
         &self,
-        summaries: &std::collections::HashMap<String, crate::CachedSessionSummary>,
+        session_id: &str,
+        cached: &crate::CachedSessionSummary,
     ) -> Result<()> {
-        let json = serde_json::to_string(summaries)?;
-        self.db.set_kv("workbench.session_ref_summaries", &json)
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO session_ref_summaries
+                    (session_id, timeline_len, summary, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                    timeline_len = excluded.timeline_len,
+                    summary = excluded.summary,
+                    updated_at = excluded.updated_at",
+                params![
+                    session_id,
+                    cached.timeline_len as i64,
+                    cached.summary,
+                    cached.updated_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_session_ref_summary(&self, session_id: &str) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM session_ref_summaries WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn load_vault_entries(&self) -> Result<Vec<VaultEntry>> {

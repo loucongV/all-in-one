@@ -645,15 +645,11 @@ impl WorkbenchService {
             .filter(|s| s.record.project_id == project_id)
             .map(|s| s.record.id.clone())
             .collect();
-        let removed_any = !session_ids.is_empty();
         for sid in &session_ids {
             let _ = self.disconnect_session(sid);
             self.evict_session_state(sid);
         }
-        if removed_any {
-            self.persist_session_ref_summaries();
-            self.persist_agent_threads();
-        }
+        // `ON DELETE CASCADE` on `sessions` removes `session_agent_threads` & `session_ref_summaries`.
         self.repo.delete_project(project_id)?;
         self.projects
             .write()
@@ -1062,7 +1058,9 @@ impl WorkbenchService {
                 .expect("session_ref_summaries lock")
                 .remove(session_id);
         }
-        self.persist_session_ref_summaries();
+        if let Err(err) = self.repo.delete_session_ref_summary(session_id) {
+            tracing::warn!(%err, session_id, "failed to delete cached session summary");
+        }
         {
             self.pending_handoff_switches
                 .lock()
@@ -1199,16 +1197,14 @@ impl WorkbenchService {
         // Tear down the outgoing Agent process cleanly before swapping.
         let _ = self.disconnect_session(session_id);
 
+        let outgoing_state = crate::AgentThreadState {
+            native_session_id: from_native,
+            synced_timeline_len: pre_timeline.len(),
+        };
         let target_state = {
             let mut threads = self.agent_threads.write().expect("agent_threads lock");
             let per_sess = threads.entry(session_id.to_owned()).or_default();
-            per_sess.insert(
-                from_kind,
-                crate::AgentThreadState {
-                    native_session_id: from_native,
-                    synced_timeline_len: pre_timeline.len(),
-                },
-            );
+            per_sess.insert(from_kind, outgoing_state.clone());
             per_sess.get(&target).cloned().unwrap_or_default()
         };
 
@@ -1242,20 +1238,14 @@ impl WorkbenchService {
             }
         });
         self.persist_session(session_id);
-        self.persist_agent_threads();
+        if let Err(err) = self
+            .repo
+            .upsert_session_agent_thread(session_id, from_kind, &outgoing_state)
+        {
+            tracing::warn!(%err, session_id, "failed to persist outgoing agent thread state");
+        }
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(inherited_turns)
-    }
-
-    fn persist_session_ref_summaries(&self) {
-        let snapshot = self
-            .session_ref_summaries
-            .read()
-            .expect("session_ref_summaries lock")
-            .clone();
-        if let Err(err) = self.repo.save_session_ref_summaries(&snapshot) {
-            tracing::warn!(%err, "failed to persist session reference summaries");
-        }
     }
 
     /// Lists all non-archived, non-Wiki sessions with at least 1 conversational turn so the
@@ -1373,20 +1363,23 @@ impl WorkbenchService {
                 .await
             {
                 Ok(summary) if !summary.trim().is_empty() => {
+                    let cached = crate::CachedSessionSummary {
+                        timeline_len,
+                        summary: summary.clone(),
+                        updated_at: chrono::Utc::now().to_rfc3339(),
+                    };
                     {
                         self.session_ref_summaries
                             .write()
                             .expect("session_ref_summaries lock")
-                            .insert(
-                                target_session_id.to_owned(),
-                                crate::CachedSessionSummary {
-                                    timeline_len,
-                                    summary: summary.clone(),
-                                    updated_at: chrono::Utc::now().to_rfc3339(),
-                                },
-                            );
+                            .insert(target_session_id.to_owned(), cached.clone());
                     }
-                    self.persist_session_ref_summaries();
+                    if let Err(err) = self
+                        .repo
+                        .upsert_session_ref_summary(target_session_id, &cached)
+                    {
+                        tracing::warn!(%err, target_session_id, "failed to persist session ref summary");
+                    }
                     return crate::build_referenced_session_context(
                         &title,
                         &project_name,
@@ -1512,17 +1505,6 @@ impl WorkbenchService {
         run_result
     }
 
-    fn persist_agent_threads(&self) {
-        let snapshot = self
-            .agent_threads
-            .read()
-            .expect("agent_threads lock")
-            .clone();
-        if let Err(err) = self.repo.save_session_agent_threads(&snapshot) {
-            tracing::warn!(%err, "failed to persist session agent threads");
-        }
-    }
-
     fn sync_active_agent_thread_progress(&self, session_id: &str) {
         let Some((agent_kind, native_session_id, timeline_len)) =
             self.with_session(session_id, |snap| {
@@ -1535,17 +1517,23 @@ impl WorkbenchService {
         else {
             return;
         };
+        let state = crate::AgentThreadState {
+            native_session_id,
+            synced_timeline_len: timeline_len,
+        };
         {
             let mut threads = self.agent_threads.write().expect("agent_threads lock");
-            threads.entry(session_id.to_owned()).or_default().insert(
-                agent_kind,
-                crate::AgentThreadState {
-                    native_session_id,
-                    synced_timeline_len: timeline_len,
-                },
-            );
+            threads
+                .entry(session_id.to_owned())
+                .or_default()
+                .insert(agent_kind, state.clone());
         }
-        self.persist_agent_threads();
+        if let Err(err) = self
+            .repo
+            .upsert_session_agent_thread(session_id, agent_kind, &state)
+        {
+            tracing::warn!(%err, session_id, "failed to persist session agent thread");
+        }
     }
 
     pub async fn demote_session_worktree_repo(
@@ -2633,10 +2621,9 @@ impl WorkbenchService {
             )
             .await;
         }
+        // `ON DELETE CASCADE` on `sessions` removes `session_agent_threads` & `session_ref_summaries`.
         self.repo.delete_session(session_id)?;
         self.evict_session_state(session_id);
-        self.persist_session_ref_summaries();
-        self.persist_agent_threads();
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(())
     }
