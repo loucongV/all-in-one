@@ -9,6 +9,7 @@ pub mod inspector;
 pub mod markdown;
 pub mod markdown_editor;
 pub mod modals;
+pub mod onboarding;
 pub mod settings;
 pub mod shortcuts;
 pub mod sidebar;

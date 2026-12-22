@@ -91,7 +91,8 @@ impl AioApp {
                             }),
                     ),
             )
-            .child(
+            .when(!self.onboarding.visible, |d| {
+                d.child(
                 // Center global command/search trigger (Ctrl+K) — dead-center in titlebar, shrinks on narrow screens
                 div()
                     .id("global-search-trigger")
@@ -150,7 +151,8 @@ impl AioApp {
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl K"),
                     ),
-            )
+                )
+            })
             .child(
                 // Right wing balanced with left flex-1 wing: window controls
                 div()

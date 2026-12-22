@@ -1,6 +1,7 @@
 pub mod agents;
 pub use agents::{AgentConfig, AgentRegistry, AgentSettings};
 pub mod handoff;
+pub mod installer;
 pub mod models;
 pub mod repo;
 pub mod service;
@@ -9,6 +10,12 @@ pub mod vault;
 pub mod wiki;
 
 pub use aio_agent::AgentKind;
+pub use installer::{
+    AgentInstallEvent, AgentInstallOutcome, AgentInstallSpec, AgentQuickProbe,
+    MAX_INSTALL_LOG_LINES, format_login_command, install_spec_for, install_spec_for_platform,
+    push_install_log_line, quick_probe_agent, run_agent_install, sanitize_install_log_line,
+    should_auto_show_onboarding,
+};
 pub use handoff::{
     AUTO_SUMMARIZE_TURN_THRESHOLD_DEFAULT, AUTO_SUMMARIZE_TURN_THRESHOLD_MAX,
     AUTO_SUMMARIZE_TURN_THRESHOLD_MIN, AgentThreadState, CachedSessionSummary, HandoffMode,

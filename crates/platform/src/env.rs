@@ -106,12 +106,22 @@ impl ExecutionEnv {
     }
 
     /// Resolves a binary's absolute path inside the target environment.
-    /// Uses login shell lookup + common user bin fallback so WSL non-login shells
-    /// still locate binaries like `~/.local/bin/agy`.
+    /// Uses login shell lookup + common user bin fallbacks so fresh installs (e.g. `~/.local/bin/agy`,
+    /// `~/.codex/packages/standalone/current/bin/codex`, or Windows `%LOCALAPPDATA%\agy\bin\agy.exe`)
+    /// are discovered immediately without restarting the app.
     pub async fn resolve_binary(&self, bin_name: &str) -> Result<String> {
+        let quoted = shell_single_quote(bin_name);
         let script = format!(
-            r#"command -v {bin} 2>/dev/null || ( path="$HOME/.local/bin/"{bin}; [ -x "$path" ] && printf '%s\n' "$path" )"#,
-            bin = shell_single_quote(bin_name)
+            concat!(
+                "command -v {bin} 2>/dev/null || ",
+                "for p in ",
+                "\"$HOME/.local/bin/\"{bin} ",
+                "\"$HOME/.codex/packages/standalone/current/bin/\"{bin} ",
+                "\"$HOME/.npm-global/bin/\"{bin} ",
+                "\"/usr/local/bin/\"{bin}; ",
+                "do [ -x \"$p\" ] && printf '%s\\n' \"$p\" && break; done"
+            ),
+            bin = quoted
         );
         let output = match self {
             Self::Local => {
@@ -131,28 +141,94 @@ impl ExecutionEnv {
             .find(|line| !line.is_empty())
             .map(ToOwned::to_owned);
 
-        match resolved {
-            Some(path) => Ok(path),
-            None => {
-                // `where.exe` on localized Windows emits OEM/GBK stderr (e.g. CP936), which
-                // becomes replacement-character garble under UTF-8 decoding. Return a clean
-                // message instead of leaking raw `where` stderr.
-                let extra = if matches!(self, Self::Local) && cfg!(windows) {
-                    String::new()
-                } else {
-                    let trimmed = output.stderr.trim();
-                    if trimmed.is_empty() || trimmed.contains('\u{FFFD}') {
-                        String::new()
-                    } else {
-                        format!(" ({trimmed})")
-                    }
-                };
-                bail!(
-                    "未在 {} 中找到 '{bin_name}'，请确认已安装或点击「修改」手动指定路径{extra}",
-                    self.label()
+        if let Some(path) = resolved {
+            return Ok(path);
+        }
+
+        // On Windows Local, installers often append a new directory to the User PATH in the
+        // Registry, which the already-running GUI process has not inherited yet. Probe known
+        // default install locations first, then query the refreshed Registry PATH via PowerShell.
+        if matches!(self, Self::Local) && cfg!(windows) {
+            let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let roaming_app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+            let user_profile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir);
+            for candidate in windows_known_binary_candidates(
+                bin_name,
+                local_app_data.as_deref(),
+                roaming_app_data.as_deref(),
+                user_profile.as_deref(),
+            ) {
+                if candidate.is_file() {
+                    return Ok(candidate.to_string_lossy().into_owned());
+                }
+            }
+
+            let ps_script = format!(
+                "$env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine'); \
+                 $cmd = Get-Command '{}' -ErrorAction SilentlyContinue | Select-Object -First 1; \
+                 if ($cmd) {{ $cmd.Source }}",
+                bin_name.replace('\'', "''")
+            );
+            if let Ok(ps_out) = self
+                .exec(
+                    "powershell.exe",
+                    &["-NoProfile", "-NonInteractive", "-Command", &ps_script],
+                    None,
                 )
+                .await
+                && let Some(found) = ps_out
+                    .stdout
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+            {
+                return Ok(found.to_owned());
             }
         }
+
+        // `where.exe` on localized Windows emits OEM/GBK stderr (e.g. CP936), which
+        // becomes replacement-character garble under UTF-8 decoding. Return a clean
+        // message instead of leaking raw `where` stderr.
+        let extra = if matches!(self, Self::Local) && cfg!(windows) {
+            String::new()
+        } else {
+            let trimmed = output.stderr.trim();
+            if trimmed.is_empty() || trimmed.contains('\u{FFFD}') {
+                String::new()
+            } else {
+                format!(" ({trimmed})")
+            }
+        };
+        bail!(
+            "未在 {} 中找到 '{bin_name}'，请确认已安装或点击「修改」手动指定路径{extra}",
+            self.label()
+        )
+    }
+
+    /// Spawns a non-interactive child process with piped stdout/stderr so callers can stream
+    /// progress output live and cancel cleanly by dropping the returned [`ProcessHandle`].
+    pub fn spawn_piped(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&str>,
+    ) -> Result<ProcessHandle> {
+        let mut cmd = self.build_command(program, args, cwd);
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        cmd.kill_on_drop(true);
+
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn '{program}' in {}", self.label()))?;
+
+        Ok(ProcessHandle {
+            child,
+            env: self.clone(),
+        })
     }
 
     /// Runs a command to completion inside the target environment and captures output.
@@ -319,6 +395,41 @@ pub fn clipboard_temp_dir() -> PathBuf {
     std::env::temp_dir()
         .join(crate::profile::app_namespace())
         .join("clipboard")
+}
+
+/// Returns well-known Windows CLI installation paths for `bin_name` so freshly installed
+/// binaries (`agy`, `codex`, npm globals) can be discovered without restarting the GUI process.
+pub fn windows_known_binary_candidates(
+    bin_name: &str,
+    local_app_data: Option<&Path>,
+    roaming_app_data: Option<&Path>,
+    user_profile: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let exe = format!("{bin_name}.exe");
+    let cmd = format!("{bin_name}.cmd");
+    if let Some(local) = local_app_data {
+        out.push(local.join(bin_name).join("bin").join(&exe));
+        out.push(local.join("Programs").join(bin_name).join(&exe));
+        out.push(local.join("Microsoft").join("WinGet").join("Links").join(&exe));
+    }
+    if let Some(home) = user_profile {
+        out.push(home.join(".local").join("bin").join(&exe));
+        out.push(home.join(".local").join("bin").join(&cmd));
+        out.push(
+            home.join(".codex")
+                .join("packages")
+                .join("standalone")
+                .join("current")
+                .join("bin")
+                .join(&exe),
+        );
+    }
+    if let Some(roaming) = roaming_app_data {
+        out.push(roaming.join("npm").join(&cmd));
+        out.push(roaming.join("npm").join(&exe));
+    }
+    out
 }
 
 /// Returns `true` when `path` is already a Windows host path (drive-letter path
@@ -667,6 +778,25 @@ mod tests {
         assert_eq!(
             filter_other_wsl_distros(parsed, Some("Ubuntu-24.04")),
             vec!["Debian"]
+        );
+    }
+
+    #[test]
+    fn windows_known_binary_candidates_cover_agy_codex_and_npm() {
+        let local = Path::new(r"C:\Users\alice\AppData\Local");
+        let roaming = Path::new(r"C:\Users\alice\AppData\Roaming");
+        let home = Path::new(r"C:\Users\alice");
+
+        let agy = windows_known_binary_candidates("agy", Some(local), Some(roaming), Some(home));
+        assert!(agy.iter().any(|p| p.ends_with(Path::new("agy").join("bin").join("agy.exe"))));
+
+        let codex =
+            windows_known_binary_candidates("codex", Some(local), Some(roaming), Some(home));
+        assert!(codex.iter().any(|p| p.ends_with(Path::new("npm").join("codex.cmd"))));
+        assert!(
+            codex
+                .iter()
+                .any(|p| p.ends_with(Path::new("standalone").join("current").join("bin").join("codex.exe")))
         );
     }
 }

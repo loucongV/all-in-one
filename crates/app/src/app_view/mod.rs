@@ -118,6 +118,8 @@ pub struct AioApp {
     pub session_agent: AgentKind,
     native_query: u64,
     pub editor: crate::views::settings::AgentEditor,
+    pub onboarding: crate::views::onboarding::OnboardingState,
+    pub onboarding_completed: bool,
     pub creating_session: bool,
 
     pub pending_images: Vec<String>,
@@ -495,8 +497,11 @@ impl AioApp {
             }
         });
 
-        // Discover WSL distros asynchronously for the Add Workspace modal
+        // Discover WSL distros asynchronously for the Add Workspace modal, and on a fresh
+        // workspace check whether any Agent CLI (agy / codex) is installed so we only show
+        // the first-run onboarding guide when neither is present.
         let svc_wsl = Arc::clone(&service);
+        let needs_onboarding_check = !prefs.onboarding_completed && projects.is_empty();
         cx.spawn(async move |this, cx| {
             let rt = svc_wsl.runtime().clone();
             let distros = rt
@@ -504,8 +509,9 @@ impl AioApp {
                 .await
                 .unwrap_or_default();
             if !distros.is_empty() {
+                let distros_ui = distros.clone();
                 let _ = this.update(cx, |app, cx| {
-                    app.wsl_distros = distros;
+                    app.wsl_distros = distros_ui;
                     app.terminal.update(cx, |view, cx| {
                         view.profiles.extend(
                             app.wsl_distros
@@ -516,6 +522,67 @@ impl AioApp {
                         cx.notify();
                     });
                     cx.notify();
+                });
+            }
+
+            if needs_onboarding_check {
+                let mut envs_to_probe = vec![ExecutionEnv::Local];
+                for distro in &distros {
+                    envs_to_probe.push(ExecutionEnv::Wsl {
+                        distro: distro.clone(),
+                    });
+                }
+                let mut handles = Vec::new();
+                for env in envs_to_probe {
+                    for kind in AgentKind::ALL {
+                        let e = env.clone();
+                        handles.push(rt.spawn(async move {
+                            let probe = aio_workbench::quick_probe_agent(kind, &e).await;
+                            (e, probe)
+                        }));
+                    }
+                }
+                let mut results = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    if let Ok(item) = handle.await {
+                        results.push(item);
+                    }
+                }
+                let any_installed = results.iter().any(|(_, probe)| probe.installed);
+                let _ = this.update(cx, |app, cx| {
+                    if aio_workbench::should_auto_show_onboarding(
+                        app.onboarding_completed,
+                        !app.service.list_projects().is_empty(),
+                        any_installed,
+                    ) {
+                        for (env, probe) in results {
+                            if env == ExecutionEnv::Local {
+                                app.onboarding.apply_quick_probe(&env, probe);
+                            }
+                        }
+                        app.onboarding.env = ExecutionEnv::Local;
+                        app.onboarding.visible = true;
+                        cx.notify();
+                    } else if any_installed {
+                        // Existing CLI detected: skip onboarding silently and ensure a detected
+                        // CLI is enabled if the default Agy binary is absent.
+                        let agy_installed = results
+                            .iter()
+                            .any(|(_, p)| p.kind == AgentKind::Agy && p.installed);
+                        if !agy_installed
+                            && let Some((_, first_ok)) = results.iter().find(|(_, p)| p.installed)
+                        {
+                            let mut s = app.service.agent_settings();
+                            if let Some(cfg) = s.agents.get_mut(&first_ok.kind) {
+                                cfg.enabled = true;
+                            }
+                            s.default = first_ok.kind;
+                            let _ = app.service.save_agent_settings(s);
+                        }
+                        app.onboarding_completed = true;
+                        app.save_ui_prefs();
+                        cx.notify();
+                    }
                 });
             }
         })
@@ -679,6 +746,8 @@ impl AioApp {
         let session_agent = service.agent_settings().default;
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
+            onboarding: crate::views::onboarding::OnboardingState::default(),
+            onboarding_completed: prefs.onboarding_completed,
             session_agent,
             creating_session: false,
             native_query: 0,
@@ -1911,6 +1980,7 @@ impl AioApp {
             ui_font_size: self.ui_font_size,
             selected_project_id: saved_project_id,
             selected_session_id: saved_session_id,
+            onboarding_completed: self.onboarding_completed,
         });
     }
 
@@ -2158,6 +2228,12 @@ impl Render for AioApp {
                 }),
             )
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.onboarding.visible {
+                    if ev.keystroke.key == "f11" {
+                        window.toggle_fullscreen();
+                    }
+                    return;
+                }
                 if this.active_modal.is_none() && this.domain == DomainTab::Agent
                     && ev.keystroke.modifiers.control && ev.keystroke.key == "`"
                 {
@@ -2182,7 +2258,11 @@ impl Render for AioApp {
                 }
             }))
             .child(self.render_titlebar(window, cx))
-            .child({
+            .when(self.onboarding.visible, |d| {
+                d.child(self.render_onboarding_view(window, cx))
+            })
+            .when(!self.onboarding.visible, |d| {
+                d.child({
                         let seam_w = 10.0;
                         let paddings = window_paddings(window);
                         let workspace_width = f32::from(
@@ -2446,6 +2526,7 @@ impl Render for AioApp {
             })
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
+            })
             })
     }
 }

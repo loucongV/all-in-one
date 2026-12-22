@@ -119,6 +119,8 @@ pub struct UiPrefs {
     pub ui_font_size: Option<u8>,
     pub selected_project_id: Option<String>,
     pub selected_session_id: Option<String>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

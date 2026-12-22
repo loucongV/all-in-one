@@ -1,3 +1,5 @@
+use aio_platform::ExecutionEnv;
+
 use super::*;
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 
@@ -238,7 +240,64 @@ impl AioApp {
 }
 
 impl TerminalView {
+    /// Opens a fresh shell tab targeting `env` (Local or WSL) and runs `command` once the
+    /// prompt is ready (used for interactive CLI login such as `agy login` / `codex login`).
+    pub fn open_env_and_run_command(
+        &mut self,
+        env: &ExecutionEnv,
+        command: String,
+        execute: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = match env {
+            ExecutionEnv::Wsl { distro } => Some(Shell::Wsl(distro.clone())),
+            ExecutionEnv::Local => self
+                .settings
+                .default_shell
+                .clone()
+                .filter(|s| matches!(s, Shell::Local(_)))
+                .or_else(|| {
+                    self.profiles
+                        .iter()
+                        .find(|s| matches!(s, Shell::Local(_)))
+                        .cloned()
+                }),
+        };
+        let Some(shell) = shell else {
+            self.notice = Some("没有可用的 Shell，请检查终端设置".into());
+            cx.notify();
+            return;
+        };
+        let cwd = if matches!(&shell, Shell::Local(_)) {
+            std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()
+        } else {
+            None
+        };
+        self.open(
+            Launch {
+                target: Target::Shell(shell),
+                cwd,
+                agent_session: None,
+            },
+            None,
+            window,
+            cx,
+        );
+        self.dispatch_command_when_ready(command, execute, window, cx);
+    }
+
     fn fill_command(&mut self, command: String, window: &Window, cx: &mut Context<Self>) {
+        self.dispatch_command_when_ready(command, false, window, cx);
+    }
+
+    fn dispatch_command_when_ready(
+        &mut self,
+        command: String,
+        execute: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.workspace.active_id() else {
             return;
         };
@@ -260,7 +319,12 @@ impl TerminalView {
                         }
                         view.notice = Some("Shell 尚未就绪，请稍后重试".into());
                     } else {
-                        view.notice = term.insert_command(&command).err().map(|e| e.to_string());
+                        let result = if execute {
+                            term.send_command_snippet(&command, true)
+                        } else {
+                            term.insert_command(&command)
+                        };
+                        view.notice = result.err().map(|e| e.to_string());
                     }
                     cx.notify();
                     false
