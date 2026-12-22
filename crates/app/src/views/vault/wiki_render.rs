@@ -6,10 +6,13 @@
 use aio_workbench::{WikiDocument, WikiDocumentSummary, WikiSection};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
+use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
 use super::{VaultEvent, VaultView};
@@ -17,9 +20,10 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button,
-    compact_danger_button, compact_ghost_button, compact_primary_button, field_input, fs, icon,
-    icon_button, primary_button, search_input, tip,
+    compact_danger_button, compact_ghost_button, compact_primary_button, fs, icon, icon_button,
+    primary_button, search_input, tip,
 };
+use crate::ui::{menu_divider, menu_item_row, menu_label, menu_panel};
 use crate::views::markdown_editor::{
     MarkdownEditorMode, render_markdown_code_canvas, render_markdown_mode_switcher,
 };
@@ -97,6 +101,10 @@ impl VaultView {
         });
         let secret_count = self.secret_count();
         let root_display = self.wiki_root.to_string_lossy().into_owned();
+        let root_folder_name = self.wiki_root_folder_name();
+        let root_path_buf = self.wiki_root.clone();
+        let is_custom_root = self.wiki_root_is_custom();
+        let weak_vault = cx.entity().downgrade();
 
         layout
             .panel()
@@ -274,58 +282,161 @@ impl VaultView {
                                     .child("Ctrl+Shift+K"),
                             ),
                     )
-                    .when(self.wiki_root_editing, |f| {
-                        f.child(
-                            div()
-                                .text_size(fs(10.5))
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("自定义知识库目录（留空恢复默认，回车确认）"),
-                        )
-                        .child(field_input(&self.wiki_root_input).h(px(28.0)))
-                    })
-                    .child(
-                        div()
-                            .id("wiki-root-switcher")
-                            .cursor_pointer()
-                            .rounded_sm()
-                            .px_1()
-                            .py_0p5()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("点击切换本地知识库文件夹路径"))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1p5()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.wiki_root_editing = !this.wiki_root_editing;
-                                if this.wiki_root_editing {
-                                    let cur = this.wiki_root.to_string_lossy().into_owned();
-                                    this.wiki_root_input.update(cx, |s, cx| {
-                                        s.set_value(cur, window, cx);
-                                        s.focus(window, cx);
-                                    });
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(icon(IconName::Folder, 11.5).text_color(c(TEXT_MUTED)))
+                    .child({
+                        let full_path = root_display.clone();
+                        let reveal_path = root_path_buf.clone();
+                        let weak_pick = weak_vault.clone();
+                        let weak_copy = weak_vault.clone();
+                        let weak_reset = weak_vault.clone();
+                        Popover::new("wiki-root-popover")
+                            .anchor(Anchor::BottomLeft)
+                            .appearance(false)
+                            .trigger(
+                                Button::new("wiki-root-switcher")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .w_full()
+                                    .h(px(28.0))
+                                    .px_2()
+                                    .rounded_md()
+                                    .tooltip(format!("知识库目录：{root_display}"))
                                     .child(
                                         div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(fs(10.5))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(root_display),
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        icon(IconName::Folder, 12.0)
+                                                            .text_color(c(TEXT_MUTED)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(fs(11.5))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(root_folder_name),
+                                                    ),
+                                            )
+                                            .child(
+                                                icon(IconName::ChevronsUpDown, 11.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            ),
                                     ),
                             )
-                            .child(icon(IconName::SlidersHorizontal, 11.0).text_color(c(TEXT_MUTED))),
-                    ),
+                            .content(move |_, _, cx| {
+                                let pop = cx.entity();
+                                let pop_pick = pop.clone();
+                                let pop_reveal = pop.clone();
+                                let pop_copy = pop.clone();
+                                let pop_reset = pop.clone();
+                                let weak_pick = weak_pick.clone();
+                                let weak_copy = weak_copy.clone();
+                                let weak_reset = weak_reset.clone();
+                                let reveal_path = reveal_path.clone();
+                                menu_panel()
+                                    .w(px(264.0))
+                                    .child(
+                                        div()
+                                            .px_3()
+                                            .py_1p5()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_size(fs(10.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("本地知识库目录"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(fs(10.5))
+                                                    .line_height(px(15.0))
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .whitespace_normal()
+                                                    .child(full_path.clone()),
+                                            ),
+                                    )
+                                    .child(menu_divider())
+                                    .child(
+                                        menu_item_row("wiki-root-pick", false)
+                                            .on_click(move |_, window, cx| {
+                                                pop_pick.update(cx, |st, cx| {
+                                                    st.dismiss(window, cx);
+                                                });
+                                                let _ = weak_pick.update(cx, |this, cx| {
+                                                    this.pick_wiki_root(window, cx);
+                                                });
+                                            })
+                                            .child(menu_label(
+                                                IconName::FolderOpen,
+                                                TEXT_PRIMARY,
+                                                "切换目录…",
+                                            )),
+                                    )
+                                    .child(
+                                        menu_item_row("wiki-root-reveal", false)
+                                            .on_click(move |_, window, cx| {
+                                                pop_reveal.update(cx, |st, cx| {
+                                                    st.dismiss(window, cx);
+                                                });
+                                                cx.reveal_path(&reveal_path);
+                                            })
+                                            .child(menu_label(
+                                                IconName::Folder,
+                                                TEXT_SECONDARY,
+                                                "在文件管理器中打开",
+                                            )),
+                                    )
+                                    .child(
+                                        menu_item_row("wiki-root-copy", false)
+                                            .on_click(move |_, window, cx| {
+                                                pop_copy.update(cx, |st, cx| {
+                                                    st.dismiss(window, cx);
+                                                });
+                                                let _ = weak_copy.update(cx, |this, cx| {
+                                                    this.copy_wiki_root_path(cx);
+                                                });
+                                            })
+                                            .child(menu_label(
+                                                IconName::Copy,
+                                                TEXT_SECONDARY,
+                                                "复制目录路径",
+                                            )),
+                                    )
+                                    .when(is_custom_root, |panel| {
+                                        panel.child(menu_divider()).child(
+                                            menu_item_row("wiki-root-reset", false)
+                                                .on_click(move |_, window, cx| {
+                                                    pop_reset.update(cx, |st, cx| {
+                                                        st.dismiss(window, cx);
+                                                    });
+                                                    let _ = weak_reset.update(cx, |this, cx| {
+                                                        this.apply_wiki_root(None, cx);
+                                                    });
+                                                })
+                                                .child(menu_label(
+                                                    IconName::Undo2,
+                                                    TEXT_SECONDARY,
+                                                    "恢复默认目录",
+                                                )),
+                                        )
+                                    })
+                            })
+                    }),
             )
             .into_any_element()
     }

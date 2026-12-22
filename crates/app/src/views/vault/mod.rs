@@ -19,7 +19,10 @@ use aio_workbench::{
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, new_markdown_editor_state};
 use crate::views::modals::vault_picker::VaultPickerContext;
-use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Window};
+use gpui::{
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, Subscription,
+    Window,
+};
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
 
@@ -50,8 +53,6 @@ pub struct VaultView {
 
     // Native LLM Wiki workspace state
     pub(super) wiki_root: PathBuf,
-    pub(super) wiki_root_editing: bool,
-    pub(super) wiki_root_input: Entity<InputState>,
     pub(super) wiki_docs: Vec<WikiDocumentSummary>,
     pub(super) wiki_search_input: Entity<InputState>,
     pub(super) wiki_search_hits: Vec<WikiSearchHit>,
@@ -125,11 +126,6 @@ impl VaultView {
             .as_deref()
             .and_then(|p| read_wiki_document(&wiki_root, p, &wiki_docs).ok());
 
-        let wiki_root_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("输入本地知识库文件夹路径...");
-            st.set_value(wiki_root.to_string_lossy().into_owned(), window, cx);
-            st
-        });
         let wiki_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("全文检索 Wiki / 收件箱 / 标签..."));
         let doc_editor_input = cx.new(|cx| {
@@ -193,22 +189,6 @@ impl VaultView {
                 }
             },
         );
-        let sub_wiki_root =
-            cx.subscribe_in(&wiki_root_input, window, |this, _, event: &InputEvent, window, cx| {
-                if !this.wiki_root_editing {
-                    return;
-                }
-                match event {
-                    InputEvent::PressEnter { .. } => {
-                        this.confirm_wiki_root_change(window, cx);
-                    }
-                    InputEvent::Blur => {
-                        this.wiki_root_editing = false;
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            });
         let sub_search = cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 let filtered = this.filtered_secrets(cx);
@@ -253,8 +233,6 @@ impl VaultView {
         Self {
             service,
             wiki_root,
-            wiki_root_editing: false,
-            wiki_root_input,
             wiki_docs,
             wiki_search_input,
             wiki_search_hits: Vec::new(),
@@ -298,7 +276,6 @@ impl VaultView {
                 sub_wiki_search,
                 sub_doc_editor,
                 sub_capture_body,
-                sub_wiki_root,
                 sub_search,
                 sub_title,
                 sub_body,
@@ -319,11 +296,6 @@ impl VaultView {
     }
 
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.wiki_root_editing {
-            self.wiki_root_editing = false;
-            cx.notify();
-            return true;
-        }
         if self.capture_open {
             self.capture_open = false;
             self.capture_error = None;
@@ -490,16 +462,50 @@ impl VaultView {
         }
     }
 
-    pub(super) fn confirm_wiki_root_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.wiki_root_input.read(cx).value().trim().to_owned();
-        let next = if raw.is_empty() { None } else { Some(raw) };
+    pub(super) fn wiki_root_is_custom(&self) -> bool {
+        self.service
+            .load_ui_prefs()
+            .wiki_root
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    pub(super) fn wiki_root_folder_name(&self) -> String {
+        self.wiki_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.wiki_root.to_string_lossy().into_owned())
+    }
+
+    pub(super) fn pick_wiki_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择知识库目录".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let selection = result.await;
+            let _ = this.update_in(cx, |this, _w, cx| match selection {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.first() {
+                        this.apply_wiki_root(Some(path.to_string_lossy().into_owned()), cx);
+                    }
+                }
+                Ok(Ok(None)) => {}
+                _ => {
+                    cx.emit(VaultEvent::Toast("目录选择器不可用".to_owned()));
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_wiki_root(&mut self, next: Option<String>, cx: &mut Context<Self>) {
         match self.service.set_wiki_root(next) {
             Ok(resolved) => {
-                self.wiki_root_editing = false;
                 self.wiki_root = resolved.clone();
-                self.wiki_root_input.update(cx, |s, cx| {
-                    s.set_value(resolved.to_string_lossy().into_owned(), window, cx);
-                });
                 self.reload_wiki(cx);
                 cx.emit(VaultEvent::WikiRootChanged);
                 cx.emit(VaultEvent::Toast(format!(
@@ -511,6 +517,12 @@ impl VaultView {
                 cx.emit(VaultEvent::Toast(format!("切换知识库目录失败：{err}")));
             }
         }
+    }
+
+    pub(super) fn copy_wiki_root_path(&mut self, cx: &mut Context<Self>) {
+        let path = self.wiki_root.to_string_lossy().into_owned();
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        cx.emit(VaultEvent::Toast("已复制知识库目录路径".to_owned()));
     }
 
     pub(super) fn delete_selected_wiki_doc(&mut self, rel_path: &str, cx: &mut Context<Self>) {
