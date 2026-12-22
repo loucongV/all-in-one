@@ -307,6 +307,8 @@ pub struct AioApp {
     pub worktree_fetch_remote: bool,
     pub worktree_base_refs: Vec<String>,
     pub worktree_base_refs_loading: bool,
+    pub worktree_base_collapsed_groups: HashSet<String>,
+    pub worktree_base_ref_width: std::rc::Rc<std::cell::Cell<f32>>,
     pub worktree_busy_repo: Option<String>,
     pub selected_worktree_repos: HashSet<String>,
     pub delete_worktree_on_remove: bool,
@@ -895,6 +897,8 @@ impl AioApp {
             worktree_fetch_remote: false,
             worktree_base_refs: Vec::new(),
             worktree_base_refs_loading: false,
+            worktree_base_collapsed_groups: HashSet::new(),
+            worktree_base_ref_width: std::rc::Rc::new(std::cell::Cell::new(0.0_f32)),
             worktree_busy_repo: None,
             selected_worktree_repos: HashSet::new(),
             delete_worktree_on_remove: false,
@@ -1742,6 +1746,7 @@ impl AioApp {
         self.reuse_worktree_for_new = None;
         self.worktree_fetch_remote = false;
         self.worktree_base_refs.clear();
+        self.worktree_base_collapsed_groups.clear();
         self.session_agent = self.service.agent_settings().default;
         for kind in self.service.agent_settings().enabled() {
             self.service
