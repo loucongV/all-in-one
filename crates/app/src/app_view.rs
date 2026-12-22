@@ -294,6 +294,7 @@ pub struct AioApp {
 
     pub sidebars: Sidebars,
     pub show_archived_sessions: bool,
+    pub sidebar_context_menu: Option<crate::views::sidebar::SidebarContextMenu>,
     pub active_modal: Option<ActiveModal>,
     pub modal_error: Option<ModalError>,
     pub new_project_env: ExecutionEnv,
@@ -884,6 +885,7 @@ impl AioApp {
             ],
             sidebars,
             show_archived_sessions: false,
+            sidebar_context_menu: None,
             active_modal: None,
             modal_error: None,
             new_project_env: ExecutionEnv::Local,
@@ -3375,6 +3377,11 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> bool {
         // Global Ctrl+Shift+K opens/toggles the Quick Vault Picker from ANY domain (including focused terminals).
+        if keystroke.key == "escape" && self.sidebar_context_menu.is_some() {
+            self.sidebar_context_menu = None;
+            cx.notify();
+            return true;
+        }
         if (keystroke.modifiers.control || keystroke.modifiers.platform)
             && keystroke.modifiers.shift
             && !keystroke.modifiers.alt
@@ -4273,6 +4280,9 @@ impl Render for AioApp {
                             })
                     })
             .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code | DomainTab::Sql | DomainTab::Vault), |d| d.child(self.render_status_bar(window, cx)))
+            .when_some(self.sidebar_context_menu.clone(), |d, menu| {
+                d.child(self.render_sidebar_context_menu(menu, cx))
+            })
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

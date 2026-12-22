@@ -1,6 +1,9 @@
+use std::rc::Rc;
+
 use gpui::{
-    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -17,6 +20,28 @@ use crate::theme::{
 use crate::ui::{
     BadgeTone, badge, menu_danger_row, menu_divider, menu_item_row, menu_label, menu_panel,
 };
+
+type DismissFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
+#[derive(Debug, Clone)]
+pub enum SidebarContextTarget {
+    Project {
+        project_id: String,
+        root_path: String,
+    },
+    Session {
+        session_id: String,
+        has_wt: bool,
+        is_pinned: bool,
+        is_archived: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SidebarContextMenu {
+    pub target: SidebarContextTarget,
+    pub position: Point<Pixels>,
+}
 
 impl AioApp {
     /// Unified 2-level collapsible workspace tree: Project (Workspace) -> Sessions.
@@ -122,7 +147,9 @@ impl AioApp {
                         let pid = proj.id.clone();
                         let pid_new = proj.id.clone();
                         let pid_menu = proj.id.clone();
+                        let pid_ctx = proj.id.clone();
                         let proj_root_copy = proj.root_path.clone();
+                        let proj_root_ctx = proj.root_path.clone();
                         let pid_empty_new = proj.id.clone();
                         let app_for_menu = weak_app.clone();
                         let app_for_sess = weak_app.clone();
@@ -163,6 +190,21 @@ impl AioApp {
                                         }
                                         cx.notify();
                                     }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.selected_project_id = Some(pid_ctx.clone());
+                                            this.sidebar_context_menu = Some(SidebarContextMenu {
+                                                target: SidebarContextTarget::Project {
+                                                    project_id: pid_ctx.clone(),
+                                                    root_path: proj_root_ctx.clone(),
+                                                },
+                                                position: ev.position,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()
@@ -269,189 +311,20 @@ impl AioApp {
                                                     .tooltip("更多操作"),
                                                 )
                                                 .content(move |_, _, cx| {
-                                                    let pop_entity = cx.entity();
-                                                    let pop_code = pop_entity.clone();
-                                                    let pop1 = pop_entity.clone();
-                                                    let pop2 = pop_entity.clone();
-                                                    let pop3 = pop_entity.clone();
-                                                    let pop4 = pop_entity.clone();
-                                                    let pop5 = pop_entity.clone();
-                                                    let app_code = app_for_menu.clone();
-                                                    let app1 = app_for_menu.clone();
-                                                    let app2 = app_for_menu.clone();
-                                                    let app3 = app_for_menu.clone();
-                                                    let app4 = app_for_menu.clone();
-                                                    let app5 = app_for_menu.clone();
-                                                    let pid_code = pid_menu.clone();
-                                                    let pid1 = pid_menu.clone();
-                                                    let pid2 = pid_menu.clone();
-                                                    let pid3 = pid_menu.clone();
-                                                    let pid4 = pid_menu.clone();
-                                                    let pid5 = pid_menu.clone();
-                                                    let root4 = proj_root_copy.clone();
-
-                                                    menu_panel()
-                                                        .min_w(px(216.0))
-                                                        .child(
-                                                            menu_item_row(
-                                                                SharedString::from(format!(
-                                                                    "pop-new-{pid1}"
-                                                                )),
-                                                                false,
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                pop1.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) = app1.upgrade() {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.open_new_session_modal(
-                                                                            pid1.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::Plus,
-                                                                TEXT_SECONDARY,
-                                                                "新建会话",
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            menu_item_row(
-                                                                SharedString::from(format!(
-                                                                    "pop-code-{pid_code}"
-                                                                )),
-                                                                false,
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                pop_code.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) =
-                                                                    app_code.upgrade()
-                                                                {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.open_project_in_code(
-                                                                            &pid_code, window, cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::Code,
-                                                                TEXT_SECONDARY,
-                                                                "打开代码",
-                                                            )),
-                                                        )
-                                                        .child(menu_divider())
-                                                        .child(
-                                                            menu_item_row(
-                                                                SharedString::from(format!(
-                                                                    "pop-imp-{pid2}"
-                                                                )),
-                                                                false,
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                pop2.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) = app2.upgrade() {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.open_import_native_modal(
-                                                                            pid2.clone(),
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::Download,
-                                                                TEXT_SECONDARY,
-                                                                "导入历史对话",
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            menu_item_row(
-                                                                SharedString::from(format!(
-                                                                    "pop-ren-{pid3}"
-                                                                )),
-                                                                false,
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                pop3.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) = app3.upgrade() {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.open_rename_project_modal(
-                                                                            pid3.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::Pencil,
-                                                                TEXT_SECONDARY,
-                                                                "重命名项目",
-                                                            )),
-                                                        )
-                                                        .child(
-                                                            menu_item_row(
-                                                                SharedString::from(format!(
-                                                                    "pop-copy-{pid4}"
-                                                                )),
-                                                                false,
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                pop4.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) = app4.upgrade() {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.copy_text_with_feedback(
-                                                                            format!("proj-{pid4}"),
-                                                                            root4.clone(),
-                                                                            Some("已复制项目路径"),
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::Copy,
-                                                                TEXT_SECONDARY,
-                                                                "复制目录路径",
-                                                            )),
-                                                        )
-                                                        .child(menu_divider())
-                                                        .child(
-                                                            menu_danger_row(SharedString::from(
-                                                                format!("pop-del-{pid5}"),
-                                                            ))
-                                                            .on_click(move |_, window, cx| {
-                                                                pop5.update(cx, |st, cx| {
-                                                                    st.dismiss(window, cx);
-                                                                });
-                                                                if let Some(app) = app5.upgrade() {
-                                                                    app.update(cx, |this, cx| {
-                                                                        this.open_confirm_delete_project(
-                                                                            pid5.clone(),
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                }
-                                                            })
-                                                            .child(menu_label(
-                                                                IconName::X,
-                                                                ACCENT_RED,
-                                                                "移除项目",
-                                                            )),
-                                                        )
+                                                    let pop = cx.entity();
+                                                    let dismiss: DismissFn =
+                                                        Rc::new(move |window, cx| {
+                                                            pop.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                        });
+                                                    build_project_menu_panel(
+                                                        "pop",
+                                                        pid_menu.clone(),
+                                                        proj_root_copy.clone(),
+                                                        app_for_menu.clone(),
+                                                        dismiss,
+                                                    )
                                                 }),
                                             ),
                                     ),
@@ -503,7 +376,9 @@ impl AioApp {
                                                 == Some(&sess.id);
                                             let sid = sess.id.clone();
                                             let sid_menu = sess.id.clone();
+                                            let sid_ctx = sess.id.clone();
                                             let pid_sess = sess.project_id.clone();
+                                            let pid_sess_ctx = sess.project_id.clone();
                                             let has_wt = sess.worktree_branch.is_some();
                                             let is_pinned = sess.pinned;
                                             let is_archived = sess.archived;
@@ -544,6 +419,32 @@ impl AioApp {
                                                         Some(pid_sess.clone());
                                                     this.select_session(sid.clone(), cx);
                                                 }))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this,
+                                                              ev: &gpui::MouseDownEvent,
+                                                              _,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            this.selected_project_id =
+                                                                Some(pid_sess_ctx.clone());
+                                                            this.sidebar_context_menu =
+                                                                Some(SidebarContextMenu {
+                                                                    target:
+                                                                        SidebarContextTarget::Session {
+                                                                            session_id: sid_ctx
+                                                                                .clone(),
+                                                                            has_wt,
+                                                                            is_pinned,
+                                                                            is_archived,
+                                                                        },
+                                                                    position: ev.position,
+                                                                });
+                                                            cx.notify();
+                                                        },
+                                                    ),
+                                                )
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -688,302 +589,21 @@ impl AioApp {
                                                             )
                                                             .content(move |_, _, cx| {
                                                                 let pop = cx.entity();
-                                                                let p0 = pop.clone();
-                                                                let p1 = pop.clone();
-                                                                let p2 = pop.clone();
-                                                                let p3 = pop.clone();
-                                                                let p4 = pop.clone();
-                                                                let p5 = pop.clone();
-                                                                let a0 = app_sess.clone();
-                                                                let a1 = app_sess.clone();
-                                                                let a2 = app_sess.clone();
-                                                                let a3 = app_sess.clone();
-                                                                let a4 = app_sess.clone();
-                                                                let a5 = app_sess.clone();
-                                                                let s0 = sid_menu.clone();
-                                                                let s1 = sid_menu.clone();
-                                                                let s2 = sid_menu.clone();
-                                                                let s3 = sid_menu.clone();
-                                                                let s4 = sid_menu.clone();
-                                                                let s5 = sid_menu.clone();
-
-                                                                menu_panel()
-                                                                    .min_w(px(216.0))
-                                                                    .child(
-                                                                        menu_item_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-code-{s0}"
-                                                                                ),
-                                                                            ),
-                                                                            false,
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p0.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a0.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.open_session_in_code(
-                                                                                                &s0,
-                                                                                                None,
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            IconName::Code,
-                                                                            TEXT_SECONDARY,
-                                                                            "打开代码",
-                                                                        ))
-                                                                        .when(has_wt, |d| {
-                                                                            d.child(badge(
-                                                                                "Worktree",
-                                                                                BadgeTone::Amber,
-                                                                            ))
-                                                                        }),
-                                                                    )
-                                                                    .child(menu_divider())
-                                                                    .child(
-                                                                        menu_item_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-ren-{s1}"
-                                                                                ),
-                                                                            ),
-                                                                            false,
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p1.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a1.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.open_rename_session_modal(
-                                                                                                s1.clone(),
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            IconName::Pencil,
-                                                                            TEXT_SECONDARY,
-                                                                            "重命名",
-                                                                        )),
-                                                                    )
-                                                                    .child(
-                                                                        menu_item_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-pin-{s2}"
-                                                                                ),
-                                                                            ),
-                                                                            false,
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p2.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a2.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.toggle_pin_session(
-                                                                                                s2.clone(),
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            IconName::Pin,
-                                                                            TEXT_SECONDARY,
-                                                                            if is_pinned {
-                                                                                "取消置顶"
-                                                                            } else {
-                                                                                "置顶会话"
-                                                                            },
-                                                                        )),
-                                                                    )
-                                                                    .child(
-                                                                        menu_item_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-arch-{s3}"
-                                                                                ),
-                                                                            ),
-                                                                            false,
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p3.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a3.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.toggle_archive_session(
-                                                                                                s3.clone(),
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            if is_archived {
-                                                                                IconName::ArchiveRestore
-                                                                            } else {
-                                                                                IconName::Archive
-                                                                            },
-                                                                            TEXT_SECONDARY,
-                                                                            if is_archived {
-                                                                                "取消归档"
-                                                                            } else {
-                                                                                "归档会话"
-                                                                            },
-                                                                        )),
-                                                                    )
-                                                                    .child(
-                                                                        menu_item_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-exp-{s4}"
-                                                                                ),
-                                                                            ),
-                                                                            false,
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p4.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a4.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.export_session(
-                                                                                                s4.clone(),
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            IconName::FileDown,
-                                                                            TEXT_SECONDARY,
-                                                                            "导出 Markdown",
-                                                                        )),
-                                                                    )
-                                                                    .child(menu_divider())
-                                                                    .child(
-                                                                        menu_danger_row(
-                                                                            SharedString::from(
-                                                                                format!(
-                                                                                    "sp-del-{s5}"
-                                                                                ),
-                                                                            ),
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                p5.update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.dismiss(
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                                if let Some(app) =
-                                                                                    a5.upgrade()
-                                                                                {
-                                                                                    app.update(
-                                                                                        cx,
-                                                                                        |this,
-                                                                                         cx| {
-                                                                                            this.open_confirm_delete_session(
-                                                                                                s5.clone(),
-                                                                                                has_wt,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                            },
-                                                                        )
-                                                                        .child(menu_label(
-                                                                            IconName::X,
-                                                                            ACCENT_RED,
-                                                                            "删除会话",
-                                                                        )),
-                                                                    )
+                                                                let dismiss: DismissFn =
+                                                                    Rc::new(move |window, cx| {
+                                                                        pop.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                    });
+                                                                build_session_menu_panel(
+                                                                    "sp",
+                                                                    sid_menu.clone(),
+                                                                    has_wt,
+                                                                    is_pinned,
+                                                                    is_archived,
+                                                                    app_sess.clone(),
+                                                                    dismiss,
+                                                                )
                                                             }),
                                                         ),
                                                 )
@@ -1036,4 +656,306 @@ impl AioApp {
                     }),
             )
     }
+
+    pub fn render_sidebar_context_menu(
+        &self,
+        menu: SidebarContextMenu,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let weak_app = cx.entity().downgrade();
+        let weak_dismiss = weak_app.clone();
+        let dismiss: DismissFn = Rc::new(move |_window, cx| {
+            let _ = weak_dismiss.update(cx, |this, cx| {
+                this.sidebar_context_menu = None;
+                cx.notify();
+            });
+        });
+
+        let panel = match menu.target {
+            SidebarContextTarget::Project {
+                project_id,
+                root_path,
+            } => build_project_menu_panel("ctx-proj", project_id, root_path, weak_app, dismiss),
+            SidebarContextTarget::Session {
+                session_id,
+                has_wt,
+                is_pinned,
+                is_archived,
+            } => build_session_menu_panel(
+                "ctx-sess",
+                session_id,
+                has_wt,
+                is_pinned,
+                is_archived,
+                weak_app,
+                dismiss,
+            ),
+        };
+
+        deferred(
+            div()
+                .id("sidebar-ctx-layer")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar_context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar_context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(menu.position)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(
+                            div()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                                .child(panel),
+                        ),
+                ),
+        )
+        .with_priority(1)
+    }
+}
+
+fn build_project_menu_panel(
+    prefix: &'static str,
+    pid: String,
+    root_path: String,
+    weak_app: WeakEntity<AioApp>,
+    dismiss: DismissFn,
+) -> gpui::Div {
+    let d1 = dismiss.clone();
+    let d_code = dismiss.clone();
+    let d2 = dismiss.clone();
+    let d3 = dismiss.clone();
+    let d4 = dismiss.clone();
+    let d5 = dismiss;
+    let a1 = weak_app.clone();
+    let a_code = weak_app.clone();
+    let a2 = weak_app.clone();
+    let a3 = weak_app.clone();
+    let a4 = weak_app.clone();
+    let a5 = weak_app;
+    let p1 = pid.clone();
+    let p_code = pid.clone();
+    let p2 = pid.clone();
+    let p3 = pid.clone();
+    let p4 = pid.clone();
+    let p5 = pid;
+
+    menu_panel()
+        .min_w(px(216.0))
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-new-{p1}")), false)
+                .on_click(move |_, window, cx| {
+                    d1(window, cx);
+                    if let Some(app) = a1.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_new_session_modal(p1.clone(), window, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Plus, TEXT_SECONDARY, "新建会话")),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-code-{p_code}")), false)
+                .on_click(move |_, window, cx| {
+                    d_code(window, cx);
+                    if let Some(app) = a_code.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_project_in_code(&p_code, window, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Code, TEXT_SECONDARY, "打开代码")),
+        )
+        .child(menu_divider())
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-imp-{p2}")), false)
+                .on_click(move |_, window, cx| {
+                    d2(window, cx);
+                    if let Some(app) = a2.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_import_native_modal(p2.clone(), cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Download, TEXT_SECONDARY, "导入历史对话")),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-ren-{p3}")), false)
+                .on_click(move |_, window, cx| {
+                    d3(window, cx);
+                    if let Some(app) = a3.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_rename_project_modal(p3.clone(), window, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Pencil, TEXT_SECONDARY, "重命名项目")),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-copy-{p4}")), false)
+                .on_click(move |_, window, cx| {
+                    d4(window, cx);
+                    if let Some(app) = a4.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.copy_text_with_feedback(
+                                format!("proj-{p4}"),
+                                root_path.clone(),
+                                Some("已复制项目路径"),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Copy, TEXT_SECONDARY, "复制目录路径")),
+        )
+        .child(menu_divider())
+        .child(
+            menu_danger_row(SharedString::from(format!("{prefix}-del-{p5}")))
+                .on_click(move |_, window, cx| {
+                    d5(window, cx);
+                    if let Some(app) = a5.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_confirm_delete_project(p5.clone(), cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::X, ACCENT_RED, "移除项目")),
+        )
+}
+
+fn build_session_menu_panel(
+    prefix: &'static str,
+    sid: String,
+    has_wt: bool,
+    is_pinned: bool,
+    is_archived: bool,
+    weak_app: WeakEntity<AioApp>,
+    dismiss: DismissFn,
+) -> gpui::Div {
+    let d0 = dismiss.clone();
+    let d1 = dismiss.clone();
+    let d2 = dismiss.clone();
+    let d3 = dismiss.clone();
+    let d4 = dismiss.clone();
+    let d5 = dismiss;
+    let a0 = weak_app.clone();
+    let a1 = weak_app.clone();
+    let a2 = weak_app.clone();
+    let a3 = weak_app.clone();
+    let a4 = weak_app.clone();
+    let a5 = weak_app;
+    let s0 = sid.clone();
+    let s1 = sid.clone();
+    let s2 = sid.clone();
+    let s3 = sid.clone();
+    let s4 = sid.clone();
+    let s5 = sid;
+
+    menu_panel()
+        .min_w(px(216.0))
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-code-{s0}")), false)
+                .on_click(move |_, window, cx| {
+                    d0(window, cx);
+                    if let Some(app) = a0.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_session_in_code(&s0, None, window, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Code, TEXT_SECONDARY, "打开代码"))
+                .when(has_wt, |d| d.child(badge("Worktree", BadgeTone::Amber))),
+        )
+        .child(menu_divider())
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-ren-{s1}")), false)
+                .on_click(move |_, window, cx| {
+                    d1(window, cx);
+                    if let Some(app) = a1.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_rename_session_modal(s1.clone(), window, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::Pencil, TEXT_SECONDARY, "重命名")),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-pin-{s2}")), false)
+                .on_click(move |_, window, cx| {
+                    d2(window, cx);
+                    if let Some(app) = a2.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.toggle_pin_session(s2.clone(), cx);
+                        });
+                    }
+                })
+                .child(menu_label(
+                    IconName::Pin,
+                    TEXT_SECONDARY,
+                    if is_pinned { "取消置顶" } else { "置顶会话" },
+                )),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-arch-{s3}")), false)
+                .on_click(move |_, window, cx| {
+                    d3(window, cx);
+                    if let Some(app) = a3.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.toggle_archive_session(s3.clone(), cx);
+                        });
+                    }
+                })
+                .child(menu_label(
+                    if is_archived {
+                        IconName::ArchiveRestore
+                    } else {
+                        IconName::Archive
+                    },
+                    TEXT_SECONDARY,
+                    if is_archived { "取消归档" } else { "归档会话" },
+                )),
+        )
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-exp-{s4}")), false)
+                .on_click(move |_, window, cx| {
+                    d4(window, cx);
+                    if let Some(app) = a4.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.export_session(s4.clone(), cx);
+                        });
+                    }
+                })
+                .child(menu_label(
+                    IconName::FileDown,
+                    TEXT_SECONDARY,
+                    "导出 Markdown",
+                )),
+        )
+        .child(menu_divider())
+        .child(
+            menu_danger_row(SharedString::from(format!("{prefix}-del-{s5}")))
+                .on_click(move |_, window, cx| {
+                    d5(window, cx);
+                    if let Some(app) = a5.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_confirm_delete_session(s5.clone(), has_wt, cx);
+                        });
+                    }
+                })
+                .child(menu_label(IconName::X, ACCENT_RED, "删除会话")),
+        )
 }
