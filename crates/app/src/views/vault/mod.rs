@@ -10,7 +10,6 @@ mod wiki_render;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aio_platform::ssh::Host;
 use aio_workbench::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,
     VaultTerminalBinding, WikiDocument, WikiDocumentSummary, WikiSearchHit, WikiSection,
@@ -73,7 +72,6 @@ pub struct VaultView {
 
     // Quick Snippets & Encrypted Secrets state (plain commands + DPAPI / Keychain secrets)
     pub(super) entries: Vec<VaultEntry>,
-    pub(super) ssh_hosts: Vec<Host>,
     pub(super) env_filter: Option<VaultEnv>,
     pub(super) search_input: Entity<InputState>,
     pub(super) selected_id: Option<String>,
@@ -86,7 +84,6 @@ pub struct VaultView {
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
     pub(super) form_encrypted: bool,
-    pub(super) form_show_more: bool,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_tags: Vec<String>,
     pub(super) form_pinned: bool,
@@ -114,7 +111,6 @@ impl VaultView {
         cx: &mut Context<Self>,
     ) -> Self {
         let entries = service.list_vault_entries();
-        let ssh_hosts = service.load_hosts().unwrap_or_default();
         let selected_id = entries.first().map(|e| e.id.clone());
 
         let wiki_root = service.wiki_root();
@@ -275,7 +271,6 @@ impl VaultView {
             capture_editor_mode: MarkdownEditorMode::Edit,
             capture_error: None,
             entries,
-            ssh_hosts,
             env_filter: None,
             search_input,
             selected_id,
@@ -285,7 +280,6 @@ impl VaultView {
             editing: false,
             editing_id: None,
             form_encrypted: false,
-            form_show_more: false,
             form_env: None,
             form_tags: Vec::new(),
             form_pinned: false,
@@ -353,7 +347,6 @@ impl VaultView {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.entries = self.service.list_vault_entries();
-        self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
         if let Some(sel) = &self.selected_id
             && !self.entries.iter().any(|e| &e.id == sel)
         {
@@ -556,7 +549,6 @@ impl VaultView {
         cx: &mut Context<Self>,
     ) {
         self.entries = self.service.list_vault_entries();
-        self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
         self.editing = false;
         self.form_error = None;
         self.confirm_delete_id = None;
@@ -686,7 +678,6 @@ impl VaultView {
         self.editing = true;
         self.editing_id = None;
         self.form_encrypted = false;
-        self.form_show_more = false;
         self.form_env = None;
         self.form_tags.clear();
         self.form_pinned = false;
@@ -699,7 +690,6 @@ impl VaultView {
         self.form_preserved_notes.clear();
         self.form_preserved_extras.clear();
         self.confirm_delete_id = None;
-        self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
         self.title_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -723,7 +713,6 @@ impl VaultView {
         self.editing = true;
         self.editing_id = Some(entry.id.clone());
         self.form_encrypted = entry.kind == VaultEntryKind::Secret;
-        self.form_show_more = false;
         self.form_env = entry.env;
         self.form_tags = entry.tags.clone();
         self.form_pinned = entry.pinned;
@@ -731,7 +720,6 @@ impl VaultView {
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
         self.form_error = None;
         self.confirm_delete_id = None;
-        self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
         let existing_secret = if self.form_has_existing_secret {
             self.service.load_vault_secret(&entry.id).ok().flatten()

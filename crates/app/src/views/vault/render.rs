@@ -5,9 +5,9 @@
 //! Layout (`860 × 580` centered two-column modal):
 //! - Left column (`268px`): live search, environment filter pills, scrollable list (plain & encrypted)
 //! - Right column (`flex_1`): detail view (context-aware quick actions + clean content card)
-//!   OR streamlined create/edit form (Title + Content textarea + Encryption tag toggle + collapsible More)
+//!   OR streamlined create/edit form (Title + Content textarea + Encryption tag toggle + Tags)
 
-use aio_workbench::{VaultEntry, VaultEntryKind, VaultEnv, VaultTerminalBinding};
+use aio_workbench::{VaultEntry, VaultEntryKind, VaultEnv};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -25,8 +25,8 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, compact_danger_button, field_input, fs, icon, icon_button,
-    matched_dropdown_menu, primary_button, search_input, secondary_button,
+    action_button, c, compact_danger_button, field_input, fs, icon, icon_button, primary_button,
+    search_input, secondary_button,
 };
 use crate::views::modals::modal_shadow;
 use crate::views::modals::vault_picker::VaultPickerContext;
@@ -1130,120 +1130,10 @@ impl VaultView {
             .into_any_element()
     }
 
-    /// Streamlined create/edit form: Title + Content textarea + Encryption toggle + collapsible More.
+    /// Streamlined create/edit form: Title + Content textarea + Encryption tag toggle + Tags.
     fn render_modal_secret_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_edit = self.editing_id.is_some();
         let encrypted = self.form_encrypted;
-        let weak_env = cx.entity().downgrade();
-        let weak_bind = cx.entity().downgrade();
-
-        let current_env = self.form_env;
-        let (env_text, env_color) = match current_env {
-            Some(e) => {
-                let (_, _, fg) = env_badge_colors(e);
-                (e.label_zh().to_owned(), fg)
-            }
-            None => ("无".to_owned(), TEXT_MUTED),
-        };
-        let current_bind = self.form_binding.clone();
-        let bind_label = current_bind
-            .as_ref()
-            .map(VaultTerminalBinding::display_label)
-            .unwrap_or_else(|| "不绑定".to_owned());
-
-        let mut binding_choices: Vec<(String, Option<VaultTerminalBinding>)> = vec![
-            ("不绑定".to_owned(), None),
-            ("全部终端默认密码".to_owned(), Some(VaultTerminalBinding::All)),
-            (
-                "本地终端 (PowerShell / Shell)".to_owned(),
-                Some(VaultTerminalBinding::Local),
-            ),
-            (
-                "WSL 终端 (全部发行版)".to_owned(),
-                Some(VaultTerminalBinding::Wsl {
-                    distro: String::new(),
-                }),
-            ),
-        ];
-        for host in &self.ssh_hosts {
-            binding_choices.push((
-                format!("SSH · {}", host.name),
-                Some(VaultTerminalBinding::SshHost {
-                    host_id: host.id.to_string(),
-                    label: host.name.clone(),
-                }),
-            ));
-        }
-
-        let env_dropdown = matched_dropdown_menu(
-            compact_attr_button("ve-attr-env", "环境", env_text, env_color),
-            true,
-            180.0,
-            move |mut menu, _, _| {
-                let weak_none = weak_env.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("无")
-                        .checked(current_env.is_none())
-                        .on_click(move |_, _, cx| {
-                            let _ = weak_none.update(cx, |this, cx| {
-                                this.form_env = None;
-                                cx.notify();
-                            });
-                        }),
-                );
-                for env in VaultEnv::ALL {
-                    let weak = weak_env.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(env.label_zh())
-                            .checked(current_env == Some(env))
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.form_env = Some(env);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            },
-        );
-
-        let bind_dropdown = matched_dropdown_menu(
-            compact_attr_button(
-                "ve-attr-bind",
-                "自动填密",
-                bind_label,
-                if current_bind.is_some() {
-                    ACCENT_BLUE
-                } else {
-                    TEXT_MUTED
-                },
-            ),
-            true,
-            240.0,
-            move |mut menu, _, _| {
-                for (lbl, target) in &binding_choices {
-                    let weak = weak_bind.clone();
-                    let target_clone = target.clone();
-                    let checked = &current_bind == target;
-                    menu = menu.item(
-                        PopupMenuItem::new(lbl.clone())
-                            .checked(checked)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.form_binding = target_clone.clone();
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            },
-        );
-
-        let extra_configured_count = usize::from(self.form_env.is_some())
-            + usize::from(encrypted && self.form_binding.is_some())
-            + usize::from(!self.form_tags.is_empty());
 
         div()
             .flex_1()
@@ -1321,7 +1211,7 @@ impl VaultView {
                     ),
             )
             .child(
-                // Scrollable form body: Title + Content + Encryption tag toggle + collapsible More
+                // Scrollable form body: Title + Content + Encryption tag toggle + Tags
                 div()
                     .id("secrets-modal-form-scroll")
                     .flex_1()
@@ -1446,101 +1336,19 @@ impl VaultView {
                                     .text_size(fs(11.5))
                                     .text_color(c(TEXT_MUTED))
                                     .child(if encrypted {
-                                        "由系统密钥链加密保管，支持终端自动填密"
+                                        "由系统密钥链加密保管，不进入明文索引"
                                     } else {
                                         "明文保存，适合常用命令与文本片段"
                                     }),
                             ),
                     )
                     .child(
-                        // Collapsible More Options (Environment / Tags / Autofill binding)
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2p5()
-                            .child(
-                                div()
-                                    .id("ve-toggle-more")
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_size(fs(11.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .hover(|s| s.text_color(c(TEXT_PRIMARY)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form_show_more = !this.form_show_more;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(
-                                        if self.form_show_more {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        },
-                                        12.0,
-                                    ))
-                                    .child(if encrypted {
-                                        "更多选项（环境 / 标签 / 自动填密）"
-                                    } else {
-                                        "更多选项（环境 / 标签）"
-                                    })
-                                    .when(!self.form_show_more && extra_configured_count > 0, |row| {
-                                        row.child(
-                                            div()
-                                                .px_1p5()
-                                                .py(px(0.5))
-                                                .rounded_full()
-                                                .bg(c(BG_CARD))
-                                                .border_1()
-                                                .border_color(c(BORDER_SUBTLE))
-                                                .text_size(fs(10.0))
-                                                .text_color(c(TEXT_SECONDARY))
-                                                .child(format!("已设 {extra_configured_count} 项")),
-                                        )
-                                    }),
-                            )
-                            .when(self.form_show_more, |col| {
-                                col.child(
-                                    div()
-                                        .p_3()
-                                        .rounded_lg()
-                                        .bg(c(BG_PANEL))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .w(px(160.0))
-                                                        .flex_shrink_0()
-                                                        .child(env_dropdown),
-                                                )
-                                                .when(encrypted, |row| {
-                                                    row.child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .child(bind_dropdown),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(section_heading("标签"))
-                                                .child(self.render_form_tag_editor(cx)),
-                                        ),
-                                )
-                            }),
+                            .gap_1p5()
+                            .child(section_heading("标签"))
+                            .child(self.render_form_tag_editor(cx)),
                     ),
             )
             .child(
@@ -1699,55 +1507,6 @@ fn editorial_textarea(state: &Entity<TextareaState>, mono: bool) -> Textarea {
         ta = ta.font_family("JetBrains Mono");
     }
     ta
-}
-
-fn compact_attr_button(
-    id: &'static str,
-    label: &'static str,
-    value: String,
-    value_color: u32,
-) -> Button {
-    Button::new(id)
-        .secondary()
-        .w_full()
-        .h(px(32.0))
-        .px_2p5()
-        .rounded(px(6.0))
-        .bg(c(BG_INPUT))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(fs(11.5))
-                                .text_color(c(TEXT_MUTED))
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(fs(12.0))
-                                .text_color(c(value_color))
-                                .child(value),
-                        ),
-                )
-                .child(icon(IconName::ChevronDown, 11.5).text_color(c(TEXT_MUTED))),
-        )
 }
 
 fn entry_subtitle(entry: &VaultEntry) -> String {
