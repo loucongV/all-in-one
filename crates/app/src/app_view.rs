@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -8,10 +9,10 @@ use aio_platform::worktree::RepoKind;
 use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
-    PreviewContent, PromptDelivery, PromptDispatchOutcome, SessionStatus, SessionViewSnapshot,
-    UiPrefs, VaultEntry, WIKI_PROJECT_ID, WikiAiTaskKind, WorkbenchEvent, WorkbenchService,
-    build_wiki_ai_prompt, format_vault_entry_for_agent, format_vault_ref_badge,
-    list_workspace_files,
+    PreviewContent, PromptDelivery, PromptDispatchOutcome, QueuedPrompt, SessionStatus,
+    SessionViewSnapshot, TimelineItem, UiPrefs, VaultEntry, WIKI_PROJECT_ID, WikiAiTaskKind,
+    WorkbenchEvent, WorkbenchService, build_wiki_ai_prompt, format_vault_entry_for_agent,
+    format_vault_ref_badge, list_workspace_files,
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, Focusable, FollowMode,
@@ -278,6 +279,7 @@ pub struct AioApp {
     pub expanded_projects: HashSet<String>,
 
     pub composer: Entity<TextareaState>,
+    composer_history: ComposerHistoryState,
     pub project_path_input: Entity<InputState>,
     pub project_name_input: Entity<InputState>,
     pub session_title_input: Entity<InputState>,
@@ -593,6 +595,9 @@ impl AioApp {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
+                    if !this.composer_history.applying {
+                        this.composer_history.reset();
+                    }
                     this.slash_selection.reset();
                     if this.active_at_query(cx).is_some() {
                         this.ensure_at_file_cache();
@@ -879,6 +884,7 @@ impl AioApp {
             selected_session_id,
             expanded_projects,
             composer,
+            composer_history: ComposerHistoryState::default(),
             project_path_input,
             project_name_input,
             session_title_input,
@@ -2887,6 +2893,7 @@ impl AioApp {
         } else {
             wire_blocks.join("\n\n")
         };
+        self.composer_history.reset();
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -3086,6 +3093,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.composer_history.reset();
         self.slash_selection.reset();
         self.composer.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -3161,6 +3169,10 @@ impl AioApp {
 
     /// Returns filtered, relevance-sorted slash commands when composer starts with `/<prefix>`.
     pub fn current_slash_suggestions(&self, cx: &Context<Self>) -> Vec<SlashCommandInfo> {
+        // 历史翻页回显期间不弹补全菜单，避免回显到 `/cmd` 时截走后续 ↑/↓ 翻页按键。
+        if self.composer_history.is_browsing() {
+            return Vec::new();
+        }
         let draft = self.composer.read(cx).value().to_string();
         let Some(prefix) = draft
             .trim_start()
@@ -3221,6 +3233,9 @@ impl AioApp {
 
     /// Extracts trailing `@<query>` token at the end of composer text for file autocomplete.
     pub fn active_at_query(&self, cx: &Context<Self>) -> Option<(usize, String)> {
+        if self.composer_history.is_browsing() {
+            return None;
+        }
         let draft = self.composer.read(cx).value().to_string();
         let at_pos = draft.rfind('@')?;
         if at_pos > 0 {
@@ -3776,7 +3791,75 @@ impl AioApp {
             };
         }
 
+        let no_mods = !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.platform;
+        if no_mods
+            && self.composer.read(cx).focus_handle(cx).is_focused(window)
+            && matches!(keystroke.key.as_str(), "up" | "down")
+        {
+            return self.try_step_composer_history(keystroke.key == "up", window, cx);
+        }
+
         false
+    }
+
+    fn try_step_composer_history(
+        &mut self,
+        step_up: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(sid) = self.selected_session_id.clone() else {
+            return false;
+        };
+        if self.composer_history.session_id.as_deref() != Some(sid.as_str()) {
+            self.composer_history.reset();
+        }
+        let (current_text, sel) = {
+            let composer = self.composer.read(cx);
+            (composer.value().to_string(), composer.selected_range())
+        };
+        if !cursor_allows_history_step(
+            &current_text,
+            sel,
+            self.composer_history.is_browsing(),
+            step_up,
+        ) {
+            return false;
+        }
+        let Some(snap) = self.service.session_snapshot(&sid) else {
+            return false;
+        };
+        let history = collect_session_prompt_history(&snap.timeline, &snap.queued_prompts);
+        if history.is_empty() {
+            return false;
+        }
+
+        let Some((next_index, next_text)) = step_prompt_history(
+            &history,
+            self.composer_history.index,
+            &mut self.composer_history.draft,
+            &current_text,
+            step_up,
+        ) else {
+            // 已在最早一条历史记录时继续按 ↑，吞掉按键避免光标跳回行首。
+            return step_up && self.composer_history.index == Some(0);
+        };
+
+        self.composer_history.session_id = next_index.map(|_| sid);
+        self.composer_history.index = next_index;
+        self.composer_history.applying = true;
+        self.slash_selection.reset();
+        self.composer.update(cx, |st, cx| {
+            st.set_value(next_text, window, cx);
+            let end = st.value().len();
+            st.set_selected_range(end..end, cx);
+        });
+        self.composer_history.applying = false;
+        cx.notify();
+        true
     }
 
     pub fn open_preview(
@@ -4449,5 +4532,228 @@ pub fn command_text(name: &str) -> String {
         name.to_owned()
     } else {
         format!("/{name}")
+    }
+}
+
+/// Tracks shell-style ↑/↓ prompt history navigation state for the active session composer.
+#[derive(Debug, Default)]
+struct ComposerHistoryState {
+    session_id: Option<String>,
+    index: Option<usize>,
+    draft: Option<String>,
+    applying: bool,
+}
+
+impl ComposerHistoryState {
+    fn is_browsing(&self) -> bool {
+        self.index.is_some()
+    }
+
+    fn reset(&mut self) {
+        self.session_id = None;
+        self.index = None;
+        self.draft = None;
+    }
+}
+
+fn collect_session_prompt_history(
+    timeline: &[TimelineItem],
+    queued_prompts: &[QueuedPrompt],
+) -> Vec<String> {
+    let mut history: Vec<String> = Vec::new();
+    let mut push_dedup = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if history.last().is_some_and(|prev| prev == trimmed) {
+            return;
+        }
+        history.push(trimmed.to_owned());
+    };
+    for item in timeline {
+        if let TimelineItem::UserMessage { text, .. } = item {
+            push_dedup(text);
+        }
+    }
+    for queued in queued_prompts {
+        push_dedup(&queued.text);
+    }
+    history
+}
+
+fn clamp_char_boundary(text: &str, byte_idx: usize) -> usize {
+    let mut pos = byte_idx.min(text.len());
+    while pos > 0 && !text.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+/// Decides whether ↑/↓ should step prompt history instead of moving the caret within the textarea.
+fn cursor_allows_history_step(
+    text: &str,
+    sel: Range<usize>,
+    browsing: bool,
+    step_up: bool,
+) -> bool {
+    if !sel.is_empty() {
+        return false;
+    }
+    let pos = clamp_char_boundary(text, sel.start);
+    if step_up {
+        let on_first_line = !text[..pos].contains('\n');
+        // 连续按 ↑ 翻阅历史时，即使上一条是多行内容（光标落在末尾），也允许直接继续往前翻；
+        // 一旦用户用 ← 或鼠标把光标移进正文中间，则恢复正常多行上下移动。
+        on_first_line || (browsing && pos == text.len())
+    } else {
+        browsing && !text[pos..].contains('\n')
+    }
+}
+
+fn step_prompt_history(
+    history: &[String],
+    current_index: Option<usize>,
+    saved_draft: &mut Option<String>,
+    current_text: &str,
+    step_up: bool,
+) -> Option<(Option<usize>, String)> {
+    if history.is_empty() {
+        return None;
+    }
+    if step_up {
+        match current_index {
+            None => {
+                *saved_draft = Some(current_text.to_owned());
+                let idx = history.len() - 1;
+                Some((Some(idx), history[idx].clone()))
+            }
+            Some(0) => None,
+            Some(idx) => {
+                let next = idx.min(history.len() - 1).saturating_sub(1);
+                Some((Some(next), history[next].clone()))
+            }
+        }
+    } else {
+        let idx = current_index?;
+        let next = idx + 1;
+        if next < history.len() {
+            Some((Some(next), history[next].clone()))
+        } else {
+            let restored = saved_draft.take().unwrap_or_default();
+            Some((None, restored))
+        }
+    }
+}
+
+#[cfg(test)]
+mod composer_history_tests {
+    use super::*;
+
+    fn user_msg(text: &str) -> TimelineItem {
+        TimelineItem::UserMessage {
+            id: "m".into(),
+            text: text.into(),
+            image_paths: Vec::new(),
+            vault_refs: Vec::new(),
+        }
+    }
+
+    fn queued(text: &str) -> QueuedPrompt {
+        QueuedPrompt {
+            id: "q".into(),
+            text: text.into(),
+            wire_text: None,
+            vault_refs: Vec::new(),
+            referenced_session_ids: Vec::new(),
+            image_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collect_history_preserves_order_and_dedups_adjacent() {
+        let timeline = vec![
+            user_msg("  第一个问题  "),
+            user_msg(""),
+            user_msg("第一个问题"),
+            TimelineItem::AssistantMessage {
+                id: "a1".into(),
+                text: "reply".into(),
+                agent_kind: None,
+            },
+            user_msg("第二个问题"),
+            user_msg("第一个问题"),
+        ];
+        let queue = vec![queued("第一个问题"), queued("排队中的问题")];
+
+        let history = collect_session_prompt_history(&timeline, &queue);
+        assert_eq!(
+            history,
+            vec!["第一个问题", "第二个问题", "第一个问题", "排队中的问题"]
+        );
+    }
+
+    #[test]
+    fn step_history_up_and_down_restores_unsent_draft() {
+        let history = vec!["第一条".to_string(), "第二条".to_string()];
+        let mut draft = None;
+
+        // Fresh draft -> Up recalls newest and saves draft.
+        let (idx, text) = step_prompt_history(&history, None, &mut draft, "未发送草稿", true)
+            .expect("should recall newest");
+        assert_eq!(idx, Some(1));
+        assert_eq!(text, "第二条");
+        assert_eq!(draft.as_deref(), Some("未发送草稿"));
+
+        // Up again recalls oldest.
+        let (idx, text) =
+            step_prompt_history(&history, idx, &mut draft, &text, true).expect("should recall oldest");
+        assert_eq!(idx, Some(0));
+        assert_eq!(text, "第一条");
+
+        // Up at oldest returns None.
+        assert!(step_prompt_history(&history, idx, &mut draft, &text, true).is_none());
+
+        // Down moves forward to newest.
+        let (idx, text) =
+            step_prompt_history(&history, idx, &mut draft, &text, false).expect("should step down");
+        assert_eq!(idx, Some(1));
+        assert_eq!(text, "第二条");
+
+        // Down past newest restores original unsent draft.
+        let (idx, text) = step_prompt_history(&history, idx, &mut draft, &text, false)
+            .expect("should restore draft");
+        assert_eq!(idx, None);
+        assert_eq!(text, "未发送草稿");
+        assert_eq!(draft, None);
+
+        // Down when not browsing returns None.
+        assert!(step_prompt_history(&history, None, &mut draft, &text, false).is_none());
+    }
+
+    #[test]
+    fn cursor_gate_respects_multiline_editing_and_browsing() {
+        let single = "你好世界";
+        assert!(cursor_allows_history_step(single, 0..0, false, true));
+        assert!(cursor_allows_history_step(single, single.len()..single.len(), false, true));
+        assert!(!cursor_allows_history_step(single, single.len()..single.len(), false, false));
+        assert!(!cursor_allows_history_step(single, 0..3, false, true));
+
+        let multi = "第一行\n第二行";
+        let line1_end = "第一行".len();
+        let line2_mid = line1_end + 1 + "第".len();
+        let end = multi.len();
+
+        // Fresh multiline draft: line 1 triggers Up, line 2 moves caret up instead.
+        assert!(cursor_allows_history_step(multi, line1_end..line1_end, false, true));
+        assert!(!cursor_allows_history_step(multi, line2_mid..line2_mid, false, true));
+        assert!(!cursor_allows_history_step(multi, end..end, false, true));
+
+        // Browsing multiline history: caret at end fast-flips Up and Down; caret mid-line-2 edits normally.
+        assert!(cursor_allows_history_step(multi, end..end, true, true));
+        assert!(cursor_allows_history_step(multi, end..end, true, false));
+        assert!(!cursor_allows_history_step(multi, line2_mid..line2_mid, true, true));
+        assert!(cursor_allows_history_step(multi, line2_mid..line2_mid, true, false));
+        assert!(!cursor_allows_history_step(multi, line1_end..line1_end, true, false));
     }
 }
