@@ -269,6 +269,8 @@ impl AioApp {
                         let all_repos_for_select = multi_repos.clone();
                         let selected_count = self.selected_worktree_repos.len();
                         let total_count = multi_repos.len();
+                        let existing_wts = self.service.list_project_worktrees(project_id);
+                        let reusing_wt = self.reuse_worktree_for_new.clone();
                         let cur_base = self
                             .worktree_base_ref_input
                             .read(cx)
@@ -290,181 +292,338 @@ impl AioApp {
                                 .flex()
                                 .flex_col()
                                 .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(field_label("新分支名", Some("留空自动生成"), false))
-                                                .child(form_input(&self.worktree_branch_input, false)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(field_label("基准分支", Some("留空用当前 HEAD"), false))
-                                                .child(form_input(&self.worktree_base_ref_input, false)),
-                                        ),
-                                )
-                                .when(!base_ref_chips.is_empty(), |inner| {
+                                .when(!existing_wts.is_empty(), |inner| {
                                     inner.child(
                                         div()
                                             .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_1()
+                                            .flex_col()
+                                            .gap_1p5()
+                                            .child(field_label(
+                                                "Worktree 来源",
+                                                Some("可新建或复用已有 Worktree"),
+                                                false,
+                                            ))
                                             .child(
                                                 div()
-                                                    .id("wt-base-head")
-                                                    .px_2()
-                                                    .py(px(2.0))
-                                                    .rounded_full()
-                                                    .cursor_pointer()
-                                                    .bg(if cur_base.is_empty() {
-                                                        c(ACCENT_BLUE_BG)
-                                                    } else {
-                                                        c(BG_PANEL)
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if cur_base.is_empty() {
-                                                        c(0x264470)
-                                                    } else {
-                                                        c(BORDER_SUBTLE)
-                                                    })
-                                                    .text_size(crate::theme::fs(10.5))
-                                                    .text_color(if cur_base.is_empty() {
-                                                        c(0x97C4FF)
-                                                    } else {
-                                                        c(TEXT_SECONDARY)
-                                                    })
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.worktree_base_ref_input.update(
-                                                            cx,
-                                                            |st, cx| st.set_value("", window, cx),
-                                                        );
-                                                        cx.notify();
-                                                    }))
-                                                    .child("当前 HEAD"),
-                                            )
-                                            .children(base_ref_chips.into_iter().enumerate().map(
-                                                |(i, r)| {
-                                                    let active = cur_base == r;
-                                                    let r_click = r.clone();
-                                                    div()
-                                                        .id(("wt-base-chip", i))
-                                                        .px_2()
-                                                        .py(px(2.0))
-                                                        .rounded_full()
-                                                        .cursor_pointer()
-                                                        .bg(if active {
-                                                            c(ACCENT_BLUE_BG)
-                                                        } else {
-                                                            c(BG_PANEL)
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if active {
-                                                            c(0x264470)
-                                                        } else {
-                                                            c(BORDER_SUBTLE)
-                                                        })
-                                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                                        .text_size(crate::theme::fs(10.5))
-                                                        .text_color(if active {
-                                                            c(0x97C4FF)
-                                                        } else {
-                                                            c(TEXT_SECONDARY)
-                                                        })
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                let val = r_click.clone();
-                                                                if val.contains('/') {
-                                                                    this.worktree_fetch_remote =
-                                                                        true;
-                                                                }
-                                                                this.worktree_base_ref_input
-                                                                    .update(cx, |st, cx| {
-                                                                        st.set_value(
-                                                                            val, window, cx,
-                                                                        );
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .id("wt-source-new")
+                                                            .px_2p5()
+                                                            .py_1()
+                                                            .rounded_md()
+                                                            .cursor_pointer()
+                                                            .bg(if reusing_wt.is_none() {
+                                                                c(ACCENT_BLUE_BG)
+                                                            } else {
+                                                                c(BG_PANEL)
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if reusing_wt.is_none() {
+                                                                c(0x264470)
+                                                            } else {
+                                                                c(BORDER_SUBTLE)
+                                                            })
+                                                            .text_size(crate::theme::fs(11.0))
+                                                            .text_color(if reusing_wt.is_none() {
+                                                                c(0x97C4FF)
+                                                            } else {
+                                                                c(TEXT_SECONDARY)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.reuse_worktree_for_new =
+                                                                        None;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("+ 新建 Worktree"),
+                                                    )
+                                                    .children(
+                                                        existing_wts.into_iter().enumerate().map(
+                                                            |(i, wt)| {
+                                                                let active = reusing_wt
+                                                                    .as_ref()
+                                                                    .is_some_and(|(cwd, _)| {
+                                                                        cwd == &wt.cwd
                                                                     });
-                                                                cx.notify();
+                                                                let cwd_c = wt.cwd.clone();
+                                                                let br_c = wt.branch.clone();
+                                                                div()
+                                                                    .id(("wt-source-reuse", i))
+                                                                    .px_2p5()
+                                                                    .py_1()
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .bg(if active {
+                                                                        c(ACCENT_BLUE_BG)
+                                                                    } else {
+                                                                        c(BG_PANEL)
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(if active {
+                                                                        c(0x264470)
+                                                                    } else {
+                                                                        c(BORDER_SUBTLE)
+                                                                    })
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .text_size(crate::theme::fs(
+                                                                        11.0,
+                                                                    ))
+                                                                    .text_color(if active {
+                                                                        c(0x97C4FF)
+                                                                    } else {
+                                                                        c(TEXT_SECONDARY)
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.reuse_worktree_for_new = Some((
+                                                                                cwd_c.clone(),
+                                                                                br_c.clone(),
+                                                                            ));
+                                                                            this.modal_error = None;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(format!(
+                                                                        "复用 {} ({} 会话)",
+                                                                        wt.branch, wt.session_count
+                                                                    ))
                                                             },
-                                                        ))
-                                                        .child(r)
-                                                },
+                                                        ),
+                                                    ),
+                                            ),
+                                    )
+                                })
+                                .when_some(reusing_wt.clone(), |inner, (cwd, br)| {
+                                    inner.child(
+                                        div()
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_md()
+                                            .bg(c(BG_PANEL))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .child(format!(
+                                                "将直接复用已有 Worktree（分支 {br} · {cwd}），删除单个会话时自动受引用计数保护。"
                                             )),
                                     )
                                 })
-                                .child(
-                                    div()
-                                        .id("wt-fetch-remote-toggle")
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_2()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.worktree_fetch_remote = !this.worktree_fetch_remote;
-                                            cx.notify();
-                                        }))
+                                .when(reusing_wt.is_none(), |inner| {
+                                    inner
                                         .child(
                                             div()
                                                 .flex()
-                                                .items_center()
-                                                .gap_2()
+                                                .gap_3()
                                                 .child(
                                                     div()
-                                                        .size(px(15.0))
-                                                        .rounded_sm()
-                                                        .bg(if fetch_on {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(BG_CANVAS)
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if fetch_on {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(BORDER_STRONG)
-                                                        })
+                                                        .flex_1()
+                                                        .min_w_0()
                                                         .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .when(fetch_on, |box_d| {
-                                                            box_d.child(
-                                                                icon(IconName::Check, 10.5)
-                                                                    .text_color(c(0xFFFFFF)),
-                                                            )
-                                                        }),
+                                                        .flex_col()
+                                                        .gap_1p5()
+                                                        .child(field_label(
+                                                            "新分支名",
+                                                            Some("留空自动生成"),
+                                                            false,
+                                                        ))
+                                                        .child(form_input(
+                                                            &self.worktree_branch_input,
+                                                            false,
+                                                        )),
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_xs()
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child("创建前先 git fetch 拉取最新远端代码"),
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1p5()
+                                                        .child(field_label(
+                                                            "基准分支",
+                                                            Some("留空用当前 HEAD"),
+                                                            false,
+                                                        ))
+                                                        .child(form_input(
+                                                            &self.worktree_base_ref_input,
+                                                            false,
+                                                        )),
                                                 ),
                                         )
+                                        .when(!base_ref_chips.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .id("wt-base-head")
+                                                            .px_2()
+                                                            .py(px(2.0))
+                                                            .rounded_full()
+                                                            .cursor_pointer()
+                                                            .bg(if cur_base.is_empty() {
+                                                                c(ACCENT_BLUE_BG)
+                                                            } else {
+                                                                c(BG_PANEL)
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if cur_base.is_empty() {
+                                                                c(0x264470)
+                                                            } else {
+                                                                c(BORDER_SUBTLE)
+                                                            })
+                                                            .text_size(crate::theme::fs(10.5))
+                                                            .text_color(if cur_base.is_empty() {
+                                                                c(0x97C4FF)
+                                                            } else {
+                                                                c(TEXT_SECONDARY)
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.worktree_base_ref_input
+                                                                        .update(cx, |st, cx| {
+                                                                            st.set_value(
+                                                                                "", window, cx,
+                                                                            )
+                                                                        });
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child("当前 HEAD"),
+                                                    )
+                                                    .children(
+                                                        base_ref_chips.into_iter().enumerate().map(
+                                                            |(i, r)| {
+                                                                let active = cur_base == r;
+                                                                let r_click = r.clone();
+                                                                div()
+                                                                    .id(("wt-base-chip", i))
+                                                                    .px_2()
+                                                                    .py(px(2.0))
+                                                                    .rounded_full()
+                                                                    .cursor_pointer()
+                                                                    .bg(if active {
+                                                                        c(ACCENT_BLUE_BG)
+                                                                    } else {
+                                                                        c(BG_PANEL)
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(if active {
+                                                                        c(0x264470)
+                                                                    } else {
+                                                                        c(BORDER_SUBTLE)
+                                                                    })
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .text_size(crate::theme::fs(
+                                                                        10.5,
+                                                                    ))
+                                                                    .text_color(if active {
+                                                                        c(0x97C4FF)
+                                                                    } else {
+                                                                        c(TEXT_SECONDARY)
+                                                                    })
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            let val =
+                                                                                r_click.clone();
+                                                                            if val.contains('/') {
+                                                                                this.worktree_fetch_remote = true;
+                                                                            }
+                                                                            this.worktree_base_ref_input
+                                                                                .update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.set_value(
+                                                                                            val,
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(r)
+                                                            },
+                                                        ),
+                                                    ),
+                                            )
+                                        })
                                         .child(
                                             div()
-                                                .text_size(crate::theme::fs(10.5))
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(if is_wsl_proj {
-                                                    "落盘于 WSL ~/.aio/worktrees/"
-                                                } else {
-                                                    "落盘于本地 worktrees 目录"
-                                                }),
-                                        ),
-                                )
-                                .when(is_multi_repo, |inner| {
+                                                .id("wt-fetch-remote-toggle")
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.worktree_fetch_remote =
+                                                        !this.worktree_fetch_remote;
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .size(px(15.0))
+                                                                .rounded_sm()
+                                                                .bg(if fetch_on {
+                                                                    c(ACCENT_BLUE)
+                                                                } else {
+                                                                    c(BG_CANVAS)
+                                                                })
+                                                                .border_1()
+                                                                .border_color(if fetch_on {
+                                                                    c(ACCENT_BLUE)
+                                                                } else {
+                                                                    c(BORDER_STRONG)
+                                                                })
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .when(fetch_on, |box_d| {
+                                                                    box_d.child(
+                                                                        icon(IconName::Check, 10.5)
+                                                                            .text_color(c(
+                                                                                0xFFFFFF,
+                                                                            )),
+                                                                    )
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child(
+                                                                    "创建前先 git fetch 拉取最新远端代码",
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::theme::fs(10.5))
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(if is_wsl_proj {
+                                                            "落盘于 WSL ~/.aio/worktrees/"
+                                                        } else {
+                                                            "落盘于本地 worktrees 目录"
+                                                        }),
+                                                ),
+                                        )
+                                })
+                                .when(is_multi_repo && reusing_wt.is_none(), |inner| {
                                     inner.child(
                                         div()
                                             .flex()

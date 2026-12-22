@@ -1,4 +1,4 @@
-use aio_agent::{ConfigKey, SelectOption};
+use aio_agent::{AgentKind, ConfigKey, SelectOption};
 use aio_workbench::{SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
     Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -99,9 +99,24 @@ impl AioApp {
         let at_active_idx = self.slash_selection.clamped(at_suggestions.len());
 
         let weak_plus = cx.entity().downgrade();
+        let weak_agent = cx.entity().downgrade();
         let weak_mode = cx.entity().downgrade();
         let weak_model = cx.entity().downgrade();
         let weak_thought = cx.entity().downgrade();
+        let cur_agent = snap.record.agent_kind;
+        let has_history_for_summary = !snap.timeline.is_empty();
+        let agent_settings = self.service.agent_settings();
+        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
+            .into_iter()
+            .map(|k| {
+                let enabled = agent_settings.agents.get(&k).is_some_and(|cfg| cfg.enabled);
+                (k, enabled)
+            })
+            .collect();
+        let other_enabled_agent = agent_choices
+            .iter()
+            .find(|(k, en)| *en && *k != cur_agent)
+            .map(|(k, _)| *k);
         let cur_mode_val = mode_raw.clone();
         let cur_model_val = model_raw.clone().unwrap_or_default();
         let cur_thought_val = thought_raw.clone();
@@ -1511,6 +1526,298 @@ impl AioApp {
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("/"),
                                                                     ),
+                                                            )
+                                                    }),
+                                            )
+                                            .child(
+                                                Popover::new("composer-agent-popover")
+                                                    .anchor(Anchor::BottomLeft)
+                                                    .appearance(false)
+                                                    .trigger(
+                                                        Button::new("composer-agent-trigger")
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .compact()
+                                                            .disabled(is_running)
+                                                            .tooltip(if is_running {
+                                                                "当前轮次执行中，完成后可原地切换 Agent"
+                                                            } else {
+                                                                "原地切换执行 Agent（同 Worktree 自动继承上下文）"
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child(crate::theme::agent_icon(
+                                                                        cur_agent, 12.5,
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .child(cur_agent.name()),
+                                                                    )
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::ChevronDown,
+                                                                            11.0,
+                                                                        )
+                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    ),
+                                                            ),
+                                                    )
+                                                    .content(move |_, _, cx| {
+                                                        let pop = cx.entity();
+                                                        let app = weak_agent.clone();
+                                                        let choices = agent_choices.clone();
+                                                        let pop_sum = pop.clone();
+                                                        let app_sum = app.clone();
+                                                        div()
+                                                            .w(px(284.0))
+                                                            .p_2()
+                                                            .rounded_xl()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_STRONG))
+                                                            .shadow(popover_shadow())
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_1()
+                                                            .child(
+                                                                div()
+                                                                    .px_2p5()
+                                                                    .pt_1()
+                                                                    .pb_0p5()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_0p5()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .font_weight(
+                                                                                gpui::FontWeight::SEMIBOLD,
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .child("原地切换执行 Agent"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(
+                                                                                crate::theme::fs(
+                                                                                    10.5,
+                                                                                ),
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_MUTED,
+                                                                            ))
+                                                                            .child(
+                                                                                "共享同一 Worktree，下条消息自动增量继承上下文",
+                                                                            ),
+                                                                    ),
+                                                            )
+                                                            .children(choices.into_iter().map(
+                                                                move |(kind, enabled)| {
+                                                                    let selected =
+                                                                        kind == cur_agent;
+                                                                    let pop_c = pop.clone();
+                                                                    let app_c = app.clone();
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "composer-agent-opt-{}",
+                                                                                kind.id()
+                                                                            ),
+                                                                        ))
+                                                                        .px_3()
+                                                                        .py_2()
+                                                                        .rounded_lg()
+                                                                        .cursor_pointer()
+                                                                        .bg(if selected {
+                                                                            c(BG_ACTIVE)
+                                                                        } else {
+                                                                            c(BG_CARD)
+                                                                        })
+                                                                        .hover(|s| {
+                                                                            s.bg(c(BG_HOVER))
+                                                                        })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_between()
+                                                                        .gap_3()
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                pop_c.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                let _ = app_c
+                                                                                    .update(
+                                                                                        cx,
+                                                                                        |a, cx| {
+                                                                                            if enabled
+                                                                                            {
+                                                                                                a.switch_active_session_agent(
+                                                                                                    kind,
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            } else {
+                                                                                                a.open_settings(
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            }
+                                                                                        },
+                                                                                    );
+                                                                            },
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .gap_2()
+                                                                                .child(
+                                                                                    crate::theme::agent_icon(
+                                                                                        kind, 14.0,
+                                                                                    ),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_xs()
+                                                                                        .font_weight(
+                                                                                            gpui::FontWeight::MEDIUM,
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            if enabled
+                                                                                            {
+                                                                                                c(TEXT_PRIMARY)
+                                                                                            } else {
+                                                                                                c(TEXT_MUTED)
+                                                                                            },
+                                                                                        )
+                                                                                        .child(
+                                                                                            kind.name(),
+                                                                                        ),
+                                                                                ),
+                                                                        )
+                                                                        .child(if selected {
+                                                                            icon(
+                                                                                IconName::Check,
+                                                                                13.0,
+                                                                            )
+                                                                            .text_color(c(
+                                                                                ACCENT_BLUE,
+                                                                            ))
+                                                                            .into_any_element()
+                                                                        } else if !enabled {
+                                                                            div()
+                                                                                .text_size(
+                                                                                    crate::theme::fs(
+                                                                                        10.5,
+                                                                                    ),
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                ))
+                                                                                .child("未启用")
+                                                                                .into_any_element()
+                                                                        } else {
+                                                                            div()
+                                                                                .text_size(
+                                                                                    crate::theme::fs(
+                                                                                        10.5,
+                                                                                    ),
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                ))
+                                                                                .child("切换")
+                                                                                .into_any_element()
+                                                                        })
+                                                                },
+                                                            ))
+                                                            .when_some(
+                                                                has_history_for_summary
+                                                                    .then_some(other_enabled_agent)
+                                                                    .flatten(),
+                                                                |col, next_kind| {
+                                                                    col.child(
+                                                                        div()
+                                                                            .h(px(1.0))
+                                                                            .mx_1()
+                                                                            .bg(c(BORDER_SUBTLE)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id("composer-agent-handoff-memo")
+                                                                            .px_3()
+                                                                            .py_2()
+                                                                            .rounded_lg()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    pop_sum.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                    let _ = app_sum
+                                                                                        .update(
+                                                                                            cx,
+                                                                                            |a, cx| {
+                                                                                                a.request_handoff_summary(
+                                                                                                    next_kind,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::FileText,
+                                                                                    13.0,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    ACCENT_BLUE,
+                                                                                )),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .text_color(c(
+                                                                                        TEXT_SECONDARY,
+                                                                                    ))
+                                                                                    .child(format!(
+                                                                                        "先让 {} 写交接总结",
+                                                                                        cur_agent.name()
+                                                                                    )),
+                                                                            ),
+                                                                    )
+                                                                },
                                                             )
                                                     }),
                                             )

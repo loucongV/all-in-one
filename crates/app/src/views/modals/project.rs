@@ -511,8 +511,9 @@ impl AioApp {
             .map(|s| s.record.title.clone())
             .unwrap_or_else(|| "该会话".to_string());
         let branch = snap.as_ref().and_then(|s| s.record.worktree_branch.clone());
+        let shared_wt_count = self.service.worktree_shared_count(session_id);
         let sid = session_id.to_string();
-        let cleanup_wt = self.delete_worktree_on_remove;
+        let cleanup_wt = self.delete_worktree_on_remove && shared_wt_count <= 1;
 
         div()
             .w(px(ModalSize::Sm.width_px()))
@@ -538,7 +539,23 @@ impl AioApp {
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("确认删除会话「{title}」吗？")),
                     )
-                    .when(has_worktree, |d| {
+                    .when(has_worktree && shared_wt_count > 1, |d| {
+                        d.child(
+                            div()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(c(BG_CHROME))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .text_xs()
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!(
+                                    "当前还有其他 {} 个会话共用此 Worktree，删除本会话将自动保留工作目录与分支。",
+                                    shared_wt_count - 1
+                                )),
+                        )
+                    })
+                    .when(has_worktree && shared_wt_count <= 1, |d| {
                         d.child(
                             div()
                                 .id("toggle-cleanup-worktree")
@@ -635,7 +652,9 @@ impl AioApp {
                         action_button("modal-confirm-del-sess").danger()
                             .label("确认删除")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let del_wt = has_worktree && this.delete_worktree_on_remove;
+                                let del_wt = has_worktree
+                                    && shared_wt_count <= 1
+                                    && this.delete_worktree_on_remove;
                                 this.active_modal = None;
                                 this.delete_session(sid.clone(), del_wt, cx);
                             })),

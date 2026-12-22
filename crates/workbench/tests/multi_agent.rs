@@ -242,6 +242,7 @@ async fn bad_override_prevents_fallback_and_failed_resume_preserves_local_histor
         &[TimelineItem::AssistantMessage {
             id: "1".into(),
             text: "saved".into(),
+            agent_kind: None,
         }],
     )?;
     let restored = service(db)?;

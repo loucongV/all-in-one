@@ -43,6 +43,14 @@ pub enum PromptDispatchOutcome {
     PrioritizedInQueue,
 }
 
+/// Summary of an active Git Worktree already present in a project, reusable by additional sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExistingWorktreeInfo {
+    pub cwd: String,
+    pub branch: String,
+    pub session_count: usize,
+}
+
 struct LiveSession {
     client: Arc<dyn AgentClient>,
     native_session_id: String,
@@ -56,6 +64,7 @@ pub struct WorkbenchService {
     pub(crate) events_tx: broadcast::Sender<WorkbenchEvent>,
     projects: RwLock<Vec<ProjectRecord>>,
     pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
+    agent_threads: RwLock<HashMap<String, HashMap<AgentKind, crate::AgentThreadState>>>,
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
     vault_entries: RwLock<Vec<VaultEntry>>,
@@ -92,10 +101,18 @@ impl WorkbenchService {
 
         let projects = repo.list_projects()?;
         let vault_entries = repo.load_vault_entries().unwrap_or_default();
+        let mut agent_threads = repo.load_session_agent_threads().unwrap_or_default();
         let mut sessions_map = HashMap::new();
         for rec in repo.list_sessions(None)? {
             let timeline = repo.load_timeline(&rec.id).unwrap_or_default();
             let id = rec.id.clone();
+            let entry = agent_threads.entry(id.clone()).or_default();
+            entry
+                .entry(rec.agent_kind)
+                .or_insert_with(|| crate::AgentThreadState {
+                    native_session_id: rec.native_session_id.clone(),
+                    synced_timeline_len: timeline.len(),
+                });
             let initial_config = SessionConfigState {
                 model: rec.model_id.clone(),
                 thought_level: rec.thought_level.clone(),
@@ -125,6 +142,7 @@ impl WorkbenchService {
             events_tx,
             projects: RwLock::new(projects),
             sessions: RwLock::new(sessions_map),
+            agent_threads: RwLock::new(agent_threads),
             live: RwLock::new(HashMap::new()),
             agents,
             vault_entries: RwLock::new(vault_entries),
@@ -714,6 +732,17 @@ impl WorkbenchService {
                 TimelineItem::SystemNotice { message, .. } => {
                     md.push_str(&format!("> {message}\n\n"));
                 }
+                TimelineItem::AgentSwitched {
+                    from,
+                    to,
+                    inherited_turns,
+                } => {
+                    md.push_str(&format!(
+                        "---\n> 已从 {} 切换至 {}（自动继承前序 {inherited_turns} 轮上下文）\n---\n\n",
+                        from.name(),
+                        to.name()
+                    ));
+                }
             }
         }
 
@@ -829,9 +858,157 @@ impl WorkbenchService {
             &worktree::WorktreeCreateOptions {
                 base_ref,
                 fetch_remote,
+                reuse_worktree: None,
             },
         )
         .await
+    }
+
+    pub fn list_project_worktrees(&self, project_id: &str) -> Vec<ExistingWorktreeInfo> {
+        let mut by_cwd: HashMap<String, ExistingWorktreeInfo> = HashMap::new();
+        let guard = self.sessions.read().expect("sessions lock");
+        for snap in guard.values() {
+            if snap.record.project_id != project_id || snap.record.archived {
+                continue;
+            }
+            let Some(branch) = &snap.record.worktree_branch else {
+                continue;
+            };
+            by_cwd
+                .entry(snap.record.cwd.clone())
+                .and_modify(|info| info.session_count += 1)
+                .or_insert_with(|| ExistingWorktreeInfo {
+                    cwd: snap.record.cwd.clone(),
+                    branch: branch.clone(),
+                    session_count: 1,
+                });
+        }
+        let mut out: Vec<ExistingWorktreeInfo> = by_cwd.into_values().collect();
+        out.sort_by(|a, b| a.branch.cmp(&b.branch));
+        out
+    }
+
+    pub fn worktree_shared_count(&self, session_id: &str) -> usize {
+        let guard = self.sessions.read().expect("sessions lock");
+        let Some(target) = guard.get(session_id) else {
+            return 0;
+        };
+        if target.record.worktree_branch.is_none() {
+            return 0;
+        }
+        guard
+            .values()
+            .filter(|s| s.record.worktree_branch.is_some() && s.record.cwd == target.record.cwd)
+            .count()
+    }
+
+    /// Switches the active Agent inside an existing session (in-place handoff).
+    /// Preserves the outgoing Agent's backend thread ID and synced timeline watermark, restores
+    /// the incoming Agent's prior thread (if any), and records how many unsynced turns will be
+    /// incrementally handed off on the next prompt.
+    pub fn switch_session_agent(&self, session_id: &str, target: AgentKind) -> Result<usize> {
+        let defaults = self.require_enabled(target)?;
+        let (from_kind, from_native, pre_timeline) = {
+            let guard = self.sessions.read().expect("sessions lock");
+            let snap = guard
+                .get(session_id)
+                .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
+            if matches!(
+                snap.record.status,
+                SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
+            ) {
+                bail!("请等待当前执行轮次结束或中断后再切换 Agent");
+            }
+            if snap.record.agent_kind == target {
+                return Ok(0);
+            }
+            (
+                snap.record.agent_kind,
+                snap.record.native_session_id.clone(),
+                snap.timeline.clone(),
+            )
+        };
+
+        // Tear down the outgoing Agent process cleanly before swapping.
+        let _ = self.disconnect_session(session_id);
+
+        let target_state = {
+            let mut threads = self.agent_threads.write().expect("agent_threads lock");
+            let per_sess = threads.entry(session_id.to_owned()).or_default();
+            per_sess.insert(
+                from_kind,
+                crate::AgentThreadState {
+                    native_session_id: from_native,
+                    synced_timeline_len: pre_timeline.len(),
+                },
+            );
+            per_sess.get(&target).cloned().unwrap_or_default()
+        };
+
+        let inherited_turns =
+            crate::handoff::count_handoff_turns(&pre_timeline, target_state.synced_timeline_len);
+        let provider_options = self.provider(target).options();
+
+        self.mutate_session(session_id, |s| {
+            s.record.agent_kind = target;
+            s.record.native_session_id = target_state.native_session_id.clone();
+            s.record.model_id = defaults.model.clone();
+            s.record.thought_level = defaults.effort.clone();
+            s.record.mode_id = defaults.mode.clone();
+            s.record.status = SessionStatus::Idle;
+            s.record.last_error = None;
+            s.config = SessionConfigState {
+                mode: defaults.mode.clone(),
+                model: defaults.model.clone(),
+                thought_level: defaults.effort.clone(),
+                ..provider_options
+            };
+            s.commands.clear();
+            s.pending_permissions.clear();
+            s.connected = false;
+            if !s.timeline.is_empty() {
+                s.timeline.push(TimelineItem::AgentSwitched {
+                    from: from_kind,
+                    to: target,
+                    inherited_turns,
+                });
+            }
+        });
+        self.persist_session(session_id);
+        self.persist_agent_threads();
+        let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
+        Ok(inherited_turns)
+    }
+
+    fn persist_agent_threads(&self) {
+        let snapshot = self
+            .agent_threads
+            .read()
+            .expect("agent_threads lock")
+            .clone();
+        if let Err(err) = self.repo.save_session_agent_threads(&snapshot) {
+            tracing::warn!(%err, "failed to persist session agent threads");
+        }
+    }
+
+    fn sync_active_agent_thread_progress(&self, session_id: &str) {
+        let Some(snap) = self.session_snapshot(session_id) else {
+            return;
+        };
+        {
+            let mut threads = self.agent_threads.write().expect("agent_threads lock");
+            threads
+                .entry(session_id.to_owned())
+                .or_default()
+                .insert(
+                    snap.record.agent_kind,
+                    crate::AgentThreadState {
+                        native_session_id: snap.record.native_session_id,
+                        synced_timeline_len: snap.timeline.len(),
+                    },
+                );
+        }
+        self.persist_agent_threads();
     }
 
     pub async fn demote_session_worktree_repo(
@@ -885,7 +1062,11 @@ impl WorkbenchService {
             .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
 
         let defaults = self.require_enabled(agent_kind)?;
-        let (cwd, worktree_branch) = if use_worktree {
+        let (cwd, worktree_branch) = if let Some((reuse_cwd, reuse_branch)) =
+            worktree_opts.reuse_worktree.clone()
+        {
+            (reuse_cwd, Some(reuse_branch))
+        } else if use_worktree {
             let short_id = &uuid::Uuid::new_v4().to_string()[..6];
             let branch = branch_name
                 .filter(|b| !b.trim().is_empty())
@@ -1253,6 +1434,7 @@ impl WorkbenchService {
                         ..
                     } => {
                         this.in_flight_turns.lock().unwrap().remove(&sid);
+                        this.sync_active_agent_thread_progress(&sid);
                         if stop_reason != "cancelled" && stop_reason != "compacted" && !*empty_reply
                         {
                             this.pop_next_queued_prompt(&sid)
@@ -1501,12 +1683,44 @@ impl WorkbenchService {
         vault_refs: Vec<String>,
         image_paths: Vec<String>,
     ) -> Result<()> {
-        let project = {
+        let (project, snap_before) = {
             let snap = self
                 .session_snapshot(session_id)
                 .ok_or_else(|| anyhow!("session not found"))?;
-            self.get_project(&snap.record.project_id)
-                .ok_or_else(|| anyhow!("project not found"))?
+            let proj = self
+                .get_project(&snap.record.project_id)
+                .ok_or_else(|| anyhow!("project not found"))?;
+            (proj, snap)
+        };
+
+        // If the session was switched to another Agent with unsynced turns, synthesize an
+        // incremental `<handoff_context>` block (plus live Git worktree state) invisibly onto
+        // `wire_text` while keeping `display_text` completely clean.
+        let synced_len = self
+            .agent_threads
+            .read()
+            .expect("agent_threads lock")
+            .get(session_id)
+            .and_then(|m| m.get(&snap_before.record.agent_kind))
+            .map(|st| st.synced_timeline_len)
+            .unwrap_or(0);
+        let final_wire_text = if synced_len < snap_before.timeline.len() {
+            let changed = worktree::changed_files(&project.env, &snap_before.record.cwd)
+                .await
+                .unwrap_or_default();
+            if let Some(handoff) = crate::handoff::build_handoff_context(
+                &snap_before.timeline,
+                synced_len,
+                snap_before.record.agent_kind,
+                snap_before.record.worktree_branch.as_deref(),
+                &changed,
+            ) {
+                format!("{handoff}\n\n[用户当前新指令]\n{wire_text}")
+            } else {
+                wire_text
+            }
+        } else {
+            wire_text
         };
 
         let clipboard_dir = aio_platform::env::clipboard_temp_dir();
@@ -1557,11 +1771,12 @@ impl WorkbenchService {
             .prompt(
                 &native_id,
                 PromptInput {
-                    text: wire_text,
+                    text: final_wire_text,
                     images,
                 },
             )
             .await?;
+        self.sync_active_agent_thread_progress(session_id);
         self.persist_session(session_id);
         Ok(())
     }
@@ -1771,8 +1986,11 @@ impl WorkbenchService {
 
     pub async fn remove_session(&self, session_id: &str, delete_worktree: bool) -> Result<()> {
         let snap = self.session_snapshot(session_id);
+        let shared_wt_count = self.worktree_shared_count(session_id);
         let _ = self.disconnect_session(session_id);
+        // Only remove the worktree directory when no other session shares the same worktree path.
         if delete_worktree
+            && shared_wt_count <= 1
             && let Some(snap) = &snap
             && snap.record.worktree_branch.is_some()
             && let Some(project) = self.get_project(&snap.record.project_id)
@@ -1791,6 +2009,11 @@ impl WorkbenchService {
             .write()
             .expect("sessions lock")
             .remove(session_id);
+        self.agent_threads
+            .write()
+            .expect("agent_threads lock")
+            .remove(session_id);
+        self.persist_agent_threads();
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(())
     }
@@ -2537,5 +2760,125 @@ mod tests {
         let wiki_sessions = svc.list_sessions(Some(crate::wiki::WIKI_PROJECT_ID));
         assert_eq!(wiki_sessions.len(), 1);
         assert_eq!(wiki_sessions[0].id, wiki_sess.id);
+    }
+
+    #[tokio::test]
+    async fn switches_agent_in_place_preserving_threads_and_protecting_shared_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).unwrap();
+        let mut settings = svc.agent_settings();
+        settings.agents.get_mut(&AgentKind::Codex).unwrap().enabled = true;
+        svc.save_agent_settings(settings).unwrap();
+        let project = svc
+            .add_project(
+                "demo".into(),
+                dir.path().to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .unwrap();
+
+        let s1 = svc
+            .create_session(&project.id, AgentKind::Agy, Some("主会话".into()), false, None, vec![])
+            .await
+            .unwrap();
+
+        // Simulate Agy completing a turn with a persisted native thread ID
+        svc.mutate_session(&s1.id, |snap| {
+            snap.record.native_session_id = Some("agy-thread-1".into());
+            snap.timeline.push(TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "设计方案".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            });
+            snap.timeline.push(TimelineItem::AssistantMessage {
+                id: "a1".into(),
+                text: "方案如下".into(),
+                agent_kind: Some(AgentKind::Agy),
+            });
+        });
+        svc.sync_active_agent_thread_progress(&s1.id);
+
+        // Switch Agy -> Codex: Codex gets 1 inherited turn & fresh native_session_id
+        let inherited = svc.switch_session_agent(&s1.id, AgentKind::Codex).unwrap();
+        assert_eq!(inherited, 1);
+        let snap = svc.session_snapshot(&s1.id).unwrap();
+        assert_eq!(snap.record.agent_kind, AgentKind::Codex);
+        assert_eq!(snap.record.native_session_id, None);
+        assert!(matches!(
+            snap.timeline.last(),
+            Some(TimelineItem::AgentSwitched {
+                from: AgentKind::Agy,
+                to: AgentKind::Codex,
+                inherited_turns: 1
+            })
+        ));
+
+        // Simulate Codex completing a turn
+        svc.mutate_session(&s1.id, |snap| {
+            snap.record.native_session_id = Some("codex-thread-1".into());
+            snap.timeline.push(TimelineItem::UserMessage {
+                id: "u2".into(),
+                text: "开始实现".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            });
+            snap.timeline.push(TimelineItem::AssistantMessage {
+                id: "a2".into(),
+                text: "已修改文件".into(),
+                agent_kind: Some(AgentKind::Codex),
+            });
+        });
+        svc.sync_active_agent_thread_progress(&s1.id);
+
+        // Switch Codex -> Agy: Agy restores `agy-thread-1` and only inherits Codex's 1 incremental turn!
+        let delta_turns = svc.switch_session_agent(&s1.id, AgentKind::Agy).unwrap();
+        assert_eq!(delta_turns, 1);
+        let snap_back = svc.session_snapshot(&s1.id).unwrap();
+        assert_eq!(snap_back.record.agent_kind, AgentKind::Agy);
+        assert_eq!(
+            snap_back.record.native_session_id.as_deref(),
+            Some("agy-thread-1")
+        );
+
+        // Shared worktree ref-counting check
+        let wt_path = dir.path().join("wt-shared").to_string_lossy().into_owned();
+        let w1 = svc
+            .create_session_with_options(
+                &project.id,
+                AgentKind::Agy,
+                None,
+                true,
+                None,
+                vec![],
+                worktree::WorktreeCreateOptions {
+                    reuse_worktree: Some((wt_path.clone(), "feat/shared".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let w2 = svc
+            .create_session_with_options(
+                &project.id,
+                AgentKind::Codex,
+                None,
+                true,
+                None,
+                vec![],
+                worktree::WorktreeCreateOptions {
+                    reuse_worktree: Some((wt_path.clone(), "feat/shared".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(svc.worktree_shared_count(&w1.id), 2);
+        let wts = svc.list_project_worktrees(&project.id);
+        assert_eq!(wts.len(), 1);
+        assert_eq!(wts[0].session_count, 2);
+        svc.remove_session(&w1.id, true).await.unwrap();
+        assert_eq!(svc.worktree_shared_count(&w2.id), 1);
     }
 }

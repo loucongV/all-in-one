@@ -2399,6 +2399,7 @@ mod tests {
             TimelineItem::AssistantMessage {
                 id: "a1".into(),
                 text: "已启动 4 个并行深度调研分支...".into(),
+                agent_kind: None,
             },
         ];
 
@@ -2421,6 +2422,7 @@ mod tests {
             TimelineItem::AssistantMessage {
                 id: "a2".into(),
                 text: "正在分析...".into(),
+                agent_kind: None,
             },
         ];
         assert_eq!(
@@ -2601,6 +2603,16 @@ fn fingerprint_timeline_item(item: &TimelineItem, hasher: &mut std::collections:
             6u8.hash(hasher);
             std::mem::discriminant(level).hash(hasher);
             message.len().hash(hasher);
+        }
+        TimelineItem::AgentSwitched {
+            from,
+            to,
+            inherited_turns,
+        } => {
+            7u8.hash(hasher);
+            std::mem::discriminant(from).hash(hasher);
+            std::mem::discriminant(to).hash(hasher);
+            inherited_turns.hash(hasher);
         }
     }
 }

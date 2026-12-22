@@ -35,6 +35,9 @@ pub struct WorktreeCreateOptions {
     pub base_ref: Option<String>,
     /// When `true`, runs `git fetch --prune` before creating the worktree so remote refs are up to date.
     pub fetch_remote: bool,
+    /// When `Some((cwd, branch))`, attaches directly to an existing Worktree directory instead of
+    /// creating a brand-new Git worktree.
+    pub reuse_worktree: Option<(String, String)>,
 }
 
 /// Live status of an aggregated multi-repo worktree workspace, exposing both currently isolated

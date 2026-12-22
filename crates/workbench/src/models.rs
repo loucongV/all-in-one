@@ -145,6 +145,8 @@ pub enum TimelineItem {
     AssistantMessage {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_kind: Option<AgentKind>,
     },
     ToolCall(ToolCallState),
     Permission {
@@ -154,6 +156,11 @@ pub enum TimelineItem {
     SystemNotice {
         level: NoticeLevel,
         message: String,
+    },
+    AgentSwitched {
+        from: AgentKind,
+        to: AgentKind,
+        inherited_turns: usize,
     },
 }
 
@@ -291,7 +298,8 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         }
         AgentEvent::MessageDelta { text, message_id } => {
             let key = message_id.clone().unwrap_or_else(|| "msg".to_string());
-            if let Some(TimelineItem::AssistantMessage { id, text: buf }) =
+            let active_agent = snapshot.record.agent_kind;
+            if let Some(TimelineItem::AssistantMessage { id, text: buf, .. }) =
                 snapshot.timeline.last_mut()
                 && *id == key
             {
@@ -301,6 +309,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             snapshot.timeline.push(TimelineItem::AssistantMessage {
                 id: key,
                 text: text.clone(),
+                agent_kind: Some(active_agent),
             });
         }
         AgentEvent::ToolCall { tool_call } => {

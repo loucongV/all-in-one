@@ -1,5 +1,6 @@
 pub mod agents;
 pub use agents::{AgentConfig, AgentRegistry, AgentSettings};
+pub mod handoff;
 pub mod models;
 pub mod repo;
 pub mod service;
@@ -8,10 +9,13 @@ pub mod vault;
 pub mod wiki;
 
 pub use aio_agent::AgentKind;
+pub use handoff::{
+    AgentThreadState, build_handoff_context, build_handoff_summary_prompt, count_handoff_turns,
+};
 pub use models::*;
 pub use service::{
-    CommandOutcome, PromptDelivery, PromptDispatchOutcome, SessionCommand, WorkbenchService,
-    is_image_path, list_workspace_files, normalize_image_payload,
+    CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, SessionCommand,
+    WorkbenchService, is_image_path, list_workspace_files, normalize_image_payload,
 };
 pub use vault::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,

@@ -650,7 +650,11 @@ impl AioApp {
                     .into_any_element()
             }
 
-            TimelineItem::AssistantMessage { id, text } => {
+            TimelineItem::AssistantMessage {
+                id,
+                text,
+                agent_kind,
+            } => {
                 let env = self.current_project_env();
                 let (inline_images, shell_blocks, cached_markdown) = {
                     let mut cache = self.assistant_reply_cache.borrow_mut();
@@ -719,6 +723,22 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_2p5()
+                    .when_some(*agent_kind, |col, kind| {
+                        col.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(crate::theme::agent_icon(kind, 12.0))
+                                .child(
+                                    div()
+                                        .text_size(crate::theme::fs(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(kind.name()),
+                                ),
+                        )
+                    })
                     .when(!markdown_body.trim().is_empty(), |d| {
                         let tv_state = self.cached_timeline_text_view(
                             block_ix,
@@ -1574,6 +1594,52 @@ impl AioApp {
                                     ),
                             ),
                     )
+                    .into_any_element()
+            }
+
+            TimelineItem::AgentSwitched {
+                from,
+                to,
+                inherited_turns,
+            } => {
+                let note = if *inherited_turns > 0 {
+                    format!(
+                        "已从 {} 切换至 {} · 下一条消息自动继承前序 {} 轮上下文",
+                        from.name(),
+                        to.name(),
+                        inherited_turns
+                    )
+                } else {
+                    format!("已从 {} 切换至 {}", from.name(), to.name())
+                };
+                div()
+                    .w_full()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(c(BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(crate::theme::agent_icon(*to, 12.0))
+                            .child(
+                                div()
+                                    .text_size(crate::theme::fs(11.0))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(note),
+                            ),
+                    )
+                    .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE)))
                     .into_any_element()
             }
         }

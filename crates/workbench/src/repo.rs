@@ -204,7 +204,8 @@ impl WorkbenchRepo {
                     pinned = excluded.pinned,
                     archived = excluded.archived,
                     title_locked = excluded.title_locked,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at,
+                    agent_kind = excluded.agent_kind",
                 params![
                     session.id,
                     session.project_id,
@@ -374,6 +375,31 @@ impl WorkbenchRepo {
     pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
         let json = serde_json::to_string(prefs)?;
         self.db.set_kv(UI_PREFS_KEY, &json)
+    }
+
+    pub fn load_session_agent_threads(
+        &self,
+    ) -> Result<
+        std::collections::HashMap<
+            String,
+            std::collections::HashMap<AgentKind, crate::AgentThreadState>,
+        >,
+    > {
+        let Some(raw) = self.db.get_kv("workbench.session_agent_threads")? else {
+            return Ok(std::collections::HashMap::new());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_session_agent_threads(
+        &self,
+        threads: &std::collections::HashMap<
+            String,
+            std::collections::HashMap<AgentKind, crate::AgentThreadState>,
+        >,
+    ) -> Result<()> {
+        let json = serde_json::to_string(threads)?;
+        self.db.set_kv("workbench.session_agent_threads", &json)
     }
 
     pub fn load_vault_entries(&self) -> Result<Vec<VaultEntry>> {

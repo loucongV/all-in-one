@@ -303,6 +303,7 @@ pub struct AioApp {
     project_browse_seq: u64,
     pub wsl_distros: Vec<String>,
     pub use_worktree_for_new: bool,
+    pub reuse_worktree_for_new: Option<(String, String)>,
     pub worktree_fetch_remote: bool,
     pub worktree_base_refs: Vec<String>,
     pub worktree_base_refs_loading: bool,
@@ -880,6 +881,7 @@ impl AioApp {
             project_browse_seq: 0,
             wsl_distros: Vec::new(),
             use_worktree_for_new: false,
+            reuse_worktree_for_new: None,
             worktree_fetch_remote: false,
             worktree_base_refs: Vec::new(),
             worktree_base_refs_loading: false,
@@ -1727,6 +1729,7 @@ impl AioApp {
         self.expanded_projects.insert(project_id.clone());
         self.modal_error = None;
         self.selected_worktree_repos.clear();
+        self.reuse_worktree_for_new = None;
         self.worktree_fetch_remote = false;
         self.worktree_base_refs.clear();
         self.session_agent = self.service.agent_settings().default;
@@ -1769,6 +1772,55 @@ impl AioApp {
             });
         })
         .detach();
+    }
+
+    pub fn switch_active_session_agent(
+        &mut self,
+        target: AgentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            return;
+        };
+        match self.service.switch_session_agent(&sid, target) {
+            Ok(inherited) => {
+                self.refresh_current_agent(false);
+                self.connect_session(sid, cx);
+                self.focus_composer(window, cx);
+                let msg = if inherited > 0 {
+                    format!(
+                        "已切换至 {}（下条消息自动继承前序 {inherited} 轮上下文）",
+                        target.name()
+                    )
+                } else {
+                    format!("已切换至 {}", target.name())
+                };
+                self.show_toast(msg, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("切换 Agent 失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn request_handoff_summary(&mut self, next_agent: AgentKind, cx: &mut Context<Self>) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            return;
+        };
+        let wire = aio_workbench::build_handoff_summary_prompt(next_agent);
+        let display = format!("生成交接总结（准备交接给 {}）", next_agent.name());
+        let outcome = self.service.spawn_send_prompt_masked(
+            sid,
+            display,
+            wire,
+            Vec::new(),
+            Vec::new(),
+            PromptDelivery::QueueIfBusy,
+        );
+        self.notify_prompt_dispatch_outcome(outcome, cx);
+        self.scroll_timeline_to_bottom(cx);
     }
 
     pub fn promote_worktree_repo(
@@ -2007,15 +2059,18 @@ impl AioApp {
         } else {
             Some(branch_raw)
         };
+        let reuse_wt = self.reuse_worktree_for_new.clone();
         let worktree_opts = aio_platform::worktree::WorktreeCreateOptions {
             base_ref: (!base_ref_raw.is_empty()).then_some(base_ref_raw),
             fetch_remote: self.worktree_fetch_remote,
+            reuse_worktree: reuse_wt.clone(),
         };
         let use_wt = self.use_worktree_for_new;
         let mut selected_repos: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
         selected_repos.sort();
 
         if use_wt
+            && reuse_wt.is_none()
             && matches!(
                 self.service.project_repo_kind(&project_id),
                 aio_platform::worktree::RepoKind::MultiRepo(_)

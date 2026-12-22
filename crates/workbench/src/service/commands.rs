@@ -232,6 +232,7 @@ mod tests {
             TimelineItem::AssistantMessage {
                 id: "3".into(),
                 text: "answer".into(),
+                agent_kind: None,
             },
         ];
         let directory = dir.path().join("聊天 记录");
