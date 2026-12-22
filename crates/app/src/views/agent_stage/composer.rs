@@ -25,6 +25,7 @@ impl AioApp {
         snap: &SessionViewSnapshot,
         is_running: bool,
         running_status_text: Option<String>,
+        slash_suggestions: Vec<aio_agent::SlashCommandInfo>,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -91,7 +92,6 @@ impl AioApp {
             || !self.pending_context_refs.is_empty()
             || wiki_mode.is_some();
 
-        let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
         let at_suggestions = if slash_suggestions.is_empty() {
             self.current_at_mentions(cx)

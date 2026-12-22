@@ -7,6 +7,7 @@ pub use mentions::{
     AtMentionSuggestion, DbMentionTarget, PendingContextRef, build_at_mention_suggestions,
     format_database_for_agent, format_host_for_agent,
 };
+pub(crate) use timeline::{InteractiveChoicePrompt, TimelineBlock};
 
 use std::rc::Rc;
 
@@ -1448,15 +1449,21 @@ impl AioApp {
             );
         let sid_reconnect = snap.record.id.clone();
 
+        let project_env = Rc::new(self.current_project_env());
         let env_tag = snap
             .record
             .worktree_branch
             .clone()
             .map(|b| format!("Worktree: {b}"))
-            .unwrap_or_else(|| self.current_project_env().label());
+            .unwrap_or_else(|| project_env.label());
         let is_wt = snap.record.worktree_branch.is_some();
-        let multi_wt_status = is_wt
-            .then(|| self.service.inspect_session_multi_worktree(&snap.record.id))
+        let multi_wt_status = (!embedded_in_code && is_wt)
+            .then(|| {
+                self.multi_wt_status_cache
+                    .as_ref()
+                    .filter(|(cached_sid, _)| cached_sid == &snap.record.id)
+                    .and_then(|(_, status)| status.clone())
+            })
             .flatten();
         let wt_sid = snap.record.id.clone();
         let wt_busy_repo = self.worktree_busy_repo.clone();
@@ -1464,7 +1471,8 @@ impl AioApp {
         let weak_wt = cx.entity().downgrade();
 
         let short_cwd = shorten_path(&snap.record.cwd);
-        let slash_suggestions_empty = self.current_slash_suggestions(cx).is_empty();
+        let slash_suggestions = self.current_slash_suggestions(cx);
+        let slash_suggestions_empty = slash_suggestions.is_empty();
 
         let full_cwd = snap.record.cwd.clone();
         let sid_open_code = snap.record.id.clone();
@@ -1480,50 +1488,63 @@ impl AioApp {
             }
         };
 
-        let running_status_text = derive_running_status_text(snap.record.status, &snap.timeline);
-
-        // Build lightweight virtualized block descriptors (O(N) slice scan, zero GPUI elements)
-        // and sync `ListState` incrementally so scrolling & streaming never reset scroll position.
-        let blocks = Rc::new(build_timeline_blocks(&snap.timeline, is_running));
-        let block_fingerprints: Vec<u64> = blocks
-            .iter()
-            .map(|b| fingerprint_timeline_block(b, &snap.timeline))
-            .collect();
-        let block_count = blocks.len();
-        {
+        // Gate block splitting, fingerprinting, and running-status derivation on
+        // `(session_id, timeline_revision, is_running)` so hover/typing frames are O(1).
+        let (blocks, running_status_text) = {
             let mut sync = self.timeline_list_sync.borrow_mut();
-            if sync.session_id != snap.record.id {
-                self.timeline_text_views.borrow_mut().clear();
-                self.timeline_list_state.reset_with_uniform_height(
-                    block_count,
-                    px(TIMELINE_ESTIMATED_BLOCK_HEIGHT),
-                );
-                self.timeline_list_state.set_follow_mode(FollowMode::Tail);
-                self.timeline_list_state.scroll_to_end();
-                sync.session_id = snap.record.id.clone();
-                sync.block_fingerprints = block_fingerprints;
+            let unchanged = sync.session_id == snap.record.id
+                && sync.timeline_revision == snap.timeline_revision
+                && sync.is_running == is_running
+                && (!sync.blocks.is_empty() || snap.timeline.is_empty());
+            if unchanged {
+                (Rc::clone(&sync.blocks), sync.running_status_text.clone())
             } else {
-                let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
-                if let Some((range, count)) = diff.splice {
-                    if count == 0 {
-                        let mut tvs = self.timeline_text_views.borrow_mut();
-                        tvs.retain(|&ix, _| ix < range.start);
-                    }
-                    self.timeline_list_state.splice(range, count);
-                }
-                if let Some(range) = diff.remeasure {
-                    self.timeline_list_state.remeasure_items(range);
-                }
-                if sync.block_fingerprints != block_fingerprints {
+                let running_text = derive_running_status_text(snap.record.status, &snap.timeline);
+                let new_blocks = Rc::new(build_timeline_blocks(&snap.timeline, is_running));
+                let block_fingerprints: Vec<u64> = new_blocks
+                    .iter()
+                    .map(|b| fingerprint_timeline_block(b, &snap.timeline))
+                    .collect();
+                let block_count = new_blocks.len();
+                if sync.session_id != snap.record.id {
+                    self.timeline_text_views.borrow_mut().clear();
+                    self.timeline_list_state.reset_with_uniform_height(
+                        block_count,
+                        px(TIMELINE_ESTIMATED_BLOCK_HEIGHT),
+                    );
+                    self.timeline_list_state.set_follow_mode(FollowMode::Tail);
+                    self.timeline_list_state.scroll_to_end();
+                    sync.session_id = snap.record.id.clone();
                     sync.block_fingerprints = block_fingerprints;
+                } else {
+                    let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
+                    if let Some((range, count)) = diff.splice {
+                        if count == 0 {
+                            let mut tvs = self.timeline_text_views.borrow_mut();
+                            tvs.retain(|&ix, _| ix < range.start);
+                        }
+                        self.timeline_list_state.splice(range, count);
+                    }
+                    if let Some(range) = diff.remeasure {
+                        self.timeline_list_state.remeasure_items(range);
+                    }
+                    if sync.block_fingerprints != block_fingerprints {
+                        sync.block_fingerprints = block_fingerprints;
+                    }
                 }
+                sync.timeline_revision = snap.timeline_revision;
+                sync.is_running = is_running;
+                sync.blocks = Rc::clone(&new_blocks);
+                sync.running_status_text = running_text.clone();
+                (new_blocks, running_text)
             }
-        }
+        };
 
-        let snap_rc = Rc::new(snap.clone());
+        let snap_rc = Rc::new(snap);
         let app_entity = cx.entity();
         let blocks_for_list = Rc::clone(&blocks);
         let snap_for_list = Rc::clone(&snap_rc);
+        let env_for_list = Rc::clone(&project_env);
 
         div()
             .flex_1()
@@ -1562,7 +1583,7 @@ impl AioApp {
                                         .w(px(7.0))
                                         .h(px(7.0))
                                         .rounded_full()
-                                        .bg(status_color(snap.record.status)),
+                                        .bg(status_color(snap_rc.record.status)),
                                 )
                                 .child(
                                     div()
@@ -1572,10 +1593,10 @@ impl AioApp {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(TEXT_PRIMARY))
-                                        .child(snap.record.title.clone()),
+                                        .child(snap_rc.record.title.clone()),
                                 )
-                                .when(self.side_parents.contains_key(&snap.record.id), |d| {
-                                    let child = snap.record.id.clone();
+                                .when(self.side_parents.contains_key(&snap_rc.record.id), |d| {
+                                    let child = snap_rc.record.id.clone();
                                     d.child(
                                         Button::new("return-to-main")
                                             .xsmall()
@@ -1586,7 +1607,7 @@ impl AioApp {
                                             })),
                                     )
                                 })
-                                .when(snap.config.fast_mode == Some(true), |d| {
+                                .when(snap_rc.config.fast_mode == Some(true), |d| {
                                     d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
                                 })
                                 .child(if let Some(wt_status) = multi_wt_status {
@@ -2085,6 +2106,7 @@ impl AioApp {
                                         block_ix: ix,
                                         session_id: &snap_ref.record.id,
                                         cwd: &snap_ref.record.cwd,
+                                        env: &env_for_list,
                                     },
                                     &snap_ref.timeline,
                                     block,
@@ -2167,9 +2189,10 @@ impl AioApp {
                     }),
             )
             .child(self.render_composer_area(
-                &snap,
+                &snap_rc,
                 is_running,
                 running_status_text,
+                slash_suggestions,
                 embedded_in_code,
                 cx,
             ))

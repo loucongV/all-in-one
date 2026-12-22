@@ -202,6 +202,14 @@ impl WorkbenchService {
         }
     }
 
+    /// Persists UI preferences off the UI thread so resizing or session switching never blocks GPUI.
+    pub fn spawn_save_ui_prefs(self: &Arc<Self>, prefs: UiPrefs) {
+        let this = Arc::clone(self);
+        self.runtime.spawn_blocking(move || {
+            this.save_ui_prefs(&prefs);
+        });
+    }
+
     pub fn load_hosts(&self) -> Result<Vec<aio_platform::ssh::Host>> {
         if let Some(cached) = self.hosts_cache.read().expect("hosts_cache lock").as_ref() {
             return Ok(cached.clone());

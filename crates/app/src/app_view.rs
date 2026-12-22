@@ -48,14 +48,16 @@ use crate::views::vault::{VaultEvent, VaultView};
 use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
 
 /// Cached derived metadata for a rendered `AssistantMessage` so streaming updates
-/// and scrolling never re-parse Markdown CJK emphasis, shell code fences, or image paths
-/// for unchanged historical messages.
+/// and scrolling never re-parse Markdown CJK emphasis, shell code fences, interactive
+/// choice cards, or image paths for unchanged historical messages.
 #[derive(Clone)]
 pub struct CachedReplyMeta {
     pub text_len: usize,
     pub inline_images: Vec<String>,
     pub shell_blocks: Vec<String>,
     pub normalized_markdown: String,
+    pub interactive_prompt: Option<crate::views::agent_stage::InteractiveChoicePrompt>,
+    pub interactive_markdown: Option<String>,
 }
 
 /// Tracks the last synced virtualized timeline shape so `ListState` only splices newly
@@ -63,7 +65,21 @@ pub struct CachedReplyMeta {
 #[derive(Default)]
 pub struct TimelineListSync {
     pub session_id: String,
+    pub timeline_revision: u64,
+    pub is_running: bool,
+    pub blocks: std::rc::Rc<Vec<crate::views::agent_stage::TimelineBlock>>,
+    pub running_status_text: Option<String>,
     pub block_fingerprints: Vec<u64>,
+}
+
+#[derive(Clone)]
+pub struct AtMentionsMemo {
+    pub session_id: Option<String>,
+    pub project_id: Option<String>,
+    pub query: String,
+    pub files_len: usize,
+    pub revision: u64,
+    pub items: Vec<AtMentionSuggestion>,
 }
 
 /// Retained `TextViewState` for a virtualized timeline block so `ListState` can track async
@@ -313,6 +329,8 @@ pub struct AioApp {
     pub worktree_base_collapsed_groups: HashSet<String>,
     pub worktree_base_ref_width: std::rc::Rc<std::cell::Cell<f32>>,
     pub worktree_busy_repo: Option<String>,
+    pub multi_wt_status_cache: Option<(String, Option<aio_platform::worktree::MultiWorktreeStatus>)>,
+    multi_wt_status_seq: u64,
     pub selected_worktree_repos: HashSet<String>,
     pub delete_worktree_on_remove: bool,
     pub native_sessions: Vec<NativeSessionSummary>,
@@ -333,6 +351,7 @@ pub struct AioApp {
     pub wiki_ai_open: bool,
     pub wiki_session_id: Option<String>,
     pub wiki_composer_mode: Option<WikiAiTaskKind>,
+    wiki_root_pref: Option<String>,
     pub agent_last_project_id: Option<String>,
     pub agent_last_session_id: Option<String>,
     pub image_browse_dir: String,
@@ -340,6 +359,10 @@ pub struct AioApp {
     image_browse_seq: u64,
     pub cached_mono_fonts: Vec<(String, String)>,
     pub at_file_cache: Option<(String, Vec<String>)>,
+    at_file_cache_inflight_cwd: Option<String>,
+    at_file_cache_seq: u64,
+    at_mentions_revision: u64,
+    at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
@@ -517,6 +540,7 @@ impl AioApp {
                 this.connect_host(request, window, cx);
             });
         let sub_credentials = cx.subscribe(&hosts, |this, _, change: &CredentialsChanged, cx| {
+            this.at_mentions_revision = this.at_mentions_revision.wrapping_add(1);
             this.terminal.update(cx, |view, _| {
                 view.refresh_ssh_credentials(&change.0);
                 view.refresh_hosts();
@@ -600,7 +624,7 @@ impl AioApp {
                     }
                     this.slash_selection.reset();
                     if this.active_at_query(cx).is_some() {
-                        this.ensure_at_file_cache();
+                        this.ensure_at_file_cache(cx);
                     }
                     cx.notify();
                 }
@@ -722,6 +746,7 @@ impl AioApp {
             loop {
                 let mut saw_any = false;
                 let mut vault_changed = false;
+                let mut sessions_changed = false;
                 let mut updated_sessions: HashSet<String> = HashSet::new();
                 let mut auto_switched: Vec<(String, AgentKind, usize, bool)> = Vec::new();
                 let mut closed = false;
@@ -733,12 +758,16 @@ impl AioApp {
                                 WorkbenchEvent::SessionUpdated { session_id } => {
                                     updated_sessions.insert(session_id);
                                 }
+                                WorkbenchEvent::SessionsChanged => {
+                                    sessions_changed = true;
+                                }
                                 WorkbenchEvent::AgentAutoSwitched {
                                     session_id,
                                     to,
                                     inherited_turns,
                                     fallback,
                                 } => {
+                                    sessions_changed = true;
                                     updated_sessions.insert(session_id.clone());
                                     auto_switched.push((session_id, to, inherited_turns, fallback));
                                 }
@@ -750,6 +779,7 @@ impl AioApp {
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                             saw_any = true;
+                            sessions_changed = true;
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
                         Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
@@ -760,6 +790,9 @@ impl AioApp {
                 }
                 if saw_any {
                     let _ = this.update_in(cx, |app, window, cx| {
+                        if vault_changed || sessions_changed {
+                            app.at_mentions_revision = app.at_mentions_revision.wrapping_add(1);
+                        }
                         if vault_changed {
                             app.vault.update(cx, |v, cx| v.reload(cx));
                         }
@@ -786,9 +819,8 @@ impl AioApp {
                             .as_deref()
                             .is_some_and(|sid| updated_sessions.contains(sid));
                         let wiki_settled = updated_sessions.iter().any(|sid| {
-                            app.service.session_snapshot(sid).is_some_and(|s| {
-                                s.record.project_id == WIKI_PROJECT_ID
-                                    && s.record.status == SessionStatus::Idle
+                            app.service.session_record(sid).is_some_and(|r| {
+                                r.project_id == WIKI_PROJECT_ID && r.status == SessionStatus::Idle
                             })
                         });
                         if wiki_settled {
@@ -798,8 +830,10 @@ impl AioApp {
                             // Only refresh `git status` and sync open Code buffers when the turn
                             // settles to Idle, never on every streaming token chunk.
                             if app
-                                .current_snapshot()
-                                .is_some_and(|s| s.record.status == SessionStatus::Idle)
+                                .selected_session_id
+                                .as_deref()
+                                .and_then(|sid| app.service.session_status(sid))
+                                == Some(SessionStatus::Idle)
                             {
                                 app.refresh_changed_files(cx);
                                 app.code.update(cx, |view, cx| {
@@ -854,6 +888,7 @@ impl AioApp {
         };
 
         let saved_wiki_ai_open = prefs.wiki_ai_open.unwrap_or(true);
+        let saved_wiki_root_pref = prefs.wiki_root.clone();
         let initial_wiki_session_id = service
             .list_sessions(Some(WIKI_PROJECT_ID))
             .into_iter()
@@ -936,6 +971,8 @@ impl AioApp {
             worktree_base_collapsed_groups: HashSet::new(),
             worktree_base_ref_width: std::rc::Rc::new(std::cell::Cell::new(0.0_f32)),
             worktree_busy_repo: None,
+            multi_wt_status_cache: None,
+            multi_wt_status_seq: 0,
             selected_worktree_repos: HashSet::new(),
             delete_worktree_on_remove: false,
             native_sessions: Vec::new(),
@@ -951,6 +988,7 @@ impl AioApp {
             wiki_ai_open: saved_wiki_ai_open,
             wiki_session_id: initial_wiki_session_id,
             wiki_composer_mode: None,
+            wiki_root_pref: saved_wiki_root_pref,
             agent_last_project_id: initial_agent_project_id,
             agent_last_session_id: initial_agent_session_id,
             image_browse_dir: dirs::home_dir()
@@ -960,6 +998,10 @@ impl AioApp {
             image_browse_seq: 0,
             cached_mono_fonts: crate::views::terminal::collect_mono_fonts(cx),
             at_file_cache: None,
+            at_file_cache_inflight_cwd: None,
+            at_file_cache_seq: 0,
+            at_mentions_revision: 0,
+            at_mentions_cache: std::cell::RefCell::new(None),
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
@@ -995,6 +1037,7 @@ impl AioApp {
             app.timeline_list_state.scroll_to_end();
             app.connect_session(sid, cx);
             app.refresh_changed_files(cx);
+            app.refresh_multi_worktree_status(cx);
         }
         app
     }
@@ -1416,14 +1459,17 @@ impl AioApp {
     }
 
     pub fn is_active_session_running(&self) -> bool {
-        self.current_snapshot().is_some_and(|s| {
-            matches!(
-                s.record.status,
-                SessionStatus::Running
-                    | SessionStatus::Connecting
-                    | SessionStatus::WaitingPermission
-            )
-        })
+        self.selected_session_id
+            .as_deref()
+            .and_then(|sid| self.service.session_status(sid))
+            .is_some_and(|status| {
+                matches!(
+                    status,
+                    SessionStatus::Running
+                        | SessionStatus::Connecting
+                        | SessionStatus::WaitingPermission
+                )
+            })
     }
 
     pub fn matching_project_id_for_code_workspace(&self, cx: &gpui::App) -> Option<String> {
@@ -2004,7 +2050,8 @@ impl AioApp {
             let _ = this.update(cx, |app, cx| {
                 app.worktree_busy_repo = None;
                 match res {
-                    Ok(Ok(_)) => {
+                    Ok(Ok(status)) => {
+                        app.multi_wt_status_cache = Some((session_id, Some(status)));
                         app.show_toast(
                             format!("已将子仓库「{repo_name}」纳入当前 Worktree 隔离"),
                             cx,
@@ -2047,7 +2094,8 @@ impl AioApp {
             let _ = this.update(cx, |app, cx| {
                 app.worktree_busy_repo = None;
                 match res {
-                    Ok(Ok(_)) => {
+                    Ok(Ok(status)) => {
+                        app.multi_wt_status_cache = Some((session_id, Some(status)));
                         app.show_toast(
                             format!("已将子仓库「{repo_name}」移回只读软链"),
                             cx,
@@ -2366,7 +2414,6 @@ impl AioApp {
     }
 
     pub fn save_ui_prefs(&self) {
-        let prev = self.service.load_ui_prefs();
         let (saved_project_id, saved_session_id) = if self.domain == DomainTab::Vault
             || self.selected_project_id.as_deref() == Some(WIKI_PROJECT_ID)
         {
@@ -2380,7 +2427,7 @@ impl AioApp {
                 self.selected_session_id.clone(),
             )
         };
-        self.service.save_ui_prefs(&UiPrefs {
+        self.service.spawn_save_ui_prefs(UiPrefs {
             terminal: self.terminal_prefs.clone(),
             side_parents: self.side_parents.clone(),
             sidebar_open: Some(self.sidebars.agent_open),
@@ -2389,7 +2436,7 @@ impl AioApp {
             code_sidebar_open: Some(self.sidebars.code_open),
             sql_sidebar_open: Some(self.sidebars.sql_open),
             vault_sidebar_open: Some(self.sidebars.vault_open),
-            wiki_root: prev.wiki_root,
+            wiki_root: self.wiki_root_pref.clone(),
             wiki_ai_open: Some(self.wiki_ai_open),
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
@@ -2544,7 +2591,9 @@ impl AioApp {
     }
 
     pub fn handle_wiki_root_changed(&mut self, cx: &mut Context<Self>) {
+        self.wiki_root_pref = self.service.load_ui_prefs().wiki_root;
         self.at_file_cache = None;
+        self.at_file_cache_inflight_cwd = None;
         if self.domain == DomainTab::Vault {
             let _ = self.service.ensure_wiki_project();
             // Create a fresh session pointing at the new wiki_root directory so the CLI cwd matches.
@@ -2694,7 +2743,46 @@ impl AioApp {
         self.refresh_current_agent(false);
         self.connect_session(sid, cx);
         self.refresh_changed_files(cx);
+        self.refresh_multi_worktree_status(cx);
         cx.notify();
+    }
+
+    /// Asynchronously refreshes multi-repo worktree status off the GPUI render thread so
+    /// `render_active_session` never performs disk/WSL `stat` syscalls per frame.
+    pub fn refresh_multi_worktree_status(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            self.multi_wt_status_cache = None;
+            return;
+        };
+        let is_wt = self
+            .service
+            .session_record(&sid)
+            .is_some_and(|r| r.worktree_branch.is_some());
+        if !is_wt {
+            self.multi_wt_status_cache = None;
+            return;
+        }
+        self.multi_wt_status_seq = self.multi_wt_status_seq.wrapping_add(1);
+        let seq = self.multi_wt_status_seq;
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid_query = sid.clone();
+            let status = rt
+                .spawn_blocking(move || svc.inspect_session_multi_worktree(&sid_query))
+                .await
+                .ok()
+                .flatten();
+            let _ = this.update(cx, |app, cx| {
+                if app.multi_wt_status_seq == seq
+                    && app.selected_session_id.as_deref() == Some(sid.as_str())
+                {
+                    app.multi_wt_status_cache = Some((sid, status));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
@@ -3184,10 +3272,13 @@ impl AioApp {
 
         let q = prefix.to_lowercase();
         let mut source = default_meta_commands();
-        let snapshot = self.current_snapshot();
-        let fast = snapshot
+        let session_meta = self.selected_session_id.as_deref().and_then(|sid| {
+            self.service
+                .with_session(sid, |s| (s.config.fast_mode, s.commands.clone()))
+        });
+        let fast = session_meta
             .as_ref()
-            .is_some_and(|s| s.config.fast_mode == Some(true));
+            .is_some_and(|(fast_mode, _)| *fast_mode == Some(true));
         source.extend(crate::views::commands::agent_actions(
             self.current_agent_actions(),
             fast,
@@ -3203,7 +3294,7 @@ impl AioApp {
             });
         }
         let mut seen: HashSet<String> = source.iter().map(|c| c.name.to_lowercase()).collect();
-        let agent_cmds = snapshot.map(|s| s.commands).unwrap_or_default();
+        let agent_cmds = session_meta.map(|(_, cmds)| cmds).unwrap_or_default();
         let agent_cmds = agent_cmds.into_iter().chain(self.current_report().commands);
         for cmd in agent_cmds {
             if seen.insert(cmd.name.to_lowercase()) {
@@ -3251,10 +3342,13 @@ impl AioApp {
         Some((at_pos, query.to_string()))
     }
 
-    pub fn ensure_at_file_cache(&mut self) {
+    /// Populates the `@` workspace file list off the UI thread so typing `@` never blocks GPUI.
+    pub fn ensure_at_file_cache(&mut self, cx: &mut Context<Self>) {
         let Some(cwd) = self
-            .current_snapshot()
-            .map(|s| s.record.cwd)
+            .selected_session_id
+            .as_deref()
+            .and_then(|sid| self.service.session_record(sid))
+            .map(|r| r.cwd)
             .or_else(|| {
                 self.selected_project_id
                     .as_deref()
@@ -3264,14 +3358,34 @@ impl AioApp {
         else {
             return;
         };
-        let needs_refresh = self
+        let already_cached = self
             .at_file_cache
             .as_ref()
-            .is_none_or(|(cached_cwd, _)| cached_cwd != &cwd);
-        if needs_refresh {
-            let files = list_workspace_files(&cwd, 1200);
-            self.at_file_cache = Some((cwd, files));
+            .is_some_and(|(cached_cwd, _)| cached_cwd == &cwd);
+        let already_inflight = self.at_file_cache_inflight_cwd.as_deref() == Some(cwd.as_str());
+        if already_cached || already_inflight {
+            return;
         }
+        self.at_file_cache_inflight_cwd = Some(cwd.clone());
+        self.at_file_cache_seq = self.at_file_cache_seq.wrapping_add(1);
+        let seq = self.at_file_cache_seq;
+        let rt = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let cwd_walk = cwd.clone();
+            let files = rt
+                .spawn_blocking(move || list_workspace_files(&cwd_walk, 1200))
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.at_file_cache_seq == seq {
+                    app.at_file_cache = Some((cwd, files));
+                    app.at_file_cache_inflight_cwd = None;
+                    app.at_mentions_revision = app.at_mentions_revision.wrapping_add(1);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn remove_pending_context_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -3294,7 +3408,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_at_file_cache();
+        self.ensure_at_file_cache(cx);
         self.slash_selection.reset();
         self.composer.update(cx, |st, cx| {
             let cur = st.value().to_string();
@@ -3313,18 +3427,27 @@ impl AioApp {
         let Some((_, query)) = self.active_at_query(cx) else {
             return Vec::new();
         };
+        let files = self
+            .at_file_cache
+            .as_ref()
+            .map(|(_, f)| f.as_slice())
+            .unwrap_or(&[]);
+        if let Some(memo) = self.at_mentions_cache.borrow().as_ref()
+            && memo.session_id == self.selected_session_id
+            && memo.project_id == self.selected_project_id
+            && memo.query == query
+            && memo.files_len == files.len()
+            && memo.revision == self.at_mentions_revision
+        {
+            return memo.items.clone();
+        }
         let hosts = self.service.load_hosts().unwrap_or_default();
         let dbs = self.sql.read(cx).list_mention_targets();
         let secrets = self.service.list_vault_entries();
         let sessions = self
             .service
             .list_mentionable_sessions(self.selected_session_id.as_deref());
-        let files = self
-            .at_file_cache
-            .as_ref()
-            .map(|(_, f)| f.as_slice())
-            .unwrap_or(&[]);
-        build_at_mention_suggestions(
+        let items = build_at_mention_suggestions(
             &query,
             &hosts,
             &dbs,
@@ -3332,7 +3455,16 @@ impl AioApp {
             &sessions,
             self.selected_project_id.as_deref(),
             files,
-        )
+        );
+        *self.at_mentions_cache.borrow_mut() = Some(AtMentionsMemo {
+            session_id: self.selected_session_id.clone(),
+            project_id: self.selected_project_id.clone(),
+            query,
+            files_len: files.len(),
+            revision: self.at_mentions_revision,
+            items: items.clone(),
+        });
+        items
     }
 
     pub fn apply_at_mention(
@@ -3751,7 +3883,7 @@ impl AioApp {
         }
 
         if self.active_at_query(cx).is_some() {
-            self.ensure_at_file_cache();
+            self.ensure_at_file_cache(cx);
         }
         let at_items = self.current_at_mentions(cx);
         if !at_items.is_empty() {

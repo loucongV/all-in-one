@@ -20,7 +20,7 @@ use crate::theme::{
 /// Building the full `Vec<TimelineBlock>` takes microseconds without constructing off-screen
 /// `TextView` or GPUI elements.
 #[derive(Debug, Clone)]
-pub(super) enum TimelineBlock {
+pub(crate) enum TimelineBlock {
     ActivityRun {
         block_start: usize,
         block_end: usize,
@@ -73,20 +73,20 @@ pub(super) fn build_timeline_blocks(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ChoiceOption {
+pub(crate) struct ChoiceOption {
     pub number: usize,
     pub label: String,
     pub recommended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ChoiceQuestion {
+pub(crate) struct ChoiceQuestion {
     pub prompt: String,
     pub options: Vec<ChoiceOption>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct InteractiveChoicePrompt {
+pub(crate) struct InteractiveChoicePrompt {
     pub preamble: String,
     pub questions: Vec<ChoiceQuestion>,
 }
@@ -365,6 +365,7 @@ pub(super) struct TimelineBlockContext<'a> {
     pub block_ix: usize,
     pub session_id: &'a str,
     pub cwd: &'a str,
+    pub env: &'a aio_platform::ExecutionEnv,
 }
 
 impl AioApp {
@@ -652,8 +653,14 @@ impl AioApp {
                 text,
                 agent_kind,
             } => {
-                let env = self.current_project_env();
-                let (inline_images, shell_blocks, cached_markdown) = {
+                let env = rctx.env;
+                let (
+                    inline_images,
+                    shell_blocks,
+                    cached_markdown,
+                    cached_interactive_prompt,
+                    cached_interactive_markdown,
+                ) = {
                     let mut cache = self.assistant_reply_cache.borrow_mut();
                     if let Some(hit) = cache.get(id)
                         && hit.text_len == text.len()
@@ -662,20 +669,33 @@ impl AioApp {
                             hit.inline_images.clone(),
                             hit.shell_blocks.clone(),
                             hit.normalized_markdown.clone(),
+                            hit.interactive_prompt.clone(),
+                            hit.interactive_markdown.clone(),
                         )
                     } else {
                         if cache.len() >= 512 {
                             cache.clear();
                         }
-                        let imgs = extract_existing_image_paths(
-                            text,
-                            cwd,
-                            &env,
-                            &self.inline_image_exists,
-                        );
+                        let imgs =
+                            extract_existing_image_paths(text, cwd, env, &self.inline_image_exists);
                         let shells = crate::views::terminal::shell_blocks(text);
                         let normalized =
                             crate::views::markdown::normalize_cjk_markdown_emphasis(text.as_str());
+                        let parsed_prompt = parse_interactive_choices(text);
+                        let parsed_md = parsed_prompt.as_ref().map(|prompt| {
+                            if prompt.questions.len() == 1 {
+                                let combined = if prompt.preamble.is_empty() {
+                                    prompt.questions[0].prompt.clone()
+                                } else {
+                                    format!("{}\n\n{}", prompt.preamble, prompt.questions[0].prompt)
+                                };
+                                crate::views::markdown::normalize_cjk_markdown_emphasis(&combined)
+                            } else {
+                                crate::views::markdown::normalize_cjk_markdown_emphasis(
+                                    &prompt.preamble,
+                                )
+                            }
+                        });
                         cache.insert(
                             id.clone(),
                             CachedReplyMeta {
@@ -683,9 +703,11 @@ impl AioApp {
                                 inline_images: imgs.clone(),
                                 shell_blocks: shells.clone(),
                                 normalized_markdown: normalized.clone(),
+                                interactive_prompt: parsed_prompt.clone(),
+                                interactive_markdown: parsed_md.clone(),
                             },
                         );
-                        (imgs, shells, normalized)
+                        (imgs, shells, normalized, parsed_prompt, parsed_md)
                     }
                 };
                 let weak_app = cx.entity().downgrade();
@@ -694,21 +716,12 @@ impl AioApp {
                 let copy_text = text.clone();
                 let copy_key_click = copy_key.clone();
                 let interactive_prompt = allow_interactive_choices
-                    .then(|| parse_interactive_choices(text))
+                    .then_some(cached_interactive_prompt)
                     .flatten();
-                let markdown_body = match interactive_prompt.as_ref() {
-                    Some(prompt) if prompt.questions.len() == 1 => {
-                        let combined = if prompt.preamble.is_empty() {
-                            prompt.questions[0].prompt.clone()
-                        } else {
-                            format!("{}\n\n{}", prompt.preamble, prompt.questions[0].prompt)
-                        };
-                        crate::views::markdown::normalize_cjk_markdown_emphasis(&combined)
-                    }
-                    Some(prompt) => {
-                        crate::views::markdown::normalize_cjk_markdown_emphasis(&prompt.preamble)
-                    }
-                    None => cached_markdown,
+                let markdown_body = if interactive_prompt.is_some() {
+                    cached_interactive_markdown.unwrap_or(cached_markdown)
+                } else {
+                    cached_markdown
                 };
                 let choice_key = format!("{session_id}:{idx}");
 
