@@ -289,16 +289,16 @@ impl AioApp {
                                                     let root4 = proj_root_copy.clone();
 
                                                     div()
-                                                        .w(px(164.0))
-                                                        .p_1()
-                                                        .rounded_lg()
+                                                        .min_w(px(188.0))
+                                                        .p_1p5()
+                                                        .rounded_xl()
                                                         .bg(c(BG_CARD))
                                                         .border_1()
                                                         .border_color(c(BORDER_STRONG))
                                                         .shadow(vec![BoxShadow {
                                                             color: hsla(0.0, 0.0, 0.0, 0.45),
                                                             offset: point(px(0.0), px(6.0)),
-                                                            blur_radius: px(16.0),
+                                                            blur_radius: px(18.0),
                                                             spread_radius: px(0.0),
                                                             inset: false,
                                                         }])
@@ -310,14 +310,15 @@ impl AioApp {
                                                                 .id(SharedString::from(format!(
                                                                     "pop-new-{pid1}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .on_click(move |_, window, cx| {
@@ -336,6 +337,7 @@ impl AioApp {
                                                                 })
                                                                 .child(
                                                                     icon(IconName::Plus, 13.0)
+                                                                        .flex_shrink_0()
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("新建会话"),
@@ -345,14 +347,15 @@ impl AioApp {
                                                                 .id(SharedString::from(format!(
                                                                     "pop-code-{pid_code}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .on_click(move |_, window, cx| {
@@ -373,23 +376,32 @@ impl AioApp {
                                                                 })
                                                                 .child(
                                                                     icon(IconName::Code, 13.0)
+                                                                        .flex_shrink_0()
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
-                                                                .child("在代码中打开"),
+                                                                .child("打开代码"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .h(px(1.0))
+                                                                .w_full()
+                                                                .bg(c(BORDER_SUBTLE))
+                                                                .my_1(),
                                                         )
                                                         .child(
                                                             div()
                                                                 .id(SharedString::from(format!(
                                                                     "pop-imp-{pid2}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .on_click(move |_, window, cx| {
@@ -407,6 +419,7 @@ impl AioApp {
                                                                 })
                                                                 .child(
                                                                     icon(IconName::Download, 13.0)
+                                                                        .flex_shrink_0()
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("导入历史对话"),
@@ -416,14 +429,15 @@ impl AioApp {
                                                                 .id(SharedString::from(format!(
                                                                     "pop-ren-{pid3}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .on_click(move |_, window, cx| {
@@ -441,7 +455,8 @@ impl AioApp {
                                                                     }
                                                                 })
                                                                 .child(
-                                                                    icon(IconName::Pencil, 12.0)
+                                                                    icon(IconName::Pencil, 12.5)
+                                                                        .flex_shrink_0()
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("重命名项目"),
@@ -451,14 +466,15 @@ impl AioApp {
                                                                 .id(SharedString::from(format!(
                                                                     "pop-copy-{pid4}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(BG_HOVER)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .on_click(move |_, window, cx| {
@@ -477,7 +493,8 @@ impl AioApp {
                                                                     }
                                                                 })
                                                                 .child(
-                                                                    icon(IconName::Copy, 12.0)
+                                                                    icon(IconName::Copy, 12.5)
+                                                                        .flex_shrink_0()
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("复制目录路径"),
@@ -487,21 +504,22 @@ impl AioApp {
                                                                 .h(px(1.0))
                                                                 .w_full()
                                                                 .bg(c(BORDER_SUBTLE))
-                                                                .my_0p5(),
+                                                                .my_1(),
                                                         )
                                                         .child(
                                                             div()
                                                                 .id(SharedString::from(format!(
                                                                     "pop-del-{pid5}"
                                                                 )))
-                                                                .h(px(28.0))
-                                                                .px_2()
-                                                                .rounded_md()
+                                                                .h(px(30.0))
+                                                                .px_2p5()
+                                                                .rounded_lg()
                                                                 .cursor_pointer()
                                                                 .hover(|s| s.bg(c(ACCENT_RED_BG)))
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap_2()
+                                                                .gap_2p5()
+                                                                .whitespace_nowrap()
                                                                 .text_xs()
                                                                 .text_color(c(ACCENT_RED))
                                                                 .on_click(move |_, window, cx| {
@@ -779,9 +797,9 @@ impl AioApp {
                                                                 let s5 = sid_menu.clone();
 
                                                                 div()
-                                                                    .w(px(164.0))
-                                                                    .p_1()
-                                                                    .rounded_lg()
+                                                                    .min_w(px(188.0))
+                                                                    .p_1p5()
+                                                                    .rounded_xl()
                                                                     .bg(c(BG_CARD))
                                                                     .border_1()
                                                                     .border_color(c(BORDER_STRONG))
@@ -793,7 +811,7 @@ impl AioApp {
                                                                             px(0.0),
                                                                             px(6.0),
                                                                         ),
-                                                                        blur_radius: px(16.0),
+                                                                        blur_radius: px(18.0),
                                                                         spread_radius: px(0.0),
                                                                         inset: false,
                                                                     }])
@@ -807,16 +825,18 @@ impl AioApp {
                                                                                     "sp-code-{s0}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(BG_HOVER))
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .justify_between()
+                                                                            .gap_3()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 TEXT_PRIMARY,
@@ -851,19 +871,42 @@ impl AioApp {
                                                                                 },
                                                                             )
                                                                             .child(
-                                                                                icon(
-                                                                                    IconName::Code,
-                                                                                    12.5,
-                                                                                )
-                                                                                .text_color(c(
-                                                                                    TEXT_SECONDARY,
-                                                                                )),
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_2p5()
+                                                                                    .child(
+                                                                                        icon(
+                                                                                            IconName::Code,
+                                                                                            13.0,
+                                                                                        )
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(c(
+                                                                                            TEXT_SECONDARY,
+                                                                                        )),
+                                                                                    )
+                                                                                    .child("打开代码"),
                                                                             )
-                                                                            .child(if has_wt {
-                                                                                "打开 Worktree 代码"
-                                                                            } else {
-                                                                                "在代码中打开"
+                                                                            .when(has_wt, |d| {
+                                                                                d.child(
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .px_1p5()
+                                                                                        .py(px(1.0))
+                                                                                        .rounded_sm()
+                                                                                        .bg(c(ACCENT_AMBER_BG))
+                                                                                        .text_size(crate::theme::fs(9.5))
+                                                                                        .text_color(c(ACCENT_AMBER))
+                                                                                        .child("Worktree"),
+                                                                                )
                                                                             }),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .h(px(1.0))
+                                                                            .w_full()
+                                                                            .bg(c(BORDER_SUBTLE))
+                                                                            .my_1(),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -872,16 +915,17 @@ impl AioApp {
                                                                                     "sp-ren-{s1}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(BG_HOVER))
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 TEXT_PRIMARY,
@@ -913,8 +957,9 @@ impl AioApp {
                                                                             .child(
                                                                                 icon(
                                                                                     IconName::Pencil,
-                                                                                    12.0,
+                                                                                    12.5,
                                                                                 )
+                                                                                .flex_shrink_0()
                                                                                 .text_color(c(
                                                                                     TEXT_SECONDARY,
                                                                                 )),
@@ -928,16 +973,17 @@ impl AioApp {
                                                                                     "sp-pin-{s2}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(BG_HOVER))
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 TEXT_PRIMARY,
@@ -969,8 +1015,9 @@ impl AioApp {
                                                                             .child(
                                                                                 icon(
                                                                                     IconName::Pin,
-                                                                                    12.0,
+                                                                                    12.5,
                                                                                 )
+                                                                                .flex_shrink_0()
                                                                                 .text_color(c(
                                                                                     TEXT_SECONDARY,
                                                                                 )),
@@ -988,16 +1035,17 @@ impl AioApp {
                                                                                     "sp-arch-{s3}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(BG_HOVER))
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 TEXT_PRIMARY,
@@ -1033,8 +1081,9 @@ impl AioApp {
                                                                                     } else {
                                                                                         IconName::Archive
                                                                                     },
-                                                                                    12.0,
+                                                                                    12.5,
                                                                                 )
+                                                                                .flex_shrink_0()
                                                                                 .text_color(c(
                                                                                     TEXT_SECONDARY,
                                                                                 )),
@@ -1052,16 +1101,17 @@ impl AioApp {
                                                                                     "sp-exp-{s4}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(BG_HOVER))
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 TEXT_PRIMARY,
@@ -1093,8 +1143,9 @@ impl AioApp {
                                                                             .child(
                                                                                 icon(
                                                                                     IconName::FileDown,
-                                                                                    12.0,
+                                                                                    12.5,
                                                                                 )
+                                                                                .flex_shrink_0()
                                                                                 .text_color(c(
                                                                                     TEXT_SECONDARY,
                                                                                 )),
@@ -1106,7 +1157,7 @@ impl AioApp {
                                                                             .h(px(1.0))
                                                                             .w_full()
                                                                             .bg(c(BORDER_SUBTLE))
-                                                                            .my_0p5(),
+                                                                            .my_1(),
                                                                     )
                                                                     .child(
                                                                         div()
@@ -1115,9 +1166,9 @@ impl AioApp {
                                                                                     "sp-del-{s5}"
                                                                                 ),
                                                                             ))
-                                                                            .h(px(28.0))
-                                                                            .px_2()
-                                                                            .rounded_md()
+                                                                            .h(px(30.0))
+                                                                            .px_2p5()
+                                                                            .rounded_lg()
                                                                             .cursor_pointer()
                                                                             .hover(|s| {
                                                                                 s.bg(c(
@@ -1126,7 +1177,8 @@ impl AioApp {
                                                                             })
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
+                                                                            .whitespace_nowrap()
                                                                             .text_xs()
                                                                             .text_color(c(
                                                                                 ACCENT_RED,

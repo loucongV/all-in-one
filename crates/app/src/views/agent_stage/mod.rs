@@ -2063,7 +2063,7 @@ impl AioApp {
                                         .xsmall()
                                         .ghost()
                                         .icon(IconName::Code)
-                                        .label(if is_wt { "打开 Worktree" } else { "打开代码" })
+                                        .label("打开代码")
                                         .tooltip(if let Some(br) = wt_branch_label {
                                             format!("在代码工作台打开当前 Worktree（{br}）")
                                         } else {
