@@ -10,6 +10,7 @@ mod wiki_render;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aio_agent::AgentKind;
 use aio_platform::ssh::Host;
 use aio_workbench::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,
@@ -89,6 +90,8 @@ pub struct VaultView {
 
     // Right AI Knowledge Base Manager + Diff Proposal review queue
     pub(super) wiki_ai_open: bool,
+    pub(super) wiki_ai_agent: AgentKind,
+    pub(super) wiki_ai_model: Option<String>,
     pub(super) wiki_ai_input: Entity<InputState>,
     pub(super) wiki_ai_running: bool,
     pub(super) wiki_ai_status: Option<String>,
@@ -145,6 +148,17 @@ impl VaultView {
             .iter()
             .find(|e| e.kind == VaultEntryKind::Secret)
             .map(|e| e.id.clone());
+
+        let settings = service.agent_settings();
+        let wiki_ai_agent = if settings.agents.get(&settings.default).is_some_and(|c| c.enabled) {
+            settings.default
+        } else {
+            settings.enabled().next().unwrap_or(settings.default)
+        };
+        let wiki_ai_model = settings
+            .agents
+            .get(&wiki_ai_agent)
+            .and_then(|c| c.model.clone());
 
         let wiki_root = service.wiki_root();
         let _ = ensure_wiki_layout(&wiki_root);
@@ -320,6 +334,8 @@ impl VaultView {
             new_page_open: false,
             new_page_name_input,
             wiki_ai_open: true,
+            wiki_ai_agent,
+            wiki_ai_model,
             wiki_ai_input,
             wiki_ai_running: false,
             wiki_ai_status: None,
@@ -664,6 +680,28 @@ impl VaultView {
         }
     }
 
+    pub(super) fn select_wiki_ai_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
+        if self.wiki_ai_agent == kind {
+            return;
+        }
+        self.wiki_ai_agent = kind;
+        self.wiki_ai_model = self
+            .service
+            .agent_settings()
+            .agents
+            .get(&kind)
+            .and_then(|c| c.model.clone());
+        cx.notify();
+    }
+
+    pub(super) fn select_wiki_ai_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
+        if self.wiki_ai_model == model {
+            return;
+        }
+        self.wiki_ai_model = model;
+        cx.notify();
+    }
+
     pub(super) fn submit_wiki_ai_prompt(
         &mut self,
         kind: WikiAiTaskKind,
@@ -720,9 +758,13 @@ impl VaultView {
         });
         cx.notify();
 
-        let mut rx = self
-            .service
-            .spawn_wiki_agent_task(kind, user_input, raw_targets);
+        let mut rx = self.service.spawn_wiki_agent_task(
+            kind,
+            user_input,
+            raw_targets,
+            Some(self.wiki_ai_agent),
+            self.wiki_ai_model.clone(),
+        );
 
         cx.spawn(async move |weak, cx| {
             while let Some(ev) = rx.recv().await {

@@ -365,6 +365,8 @@ impl WorkbenchService {
         kind: crate::wiki::WikiAiTaskKind,
         user_input: String,
         raw_targets: Vec<String>,
+        preferred_agent: Option<AgentKind>,
+        preferred_model: Option<String>,
     ) -> tokio::sync::mpsc::UnboundedReceiver<crate::wiki::WikiAiStreamEvent> {
         use crate::wiki::{
             WikiAiStreamEvent, WikiAiTaskKind, build_wiki_ai_prompt, collect_staging_proposals,
@@ -387,7 +389,11 @@ impl WorkbenchService {
             };
 
             let settings = svc.agent_settings();
-            let agent_kind = if settings.agents.get(&settings.default).is_some_and(|c| c.enabled) {
+            let agent_kind = if let Some(pref) = preferred_agent
+                && settings.agents.get(&pref).is_some_and(|c| c.enabled)
+            {
+                pref
+            } else if settings.agents.get(&settings.default).is_some_and(|c| c.enabled) {
                 settings.default
             } else if let Some(first) = settings.enabled().next() {
                 first
@@ -500,19 +506,22 @@ impl WorkbenchService {
             if let Some(full_mode) = provider.full_access_mode() {
                 let _ = client.configure(&native_id, ConfigKey::Mode, full_mode).await;
             }
-            if let Some(cfg) = settings.agents.get(&agent_kind) {
-                if let Some(model) = cfg.model.as_deref()
-                    && config.model.as_deref() != Some(model)
-                {
-                    let _ = client.configure(&native_id, ConfigKey::Model, model).await;
-                }
-                if let Some(effort) = cfg.effort.as_deref()
-                    && config.thought_level.as_deref() != Some(effort)
-                {
-                    let _ = client
-                        .configure(&native_id, ConfigKey::ThoughtLevel, effort)
-                        .await;
-                }
+            let effective_model = preferred_model
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| settings.agents.get(&agent_kind).and_then(|c| c.model.as_deref()));
+            if let Some(model) = effective_model
+                && config.model.as_deref() != Some(model)
+            {
+                let _ = client.configure(&native_id, ConfigKey::Model, model).await;
+            }
+            if let Some(cfg) = settings.agents.get(&agent_kind)
+                && let Some(effort) = cfg.effort.as_deref()
+                && config.thought_level.as_deref() != Some(effort)
+            {
+                let _ = client
+                    .configure(&native_id, ConfigKey::ThoughtLevel, effort)
+                    .await;
             }
 
             let secret_titles: Vec<String> = svc

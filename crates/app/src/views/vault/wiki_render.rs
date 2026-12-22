@@ -3,6 +3,7 @@
 //! - Center stage: Markdown Reading view (clickable `[[wikilinks]]`, backlinks, `secret://` badges), integrated Markdown Toolbar Editor, Quick Raw Capture, and AI Diff Proposal Review
 //! - Right column (resizable): AI Knowledge Base Manager (Ingest / Query / Lint / custom chat + Save Answer to Wiki)
 
+use aio_agent::AgentKind;
 use aio_workbench::{
     DiffLineKind, WikiAiTaskKind, WikiChangeKind, WikiChangeProposal, WikiDocument,
     WikiDocumentSummary, WikiSection,
@@ -14,6 +15,7 @@ use gpui::{
 };
 use gpui_component::Disableable as _;
 use gpui_component::input::Input;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
 
 use super::{VaultEvent, VaultView, WikiAiRole};
@@ -21,7 +23,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, c, compact_button, compact_danger_button,
+    TEXT_SECONDARY, action_button, agent_icon, c, compact_button, compact_danger_button,
     compact_primary_button, field_input, fs, icon, icon_button, primary_button, search_input,
     secondary_button, tip,
 };
@@ -1416,6 +1418,112 @@ impl VaultView {
             .filter(|d| d.section == WikiSection::Raw)
             .count();
 
+        let agent_settings = self.service.agent_settings();
+        let active_agent = self.wiki_ai_agent;
+        let active_model = self.wiki_ai_model.clone();
+        let available_models = self.service.provider(active_agent).options().available_models;
+        let active_model_label = active_model
+            .as_deref()
+            .and_then(|val| {
+                available_models
+                    .iter()
+                    .find(|opt| opt.value == val)
+                    .map(|opt| opt.name.clone())
+                    .or_else(|| Some(val.to_owned()))
+            })
+            .unwrap_or_else(|| "默认模型".to_owned());
+
+        let weak_agent = cx.entity().downgrade();
+        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
+            .into_iter()
+            .map(|k| {
+                let enabled = agent_settings.agents.get(&k).is_some_and(|cfg| cfg.enabled);
+                (k, enabled)
+            })
+            .collect();
+        let agent_selector = action_button("wiki-ai-agent-picker")
+            .h(px(26.))
+            .px_2()
+            .disabled(running)
+            .tooltip("切换知识库 AI Agent")
+            .child(agent_icon(active_agent, 13.5))
+            .child(
+                div()
+                    .text_size(fs(11.5))
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(active_agent.name()),
+            )
+            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED)))
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |mut menu, _, _| {
+                for &(kind, enabled) in &agent_choices {
+                    let weak = weak_agent.clone();
+                    let label = if enabled {
+                        kind.name().to_owned()
+                    } else {
+                        format!("{} (未启用)", kind.name())
+                    };
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(kind == active_agent)
+                            .disabled(!enabled)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.select_wiki_ai_agent(kind, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+
+        let weak_model = cx.entity().downgrade();
+        let model_selector = (!available_models.is_empty()).then(|| {
+            let current_model = active_model.clone();
+            let models = available_models.clone();
+            action_button("wiki-ai-model-picker")
+                .h(px(26.))
+                .px_2()
+                .max_w(px(150.))
+                .disabled(running)
+                .tooltip("切换模型")
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(fs(11.5))
+                        .text_color(c(TEXT_SECONDARY))
+                        .child(active_model_label),
+                )
+                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED)))
+                .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |mut menu, _, _| {
+                    let weak_def = weak_model.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("跟随默认")
+                            .checked(current_model.is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = weak_def.update(cx, |this, cx| {
+                                    this.select_wiki_ai_model(None, cx);
+                                });
+                            }),
+                    );
+                    for opt in &models {
+                        let weak = weak_model.clone();
+                        let val = opt.value.clone();
+                        let checked = current_model.as_deref() == Some(opt.value.as_str());
+                        menu = menu.item(
+                            PopupMenuItem::new(opt.name.clone())
+                                .checked(checked)
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.select_wiki_ai_model(Some(val.clone()), cx);
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+
         inspector
             .panel()
             .bg(c(BG_PANEL))
@@ -1664,32 +1772,49 @@ impl VaultView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .justify_end()
+                                    .justify_between()
                                     .gap_1p5()
                                     .child(
-                                        compact_button("wiki-ai-send-query")
-                                            .disabled(running)
-                                            .label("基于库问答")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit_wiki_ai_prompt(
-                                                    WikiAiTaskKind::Query,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .child(agent_selector)
+                                            .when_some(model_selector, |row, picker| {
+                                                row.child(picker)
+                                            }),
                                     )
                                     .child(
-                                        compact_primary_button("wiki-ai-send-edit")
-                                            .disabled(running)
-                                            .label("执行整理/修改")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit_wiki_ai_prompt(
-                                                    WikiAiTaskKind::Custom,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                compact_button("wiki-ai-send-query")
+                                                    .disabled(running)
+                                                    .label("基于库问答")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.submit_wiki_ai_prompt(
+                                                            WikiAiTaskKind::Query,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(
+                                                compact_primary_button("wiki-ai-send-edit")
+                                                    .disabled(running)
+                                                    .label("执行整理/修改")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.submit_wiki_ai_prompt(
+                                                            WikiAiTaskKind::Custom,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
                                     ),
                             ),
                     )
