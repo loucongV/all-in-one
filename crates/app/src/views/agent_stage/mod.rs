@@ -1,6 +1,12 @@
 mod composer;
+mod mentions;
 mod timeline;
 mod tools;
+
+pub use mentions::{
+    AtMentionSuggestion, DbMentionTarget, PendingContextRef, build_at_mention_suggestions,
+    format_database_for_agent, format_host_for_agent,
+};
 
 use std::rc::Rc;
 
@@ -77,7 +83,7 @@ impl AioApp {
 
         let weak_app = cx.entity().downgrade();
         let trigger_width = (inspector.width - 116.0).clamp(140.0, 320.0);
-        let popover_width = trigger_width.max(264.0);
+        let popover_width = trigger_width.max(308.0);
 
         inspector
             .panel()
@@ -179,16 +185,16 @@ impl AioApp {
                                     .border_1()
                                     .border_color(c(BORDER_STRONG))
                                     .shadow(popover_shadow())
-                                    .p_1p5()
+                                    .p_2()
                                     .flex()
                                     .flex_col()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .child(
                                         div()
-                                            .px_2()
+                                            .px_2p5()
                                             .pt_1()
                                             .pb_0p5()
-                                            .text_size(crate::theme::fs(10.0))
+                                            .text_size(crate::theme::fs(11.0))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_MUTED))
                                             .child("知识库会话（工作区已固定为本地知识库）"),
@@ -196,16 +202,16 @@ impl AioApp {
                                     .child(
                                         div()
                                             .id("wiki-agent-session-list")
-                                            .max_h(px(240.0))
+                                            .max_h(px(260.0))
                                             .overflow_y_scroll()
                                             .flex()
                                             .flex_col()
-                                            .gap_0p5()
+                                            .gap_1()
                                             .when(sessions_list.is_empty(), |d| {
                                                 d.child(
                                                     div()
-                                                        .px_2p5()
-                                                        .py_3()
+                                                        .px_3()
+                                                        .py_3p5()
                                                         .text_xs()
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("暂无知识库会话，请在下方新建"),
@@ -215,19 +221,22 @@ impl AioApp {
                                                 let is_active =
                                                     active_id.as_deref() == Some(rec.id.as_str());
                                                 let sid = rec.id.clone();
+                                                let sid_del = rec.id.clone();
                                                 let title = rec.title.clone();
                                                 let kind = rec.agent_kind;
                                                 let status = rec.status;
                                                 let pop_item = pop.clone();
                                                 let app_item = weak.clone();
+                                                let pop_del = pop.clone();
+                                                let app_del = weak.clone();
                                                 div()
                                                     .id(SharedString::from(format!(
                                                         "wiki-split-sess-{}",
                                                         rec.id
                                                     )))
                                                     .w_full()
-                                                    .px_2p5()
-                                                    .py_1p5()
+                                                    .px_3()
+                                                    .py_2()
                                                     .rounded_lg()
                                                     .cursor_pointer()
                                                     .bg(if is_active {
@@ -239,7 +248,7 @@ impl AioApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
-                                                    .gap_2()
+                                                    .gap_2p5()
                                                     .on_click(move |_, window, cx| {
                                                         pop_item.update(cx, |st, cx| {
                                                             st.dismiss(window, cx);
@@ -258,7 +267,7 @@ impl AioApp {
                                                             .min_w_0()
                                                             .flex()
                                                             .items_center()
-                                                            .gap_2()
+                                                            .gap_2p5()
                                                             .child(
                                                                 div()
                                                                     .flex_shrink_0()
@@ -273,6 +282,7 @@ impl AioApp {
                                                                     .min_w_0()
                                                                     .flex()
                                                                     .flex_col()
+                                                                    .gap_0p5()
                                                                     .child(
                                                                         div()
                                                                             .truncate()
@@ -293,25 +303,83 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_1()
+                                                                            .gap_1p5()
                                                                             .child(agent_icon(
-                                                                                kind, 10.5,
+                                                                                kind, 11.0,
                                                                             ))
                                                                             .child(
                                                                                 div()
-                                                                                    .text_size(crate::theme::fs(10.0))
+                                                                                    .text_size(crate::theme::fs(10.5))
                                                                                     .text_color(c(TEXT_MUTED))
                                                                                     .child(kind.name()),
                                                                             ),
                                                                     ),
                                                             ),
                                                     )
-                                                    .when(is_active, |d| {
-                                                        d.child(
-                                                            icon(IconName::Check, 12.5)
-                                                                .text_color(c(ACCENT_BLUE)),
-                                                        )
-                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .when(is_active, |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 13.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            })
+                                                            .child(
+                                                                div()
+                                                                    .id(SharedString::from(format!(
+                                                                        "wiki-split-del-{}",
+                                                                        rec.id
+                                                                    )))
+                                                                    .w(px(24.0))
+                                                                    .h(px(24.0))
+                                                                    .rounded_md()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| {
+                                                                        s.bg(c(ACCENT_RED_BG))
+                                                                    })
+                                                                    .tooltip(tip("删除此会话"))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation()
+                                                                        },
+                                                                    )
+                                                                    .on_click(
+                                                                        move |_, window, cx| {
+                                                                            pop_del.update(
+                                                                                cx,
+                                                                                |st, cx| {
+                                                                                    st.dismiss(
+                                                                                        window, cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            let _ = app_del.update(
+                                                                                cx,
+                                                                                |app, cx| {
+                                                                                    app.delete_wiki_session(
+                                                                                        sid_del.clone(),
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        },
+                                                                    )
+                                                                    .child(
+                                                                        icon(IconName::Trash, 12.5)
+                                                                            .text_color(c(
+                                                                                TEXT_MUTED,
+                                                                            )),
+                                                                    ),
+                                                            ),
+                                                    )
                                             })),
                                     )
                                     .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
@@ -324,15 +392,15 @@ impl AioApp {
                                                 kind.name()
                                             )))
                                             .w_full()
-                                            .px_2p5()
-                                            .py_1p5()
+                                            .px_3()
+                                            .py_2()
                                             .rounded_lg()
                                             .cursor_pointer()
                                             .hover(|s| s.bg(c(BG_HOVER)))
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap_2()
+                                            .gap_3()
                                             .on_click(move |_, window, cx| {
                                                 pop_new.update(cx, |st, cx| {
                                                     st.dismiss(window, cx);

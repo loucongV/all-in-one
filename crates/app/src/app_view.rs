@@ -28,6 +28,10 @@ use crate::theme::{
     CODE_AGENT_SPLIT_MIN_WIDTH, CODE_AGENT_SPLIT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH,
     INSPECTOR_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
+use crate::views::agent_stage::{
+    AtMentionSuggestion, PendingContextRef, build_at_mention_suggestions,
+    format_database_for_agent, format_host_for_agent,
+};
 use crate::views::code::{
     CodeAgentSessionOption, CodeAgentSplitProps, CodeKeyOutcome, CodeSnippetRef,
     CodeWorkbenchEvent, CodeWorkbenchView, EditorPane, compose_prompt_with_code_refs,
@@ -310,6 +314,7 @@ pub struct AioApp {
     pub pending_images: Vec<String>,
     pub pending_code_refs: Vec<CodeSnippetRef>,
     pub pending_vault_refs: Vec<VaultEntry>,
+    pub pending_context_refs: Vec<PendingContextRef>,
     pub vault_picker_ctx: VaultPickerContext,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
@@ -548,7 +553,7 @@ impl AioApp {
             TextareaState::new(window, cx)
                 .auto_grow(2, 7)
                 .submit_on_enter(true)
-                .placeholder("输入任务、/ 命令或 @ 引用文件，Enter 发送 · Shift+Enter 换行")
+                .placeholder("输入任务、/ 命令或 @ 引用主机/数据库/文件，Enter 发送 · Shift+Enter 换行")
         });
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
@@ -872,6 +877,7 @@ impl AioApp {
             pending_images: Vec::new(),
             pending_code_refs: Vec::new(),
             pending_vault_refs: Vec::new(),
+            pending_context_refs: Vec::new(),
             vault_picker_ctx: VaultPickerContext::General,
             code_agent_split_open: false,
             code_split_awaiting_session: false,
@@ -2128,6 +2134,39 @@ impl AioApp {
         }
     }
 
+    pub fn delete_wiki_session(&mut self, sid: String, cx: &mut Context<Self>) {
+        let remaining_next = self
+            .service
+            .list_sessions(Some(WIKI_PROJECT_ID))
+            .into_iter()
+            .find(|s| !s.archived && s.id != sid)
+            .map(|s| s.id);
+        if self.wiki_session_id.as_deref() == Some(sid.as_str()) {
+            self.wiki_session_id = remaining_next.clone();
+        }
+        if self.selected_session_id.as_deref() == Some(sid.as_str()) {
+            self.selected_session_id = remaining_next.clone();
+            self.refresh_current_agent(false);
+            if let Some(next_id) = remaining_next {
+                self.scroll_timeline_to_bottom(cx);
+                self.connect_session(next_id, cx);
+            }
+        }
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let _ = rt
+                .spawn(async move { svc.remove_session(&sid, false).await })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.show_toast("已删除知识库会话", cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn toggle_wiki_composer_mode(
         &mut self,
         kind: WikiAiTaskKind,
@@ -2339,6 +2378,7 @@ impl AioApp {
             && self.pending_images.is_empty()
             && self.pending_code_refs.is_empty()
             && self.pending_vault_refs.is_empty()
+            && self.pending_context_refs.is_empty()
         {
             let Some(sid) = self.selected_session_id.clone() else {
                 return;
@@ -2365,6 +2405,7 @@ impl AioApp {
             && self.pending_images.is_empty()
             && self.pending_code_refs.is_empty()
             && self.pending_vault_refs.is_empty()
+            && self.pending_context_refs.is_empty()
             && !has_wiki_pill
         {
             return;
@@ -2373,6 +2414,7 @@ impl AioApp {
         if !has_wiki_pill
             && self.pending_code_refs.is_empty()
             && self.pending_vault_refs.is_empty()
+            && self.pending_context_refs.is_empty()
             && self.try_run_meta_command(&text, window, cx)
         {
             return;
@@ -2409,35 +2451,61 @@ impl AioApp {
         let images = std::mem::take(&mut self.pending_images);
         let code_refs = std::mem::take(&mut self.pending_code_refs);
         let vault_refs = std::mem::take(&mut self.pending_vault_refs);
+        let context_refs = std::mem::take(&mut self.pending_context_refs);
         let wiki_mode = if is_wiki_domain {
             self.wiki_composer_mode.take()
         } else {
             None
         };
+        let has_extra_refs =
+            !images.is_empty() || !vault_refs.is_empty() || !context_refs.is_empty();
         let display_text = if is_wiki_domain {
             match wiki_mode {
                 Some(kind) if text.is_empty() => kind.label_zh().to_owned(),
                 Some(kind) => format!("{}：{text}", kind.label_zh()),
-                None => compose_prompt_with_code_refs(
-                    &code_refs,
-                    &text,
-                    !images.is_empty() || !vault_refs.is_empty(),
-                ),
+                None => compose_prompt_with_code_refs(&code_refs, &text, has_extra_refs),
             }
         } else {
-            compose_prompt_with_code_refs(
-                &code_refs,
-                &text,
-                !images.is_empty() || !vault_refs.is_empty(),
-            )
+            compose_prompt_with_code_refs(&code_refs, &text, has_extra_refs)
         };
-        let mut vault_badges = Vec::with_capacity(vault_refs.len());
-        let mut wire_blocks = Vec::with_capacity(vault_refs.len() + 1);
+        let mut vault_badges = Vec::with_capacity(vault_refs.len() + context_refs.len());
+        let mut wire_blocks = Vec::with_capacity(vault_refs.len() + context_refs.len() + 1);
         for entry in &vault_refs {
             let secret = self.service.load_vault_secret(&entry.id).ok().flatten();
             wire_blocks.push(format_vault_entry_for_agent(entry, secret.as_ref()));
             vault_badges.push(format_vault_ref_badge(entry));
             self.service.record_vault_use(&entry.id);
+        }
+        if !context_refs.is_empty() {
+            let all_hosts = self.service.load_hosts().unwrap_or_default();
+            for ctx_ref in &context_refs {
+                vault_badges.push(ctx_ref.masked_badge());
+                match ctx_ref {
+                    PendingContextRef::Host(host) => {
+                        let secret = aio_platform::ssh::read_secret(host).ok().flatten();
+                        wire_blocks.push(format_host_for_agent(
+                            host,
+                            secret.as_ref().map(|s| s.as_str()),
+                        ));
+                    }
+                    PendingContextRef::Database(db) => {
+                        let password = self.sql.read(cx).load_source_password(&db.id);
+                        let linked_host = db
+                            .ssh_host_id
+                            .and_then(|hid| all_hosts.iter().find(|h| h.id == hid));
+                        let linked_secret = linked_host
+                            .and_then(|h| aio_platform::ssh::read_secret(h).ok().flatten());
+                        let linked = linked_host.map(|h| {
+                            (h, linked_secret.as_ref().map(|s| s.as_str()))
+                        });
+                        wire_blocks.push(format_database_for_agent(
+                            db,
+                            password.as_deref(),
+                            linked,
+                        ));
+                    }
+                }
+            }
         }
         let main_wire_body = if is_wiki_domain {
             let secret_titles = self.vault_secret_titles();
@@ -2829,48 +2897,124 @@ impl AioApp {
         }
     }
 
-    pub fn current_at_file_suggestions(&self, cx: &Context<Self>) -> Vec<String> {
+    pub fn remove_pending_context_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.pending_context_refs.len() {
+            self.pending_context_refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_pending_context_refs(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_context_refs.is_empty() {
+            self.pending_context_refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub fn insert_at_trigger(
+        &mut self,
+        trigger: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ensure_at_file_cache();
+        self.slash_selection.reset();
+        self.composer.update(cx, |st, cx| {
+            let cur = st.value().to_string();
+            let next = if cur.is_empty() || cur.ends_with(char::is_whitespace) {
+                format!("{cur}{trigger}")
+            } else {
+                format!("{cur} {trigger}")
+            };
+            st.set_value(next, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn current_at_mentions(&self, cx: &Context<Self>) -> Vec<AtMentionSuggestion> {
         let Some((_, query)) = self.active_at_query(cx) else {
             return Vec::new();
         };
+        let hosts = self.service.load_hosts().unwrap_or_default();
+        let dbs = self.sql.read(cx).list_mention_targets();
         let files = self
             .at_file_cache
             .as_ref()
             .map(|(_, f)| f.as_slice())
             .unwrap_or(&[]);
-        let q = query.to_lowercase();
-        let mut ranked: Vec<(u8, String)> = files
-            .iter()
-            .filter_map(|rel| {
-                let lower = rel.to_lowercase();
-                let fname = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
-                if q.is_empty() || fname.starts_with(&q) {
-                    Some((0, rel.clone()))
-                } else if lower.starts_with(&q) {
-                    Some((1, rel.clone()))
-                } else if lower.contains(&q) {
-                    Some((2, rel.clone()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        ranked.into_iter().take(40).map(|(_, p)| p).collect()
+        build_at_mention_suggestions(&query, &hosts, &dbs, files)
     }
 
-    pub fn apply_at_file(&mut self, rel_path: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_at_mention(
+        &mut self,
+        item: &AtMentionSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.composer.read(cx).value().to_string();
-        let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
-            format!("{}@{} ", &draft[..at_pos], rel_path)
-        } else {
-            format!("{draft}@{rel_path} ")
-        };
-        self.slash_selection.reset();
-        self.composer.update(cx, |st, cx| {
-            st.set_value(replaced, window, cx);
-            st.focus(window, cx);
-        });
+        match item {
+            AtMentionSuggestion::File(rel_path) => {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                    format!("{}@{} ", &draft[..at_pos], rel_path)
+                } else {
+                    format!("{draft}@{rel_path} ")
+                };
+                self.slash_selection.reset();
+                self.composer.update(cx, |st, cx| {
+                    st.set_value(replaced, window, cx);
+                    st.focus(window, cx);
+                });
+            }
+            AtMentionSuggestion::Host(host) => {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                    draft[..at_pos].to_string()
+                } else {
+                    draft
+                };
+                let target = PendingContextRef::Host(host.clone());
+                if !self
+                    .pending_context_refs
+                    .iter()
+                    .any(|existing| existing.same_target(&target))
+                {
+                    self.pending_context_refs.push(target);
+                }
+                self.slash_selection.reset();
+                self.composer.update(cx, |st, cx| {
+                    st.set_value(replaced, window, cx);
+                    st.focus(window, cx);
+                });
+                self.show_toast(
+                    format!("已挂载主机「{}」（发送时提供连接信息与凭据，记录脱敏）", host.name),
+                    cx,
+                );
+            }
+            AtMentionSuggestion::Database(db) => {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                    draft[..at_pos].to_string()
+                } else {
+                    draft
+                };
+                let target = PendingContextRef::Database(db.clone());
+                if !self
+                    .pending_context_refs
+                    .iter()
+                    .any(|existing| existing.same_target(&target))
+                {
+                    self.pending_context_refs.push(target);
+                }
+                self.slash_selection.reset();
+                self.composer.update(cx, |st, cx| {
+                    st.set_value(replaced, window, cx);
+                    st.focus(window, cx);
+                });
+                self.show_toast(
+                    format!("已挂载数据库「{}」（发送时提供连接信息与凭据，记录脱敏）", db.name),
+                    cx,
+                );
+            }
+        }
         cx.notify();
     }
 
@@ -3175,7 +3319,7 @@ impl AioApp {
         if self.active_at_query(cx).is_some() {
             self.ensure_at_file_cache();
         }
-        let at_items = self.current_at_file_suggestions(cx);
+        let at_items = self.current_at_mentions(cx);
         if !at_items.is_empty() {
             let len = at_items.len();
             return match keystroke.key.as_str() {
@@ -3191,8 +3335,8 @@ impl AioApp {
                 }
                 "tab" | "enter" if !keystroke.modifiers.shift => {
                     let idx = self.slash_selection.clamped(len);
-                    let rel = at_items[idx].clone();
-                    self.apply_at_file(&rel, window, cx);
+                    let item = at_items[idx].clone();
+                    self.apply_at_mention(&item, window, cx);
                     true
                 }
                 "escape" => {

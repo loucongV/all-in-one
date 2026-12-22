@@ -516,6 +516,150 @@ impl SqlWorkbenchView {
         map_aio_host_to_ssh(host).secret
     }
 
+    /// Returns a snapshot of all configured SQL and Redis connections for `@数据库` composer mentions.
+    pub fn list_mention_targets(&self) -> Vec<crate::views::agent_stage::DbMentionTarget> {
+        let mut out = Vec::with_capacity(self.sources.len() + self.store.redis_sources.len());
+        for src in &self.sources {
+            let preset = DbPreset::from_source(src);
+            let engine_label = preset
+                .map(DbPreset::label)
+                .unwrap_or_else(|| src.driver.display_name())
+                .to_owned();
+            let file_path = src
+                .file
+                .as_ref()
+                .map(|p| p.to_path_buf().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let socket_path = if !src.url_only && src.host.starts_with('/') {
+                src.host.clone()
+            } else {
+                String::new()
+            };
+            let host = if socket_path.is_empty() {
+                src.host.clone()
+            } else {
+                String::new()
+            };
+            let port = src.port.or_else(|| preset.and_then(DbPreset::default_port));
+            let endpoint = if !file_path.is_empty() {
+                file_path.clone()
+            } else if src.url_only && !src.url.is_empty() {
+                src.url.clone()
+            } else if !socket_path.is_empty() {
+                socket_path.clone()
+            } else {
+                let hp = match port {
+                    Some(p) if !host.is_empty() => format!("{host}:{p}"),
+                    _ => host.clone(),
+                };
+                if src.database.trim().is_empty() {
+                    hp
+                } else {
+                    format!("{hp}/{}", src.database.trim())
+                }
+            };
+            let ssh_host_id = self.store.ssh_host_links.get(&src.id).copied();
+            let custom_ssh_endpoint = if ssh_host_id.is_none() {
+                src.ssh.as_ref().filter(|s| s.enabled).map(|s| {
+                    let user_prefix = if s.user.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}@", s.user.trim())
+                    };
+                    format!("{user_prefix}{}:{}", s.host, s.port.unwrap_or(22))
+                })
+            } else {
+                None
+            };
+            out.push(crate::views::agent_stage::DbMentionTarget {
+                id: src.id.clone(),
+                name: src.name.clone(),
+                engine_label,
+                endpoint,
+                host,
+                port,
+                database: src.database.clone(),
+                username: src.user.clone(),
+                file_path,
+                url: if src.url_only {
+                    src.url.clone()
+                } else {
+                    String::new()
+                },
+                socket_path,
+                cluster_nodes: String::new(),
+                is_redis: false,
+                redis_cluster: false,
+                read_only: src.read_only,
+                tls: false,
+                tags: self.tags_for_sql_source(&src.id),
+                ssh_host_id,
+                custom_ssh_endpoint,
+            });
+        }
+        for r in &self.store.redis_sources {
+            let redis_cluster = r.mode == RedisDeployMode::Cluster;
+            let endpoint = match r.connection_type {
+                ConnectionType::UrlOnly if !r.url.trim().is_empty() => r.url.trim().to_owned(),
+                ConnectionType::UnixSocket if !r.socket_path.trim().is_empty() => {
+                    r.socket_path.trim().to_owned()
+                }
+                _ if redis_cluster && !r.cluster_nodes.trim().is_empty() => {
+                    r.cluster_nodes.trim().to_owned()
+                }
+                _ => format!("{}:{}/db{}", r.host, r.port, r.db),
+            };
+            out.push(crate::views::agent_stage::DbMentionTarget {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                engine_label: if redis_cluster {
+                    "Redis Cluster".to_owned()
+                } else {
+                    "Redis".to_owned()
+                },
+                endpoint,
+                host: r.host.clone(),
+                port: Some(r.port),
+                database: if redis_cluster {
+                    String::new()
+                } else {
+                    r.db.to_string()
+                },
+                username: r.username.clone(),
+                file_path: String::new(),
+                url: if r.connection_type == ConnectionType::UrlOnly {
+                    r.url.clone()
+                } else {
+                    String::new()
+                },
+                socket_path: if r.connection_type == ConnectionType::UnixSocket {
+                    r.socket_path.clone()
+                } else {
+                    String::new()
+                },
+                cluster_nodes: r.cluster_nodes.clone(),
+                is_redis: true,
+                redis_cluster,
+                read_only: r.read_only,
+                tls: r.tls,
+                tags: r.tags.clone(),
+                ssh_host_id: r.aio_ssh_host_id,
+                custom_ssh_endpoint: None,
+            });
+        }
+        out
+    }
+
+    /// Reads a database connection's saved password strictly in-memory for Agent wire injection.
+    pub fn load_source_password(&self, source_id: &str) -> Option<String> {
+        self.kernel
+            .secrets()
+            .load(source_id)
+            .ok()
+            .flatten()
+            .map(|pw| pw.to_string())
+    }
+
     /// Hydrates both AIO's WSL-safe saved DB password and any linked AIO SSH Host secret
     /// strictly in-memory into `DbManager` before connecting or querying.
     async fn sync_linked_ssh_secret(

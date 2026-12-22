@@ -10,11 +10,12 @@ use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
 use gpui_component::{Disableable as _, Sizable as _};
 
-use super::{popover_shadow, single_line_preview};
+use super::{AtMentionSuggestion, PendingContextRef, popover_shadow, single_line_preview};
 use crate::app_view::{AioApp, DomainTab, is_ui_meta_command};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_ACTIVE, BG_CARD,
+    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon, tip,
 };
 
 impl AioApp {
@@ -85,12 +86,13 @@ impl AioApp {
             || !self.pending_images.is_empty()
             || !self.pending_code_refs.is_empty()
             || !self.pending_vault_refs.is_empty()
+            || !self.pending_context_refs.is_empty()
             || wiki_mode.is_some();
 
         let slash_suggestions = self.current_slash_suggestions(cx);
         let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
         let at_suggestions = if slash_suggestions.is_empty() {
-            self.current_at_file_suggestions(cx)
+            self.current_at_mentions(cx)
         } else {
             Vec::new()
         };
@@ -258,7 +260,7 @@ impl AioApp {
                                 .w_full()
                                 .min_w_0()
                                 .max_w(gpui::rems(56.0))
-                                .max_h(px(268.0))
+                                .max_h(px(300.0))
                                 .id("composer-at-popup")
                                 .track_scroll(self.slash_selection.scroll_handle())
                                 .overflow_y_scroll()
@@ -267,20 +269,53 @@ impl AioApp {
                                 .border_1()
                                 .border_color(c(BORDER_STRONG))
                                 .shadow(popover_shadow())
-                                .p_1p5()
+                                .p_2()
                                 .flex()
                                 .flex_col()
-                                .gap_0p5()
-                                .children(at_suggestions.into_iter().enumerate().map(|(i, rel)| {
+                                .gap_1()
+                                .children(at_suggestions.into_iter().enumerate().map(|(i, item)| {
                                     let is_selected = i == at_active_idx;
-                                    let rel_click = rel.clone();
-                                    let (dir_part, file_part) = match rel.rsplit_once('/') {
-                                        Some((d, f)) => (Some(d.to_string()), f.to_string()),
-                                        None => (None, rel.clone()),
-                                    };
+                                    let item_click = item.clone();
+                                    let (row_icon, icon_col, primary_label, secondary_label, badge_text) =
+                                        match &item {
+                                            AtMentionSuggestion::Host(h) => (
+                                                IconName::Server,
+                                                ACCENT_GREEN,
+                                                h.name.clone(),
+                                                Some(h.endpoint()),
+                                                Some("主机".to_owned()),
+                                            ),
+                                            AtMentionSuggestion::Database(db) => (
+                                                IconName::Database,
+                                                ACCENT_BLUE,
+                                                db.name.clone(),
+                                                (!db.endpoint.is_empty())
+                                                    .then(|| db.endpoint.clone()),
+                                                Some(db.engine_label.clone()),
+                                            ),
+                                            AtMentionSuggestion::File(rel) => {
+                                                let (dir_part, file_part) = match rel.rsplit_once('/') {
+                                                    Some((dir, f)) => {
+                                                        (Some(dir.to_string()), f.to_string())
+                                                    }
+                                                    None => (None, rel.clone()),
+                                                };
+                                                (
+                                                    IconName::FileText,
+                                                    if is_selected {
+                                                        TEXT_PRIMARY
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    },
+                                                    file_part,
+                                                    dir_part,
+                                                    None,
+                                                )
+                                            }
+                                        };
                                     div()
-                                        .id(SharedString::from(format!("at-file-{i}")))
-                                        .h(px(32.0))
+                                        .id(SharedString::from(format!("at-mention-{i}")))
+                                        .h(px(36.0))
                                         .flex_shrink_0()
                                         .px_3()
                                         .rounded_lg()
@@ -302,7 +337,7 @@ impl AioApp {
                                             }
                                         }))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_at_file(&rel_click, window, cx);
+                                            this.apply_at_mention(&item_click, window, cx);
                                         }))
                                         .child(
                                             div()
@@ -310,25 +345,21 @@ impl AioApp {
                                                 .min_w_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap_2()
+                                                .gap_2p5()
                                                 .child(
-                                                    icon(IconName::FileText, 13.0).text_color(
-                                                        if is_selected {
-                                                            c(TEXT_PRIMARY)
-                                                        } else {
-                                                            c(TEXT_MUTED)
-                                                        },
-                                                    ),
+                                                    icon(row_icon, 13.5).text_color(c(icon_col)),
                                                 )
                                                 .child(
                                                     div()
                                                         .flex_shrink_0()
+                                                        .max_w(px(220.0))
+                                                        .truncate()
                                                         .text_xs()
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(c(TEXT_PRIMARY))
-                                                        .child(file_part),
+                                                        .child(primary_label),
                                                 )
-                                                .when_some(dir_part, |d, dir_s| {
+                                                .when_some(secondary_label, |d, sub| {
                                                     d.child(
                                                         div()
                                                             .flex_1()
@@ -336,24 +367,45 @@ impl AioApp {
                                                             .truncate()
                                                             .text_size(crate::theme::fs(11.0))
                                                             .text_color(c(TEXT_MUTED))
-                                                            .child(dir_s),
+                                                            .child(sub),
                                                     )
                                                 }),
                                         )
-                                        .when(is_selected, |d| {
-                                            d.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(c(BG_PANEL))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .text_size(crate::theme::fs(10.0))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .child("Tab"),
-                                            )
-                                        })
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .when_some(badge_text, |d, badge| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_sm()
+                                                            .bg(c(BG_CARD))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_SUBTLE))
+                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child(badge),
+                                                    )
+                                                })
+                                                .when(is_selected, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .py_0p5()
+                                                            .rounded_sm()
+                                                            .bg(c(BG_PANEL))
+                                                            .border_1()
+                                                            .border_color(c(BORDER_SUBTLE))
+                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child("Enter"),
+                                                    )
+                                                }),
+                                        )
                                 })),
                         )
                     })
@@ -537,6 +589,116 @@ impl AioApp {
                             .flex()
                             .flex_col()
                             .gap_2()
+                            .when(!self.pending_context_refs.is_empty(), |d| {
+                                let show_clear_all = self.pending_context_refs.len() > 1;
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .children(self.pending_context_refs.iter().enumerate().map(
+                                            |(idx, ctx_ref)| {
+                                                let (chip_icon, bg_col, border_col, hover_col, ic_col, tip_text) =
+                                                    match ctx_ref {
+                                                        PendingContextRef::Host(_) => (
+                                                            IconName::Server,
+                                                            ACCENT_GREEN_BG,
+                                                            0x1E4B32,
+                                                            ACCENT_GREEN,
+                                                            ACCENT_GREEN,
+                                                            "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示",
+                                                        ),
+                                                        PendingContextRef::Database(_) => (
+                                                            IconName::Database,
+                                                            ACCENT_BLUE_BG,
+                                                            0x264470,
+                                                            ACCENT_BLUE,
+                                                            ACCENT_BLUE,
+                                                            "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示",
+                                                        ),
+                                                    };
+                                                let label = ctx_ref.chip_label();
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "pending-ctx-ref-{idx}"
+                                                    )))
+                                                    .h(px(26.0))
+                                                    .pl_2()
+                                                    .pr_1()
+                                                    .rounded_md()
+                                                    .bg(c(bg_col))
+                                                    .border_1()
+                                                    .border_color(c(border_col))
+                                                    .hover(move |s| s.border_color(c(hover_col)))
+                                                    .tooltip(tip(tip_text))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        icon(chip_icon, 12.0)
+                                                            .text_color(c(ic_col)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .max_w(px(240.0))
+                                                            .truncate()
+                                                            .text_size(crate::theme::fs(11.0))
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(label),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "rm-pending-ctx-ref-{idx}"
+                                                            )))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.remove_pending_context_ref(
+                                                                        idx, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::X, 10.5)
+                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                            ),
+                                                    )
+                                            },
+                                        ))
+                                        .when(show_clear_all, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("clear-all-pending-ctx-refs")
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .text_size(crate::theme::fs(10.5))
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_pending_context_refs(cx);
+                                                    }))
+                                                    .child("清空"),
+                                            )
+                                        }),
+                                )
+                            })
                             .when(!self.pending_vault_refs.is_empty(), |d| {
                                 let show_clear_all = self.pending_vault_refs.len() > 1;
                                 d.child(
@@ -933,7 +1095,7 @@ impl AioApp {
                                                             .ghost()
                                                             .xsmall()
                                                             .compact()
-                                                            .tooltip("添加图片、引用文件或命令")
+                                                            .tooltip("添加图片、引用主机/数据库/文件/凭据或命令")
                                                             .child(
                                                                 icon(IconName::Plus, 14.0)
                                                                     .text_color(c(TEXT_SECONDARY)),
@@ -946,6 +1108,10 @@ impl AioApp {
                                                         let app_img = app.clone();
                                                         let pop_paste = pop.clone();
                                                         let app_paste = app.clone();
+                                                        let pop_host = pop.clone();
+                                                        let app_host = app.clone();
+                                                        let pop_db = pop.clone();
+                                                        let app_db = app.clone();
                                                         let pop_at = pop.clone();
                                                         let app_at = app.clone();
                                                         let pop_vault = pop.clone();
@@ -953,8 +1119,8 @@ impl AioApp {
                                                         let pop_slash = pop;
                                                         let app_slash = app;
                                                         div()
-                                                            .w(px(224.0))
-                                                            .p_1p5()
+                                                            .w(px(276.0))
+                                                            .p_2()
                                                             .rounded_xl()
                                                             .bg(c(BG_CARD))
                                                             .border_1()
@@ -962,18 +1128,19 @@ impl AioApp {
                                                             .shadow(popover_shadow())
                                                             .flex()
                                                             .flex_col()
-                                                            .gap_0p5()
+                                                            .gap_1()
                                                             .child(
                                                                 div()
                                                                     .id("plus-attach-img")
-                                                                    .px_2p5()
-                                                                    .py_1p5()
+                                                                    .px_3()
+                                                                    .py_2()
                                                                     .rounded_lg()
                                                                     .cursor_pointer()
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
+                                                                    .gap_4()
                                                                     .on_click(move |_, window, cx| {
                                                                         pop_img.update(cx, |st, cx| {
                                                                             st.dismiss(window, cx);
@@ -989,11 +1156,11 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::Image, 13.0)
+                                                                                icon(IconName::Image, 13.5)
                                                                                     .text_color(c(TEXT_SECONDARY)),
                                                                             )
                                                                             .child("添加图片附件"),
@@ -1002,14 +1169,15 @@ impl AioApp {
                                                             .child(
                                                                 div()
                                                                     .id("plus-paste-img")
-                                                                    .px_2p5()
-                                                                    .py_1p5()
+                                                                    .px_3()
+                                                                    .py_2()
                                                                     .rounded_lg()
                                                                     .cursor_pointer()
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
+                                                                    .gap_4()
                                                                     .on_click(move |_, window, cx| {
                                                                         pop_paste.update(cx, |st, cx| {
                                                                             st.dismiss(window, cx);
@@ -1027,54 +1195,44 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::ClipboardPaste, 13.0)
+                                                                                icon(IconName::ClipboardPaste, 13.5)
                                                                                     .text_color(c(TEXT_SECONDARY)),
                                                                             )
                                                                             .child("粘贴剪贴板图片"),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(crate::theme::fs(10.0))
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("Ctrl+V"),
                                                                     ),
                                                             )
+                                                            .child(div().h(px(1.0)).mx_1().bg(c(BORDER_SUBTLE)))
                                                             .child(
                                                                 div()
-                                                                    .id("plus-at-file")
-                                                                    .px_2p5()
-                                                                    .py_1p5()
+                                                                    .id("plus-at-host")
+                                                                    .px_3()
+                                                                    .py_2()
                                                                     .rounded_lg()
                                                                     .cursor_pointer()
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
+                                                                    .gap_4()
                                                                     .on_click(move |_, window, cx| {
-                                                                        pop_at.update(cx, |st, cx| {
+                                                                        pop_host.update(cx, |st, cx| {
                                                                             st.dismiss(window, cx);
                                                                         });
-                                                                        let _ = app_at.update(
+                                                                        let _ = app_host.update(
                                                                             cx,
                                                                             |a, cx| {
-                                                                                a.ensure_at_file_cache();
-                                                                                a.composer.update(cx, |st, cx| {
-                                                                                    let cur = st.value().to_string();
-                                                                                    let next = if cur.is_empty()
-                                                                                        || cur.ends_with(char::is_whitespace)
-                                                                                    {
-                                                                                        format!("{cur}@")
-                                                                                    } else {
-                                                                                        format!("{cur} @")
-                                                                                    };
-                                                                                    st.set_value(next, window, cx);
-                                                                                    st.focus(window, cx);
-                                                                                });
-                                                                                cx.notify();
+                                                                                a.insert_at_trigger("@主机", window, cx);
                                                                             },
                                                                         );
                                                                     })
@@ -1082,18 +1240,107 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::AtSign, 13.0)
+                                                                                icon(IconName::Server, 13.5)
+                                                                                    .text_color(c(ACCENT_GREEN)),
+                                                                            )
+                                                                            .child("引用 SSH 主机"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("@主机"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-at-db")
+                                                                    .px_3()
+                                                                    .py_2()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_4()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_db.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_db.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.insert_at_trigger("@数据库", window, cx);
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2p5()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::Database, 13.5)
+                                                                                    .text_color(c(ACCENT_BLUE)),
+                                                                            )
+                                                                            .child("引用数据库"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("@数据库"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("plus-at-file")
+                                                                    .px_3()
+                                                                    .py_2()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_4()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_at.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_at.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.insert_at_trigger("@", window, cx);
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2p5()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::AtSign, 13.5)
                                                                                     .text_color(c(TEXT_SECONDARY)),
                                                                             )
                                                                             .child("引用项目文件"),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(crate::theme::fs(10.0))
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("@"),
                                                                     ),
@@ -1101,14 +1348,15 @@ impl AioApp {
                                                             .child(
                                                                 div()
                                                                     .id("plus-vault-ref")
-                                                                    .px_2p5()
-                                                                    .py_1p5()
+                                                                    .px_3()
+                                                                    .py_2()
                                                                     .rounded_lg()
                                                                     .cursor_pointer()
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
+                                                                    .gap_4()
                                                                     .on_click(move |_, window, cx| {
                                                                         pop_vault.update(cx, |st, cx| {
                                                                             st.dismiss(window, cx);
@@ -1124,33 +1372,36 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::Lock, 13.0)
+                                                                                icon(IconName::Lock, 13.5)
                                                                                     .text_color(c(ACCENT_AMBER)),
                                                                             )
-                                                                            .child("引用知识库 / 凭证"),
+                                                                            .child("引用加密凭据"),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(crate::theme::fs(10.0))
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("Ctrl+Shift+K"),
                                                                     ),
                                                             )
+                                                            .child(div().h(px(1.0)).mx_1().bg(c(BORDER_SUBTLE)))
                                                             .child(
                                                                 div()
                                                                     .id("plus-slash-cmd")
-                                                                    .px_2p5()
-                                                                    .py_1p5()
+                                                                    .px_3()
+                                                                    .py_2()
                                                                     .rounded_lg()
                                                                     .cursor_pointer()
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_between()
+                                                                    .gap_4()
                                                                     .on_click(move |_, window, cx| {
                                                                         pop_slash.update(cx, |st, cx| {
                                                                             st.dismiss(window, cx);
@@ -1173,18 +1424,19 @@ impl AioApp {
                                                                         div()
                                                                             .flex()
                                                                             .items_center()
-                                                                            .gap_2()
+                                                                            .gap_2p5()
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::Terminal, 13.0)
+                                                                                icon(IconName::Terminal, 13.5)
                                                                                     .text_color(c(TEXT_SECONDARY)),
                                                                             )
                                                                             .child("斜杠命令"),
                                                                     )
                                                                     .child(
                                                                         div()
-                                                                            .text_size(crate::theme::fs(10.0))
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
                                                                             .text_color(c(TEXT_MUTED))
                                                                             .child("/"),
                                                                     ),
