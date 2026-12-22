@@ -241,41 +241,20 @@ pub fn count_handoff_turns(timeline: &[TimelineItem], from_index: usize) -> usiz
     count
 }
 
-/// Builds an incremental `<handoff_context>` wire block for `target_agent` covering
-/// `timeline[from_index..]` plus live Git worktree state. Returns `None` when there is
-/// no unsynced conversation history to hand off.
-pub fn build_handoff_context(
-    timeline: &[TimelineItem],
-    from_index: usize,
-    target_agent: AgentKind,
-    worktree_branch: Option<&str>,
-    changed_files: &[ChangedFile],
-) -> Option<String> {
-    let turns = collect_turns(timeline, from_index, None);
-    if turns.is_empty() {
-        return None;
-    }
+struct TieredTurnsFormat<'a> {
+    early_heading: &'a str,
+    omitted_suffix: &'a str,
+    recent_heading: &'a str,
+    tool_label: &'a str,
+    final_turn_limit: usize,
+}
 
-    let is_incremental = from_index > 0;
+fn append_tiered_turns(out: &mut String, turns: &[LogicalTurn], fmt: TieredTurnsFormat<'_>) {
     let total = turns.len();
     let recent_start = total.saturating_sub(FULL_RECENT_TURNS);
 
-    let mut out = String::new();
-    out.push_str("<handoff_context>\n");
-    if is_incremental {
-        out.push_str(&format!(
-            "你正在同一工作区中重新接管此会话（当前执行 Agent：{}）。以下是在你离开期间由其他 Agent 完成的 {total} 轮增量对话与当前代码状态，请直接承接上下文继续处理用户的最新指令，无需让用户重复描述。\n\n",
-            target_agent.name()
-        ));
-    } else {
-        out.push_str(&format!(
-            "你正在同一工作区中接管此会话（当前执行 Agent：{}）。以下是前序由其他 Agent 完成的 {total} 轮对话历史与当前代码状态，请直接承接上下文继续处理用户的最新指令，无需让用户重复描述。\n\n",
-            target_agent.name()
-        ));
-    }
-
     if recent_start > 0 {
-        out.push_str("## 早期轮次摘要\n");
+        out.push_str(fmt.early_heading);
         let early = &turns[..recent_start];
         let write_summary = |buf: &mut String, idx: usize, turn: &LogicalTurn| {
             let n = idx + 1;
@@ -294,50 +273,96 @@ pub fn build_handoff_context(
             let tail_start = early.len() - MAX_EARLY_TAIL_TURNS;
             let omitted = tail_start - MAX_EARLY_HEAD_TURNS;
             for (idx, turn) in early[..MAX_EARLY_HEAD_TURNS].iter().enumerate() {
-                write_summary(&mut out, idx, turn);
+                write_summary(out, idx, turn);
             }
-            out.push_str(&format!(
-                "- …（中间省略 {omitted} 轮较早对话，请以最近轮次结论与下方代码现场为准）…\n"
-            ));
+            out.push_str(&format!("- …（中间省略 {omitted} 轮{}）…\n", fmt.omitted_suffix));
             for (offset, turn) in early[tail_start..].iter().enumerate() {
-                write_summary(&mut out, tail_start + offset, turn);
+                write_summary(out, tail_start + offset, turn);
             }
         } else {
             for (idx, turn) in early.iter().enumerate() {
-                write_summary(&mut out, idx, turn);
+                write_summary(out, idx, turn);
             }
         }
         out.push('\n');
     }
 
-    out.push_str("## 最近对话详情\n");
+    out.push_str(fmt.recent_heading);
     for (offset, turn) in turns[recent_start..].iter().enumerate() {
         let n = recent_start + offset + 1;
-        let author = turn
-            .assistant_author
-            .map(|k| k.name())
-            .unwrap_or("AI");
+        let msg_limit = if n == total {
+            fmt.final_turn_limit
+        } else {
+            MAX_FULL_MSG_CHARS
+        };
+        let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
         out.push_str(&format!("### 第 {n} 轮\n"));
         if !turn.user_text.is_empty() {
             out.push_str(&format!(
                 "**用户**：{}\n",
-                truncate_chars(&turn.user_text, MAX_FULL_MSG_CHARS)
+                truncate_chars(&turn.user_text, msg_limit)
             ));
         }
         if !turn.tool_summaries.is_empty() {
             out.push_str(&format!(
-                "**执行操作**：{}\n",
+                "**{}**：{}\n",
+                fmt.tool_label,
                 turn.tool_summaries.join("；")
             ));
         }
         if !turn.assistant_text.is_empty() {
             out.push_str(&format!(
                 "**{author}**：{}\n",
-                truncate_chars(&turn.assistant_text, MAX_FULL_MSG_CHARS)
+                truncate_chars(&turn.assistant_text, msg_limit)
             ));
         }
         out.push('\n');
     }
+}
+
+/// Builds an incremental `<handoff_context>` wire block for `target_agent` covering
+/// `timeline[from_index..]` plus live Git worktree state. Returns `None` when there is
+/// no unsynced conversation history to hand off.
+pub fn build_handoff_context(
+    timeline: &[TimelineItem],
+    from_index: usize,
+    target_agent: AgentKind,
+    worktree_branch: Option<&str>,
+    changed_files: &[ChangedFile],
+) -> Option<String> {
+    let turns = collect_turns(timeline, from_index, None);
+    if turns.is_empty() {
+        return None;
+    }
+
+    let is_incremental = from_index > 0;
+    let total = turns.len();
+
+    let mut out = String::new();
+    out.push_str("<handoff_context>\n");
+    if is_incremental {
+        out.push_str(&format!(
+            "你正在同一工作区中重新接管此会话（当前执行 Agent：{}）。以下是在你离开期间由其他 Agent 完成的 {total} 轮增量对话与当前代码状态，请直接承接上下文继续处理用户的最新指令，无需让用户重复描述。\n\n",
+            target_agent.name()
+        ));
+    } else {
+        out.push_str(&format!(
+            "你正在同一工作区中接管此会话（当前执行 Agent：{}）。以下是前序由其他 Agent 完成的 {total} 轮对话历史与当前代码状态，请直接承接上下文继续处理用户的最新指令，无需让用户重复描述。\n\n",
+            target_agent.name()
+        ));
+    }
+
+    append_tiered_turns(
+        &mut out,
+        &turns,
+        TieredTurnsFormat {
+            early_heading: "## 早期轮次摘要\n",
+            omitted_suffix: "较早对话，请以最近轮次结论与下方代码现场为准",
+            recent_heading: "## 最近对话详情\n",
+            tool_label: "执行操作",
+            final_turn_limit: MAX_FULL_MSG_CHARS,
+        },
+    );
 
     if worktree_branch.is_some() || !changed_files.is_empty() {
         out.push_str("## 当前工作区 Git 现场\n");
@@ -389,9 +414,9 @@ pub fn build_referenced_session_context(
     timeline: &[TimelineItem],
     cached_summary: Option<&str>,
 ) -> Option<String> {
-    let turns = collect_turns(timeline, 0, source_cwd);
     let summary_trimmed = cached_summary.map(str::trim).filter(|s| !s.is_empty());
-    if turns.is_empty() && summary_trimmed.is_none() {
+    let turn_count = count_handoff_turns(timeline, 0);
+    if turn_count == 0 && summary_trimmed.is_none() {
         return None;
     }
 
@@ -404,7 +429,7 @@ pub fn build_referenced_session_context(
     if !project_name.trim().is_empty() {
         out.push_str(&format!("- 所属项目: {}\n", project_name.trim()));
     }
-    out.push_str(&format!("- 对话轮数: {} 轮\n\n", turns.len()));
+    out.push_str(&format!("- 对话轮数: {turn_count} 轮\n\n"));
 
     if let Some(summary) = summary_trimmed {
         out.push_str("## AI 提炼结论与上下文摘要\n");
@@ -413,71 +438,18 @@ pub fn build_referenced_session_context(
         return Some(out);
     }
 
-    let total = turns.len();
-    let recent_start = total.saturating_sub(FULL_RECENT_TURNS);
-    if recent_start > 0 {
-        out.push_str("## 早期讨论摘要\n");
-        let early = &turns[..recent_start];
-        let write_summary = |buf: &mut String, idx: usize, turn: &LogicalTurn| {
-            let n = idx + 1;
-            let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
-            let u = single_line_truncate(&turn.user_text, MAX_SUMMARY_CHARS);
-            let a = single_line_truncate(&turn.assistant_text, MAX_SUMMARY_CHARS);
-            buf.push_str(&format!("- 第 {n} 轮 | 用户: {u}\n"));
-            if !a.is_empty() {
-                buf.push_str(&format!("  {author} 结论: {a}\n"));
-            }
-            if !turn.tool_summaries.is_empty() {
-                buf.push_str(&format!("  涉及操作: {}\n", turn.tool_summaries.join("；")));
-            }
-        };
-        if early.len() > MAX_EARLY_HEAD_TURNS + MAX_EARLY_TAIL_TURNS {
-            let tail_start = early.len() - MAX_EARLY_TAIL_TURNS;
-            let omitted = tail_start - MAX_EARLY_HEAD_TURNS;
-            for (idx, turn) in early[..MAX_EARLY_HEAD_TURNS].iter().enumerate() {
-                write_summary(&mut out, idx, turn);
-            }
-            out.push_str(&format!(
-                "- …（中间省略 {omitted} 轮较早讨论，请重点参考下方最终结论）…\n"
-            ));
-            for (offset, turn) in early[tail_start..].iter().enumerate() {
-                write_summary(&mut out, tail_start + offset, turn);
-            }
-        } else {
-            for (idx, turn) in early.iter().enumerate() {
-                write_summary(&mut out, idx, turn);
-            }
-        }
-        out.push('\n');
-    }
-
-    out.push_str("## 近期对话与最终结论\n");
-    for (offset, turn) in turns[recent_start..].iter().enumerate() {
-        let n = recent_start + offset + 1;
-        let is_final = n == total;
-        let msg_limit = if is_final { 4200 } else { MAX_FULL_MSG_CHARS };
-        let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
-        out.push_str(&format!("### 第 {n} 轮\n"));
-        if !turn.user_text.is_empty() {
-            out.push_str(&format!(
-                "**用户**：{}\n",
-                truncate_chars(&turn.user_text, msg_limit)
-            ));
-        }
-        if !turn.tool_summaries.is_empty() {
-            out.push_str(&format!(
-                "**涉及操作**：{}\n",
-                turn.tool_summaries.join("；")
-            ));
-        }
-        if !turn.assistant_text.is_empty() {
-            out.push_str(&format!(
-                "**{author}**：{}\n",
-                truncate_chars(&turn.assistant_text, msg_limit)
-            ));
-        }
-        out.push('\n');
-    }
+    let turns = collect_turns(timeline, 0, source_cwd);
+    append_tiered_turns(
+        &mut out,
+        &turns,
+        TieredTurnsFormat {
+            early_heading: "## 早期讨论摘要\n",
+            omitted_suffix: "较早讨论，请重点参考下方最终结论",
+            recent_heading: "## 近期对话与最终结论\n",
+            tool_label: "涉及操作",
+            final_turn_limit: 4200,
+        },
+    );
 
     if out.chars().count() > MAX_HANDOFF_TOTAL_CHARS {
         let trimmed = truncate_chars(&out, MAX_HANDOFF_TOTAL_CHARS);
