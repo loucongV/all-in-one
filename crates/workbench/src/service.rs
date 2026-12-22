@@ -1258,7 +1258,7 @@ impl WorkbenchService {
         }
         let timeline_len = target_snap.timeline.len();
         let title = target_snap.record.title.clone();
-        let branch = target_snap.record.worktree_branch.clone();
+        let source_cwd = target_snap.record.cwd.clone();
 
         let cached_hit = self
             .session_ref_summaries
@@ -1272,7 +1272,7 @@ impl WorkbenchService {
             return crate::build_referenced_session_context(
                 &title,
                 &project_name,
-                branch.as_deref(),
+                Some(&source_cwd),
                 &target_snap.timeline,
                 Some(&summary),
             );
@@ -1296,6 +1296,7 @@ impl WorkbenchService {
                     requester_session_id,
                     &title,
                     &project_name,
+                    &source_cwd,
                     &target_snap.timeline,
                 )
                 .await
@@ -1318,7 +1319,7 @@ impl WorkbenchService {
                     return crate::build_referenced_session_context(
                         &title,
                         &project_name,
-                        branch.as_deref(),
+                        Some(&source_cwd),
                         &target_snap.timeline,
                         Some(&summary),
                     );
@@ -1343,7 +1344,7 @@ impl WorkbenchService {
         crate::build_referenced_session_context(
             &title,
             &project_name,
-            branch.as_deref(),
+            Some(&source_cwd),
             &target_snap.timeline,
             None,
         )
@@ -1354,10 +1355,12 @@ impl WorkbenchService {
         requester_session_id: &str,
         title: &str,
         project_name: &str,
+        source_cwd: &str,
         timeline: &[TimelineItem],
     ) -> Result<String> {
-        let prompt_text = crate::build_session_distill_prompt(title, project_name, timeline)
-            .context("引用会话无有效内容")?;
+        let prompt_text =
+            crate::build_session_distill_prompt(title, project_name, Some(source_cwd), timeline)
+                .context("引用会话无有效内容")?;
         let req_snap = self
             .session_snapshot(requester_session_id)
             .context("当前会话不存在")?;

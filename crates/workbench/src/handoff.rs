@@ -122,7 +122,11 @@ struct LogicalTurn {
     tool_summaries: Vec<String>,
 }
 
-fn collect_turns(timeline: &[TimelineItem], from_index: usize) -> Vec<LogicalTurn> {
+fn collect_turns(
+    timeline: &[TimelineItem],
+    from_index: usize,
+    source_cwd: Option<&str>,
+) -> Vec<LogicalTurn> {
     let start = from_index.min(timeline.len());
     let mut turns: Vec<LogicalTurn> = Vec::new();
     let mut current: Option<LogicalTurn> = None;
@@ -170,10 +174,10 @@ fn collect_turns(timeline: &[TimelineItem], from_index: usize) -> Vec<LogicalTur
                 if let Some(turn) = current.as_mut() {
                     let base = tc.title.as_deref().unwrap_or(&tc.name);
                     let label = if !tc.locations.is_empty() {
-                        let paths: Vec<&str> = tc
+                        let paths: Vec<String> = tc
                             .locations
                             .iter()
-                            .map(|loc| loc.path.as_str())
+                            .map(|loc| relativize_tool_path(&loc.path, source_cwd))
                             .collect();
                         format!("{base} ({})", paths.join(", "))
                     } else {
@@ -205,7 +209,7 @@ fn collect_turns(timeline: &[TimelineItem], from_index: usize) -> Vec<LogicalTur
 
 /// Counts how many completed/partial conversational turns exist in `timeline[from_index..]`.
 pub fn count_handoff_turns(timeline: &[TimelineItem], from_index: usize) -> usize {
-    collect_turns(timeline, from_index).len()
+    collect_turns(timeline, from_index, None).len()
 }
 
 /// Builds an incremental `<handoff_context>` wire block for `target_agent` covering
@@ -218,7 +222,7 @@ pub fn build_handoff_context(
     worktree_branch: Option<&str>,
     changed_files: &[ChangedFile],
 ) -> Option<String> {
-    let turns = collect_turns(timeline, from_index);
+    let turns = collect_turns(timeline, from_index, None);
     if turns.is_empty() {
         return None;
     }
@@ -352,11 +356,11 @@ pub fn build_handoff_summary_prompt(target_agent: AgentKind) -> String {
 pub fn build_referenced_session_context(
     title: &str,
     project_name: &str,
-    worktree_branch: Option<&str>,
+    source_cwd: Option<&str>,
     timeline: &[TimelineItem],
     cached_summary: Option<&str>,
 ) -> Option<String> {
-    let turns = collect_turns(timeline, 0);
+    let turns = collect_turns(timeline, 0, source_cwd);
     let summary_trimmed = cached_summary.map(str::trim).filter(|s| !s.is_empty());
     if turns.is_empty() && summary_trimmed.is_none() {
         return None;
@@ -364,12 +368,12 @@ pub fn build_referenced_session_context(
 
     let mut out = String::new();
     out.push_str("<referenced_session>\n");
+    out.push_str(
+        "注意：以下内容仅作为前序讨论与结论参考；所有文件读写与命令执行必须严格在当前会话的工作目录内进行。如原文出现其他 Worktree 或旧目录绝对路径，请忽略其目录前缀、仅操作当前工作区内的对应文件。\n",
+    );
     out.push_str(&format!("- 引用会话: {title}\n"));
     if !project_name.trim().is_empty() {
         out.push_str(&format!("- 所属项目: {}\n", project_name.trim()));
-    }
-    if let Some(branch) = worktree_branch.filter(|b| !b.trim().is_empty()) {
-        out.push_str(&format!("- 原会话分支: `{branch}`\n"));
     }
     out.push_str(&format!("- 对话轮数: {} 轮\n\n", turns.len()));
 
@@ -459,14 +463,17 @@ pub fn build_referenced_session_context(
 pub fn build_session_distill_prompt(
     title: &str,
     project_name: &str,
+    source_cwd: Option<&str>,
     timeline: &[TimelineItem],
 ) -> Option<String> {
-    let transcript = build_referenced_session_context(title, project_name, None, timeline, None)?;
+    let transcript =
+        build_referenced_session_context(title, project_name, source_cwd, timeline, None)?;
     Some(format!(
         "请将下方历史会话记录提炼为一份精炼、高信息密度的结构化交接摘要，供另一个新会话直接复用并开始开发。\n\
          严格要求：\n\
          - 只输出纯文本 Markdown 摘要，禁止调用任何工具、禁止读取或修改任何文件、禁止执行任何命令。\n\
          - 重点保留最终敲定的结论与约束，过滤已被推翻的早期尝试。\n\
+         - 涉及的文件路径一律使用项目内相对路径（如 src/foo.ts），不要输出绝对路径或旧 Worktree 目录。\n\
          - 请按以下 4 点组织：\n\
            1. 最终确认的目标与方案结论\n\
            2. 关键约束、边界条件与已达成共识\n\
@@ -474,6 +481,21 @@ pub fn build_session_distill_prompt(
            4. 待执行的开发步骤或注意事项\n\n\
          {transcript}"
     ))
+}
+
+fn relativize_tool_path(path: &str, source_cwd: Option<&str>) -> String {
+    let Some(cwd) = source_cwd.map(str::trim).filter(|c| !c.is_empty()) else {
+        return path.to_owned();
+    };
+    if let Ok(rel) = std::path::Path::new(path).strip_prefix(cwd) {
+        let s = rel.to_string_lossy();
+        return if s.is_empty() {
+            ".".to_owned()
+        } else {
+            s.into_owned()
+        };
+    }
+    path.to_owned()
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -602,19 +624,37 @@ mod tests {
         let ref_cached = build_referenced_session_context(
             "架构讨论",
             "金融",
-            Some("feat/arch"),
+            Some("/home/liqin/.aio/worktrees/erp/old-wt"),
             &timeline,
             Some("1. 采用事件驱动方案"),
         )
         .expect("cached ref");
         assert!(ref_cached.contains("架构讨论"));
         assert!(ref_cached.contains("采用事件驱动方案"));
+        assert!(ref_cached.contains("必须严格在当前会话的工作目录内进行"));
         assert!(!ref_cached.contains("第 40 轮"));
 
         let ref_local = build_referenced_session_context("架构讨论", "金融", None, &timeline, None)
             .expect("local ref");
         assert!(ref_local.contains("中间省略 21 轮"));
         assert!(ref_local.contains("### 第 40 轮"));
-        assert!(build_session_distill_prompt("架构讨论", "金融", &timeline).is_some());
+        let distill = build_session_distill_prompt("架构讨论", "金融", None, &timeline)
+            .expect("distill prompt");
+        assert!(distill.contains("项目内相对路径"));
+
+        assert_eq!(
+            relativize_tool_path(
+                "/home/liqin/.aio/worktrees/erp/wt1/src/layout.ts",
+                Some("/home/liqin/.aio/worktrees/erp/wt1")
+            ),
+            "src/layout.ts"
+        );
+        assert_eq!(
+            relativize_tool_path(
+                "/home/liqin/.aio/worktrees/erp/wt1-other/src/layout.ts",
+                Some("/home/liqin/.aio/worktrees/erp/wt1")
+            ),
+            "/home/liqin/.aio/worktrees/erp/wt1-other/src/layout.ts"
+        );
     }
 }
