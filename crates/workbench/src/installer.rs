@@ -18,6 +18,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentInstallSpec {
     pub kind: AgentKind,
+    /// Concise single-line positioning label shown in onboarding / installer rows.
+    pub tagline: &'static str,
     /// Human-readable command shown transparently to the user before/during installation.
     pub display_command: String,
     /// Executable invoked inside the target `ExecutionEnv`.
@@ -74,6 +76,7 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
             let ps_cmd = "irm https://antigravity.google/cli/install.ps1 | iex";
             AgentInstallSpec {
                 kind,
+                tagline: "Google Antigravity CLI · Gemini 系列模型",
                 display_command: ps_cmd.to_owned(),
                 program: "powershell.exe".to_owned(),
                 args: vec![
@@ -91,6 +94,7 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
             let sh_cmd = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
             AgentInstallSpec {
                 kind,
+                tagline: "Google Antigravity CLI · Gemini 系列模型",
                 display_command: sh_cmd.to_owned(),
                 program: "bash".to_owned(),
                 args: vec!["-lc".to_owned(), sh_cmd.to_owned()],
@@ -102,6 +106,7 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
             let ps_cmd = "irm https://chatgpt.com/codex/install.ps1 | iex";
             AgentInstallSpec {
                 kind,
+                tagline: "OpenAI Codex CLI · GPT / o 系列模型",
                 display_command: ps_cmd.to_owned(),
                 program: "powershell.exe".to_owned(),
                 args: vec![
@@ -119,6 +124,7 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
             let sh_cmd = "curl -fsSL https://chatgpt.com/codex/install.sh | sh";
             AgentInstallSpec {
                 kind,
+                tagline: "OpenAI Codex CLI · GPT / o 系列模型",
                 display_command: sh_cmd.to_owned(),
                 program: "bash".to_owned(),
                 args: vec!["-lc".to_owned(), sh_cmd.to_owned()],

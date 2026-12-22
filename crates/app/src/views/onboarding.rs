@@ -105,12 +105,6 @@ impl OnboardingState {
         self.cards.entry(kind).or_default()
     }
 
-    pub fn any_installed(&self) -> bool {
-        self.cards
-            .values()
-            .any(|card| card.phase == InstallPhase::Installed)
-    }
-
     pub fn any_installing(&self) -> bool {
         self.cards
             .values()
@@ -260,6 +254,7 @@ impl AioApp {
                             card.phase = InstallPhase::Installed;
                             card.binary_path = Some(binary_path.clone());
                             card.version = version;
+                            card.logs.clear();
                             card.task = None;
                             app.activate_installed_agent(kind, &env, binary_path, cx);
                         }
@@ -456,6 +451,7 @@ impl AioApp {
 
     /// Full-screen welcome & one-click Agent installation view shown on first launch when no
     /// Agent CLI is detected (and also reopenable from Settings → "安装向导").
+    /// Uses a lightweight, single-column data-driven list so scaling from 2 to 10+ Agents stays clean.
     pub fn render_onboarding_view(
         &self,
         _window: &mut Window,
@@ -463,11 +459,19 @@ impl AioApp {
     ) -> impl IntoElement {
         let env = self.onboarding.env.clone();
         let settings = self.service.agent_settings();
-        let any_installed = self.onboarding.any_installed();
-        let any_signed_in = AgentKind::ALL.into_iter().any(|k| {
-            let card = self.onboarding.card(k);
-            card.phase == InstallPhase::Installed && card.signed_in == Some(true)
-        });
+        let installed_count = AgentKind::ALL
+            .into_iter()
+            .filter(|k| self.onboarding.card(*k).phase == InstallPhase::Installed)
+            .count();
+        let ready_count = AgentKind::ALL
+            .into_iter()
+            .filter(|k| {
+                let card = self.onboarding.card(*k);
+                card.phase == InstallPhase::Installed && card.signed_in == Some(true)
+            })
+            .count();
+        let any_installed = installed_count > 0;
+        let any_signed_in = ready_count > 0;
         let any_installing = self.onboarding.any_installing();
 
         let env_options: Vec<(ExecutionEnv, String)> = {
@@ -489,33 +493,35 @@ impl AioApp {
         let header = div()
             .w_full()
             .flex()
-            .flex_col()
-            .items_center()
-            .gap_2p5()
-            .child(badge("首次使用引导", BadgeTone::Blue))
+            .items_end()
+            .justify_between()
+            .flex_wrap()
+            .gap_3()
             .child(
                 div()
-                    .text_size(fs(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT_PRIMARY))
-                    .child("选择并安装你的 AI 智能体"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(fs(20.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("配置 AI 智能体"),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(12.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("安装任意一个即可开始使用，后续可随时在「设置 → 智能体」中增减。"),
+                    ),
             )
             .child(
                 div()
-                    .max_w(px(580.0))
-                    .text_center()
-                    .text_size(fs(13.0))
-                    .text_color(c(TEXT_SECONDARY))
-                    .child("安装 Agy 或 Codex 中的任意一个即可开始协作，之后也可在「设置 → 智能体」中随时补装或切换。"),
-            )
-            .child(
-                div()
-                    .mt_2()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .flex_wrap()
-                    .gap_2()
+                    .gap_1p5()
                     .when(env_options.len() > 1, |row| {
                         row.child(
                             div()
@@ -526,7 +532,7 @@ impl AioApp {
                                 .border_color(c(BORDER_SUBTLE))
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_0p5()
                                 .children(env_options.into_iter().map(|(opt_env, opt_label)| {
                                     let active = opt_env == env;
                                     div()
@@ -535,7 +541,7 @@ impl AioApp {
                                             opt_env.label()
                                         )))
                                         .px_2p5()
-                                        .py(px(4.0))
+                                        .py(px(3.5))
                                         .rounded_md()
                                         .cursor_pointer()
                                         .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
@@ -563,11 +569,8 @@ impl AioApp {
                             .xsmall()
                             .ghost()
                             .icon(IconName::RefreshCw)
-                            .label(if self.onboarding.probing {
-                                "检测中…"
-                            } else {
-                                "重新检测"
-                            })
+                            .loading(self.onboarding.probing)
+                            .tooltip("重新检测当前环境的 CLI 状态")
                             .disabled(self.onboarding.probing || any_installing)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let env = this.onboarding.env.clone();
@@ -576,20 +579,37 @@ impl AioApp {
                     ),
             );
 
-        let cards_row = div()
+        let agent_rows = div()
+            .id("onboarding-agent-list")
             .w_full()
+            .max_h(px(440.0))
+            .overflow_y_scroll()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
             .flex()
-            .flex_wrap()
-            .gap_4()
-            .children(AgentKind::ALL.into_iter().map(|kind| {
-                self.render_onboarding_agent_card(kind, settings.default == kind, cx)
+            .flex_col()
+            .children(AgentKind::ALL.into_iter().enumerate().map(|(idx, kind)| {
+                self.render_onboarding_agent_row(
+                    kind,
+                    idx > 0,
+                    settings.default == kind,
+                    installed_count > 1,
+                    cx,
+                )
             }));
+
+        let footer_summary = if ready_count > 0 {
+            format!("已就绪 {ready_count} / {}", AgentKind::ALL.len())
+        } else if installed_count > 0 {
+            format!("已安装 {installed_count} / {}，建议先完成登录", AgentKind::ALL.len())
+        } else {
+            format!("当前环境：{}", env.label())
+        };
 
         let footer = div()
             .w_full()
-            .pt_3()
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
             .flex()
             .items_center()
             .justify_between()
@@ -598,13 +618,7 @@ impl AioApp {
                 div()
                     .text_size(fs(12.0))
                     .text_color(c(TEXT_MUTED))
-                    .child(if any_signed_in {
-                        "智能体已就绪，点击右侧按钮立即进入工作台。"
-                    } else if any_installed {
-                        "智能体已安装；建议点击卡片中的「立即登录」完成账号授权，也可稍后登录。"
-                    } else {
-                        "点击上方任一卡片的「一键安装」自动下载官方 CLI，安装期间可随时取消。"
-                    }),
+                    .child(footer_summary),
             )
             .child(
                 div()
@@ -683,7 +697,7 @@ impl AioApp {
                                         .text_color(c(TEXT_PRIMARY))
                                         .truncate()
                                         .child(format!(
-                                            "终端登录 {}（{}）· 请按终端指引完成浏览器授权或输入凭据",
+                                            "终端登录 {}（{}）· 完成后点击右侧「检测登录状态」",
                                             login_kind.name(),
                                             login_env.label()
                                         )),
@@ -752,63 +766,32 @@ impl AioApp {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(860.0))
+                            .max_w(px(640.0))
                             .flex()
                             .flex_col()
-                            .gap_6()
+                            .gap_5()
                             .child(header)
-                            .child(cards_row)
+                            .child(agent_rows)
                             .child(footer),
                     ),
             )
             .when_some(login_drawer, |d, drawer| d.child(drawer))
     }
 
-    fn render_onboarding_agent_card(
+    /// Data-driven compact row for any registered `AgentKind`. Keeps idle rows to ~56px and
+    /// progressively reveals logs/errors inline only while installing or when an install fails.
+    fn render_onboarding_agent_row(
         &self,
         kind: AgentKind,
+        top_divider: bool,
         is_default: bool,
+        show_set_default: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let mono_font = cx.theme().mono_font_family.clone();
         let env = self.onboarding.env.clone();
         let card = self.onboarding.card(kind);
         let spec = install_spec_for(kind, &env);
-        let (subtitle, summary_points): (&str, [&str; 2]) = match kind {
-            AgentKind::Agy => (
-                "Google Antigravity CLI · ACP 协议",
-                [
-                    "支持 Gemini 系列推理模型与工具调用",
-                    "独立二进制免 Node.js，Google 账号 OAuth 一键登录",
-                ],
-            ),
-            AgentKind::Codex => (
-                "OpenAI Codex CLI · App Server 协议",
-                [
-                    "支持 GPT / o 系列代码模型与多级沙箱审批",
-                    "官方独立安装包，支持 ChatGPT 账号或 API Key 登录",
-                ],
-            ),
-        };
-
-        let (status_label, status_tone) = match &card.phase {
-            InstallPhase::Checking => ("检测中…", BadgeTone::Neutral),
-            InstallPhase::NotInstalled => ("未安装", BadgeTone::Neutral),
-            InstallPhase::Installing => ("安装中…", BadgeTone::Blue),
-            InstallPhase::Failed(_) => ("安装失败", BadgeTone::Red),
-            InstallPhase::Installed => match card.signed_in {
-                Some(true) => ("已就绪", BadgeTone::Green),
-                Some(false) => ("已安装 · 待登录", BadgeTone::Amber),
-                None => ("已安装", BadgeTone::Green),
-            },
-        };
-
-        let border_col = match &card.phase {
-            InstallPhase::Installing => ACCENT_BLUE,
-            InstallPhase::Installed if card.signed_in == Some(true) => ACCENT_GREEN,
-            InstallPhase::Failed(_) => ACCENT_RED,
-            _ => BORDER_SUBTLE,
-        };
 
         let copy_cmd = spec.display_command.clone();
         let copy_key = format!("onboarding-cmd-{}", kind.id());
@@ -817,57 +800,218 @@ impl AioApp {
         let login_env = env.clone();
         let auth_env = env.clone();
         let resolved_bin = card.binary_path.clone();
-        let version_text = card
-            .version
-            .as_deref()
-            .map(|v| format!("版本 {v}"))
-            .unwrap_or_else(|| "已检测到可执行文件".to_owned());
 
-        div()
-            .id(SharedString::from(format!("onboarding-card-{}", kind.id())))
-            .flex_1()
-            .min_w(px(340.0))
-            .p_5()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(border_col))
-            .flex()
-            .flex_col()
-            .gap_4()
-            // Top title + status badge
-            .child(
+        let secondary_line = match &card.phase {
+            InstallPhase::Installed => match card.version.as_deref() {
+                Some(ver) => format!("v{ver} · {}", spec.tagline),
+                None => spec.tagline.to_owned(),
+            },
+            _ => spec.tagline.to_owned(),
+        };
+        let row_tooltip = card
+            .binary_path
+            .clone()
+            .unwrap_or_else(|| format!("安装命令：{}", spec.display_command));
+        let show_progress = matches!(card.phase, InstallPhase::Installing | InstallPhase::Failed(_))
+            || (!card.logs.is_empty() && card.phase != InstallPhase::Installed);
+
+        let right_actions = match &card.phase {
+            InstallPhase::Checking => div()
+                .text_xs()
+                .text_color(c(TEXT_MUTED))
+                .child("检测中…")
+                .into_any_element(),
+            InstallPhase::NotInstalled => {
+                let cmd_tip = format!("复制安装命令：{}", spec.display_command);
                 div()
                     .flex()
-                    .items_start()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        Button::new(SharedString::from(format!("onboarding-copy-{}", kind.id())))
+                            .xsmall()
+                            .ghost()
+                            .icon(if copied { IconName::Check } else { IconName::Copy })
+                            .tooltip(cmd_tip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_text_with_feedback(
+                                    copy_key.clone(),
+                                    copy_cmd.clone(),
+                                    Some("已复制官方安装命令"),
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        compact_primary_button(SharedString::from(format!(
+                            "onboarding-install-{}",
+                            kind.id()
+                        )))
+                        .icon(IconName::Download)
+                        .label("一键安装")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_agent_install(kind, install_env.clone(), cx);
+                        })),
+                    )
+                    .into_any_element()
+            }
+            InstallPhase::Installing => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(c(ACCENT_BLUE))
+                        .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_BLUE)))
+                        .child("安装中…"),
+                )
+                .child(
+                    compact_ghost_button(SharedString::from(format!(
+                        "onboarding-cancel-{}",
+                        kind.id()
+                    )))
+                    .label("取消")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cancel_agent_install(kind, cx);
+                    })),
+                )
+                .into_any_element(),
+            InstallPhase::Failed(_) => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c(ACCENT_RED))
+                        .child("安装失败"),
+                )
+                .child(
+                    compact_button(SharedString::from(format!(
+                        "onboarding-retry-{}",
+                        kind.id()
+                    )))
+                    .icon(IconName::RefreshCw)
+                    .label("重试")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_agent_install(kind, install_env.clone(), cx);
+                    })),
+                )
+                .into_any_element(),
+            InstallPhase::Installed => {
+                if card.signed_in == Some(true) {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(show_set_default && !is_default, |r| {
+                            r.child(
+                                compact_ghost_button(SharedString::from(format!(
+                                    "onboarding-set-default-{}",
+                                    kind.id()
+                                )))
+                                .label("设为默认")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut s = this.service.agent_settings();
+                                    if let Some(cfg) = s.agents.get_mut(&kind) {
+                                        cfg.enabled = true;
+                                    }
+                                    s.default = kind;
+                                    let _ = this.service.save_agent_settings(s);
+                                    cx.notify();
+                                })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(c(ACCENT_GREEN))
+                                .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_GREEN)))
+                                .child("已就绪"),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            compact_ghost_button(SharedString::from(format!(
+                                "onboarding-check-auth-{}",
+                                kind.id()
+                            )))
+                            .label(if card.checking_auth { "检测中…" } else { "检测" })
+                            .disabled(card.checking_auth)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.check_onboarding_agent_auth(kind, auth_env.clone(), cx);
+                            })),
+                        )
+                        .child(
+                            compact_button(SharedString::from(format!(
+                                "onboarding-login-{}",
+                                kind.id()
+                            )))
+                            .icon(IconName::Terminal)
+                            .label("登录")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.launch_agent_login_in_terminal(
+                                    kind,
+                                    login_env.clone(),
+                                    resolved_bin.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                        )
+                        .into_any_element()
+                }
+            }
+        };
+
+        div()
+            .id(SharedString::from(format!("onboarding-row-{}", kind.id())))
+            .w_full()
+            .when(top_divider, |d| d.border_t_1().border_color(c(BORDER_SUBTLE)))
+            .px_4()
+            .py_3p5()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap_4()
                     .child(
                         div()
+                            .id(SharedString::from(format!("onboarding-meta-{}", kind.id())))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_3()
-                            .min_w_0()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(row_tooltip.clone())
+                                    .max_w(px(520.0))
+                                    .build(window, cx)
+                            })
+                            .child(div().flex_shrink_0().child(agent_icon(kind, 22.0)))
                             .child(
                                 div()
-                                    .w(px(38.0))
-                                    .h(px(38.0))
-                                    .rounded_lg()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(agent_icon(kind, 22.0)),
-                            )
-                            .child(
-                                div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
-                                    .min_w_0()
                                     .child(
                                         div()
                                             .flex()
@@ -875,7 +1019,7 @@ impl AioApp {
                                             .gap_1p5()
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_size(fs(13.5))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(kind.name()),
@@ -887,313 +1031,57 @@ impl AioApp {
                                     )
                                     .child(
                                         div()
+                                            .truncate()
                                             .text_size(fs(11.5))
                                             .text_color(c(TEXT_MUTED))
-                                            .truncate()
-                                            .child(subtitle),
+                                            .child(secondary_line),
                                     ),
                             ),
                     )
-                    .child(badge(status_label, status_tone)),
+                    .child(div().flex_shrink_0().child(right_actions)),
             )
-            // Highlights
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .children(summary_points.into_iter().map(|line| {
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .text_size(fs(12.0))
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(
-                                div()
-                                    .mt(px(6.0))
-                                    .size(px(4.5))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(c(TEXT_MUTED)),
-                            )
-                            .child(div().flex_1().min_w_0().child(line))
-                    })),
-            )
-            // Official command preview (always transparent)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(c(BG_CANVAS))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child({
-                        let tip_cmd = spec.display_command.clone();
-                        div()
-                            .id(SharedString::from(format!("onboarding-cmd-tip-{}", kind.id())))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono_font.clone())
-                            .text_size(fs(11.0))
-                            .text_color(c(TEXT_SECONDARY))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(tip_cmd.clone()).max_w(px(520.0)).build(window, cx)
-                            })
-                            .child(spec.display_command.clone())
-                    })
-                    .child(
-                        Button::new(SharedString::from(format!("onboarding-copy-{}", kind.id())))
-                            .xsmall()
-                            .ghost()
-                            .icon(if copied { IconName::Check } else { IconName::Copy })
-                            .tooltip("复制官方安装命令")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_text_with_feedback(
-                                    copy_key.clone(),
-                                    copy_cmd.clone(),
-                                    Some("已复制安装命令"),
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-            // Installed binary path info
-            .when(card.phase == InstallPhase::Installed, |d| {
-                let path_str = card
-                    .binary_path
-                    .clone()
-                    .unwrap_or_else(|| kind.id().to_owned());
-                let tip_path = path_str.clone();
-                d.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
+            // Progressive disclosure: only show error/live logs inline while installing or failed.
+            .when(show_progress, |d| {
+                d.when_some(
+                    match &card.phase {
+                        InstallPhase::Failed(err) => Some(err.clone()),
+                        _ => None,
+                    },
+                    |inner, err| {
+                        inner.child(
                             div()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_md()
+                                .bg(c(ACCENT_RED_BG))
                                 .text_size(fs(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(version_text),
+                                .text_color(c(ACCENT_RED))
+                                .child(err),
                         )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "onboarding-bin-path-{}",
-                                    kind.id()
-                                )))
-                                .truncate()
-                                .text_ellipsis_middle()
-                                .font_family(mono_font.clone())
-                                .text_size(fs(10.5))
-                                .text_color(c(TEXT_MUTED))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(tip_path.clone())
-                                        .max_w(px(520.0))
-                                        .build(window, cx)
-                                })
-                                .child(path_str),
-                        ),
+                    },
                 )
-            })
-            // Failure banner
-            .when_some(
-                match &card.phase {
-                    InstallPhase::Failed(err) => Some(err.clone()),
-                    _ => None,
-                },
-                |d, err| {
-                    d.child(
+                .when(!card.logs.is_empty(), |inner| {
+                    inner.child(
                         div()
-                            .px_3()
+                            .id(SharedString::from(format!("onboarding-log-{}", kind.id())))
+                            .h(px(104.0))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .px_2p5()
                             .py_2()
-                            .rounded_lg()
-                            .bg(c(ACCENT_RED_BG))
+                            .rounded_md()
+                            .bg(c(BG_CANVAS))
                             .border_1()
-                            .border_color(c(ACCENT_RED))
-                            .text_size(fs(11.5))
-                            .text_color(c(ACCENT_RED))
-                            .child(err),
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .font_family(mono_font)
+                            .text_size(fs(10.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .children(card.logs.iter().cloned().map(|line| div().child(line))),
                     )
-                },
-            )
-            // Live streaming log box during install or after failure
-            .when(!card.logs.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("onboarding-log-{}", kind.id())))
-                        .h(px(118.0))
-                        .w_full()
-                        .overflow_y_scroll()
-                        .px_2p5()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(c(BG_CANVAS))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .font_family(mono_font)
-                        .text_size(fs(10.5))
-                        .text_color(c(TEXT_SECONDARY))
-                        .children(card.logs.iter().cloned().map(|line| div().child(line))),
-                )
+                })
             })
-            // Card action row
-            .child(
-                div()
-                    .mt_auto()
-                    .pt_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(match &card.phase {
-                        InstallPhase::Checking => action_button(SharedString::from(format!(
-                            "onboarding-checking-{}",
-                            kind.id()
-                        )))
-                        .secondary()
-                        .w_full()
-                        .label("正在检测环境…")
-                        .disabled(true)
-                        .into_any_element(),
-                        InstallPhase::NotInstalled => action_button(SharedString::from(format!(
-                            "onboarding-install-{}",
-                            kind.id()
-                        )))
-                        .primary()
-                        .w_full()
-                        .icon(IconName::Download)
-                        .label(format!("一键安装 {}", kind.name()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_agent_install(kind, install_env.clone(), cx);
-                        }))
-                        .into_any_element(),
-                        InstallPhase::Installing => action_button(SharedString::from(format!(
-                            "onboarding-cancel-{}",
-                            kind.id()
-                        )))
-                        .secondary()
-                        .w_full()
-                        .label("取消安装")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cancel_agent_install(kind, cx);
-                        }))
-                        .into_any_element(),
-                        InstallPhase::Failed(_) => action_button(SharedString::from(format!(
-                            "onboarding-retry-{}",
-                            kind.id()
-                        )))
-                        .primary()
-                        .w_full()
-                        .icon(IconName::RefreshCw)
-                        .label(format!("重试安装 {}", kind.name()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_agent_install(kind, install_env.clone(), cx);
-                        }))
-                        .into_any_element(),
-                        InstallPhase::Installed => {
-                            if card.signed_in == Some(true) {
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .text_xs()
-                                            .text_color(c(ACCENT_GREEN))
-                                            .child(icon(IconName::Check, 13.5))
-                                            .child("已登录并就绪"),
-                                    )
-                                    .when(!is_default, |r| {
-                                        r.child(
-                                            action_button(SharedString::from(format!(
-                                                "onboarding-set-default-{}",
-                                                kind.id()
-                                            )))
-                                            .secondary()
-                                            .label("设为默认")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut s = this.service.agent_settings();
-                                                if let Some(cfg) = s.agents.get_mut(&kind) {
-                                                    cfg.enabled = true;
-                                                }
-                                                s.default = kind;
-                                                let _ = this.service.save_agent_settings(s);
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        action_button(SharedString::from(format!(
-                                            "onboarding-login-{}",
-                                            kind.id()
-                                        )))
-                                        .primary()
-                                        .flex_1()
-                                        .icon(IconName::Terminal)
-                                        .label("立即登录")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.launch_agent_login_in_terminal(
-                                                kind,
-                                                login_env.clone(),
-                                                resolved_bin.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        action_button(SharedString::from(format!(
-                                            "onboarding-check-auth-{}",
-                                            kind.id()
-                                        )))
-                                        .secondary()
-                                        .label(if card.checking_auth {
-                                            "检测中…"
-                                        } else {
-                                            "检测登录"
-                                        })
-                                        .disabled(card.checking_auth)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.check_onboarding_agent_auth(
-                                                kind,
-                                                auth_env.clone(),
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .into_any_element()
-                            }
-                        }
-                    }),
-            )
     }
 }
