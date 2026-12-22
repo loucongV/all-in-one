@@ -936,41 +936,7 @@ impl AioApp {
             }
         };
 
-        let running_status_text: Option<String> = if is_running {
-            match snap.record.status {
-                SessionStatus::Connecting => Some("连接中...".to_string()),
-                SessionStatus::WaitingPermission => Some("等待审批...".to_string()),
-                _ => {
-                    let active_tool = snap.timeline.iter().rev().find_map(|item| match item {
-                        TimelineItem::ToolCall(tc)
-                            if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
-                        {
-                            let raw_title = tc
-                                .title
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or(&tc.name);
-                            let title = single_line_preview(raw_title, 80);
-                            Some(format!("执行 · {title}"))
-                        }
-                        _ => None,
-                    });
-                    if active_tool.is_some() {
-                        active_tool
-                    } else {
-                        // Hide "思考中..." once the assistant has started streaming reply text at the tail.
-                        let streaming_answer = matches!(
-                            snap.timeline.last(),
-                            Some(TimelineItem::AssistantMessage { text, .. })
-                                if !text.trim().is_empty()
-                        );
-                        (!streaming_answer).then(|| "思考中...".to_string())
-                    }
-                }
-            }
-        } else {
-            None
-        };
+        let running_status_text = derive_running_status_text(snap.record.status, &snap.timeline);
 
         // Build lightweight virtualized block descriptors (O(N) slice scan, zero GPUI elements)
         // and sync `ListState` incrementally so scrolling & streaming never reset scroll position.
@@ -1527,6 +1493,153 @@ mod tests {
                 remeasure: Some(2..3),
             }
         );
+    }
+
+    #[test]
+    fn running_status_stays_visible_while_waiting_on_background_subagents_or_streaming() {
+        use super::derive_running_status_text;
+        use aio_workbench::SessionStatus;
+
+        let mut subagent_tc = sample_tool("tool", "completed");
+        subagent_tc = match subagent_tc {
+            TimelineItem::ToolCall(mut tc) => {
+                tc.raw_output = Some("Created the following subagent:\n{\"conversationId\":\"abc\"}".into());
+                TimelineItem::ToolCall(tc)
+            }
+            other => other,
+        };
+
+        let timeline = vec![
+            TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "先做深度调研".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            subagent_tc.clone(),
+            subagent_tc.clone(),
+            subagent_tc.clone(),
+            subagent_tc,
+            TimelineItem::AssistantMessage {
+                id: "a1".into(),
+                text: "已启动 4 个并行深度调研分支...".into(),
+            },
+        ];
+
+        assert_eq!(
+            derive_running_status_text(SessionStatus::Running, &timeline).as_deref(),
+            Some("后台子任务执行中 · 4 个子代理...")
+        );
+        assert_eq!(
+            derive_running_status_text(SessionStatus::Idle, &timeline),
+            None
+        );
+
+        let streaming = vec![
+            TimelineItem::UserMessage {
+                id: "u2".into(),
+                text: "hi".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::AssistantMessage {
+                id: "a2".into(),
+                text: "正在分析...".into(),
+            },
+        ];
+        assert_eq!(
+            derive_running_status_text(SessionStatus::Running, &streaming).as_deref(),
+            Some("回复生成中...")
+        );
+    }
+}
+
+fn is_subagent_tool(tc: &aio_agent::ToolCallState) -> bool {
+    let name_lower = tc.name.to_ascii_lowercase();
+    if name_lower.contains("subagent")
+        || name_lower.contains("swarm")
+        || name_lower.contains("workflow")
+    {
+        return true;
+    }
+    if tc.title.as_deref().is_some_and(|t| {
+        let lower = t.to_ascii_lowercase();
+        lower.contains("subagent") || lower.contains("workflow") || t.contains("子代理")
+    }) {
+        return true;
+    }
+    tc.raw_output
+        .as_deref()
+        .is_some_and(|out| out.contains("Created the following subagent"))
+}
+
+fn is_background_task_tool(tc: &aio_agent::ToolCallState) -> bool {
+    tc.raw_output.as_deref().is_some_and(|out| {
+        out.contains("running as a background task") || out.contains("running in the background")
+    })
+}
+
+/// Derives the live tail status pill text whenever a session is actively executing.
+/// Always returns `Some(...)` while `Connecting`, `WaitingPermission`, or `Running` so
+/// waiting on background subagents / async commands after an interim message never looks idle.
+fn derive_running_status_text(
+    status: SessionStatus,
+    timeline: &[TimelineItem],
+) -> Option<String> {
+    match status {
+        SessionStatus::Connecting => Some("连接中...".to_string()),
+        SessionStatus::WaitingPermission => Some("等待审批...".to_string()),
+        SessionStatus::Running => {
+            let turn_start = timeline
+                .iter()
+                .rposition(|item| matches!(item, TimelineItem::UserMessage { .. }))
+                .map_or(0, |ix| ix + 1);
+            let current_turn = &timeline[turn_start..];
+
+            if let Some(active_tool) = current_turn.iter().rev().find_map(|item| match item {
+                TimelineItem::ToolCall(tc)
+                    if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
+                {
+                    let raw_title = tc
+                        .title
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&tc.name);
+                    let title = single_line_preview(raw_title, 80);
+                    Some(format!("执行 · {title}"))
+                }
+                _ => None,
+            }) {
+                return Some(active_tool);
+            }
+
+            let has_tail_reply = matches!(
+                current_turn.last(),
+                Some(TimelineItem::AssistantMessage { text, .. }) if !text.trim().is_empty()
+            );
+            if has_tail_reply {
+                let subagent_count = current_turn
+                    .iter()
+                    .filter(|item| matches!(item, TimelineItem::ToolCall(tc) if is_subagent_tool(tc)))
+                    .count();
+                if subagent_count > 1 {
+                    return Some(format!("后台子任务执行中 · {subagent_count} 个子代理..."));
+                }
+                if subagent_count == 1 {
+                    return Some("后台子任务执行中...".to_string());
+                }
+                let has_bg_task = current_turn.iter().any(
+                    |item| matches!(item, TimelineItem::ToolCall(tc) if is_background_task_tool(tc)),
+                );
+                if has_bg_task {
+                    return Some("后台任务执行中...".to_string());
+                }
+                return Some("回复生成中...".to_string());
+            }
+
+            Some("思考中...".to_string())
+        }
+        SessionStatus::Idle | SessionStatus::Interrupted | SessionStatus::Error => None,
     }
 }
 

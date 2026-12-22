@@ -1645,40 +1645,52 @@ impl AioApp {
                     cx,
                 )
                 .into_any_element(),
-            TimelineBlock::RunningStatus(status_text) => div()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .max_w(px(360.0))
-                        .overflow_hidden()
-                        .px_2p5()
-                        .py_1()
-                        .rounded_full()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(status_color(rctx.status)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(crate::theme::fs(11.0))
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(status_text.clone()),
-                        ),
-                )
-                .into_any_element(),
+            TimelineBlock::RunningStatus(status_text) => {
+                let is_waiting = rctx.status == SessionStatus::WaitingPermission;
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .max_w(px(460.0))
+                            .overflow_hidden()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .bg(c(if is_waiting {
+                                crate::theme::ACCENT_AMBER_BG
+                            } else {
+                                ACCENT_BLUE_BG
+                            }))
+                            .border_1()
+                            .border_color(c(if is_waiting { 0x5A4216 } else { 0x264470 }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .bg(status_color(rctx.status)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(crate::theme::fs(11.5))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(if is_waiting {
+                                        ACCENT_AMBER
+                                    } else {
+                                        0x97C4FF
+                                    }))
+                                    .child(status_text.clone()),
+                            ),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
