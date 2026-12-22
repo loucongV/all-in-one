@@ -1,4 +1,4 @@
-use aio_workbench::{NoticeLevel, SessionStatus, TimelineItem, is_image_path};
+use aio_workbench::{NoticeLevel, TimelineItem, is_image_path};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, div, img,
@@ -13,7 +13,7 @@ use crate::app_view::{AioApp, CachedReplyMeta, CachedTimelineTextView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, status_color, tip,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, tip,
 };
 
 /// Lightweight descriptor for one virtualized row inside `gpui::list`.
@@ -29,17 +29,16 @@ pub(super) enum TimelineBlock {
     SingleItem {
         idx: usize,
         allow_interactive_choices: bool,
+        is_streaming: bool,
     },
-    RunningStatus(String),
 }
 
 pub(super) fn build_timeline_blocks(
     timeline: &[TimelineItem],
     is_running: bool,
-    running_status_text: Option<String>,
 ) -> Vec<TimelineBlock> {
     let last_idx = timeline.len().checked_sub(1);
-    let mut blocks = Vec::with_capacity(timeline.len() + 1);
+    let mut blocks = Vec::with_capacity(timeline.len());
     let mut i = 0;
     while i < timeline.len() {
         if matches!(
@@ -65,12 +64,10 @@ pub(super) fn build_timeline_blocks(
             blocks.push(TimelineBlock::SingleItem {
                 idx: i,
                 allow_interactive_choices: !is_running && last_idx == Some(i),
+                is_streaming: is_running && last_idx == Some(i),
             });
             i += 1;
         }
-    }
-    if let Some(status_text) = running_status_text {
-        blocks.push(TimelineBlock::RunningStatus(status_text));
     }
     blocks
 }
@@ -368,7 +365,6 @@ pub(super) struct TimelineBlockContext<'a> {
     pub block_ix: usize,
     pub session_id: &'a str,
     pub cwd: &'a str,
-    pub status: SessionStatus,
 }
 
 impl AioApp {
@@ -444,6 +440,7 @@ impl AioApp {
         idx: usize,
         item: &TimelineItem,
         allow_interactive_choices: bool,
+        is_streaming: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let block_ix = rctx.block_ix;
@@ -1349,57 +1346,59 @@ impl AioApp {
                                 })),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(!shell_blocks.is_empty(), |d| {
-                                d.child(self.command_to_terminal(idx, shell_blocks, cx))
-                            })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("copy-btn-{idx}")))
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_CARD)))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(crate::theme::fs(11.0))
-                                    .text_color(if is_copied {
-                                        c(ACCENT_GREEN)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_text_with_feedback(
-                                            copy_key_click.clone(),
-                                            copy_text.clone(),
-                                            None,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        icon(
-                                            if is_copied {
-                                                IconName::Check
-                                            } else {
-                                                IconName::Copy
-                                            },
-                                            11.0,
-                                        )
+                    .when(!is_streaming, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(!shell_blocks.is_empty(), |d| {
+                                    d.child(self.command_to_terminal(idx, shell_blocks, cx))
+                                })
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("copy-btn-{idx}")))
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_CARD)))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(crate::theme::fs(11.0))
                                         .text_color(if is_copied {
                                             c(ACCENT_GREEN)
                                         } else {
                                             c(TEXT_MUTED)
-                                        }),
-                                    )
-                                    .child(if is_copied { "已复制" } else { "复制" }),
-                            ),
-                    )
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text_with_feedback(
+                                                copy_key_click.clone(),
+                                                copy_text.clone(),
+                                                None,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            icon(
+                                                if is_copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                },
+                                                11.0,
+                                            )
+                                            .text_color(if is_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            }),
+                                        )
+                                        .child(if is_copied { "已复制" } else { "复制" }),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
 
@@ -1686,6 +1685,7 @@ impl AioApp {
                             tail_start + offset,
                             item,
                             false,
+                            false,
                             cx,
                         )
                         .into_any_element(),
@@ -1702,61 +1702,17 @@ impl AioApp {
             TimelineBlock::SingleItem {
                 idx,
                 allow_interactive_choices,
+                is_streaming,
             } => self
                 .render_timeline_item(
                     rctx,
                     *idx,
                     &timeline[*idx],
                     *allow_interactive_choices,
+                    *is_streaming,
                     cx,
                 )
                 .into_any_element(),
-            TimelineBlock::RunningStatus(status_text) => {
-                let is_waiting = rctx.status == SessionStatus::WaitingPermission;
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .max_w(px(460.0))
-                            .overflow_hidden()
-                            .px_3()
-                            .py_1()
-                            .rounded_full()
-                            .bg(c(if is_waiting {
-                                crate::theme::ACCENT_AMBER_BG
-                            } else {
-                                ACCENT_BLUE_BG
-                            }))
-                            .border_1()
-                            .border_color(c(if is_waiting { 0x5A4216 } else { 0x264470 }))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(status_color(rctx.status)),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(crate::theme::fs(11.5))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(if is_waiting {
-                                        ACCENT_AMBER
-                                    } else {
-                                        0x97C4FF
-                                    }))
-                                    .child(status_text.clone()),
-                            ),
-                    )
-                    .into_any_element()
-            }
         }
     }
 
@@ -1874,6 +1830,7 @@ impl AioApp {
                                 rctx,
                                 start_idx + offset,
                                 item,
+                                false,
                                 false,
                                 cx,
                             )

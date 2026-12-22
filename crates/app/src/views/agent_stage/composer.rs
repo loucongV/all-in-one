@@ -1,5 +1,5 @@
 use aio_agent::{AgentKind, ConfigKey, SelectOption};
-use aio_workbench::{SessionViewSnapshot, WikiAiTaskKind};
+use aio_workbench::{SessionStatus, SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
     Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, hsla, img, point,
@@ -16,7 +16,7 @@ use crate::app_view::{AioApp, DomainTab, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_ACTIVE, BG_CARD,
     BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, tip,
+    TEXT_SECONDARY, c, icon, status_color, tip,
 };
 
 impl AioApp {
@@ -24,6 +24,7 @@ impl AioApp {
         &self,
         snap: &SessionViewSnapshot,
         is_running: bool,
+        running_status_text: Option<String>,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -489,6 +490,39 @@ impl AioApp {
                                                 }),
                                         )
                                 })),
+                        )
+                    })
+                    .when_some(running_status_text, |d, status_text| {
+                        let is_waiting = snap.record.status == SessionStatus::WaitingPermission;
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .max_w(gpui::rems(56.0))
+                                .px_1p5()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(status_color(snap.record.status)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(crate::theme::fs(11.5))
+                                        .text_color(c(if is_waiting {
+                                            ACCENT_AMBER
+                                        } else {
+                                            TEXT_SECONDARY
+                                        }))
+                                        .child(status_text),
+                                ),
                         )
                     })
                     .when(!snap.queued_prompts.is_empty(), |d| {

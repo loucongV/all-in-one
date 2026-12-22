@@ -1484,11 +1484,7 @@ impl AioApp {
 
         // Build lightweight virtualized block descriptors (O(N) slice scan, zero GPUI elements)
         // and sync `ListState` incrementally so scrolling & streaming never reset scroll position.
-        let blocks = Rc::new(build_timeline_blocks(
-            &snap.timeline,
-            is_running,
-            running_status_text,
-        ));
+        let blocks = Rc::new(build_timeline_blocks(&snap.timeline, is_running));
         let block_fingerprints: Vec<u64> = blocks
             .iter()
             .map(|b| fingerprint_timeline_block(b, &snap.timeline))
@@ -2089,7 +2085,6 @@ impl AioApp {
                                         block_ix: ix,
                                         session_id: &snap_ref.record.id,
                                         cwd: &snap_ref.record.cwd,
-                                        status: snap_ref.record.status,
                                     },
                                     &snap_ref.timeline,
                                     block,
@@ -2171,7 +2166,13 @@ impl AioApp {
                         )
                     }),
             )
-            .child(self.render_composer_area(&snap, is_running, embedded_in_code, cx))
+            .child(self.render_composer_area(
+                &snap,
+                is_running,
+                running_status_text,
+                embedded_in_code,
+                cx,
+            ))
     }
 }
 
@@ -2519,6 +2520,14 @@ fn derive_running_status_text(
         SessionStatus::Connecting => Some("连接中...".to_string()),
         SessionStatus::WaitingPermission => Some("等待审批...".to_string()),
         SessionStatus::Running => {
+            if let Some(TimelineItem::SystemNotice { message, .. }) = timeline.last() {
+                if message.contains("自动生成交接摘要") {
+                    return Some("正在生成交接摘要...".to_string());
+                }
+                if message.contains("正在提炼引用会话") {
+                    return Some("正在提炼引用会话...".to_string());
+                }
+            }
             let turn_start = timeline
                 .iter()
                 .rposition(|item| matches!(item, TimelineItem::UserMessage { .. }))
@@ -2691,17 +2700,15 @@ fn fingerprint_timeline_block(
         timeline::TimelineBlock::SingleItem {
             idx,
             allow_interactive_choices,
+            is_streaming,
         } => {
             2u8.hash(&mut hasher);
             idx.hash(&mut hasher);
             allow_interactive_choices.hash(&mut hasher);
+            is_streaming.hash(&mut hasher);
             if let Some(item) = timeline.get(*idx) {
                 fingerprint_timeline_item(item, &mut hasher);
             }
-        }
-        timeline::TimelineBlock::RunningStatus(text) => {
-            3u8.hash(&mut hasher);
-            text.hash(&mut hasher);
         }
     }
     hasher.finish()
