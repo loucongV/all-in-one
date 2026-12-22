@@ -927,6 +927,16 @@ impl WorkbenchService {
         self.save_agent_settings(settings)
     }
 
+    pub fn set_handoff_auto_turns(&self, turns: usize) -> Result<()> {
+        let clamped = crate::clamp_handoff_threshold(turns);
+        let mut settings = self.agent_settings();
+        if settings.handoff_auto_turns == clamped {
+            return Ok(());
+        }
+        settings.handoff_auto_turns = clamped;
+        self.save_agent_settings(settings)
+    }
+
     /// Initiates an in-place Agent switch honoring the configured [`crate::HandoffMode`].
     /// Either switches immediately or asks the outgoing Agent for an automatic handoff summary
     /// first and switches as soon as that summary turn completes (with automatic fallback on error).
@@ -962,9 +972,12 @@ impl WorkbenchService {
             .map(|st| st.synced_timeline_len)
             .unwrap_or(0);
         let unsynced_turns = crate::handoff::count_handoff_turns(&pre_timeline, synced_len);
-        let mode = self.agent_settings().handoff_mode;
+        let settings = self.agent_settings();
 
-        if !mode.should_auto_summarize(unsynced_turns) {
+        if !settings
+            .handoff_mode
+            .should_auto_summarize(unsynced_turns, settings.handoff_auto_turns)
+        {
             let inherited_turns = self.switch_session_agent(session_id, target)?;
             return Ok(SwitchAgentOutcome::Switched { inherited_turns });
         }

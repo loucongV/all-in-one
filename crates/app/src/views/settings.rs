@@ -2,7 +2,10 @@ mod cli_picker;
 
 use aio_agent::{AgentKind, SelectOption};
 use aio_platform::ExecutionEnv;
-use aio_workbench::{AgentConfig, AgentSettings, HandoffMode};
+use aio_workbench::{
+    AUTO_SUMMARIZE_TURN_THRESHOLD_MAX, AUTO_SUMMARIZE_TURN_THRESHOLD_MIN, AgentConfig,
+    AgentSettings, HandoffMode, clamp_handoff_threshold,
+};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
@@ -809,7 +812,7 @@ impl AioApp {
                     .child(provider_header)
                     .child(self.general_settings(config, path_changed, cx)),
             )
-            .child(self.handoff_settings_card(settings.handoff_mode, cx))
+            .child(self.handoff_settings_card(settings.handoff_mode, settings.handoff_auto_turns, cx))
             .child(
                 div()
                     .px_1()
@@ -884,8 +887,10 @@ impl AioApp {
     fn handoff_settings_card(
         &self,
         current: HandoffMode,
+        auto_turns: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let turns = clamp_handoff_threshold(auto_turns);
         let switcher = div()
             .p_0p5()
             .rounded_lg()
@@ -938,6 +943,62 @@ impl AioApp {
                     .child(mode.short_label_zh())
             }));
 
+        let threshold_stepper = div()
+            .p_0p5()
+            .rounded_lg()
+            .bg(c(BG_CANVAS))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .child(
+                Button::new("handoff-turns-dec")
+                    .xsmall()
+                    .ghost()
+                    .h(px(24.))
+                    .w(px(26.))
+                    .disabled(turns <= AUTO_SUMMARIZE_TURN_THRESHOLD_MIN)
+                    .icon(IconName::Minus)
+                    .tooltip("减少触发轮数")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(err) = this.service.set_handoff_auto_turns(turns.saturating_sub(1))
+                        {
+                            this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .min_w(px(56.))
+                    .px_1p5()
+                    .text_center()
+                    .text_size(fs(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(format!("{turns} 轮")),
+            )
+            .child(
+                Button::new("handoff-turns-inc")
+                    .xsmall()
+                    .ghost()
+                    .h(px(24.))
+                    .w(px(26.))
+                    .disabled(turns >= AUTO_SUMMARIZE_TURN_THRESHOLD_MAX)
+                    .icon(IconName::Plus)
+                    .tooltip("增加触发轮数")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(err) = this.service.set_handoff_auto_turns(turns.saturating_add(1))
+                        {
+                            this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })),
+            );
+
         div()
             .w_full()
             .rounded_xl()
@@ -945,14 +1006,28 @@ impl AioApp {
             .border_1()
             .border_color(c(BORDER_SUBTLE))
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .child(setting_row(
                 "跨 Agent 上下文交接",
                 div()
                     .text_size(fs(11.5))
                     .text_color(c(TEXT_MUTED))
-                    .child(current.description_zh()),
+                    .child(current.description_zh(turns)),
                 switcher,
             ))
+            .when(current == HandoffMode::Auto, |card| {
+                card.child(row_divider()).child(setting_row(
+                    "自动总结触发阈值",
+                    div()
+                        .text_size(fs(11.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!(
+                            "未同步对话超过该轮数时自动触发 AI 摘要（范围 {AUTO_SUMMARIZE_TURN_THRESHOLD_MIN}–{AUTO_SUMMARIZE_TURN_THRESHOLD_MAX} 轮）"
+                        )),
+                    threshold_stepper,
+                ))
+            })
     }
 
     fn render_appearance_settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

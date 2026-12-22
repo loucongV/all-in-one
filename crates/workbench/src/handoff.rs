@@ -12,7 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::TimelineItem;
 
-pub const AUTO_SUMMARIZE_TURN_THRESHOLD: usize = 8;
+pub const AUTO_SUMMARIZE_TURN_THRESHOLD_DEFAULT: usize = 8;
+pub const AUTO_SUMMARIZE_TURN_THRESHOLD_MIN: usize = 1;
+pub const AUTO_SUMMARIZE_TURN_THRESHOLD_MAX: usize = 50;
+
+pub const fn clamp_handoff_threshold(turns: usize) -> usize {
+    if turns < AUTO_SUMMARIZE_TURN_THRESHOLD_MIN {
+        AUTO_SUMMARIZE_TURN_THRESHOLD_MIN
+    } else if turns > AUTO_SUMMARIZE_TURN_THRESHOLD_MAX {
+        AUTO_SUMMARIZE_TURN_THRESHOLD_MAX
+    } else {
+        turns
+    }
+}
 
 const FULL_RECENT_TURNS: usize = 5;
 const MAX_EARLY_HEAD_TURNS: usize = 2;
@@ -26,7 +38,7 @@ const MAX_HANDOFF_TOTAL_CHARS: usize = 20_000;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffMode {
-    /// Instant local handoff for <= `AUTO_SUMMARIZE_TURN_THRESHOLD` unsynced turns; automatically
+    /// Instant local handoff for <= configured threshold unsynced turns; automatically
     /// asks the outgoing Agent for a structured summary before switching when above threshold.
     #[default]
     Auto,
@@ -47,17 +59,24 @@ impl HandoffMode {
         }
     }
 
-    pub const fn description_zh(self) -> &'static str {
+    pub fn description_zh(self, auto_turns: usize) -> String {
+        let t = clamp_handoff_threshold(auto_turns);
         match self {
-            Self::Auto => "未同步超过 8 轮时自动先由当前 Agent 生成交接摘要再切换，8 轮以内快速秒切",
-            Self::FastLocal => "无论对话长短均直接秒切，按总字数预算自动拼接近期对话与代码现场",
-            Self::AlwaysSummarize => "只要存在未同步对话，切换前均自动由当前 Agent 先输出结构化交接摘要",
+            Self::Auto => format!(
+                "未同步超过 {t} 轮时自动先由当前 Agent 生成交接摘要再切换，{t} 轮以内快速秒切"
+            ),
+            Self::FastLocal => {
+                "无论对话长短均直接秒切，按总字数预算自动拼接近期对话与代码现场".to_owned()
+            }
+            Self::AlwaysSummarize => {
+                "只要存在未同步对话，切换前均自动由当前 Agent 先输出结构化交接摘要".to_owned()
+            }
         }
     }
 
-    pub const fn should_auto_summarize(self, unsynced_turns: usize) -> bool {
+    pub const fn should_auto_summarize(self, unsynced_turns: usize, auto_turns: usize) -> bool {
         match self {
-            Self::Auto => unsynced_turns > AUTO_SUMMARIZE_TURN_THRESHOLD,
+            Self::Auto => unsynced_turns > clamp_handoff_threshold(auto_turns),
             Self::FastLocal => false,
             Self::AlwaysSummarize => unsynced_turns > 0,
         }
@@ -398,12 +417,14 @@ mod tests {
 
     #[test]
     fn bounds_very_long_handoff_and_evaluates_handoff_mode_thresholds() {
-        assert!(!HandoffMode::Auto.should_auto_summarize(0));
-        assert!(!HandoffMode::Auto.should_auto_summarize(8));
-        assert!(HandoffMode::Auto.should_auto_summarize(9));
-        assert!(!HandoffMode::FastLocal.should_auto_summarize(50));
-        assert!(!HandoffMode::AlwaysSummarize.should_auto_summarize(0));
-        assert!(HandoffMode::AlwaysSummarize.should_auto_summarize(1));
+        assert!(!HandoffMode::Auto.should_auto_summarize(0, 8));
+        assert!(!HandoffMode::Auto.should_auto_summarize(8, 8));
+        assert!(HandoffMode::Auto.should_auto_summarize(9, 8));
+        assert!(!HandoffMode::Auto.should_auto_summarize(3, 3));
+        assert!(HandoffMode::Auto.should_auto_summarize(4, 3));
+        assert!(!HandoffMode::FastLocal.should_auto_summarize(50, 3));
+        assert!(!HandoffMode::AlwaysSummarize.should_auto_summarize(0, 8));
+        assert!(HandoffMode::AlwaysSummarize.should_auto_summarize(1, 8));
 
         let mut timeline = Vec::new();
         for i in 1..=40 {

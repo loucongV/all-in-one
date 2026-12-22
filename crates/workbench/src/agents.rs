@@ -80,6 +80,10 @@ impl AgentConfig {
     }
 }
 
+fn default_handoff_auto_turns() -> usize {
+    crate::AUTO_SUMMARIZE_TURN_THRESHOLD_DEFAULT
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
@@ -87,6 +91,8 @@ pub struct AgentSettings {
     pub agents: HashMap<AgentKind, AgentConfig>,
     #[serde(default)]
     pub handoff_mode: crate::HandoffMode,
+    #[serde(default = "default_handoff_auto_turns")]
+    pub handoff_auto_turns: usize,
 }
 
 impl Default for AgentSettings {
@@ -107,6 +113,7 @@ impl Default for AgentSettings {
                 })
                 .collect(),
             handoff_mode: crate::HandoffMode::default(),
+            handoff_auto_turns: default_handoff_auto_turns(),
         }
     }
 }
@@ -126,6 +133,13 @@ impl AgentSettings {
         ensure!(
             self.agents[&self.default].enabled,
             "请先将其他已启用的 Agent 设为默认"
+        );
+        ensure!(
+            (crate::AUTO_SUMMARIZE_TURN_THRESHOLD_MIN..=crate::AUTO_SUMMARIZE_TURN_THRESHOLD_MAX)
+                .contains(&self.handoff_auto_turns),
+            "自动总结轮数阈值须在 {}–{} 轮之间",
+            crate::AUTO_SUMMARIZE_TURN_THRESHOLD_MIN,
+            crate::AUTO_SUMMARIZE_TURN_THRESHOLD_MAX
         );
         Ok(())
     }
