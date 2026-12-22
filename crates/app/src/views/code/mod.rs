@@ -17,7 +17,7 @@ mod overlays;
 mod popovers;
 mod render;
 pub mod snippet;
-mod workspace_browser;
+pub(crate) mod workspace_browser;
 
 use copy_path::CopyPathOption;
 pub use snippet::{

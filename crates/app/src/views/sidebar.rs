@@ -268,16 +268,19 @@ impl AioApp {
                                                 )
                                                 .content(move |_, _, cx| {
                                                     let pop_entity = cx.entity();
+                                                    let pop_code = pop_entity.clone();
                                                     let pop1 = pop_entity.clone();
                                                     let pop2 = pop_entity.clone();
                                                     let pop3 = pop_entity.clone();
                                                     let pop4 = pop_entity.clone();
                                                     let pop5 = pop_entity.clone();
+                                                    let app_code = app_for_menu.clone();
                                                     let app1 = app_for_menu.clone();
                                                     let app2 = app_for_menu.clone();
                                                     let app3 = app_for_menu.clone();
                                                     let app4 = app_for_menu.clone();
                                                     let app5 = app_for_menu.clone();
+                                                    let pid_code = pid_menu.clone();
                                                     let pid1 = pid_menu.clone();
                                                     let pid2 = pid_menu.clone();
                                                     let pid3 = pid_menu.clone();
@@ -336,6 +339,43 @@ impl AioApp {
                                                                         .text_color(c(TEXT_SECONDARY)),
                                                                 )
                                                                 .child("新建会话"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "pop-code-{pid_code}"
+                                                                )))
+                                                                .h(px(28.0))
+                                                                .px_2()
+                                                                .rounded_md()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(c(BG_HOVER)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .text_xs()
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_code.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    if let Some(app) =
+                                                                        app_code.upgrade()
+                                                                    {
+                                                                        app.update(cx, |this, cx| {
+                                                                            this.open_project_in_code(
+                                                                                &pid_code,
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        });
+                                                                    }
+                                                                })
+                                                                .child(
+                                                                    icon(IconName::Code, 13.0)
+                                                                        .text_color(c(TEXT_SECONDARY)),
+                                                                )
+                                                                .child("在代码中打开"),
                                                         )
                                                         .child(
                                                             div()
@@ -719,16 +759,19 @@ impl AioApp {
                                                             )
                                                             .content(move |_, _, cx| {
                                                                 let pop = cx.entity();
+                                                                let p0 = pop.clone();
                                                                 let p1 = pop.clone();
                                                                 let p2 = pop.clone();
                                                                 let p3 = pop.clone();
                                                                 let p4 = pop.clone();
                                                                 let p5 = pop.clone();
+                                                                let a0 = app_sess.clone();
                                                                 let a1 = app_sess.clone();
                                                                 let a2 = app_sess.clone();
                                                                 let a3 = app_sess.clone();
                                                                 let a4 = app_sess.clone();
                                                                 let a5 = app_sess.clone();
+                                                                let s0 = sid_menu.clone();
                                                                 let s1 = sid_menu.clone();
                                                                 let s2 = sid_menu.clone();
                                                                 let s3 = sid_menu.clone();
@@ -736,7 +779,7 @@ impl AioApp {
                                                                 let s5 = sid_menu.clone();
 
                                                                 div()
-                                                                    .w(px(156.0))
+                                                                    .w(px(164.0))
                                                                     .p_1()
                                                                     .rounded_lg()
                                                                     .bg(c(BG_CARD))
@@ -757,6 +800,71 @@ impl AioApp {
                                                                     .flex()
                                                                     .flex_col()
                                                                     .gap_0p5()
+                                                                    .child(
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "sp-code-{s0}"
+                                                                                ),
+                                                                            ))
+                                                                            .h(px(28.0))
+                                                                            .px_2()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(c(BG_HOVER))
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2()
+                                                                            .text_xs()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .on_click(
+                                                                                move |_,
+                                                                                      window,
+                                                                                      cx| {
+                                                                                    p0.update(
+                                                                                        cx,
+                                                                                        |st, cx| {
+                                                                                            st.dismiss(window, cx);
+                                                                                        },
+                                                                                    );
+                                                                                    if let Some(
+                                                                                        app,
+                                                                                    ) = a0.upgrade()
+                                                                                    {
+                                                                                        app.update(
+                                                                                            cx,
+                                                                                            |this,
+                                                                                             cx| {
+                                                                                                this.open_session_in_code(
+                                                                                                    &s0,
+                                                                                                    None,
+                                                                                                    window,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::Code,
+                                                                                    12.5,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_SECONDARY,
+                                                                                )),
+                                                                            )
+                                                                            .child(if has_wt {
+                                                                                "打开 Worktree 代码"
+                                                                            } else {
+                                                                                "在代码中打开"
+                                                                            }),
+                                                                    )
                                                                     .child(
                                                                         div()
                                                                             .id(SharedString::from(

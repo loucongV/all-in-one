@@ -167,6 +167,55 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
+    /// Opens an existing directory as a Code workspace tab, or focuses it if already open.
+    /// Returns the workspace display name on success.
+    pub fn open_or_select_workspace_path(
+        &mut self,
+        host_path: PathBuf,
+        preferred_name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let canonical = match fs::canonicalize(&host_path) {
+            Ok(p) if p.is_dir() => p,
+            Ok(_) => return Err("该路径不是目录".into()),
+            Err(_) => return Err("目录不存在或无访问权限".into()),
+        };
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        if let Some((existing_id, existing_name)) = self
+            .store
+            .workspaces
+            .iter()
+            .find(|w| same_workspace_root(&w.root_path, &canonical_str))
+            .map(|w| (w.id.clone(), w.name.clone()))
+        {
+            self.overlay = None;
+            self.overlay_error = None;
+            self.select_workspace(existing_id, window, cx);
+            return Ok(existing_name);
+        }
+
+        let mut ws = CodeWorkspaceState::new(&canonical).map_err(|err| err.to_string())?;
+        if let Some(name) = preferred_name
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+        {
+            ws.name = name;
+        }
+        let id = ws.id.clone();
+        let name = ws.name.clone();
+        self.persist_state(cx);
+        self.store.workspaces.push(ws);
+        self.store.active_workspace_id = Some(id.clone());
+        self.expanded_dirs.insert(id.clone(), HashSet::new());
+        self.overlay = None;
+        self.overlay_error = None;
+        self.load_workspace_session(&id, window, cx);
+        let _ = self.store.save(&self.db);
+        cx.notify();
+        Ok(name)
+    }
+
     pub fn confirm_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.workspace_path_input.read(cx).value().to_string();
         let trimmed = raw.trim();
@@ -176,53 +225,66 @@ impl CodeWorkbenchView {
             return;
         }
         let expanded_path = self.resolve_workspace_input_path(trimmed);
-        let canonical = match fs::canonicalize(&expanded_path) {
-            Ok(p) if p.is_dir() => p,
-            Ok(_) => {
-                self.overlay_error = Some("该路径不是目录".into());
-                cx.notify();
-                return;
-            }
-            Err(_) => {
-                self.overlay_error = Some("目录不存在或无访问权限".into());
-                cx.notify();
-                return;
-            }
-        };
-        let canonical_str = canonical.to_string_lossy().into_owned();
-        // Lithe-style: activating an already-open workspace switches directly to its tab.
-        if let Some(existing) = self
-            .store
-            .workspaces
-            .iter()
-            .find(|w| w.root_path == canonical_str)
-            .map(|w| w.id.clone())
-        {
-            self.overlay = None;
-            self.overlay_error = None;
-            self.select_workspace(existing, window, cx);
-            return;
-        }
-
-        match CodeWorkspaceState::new(&canonical) {
-            Ok(ws) => {
-                self.persist_state(cx);
-                let id = ws.id.clone();
-                self.store.workspaces.push(ws);
-                self.store.active_workspace_id = Some(id.clone());
-                self.expanded_dirs.insert(id.clone(), HashSet::new());
-                self.overlay = None;
-                self.overlay_error = None;
-                self.load_workspace_session(&id, window, cx);
-                let _ = self.store.save(&self.db);
-                self.set_transient_notice(format!("已打开工作空间 {}", canonical.display()), 3, cx);
-                cx.notify();
+        match self.open_or_select_workspace_path(expanded_path.clone(), None, window, cx) {
+            Ok(name) => {
+                self.set_transient_notice(format!("已打开工作空间 {name}"), 3, cx);
             }
             Err(err) => {
-                self.overlay_error = Some(err.to_string());
+                self.overlay_error = Some(err);
                 cx.notify();
             }
         }
     }
+}
 
+pub(crate) fn same_workspace_root(a: &str, b: &str) -> bool {
+    normalize_workspace_root_key(a) == normalize_workspace_root_key(b)
+}
+
+fn normalize_workspace_root_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if let Some(unc) = trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
+    {
+        format!(r"\\{unc}")
+    } else if let Some(local) = trimmed.strip_prefix(r"\\?\") {
+        local.to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let is_windows_style = stripped.contains('\\')
+        || (stripped.len() >= 2 && stripped.as_bytes()[1] == b':');
+    let unified = if is_windows_style {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        stripped
+    };
+    if unified.len() > 1 {
+        unified.trim_end_matches(['/', '\\']).to_owned()
+    } else {
+        unified
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_workspace_root;
+
+    #[test]
+    fn matches_equivalent_windows_and_wsl_unc_workspace_roots() {
+        assert!(same_workspace_root(
+            r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\liqin\.aio\worktrees\demo\feat\",
+            r"\\wsl.localhost\Ubuntu-24.04\home\liqin\.aio\worktrees\demo\feat"
+        ));
+        assert!(same_workspace_root(
+            r"\\?\C:\Users\Dev\Repo\",
+            r"c:\users\dev\repo"
+        ));
+        assert!(same_workspace_root("/home/liqin/repo/", "/home/liqin/repo"));
+        assert!(!same_workspace_root(
+            "/home/liqin/repo",
+            "/home/liqin/other"
+        ));
+    }
 }

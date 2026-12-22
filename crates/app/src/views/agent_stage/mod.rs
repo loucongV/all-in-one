@@ -886,6 +886,64 @@ impl AioApp {
                             .items_center()
                             .gap_1()
                             .when_some(
+                                snap.as_ref().and_then(|snap| {
+                                    let proj_env = self
+                                        .service
+                                        .get_project(&snap.record.project_id)
+                                        .map(|p| p.env)
+                                        .unwrap_or(aio_platform::ExecutionEnv::Local);
+                                    let sess_host = proj_env.to_host_path(&snap.record.cwd);
+                                    let sess_host_str = sess_host.to_string_lossy().into_owned();
+                                    let matches_active_ws = self
+                                        .code
+                                        .read(cx)
+                                        .active_workspace_root()
+                                        .is_some_and(|ws_root| {
+                                            crate::views::code::workspace_browser::same_workspace_root(
+                                                &ws_root.to_string_lossy(),
+                                                &sess_host_str,
+                                            )
+                                        });
+                                    (!matches_active_ws).then(|| {
+                                        (
+                                            snap.record.id.clone(),
+                                            snap.record.worktree_branch.is_some(),
+                                        )
+                                    })
+                                }),
+                                |d, (sid_sync, is_wt_sync)| {
+                                    d.child(
+                                        div()
+                                            .id("code-split-sync-workspace")
+                                            .w(px(24.0))
+                                            .h(px(24.0))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .tooltip(tip(if is_wt_sync {
+                                                "在左侧代码工作台打开此会话的 Worktree"
+                                            } else {
+                                                "在左侧代码工作台打开此会话的工作区"
+                                            }))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_session_in_code(
+                                                    &sid_sync,
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(IconName::FolderOpen, 13.0)
+                                                    .text_color(c(ACCENT_BLUE)),
+                                            ),
+                                    )
+                                },
+                            )
+                            .when_some(
                                 needs_reconnect.then_some(sid_reconnect).flatten(),
                                 |d, sid| {
                                     d.child(
@@ -1432,6 +1490,8 @@ impl AioApp {
         let slash_suggestions_empty = self.current_slash_suggestions(cx).is_empty();
 
         let full_cwd = snap.record.cwd.clone();
+        let sid_open_code = snap.record.id.clone();
+        let wt_branch_label = snap.record.worktree_branch.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
         let is_scrollable = self.timeline_list_state.max_offset_for_scrollbar().y > px(1.0);
         let show_scroll_to_bottom = if !is_scrollable {
@@ -1992,25 +2052,52 @@ impl AioApp {
                                         ),
                                 ),
                         )
-                        .when(needs_reconnect, |d| {
-                            d.child(
-                                Button::new("reconnect-session-btn")
-                                    .xsmall()
-                                    .primary()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if enabled {
-                                            this.connect_session(sid_reconnect.clone(), cx);
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("subbar-open-in-code")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Code)
+                                        .label(if is_wt { "打开 Worktree" } else { "打开代码" })
+                                        .tooltip(if let Some(br) = wt_branch_label {
+                                            format!("在代码工作台打开当前 Worktree（{br}）")
                                         } else {
-                                            this.open_settings(window, cx);
-                                        }
-                                    }))
-                                    .label(if enabled {
-                                        "连接 / 原会话续接"
-                                    } else {
-                                        "已停用 · 前往设置"
-                                    }),
-                            )
-                        }),
+                                            "在代码工作台打开当前工作区".to_owned()
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_session_in_code(
+                                                &sid_open_code,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .when(needs_reconnect, |d| {
+                                    d.child(
+                                        Button::new("reconnect-session-btn")
+                                            .xsmall()
+                                            .primary()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if enabled {
+                                                    this.connect_session(sid_reconnect.clone(), cx);
+                                                } else {
+                                                    this.open_settings(window, cx);
+                                                }
+                                            }))
+                                            .label(if enabled {
+                                                "连接 / 原会话续接"
+                                            } else {
+                                                "已停用 · 前往设置"
+                                            }),
+                                    )
+                                }),
+                        ),
                 )
             })
             .child(

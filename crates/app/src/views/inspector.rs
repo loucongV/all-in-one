@@ -153,6 +153,56 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
+                            .when_some(
+                                is_preview_tab
+                                    .then(|| {
+                                        let sid = self.selected_session_id.clone()?;
+                                        match &self.preview {
+                                            Some(PreviewContent::Text {
+                                                path,
+                                                is_diff: false,
+                                                ..
+                                            }) => Some((
+                                                sid,
+                                                path.clone(),
+                                                self.preview_target_range.map(|(s, _)| s),
+                                            )),
+                                            _ => None,
+                                        }
+                                    })
+                                    .flatten(),
+                                |d, (sid_code, file_path, start_line)| {
+                                    d.child(
+                                        div()
+                                            .id("preview-open-in-code")
+                                            .h(px(22.0))
+                                            .px_2()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(c(BG_PANEL))
+                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                            .tooltip(tip("在代码工作台打开对应工作区 / Worktree 并定位到此文件"))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_session_in_code(
+                                                    &sid_code,
+                                                    Some((file_path.clone(), start_line)),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(IconName::Code, 11.5)
+                                                    .text_color(c(TEXT_SECONDARY)),
+                                            )
+                                            .child("代码中打开"),
+                                    )
+                                },
+                            )
                             .when(
                                 matches!(
                                     &self.preview,
