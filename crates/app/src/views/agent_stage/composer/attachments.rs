@@ -1,0 +1,499 @@
+use aio_workbench::SessionViewSnapshot;
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
+};
+
+use super::super::mentions::PendingContextRef;
+use super::super::single_line_preview;
+use crate::app_view::AioApp;
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
+    BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon, tip,
+};
+
+struct PendingRefChipSpec {
+    id_prefix: &'static str,
+    idx: usize,
+    icon_name: IconName,
+    icon_color: u32,
+    bg_color: u32,
+    border_color: u32,
+    hover_border_color: u32,
+    max_width: f32,
+    label: String,
+    tooltip: String,
+}
+
+fn render_pending_ref_chip(
+    spec: PendingRefChipSpec,
+    on_remove: impl Fn(&mut AioApp, &gpui::ClickEvent, &mut gpui::Window, &mut Context<AioApp>)
+        + 'static,
+    cx: &mut Context<AioApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let tooltip_text = spec.tooltip;
+    let hover_border = spec.hover_border_color;
+    div()
+        .id(SharedString::from(format!(
+            "{}-{}",
+            spec.id_prefix, spec.idx
+        )))
+        .h(px(26.0))
+        .pl_2()
+        .pr_1()
+        .rounded_md()
+        .bg(c(spec.bg_color))
+        .border_1()
+        .border_color(c(spec.border_color))
+        .hover(move |s| s.border_color(c(hover_border)))
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+        })
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(icon(spec.icon_name, 12.0).text_color(c(spec.icon_color)))
+        .child(
+            div()
+                .max_w(px(spec.max_width))
+                .truncate()
+                .text_size(crate::theme::fs(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(c(TEXT_PRIMARY))
+                .child(spec.label),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "rm-{}-{}",
+                    spec.id_prefix, spec.idx
+                )))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(c(BG_HOVER)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(on_remove))
+                .child(icon(IconName::X, 10.5).text_color(c(TEXT_SECONDARY))),
+        )
+}
+
+fn render_clear_all_link(
+    id: &'static str,
+    on_clear: impl Fn(&mut AioApp, &gpui::ClickEvent, &mut gpui::Window, &mut Context<AioApp>)
+        + 'static,
+    cx: &mut Context<AioApp>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|s| s.bg(c(BG_HOVER)))
+        .text_size(crate::theme::fs(10.5))
+        .text_color(c(TEXT_MUTED))
+        .on_click(cx.listener(on_clear))
+        .child("清空")
+}
+
+impl AioApp {
+    pub(super) fn render_queued_prompts_bar(
+        &self,
+        snap: &SessionViewSnapshot,
+        is_running: bool,
+        supports_live_steer: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let queued_sid = snap.record.id.clone();
+        let queued_count = snap.queued_prompts.len();
+        let queued_items = snap.queued_prompts.clone();
+        div()
+            .w_full()
+            .min_w_0()
+            .max_w(gpui::rems(56.0))
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(crate::theme::fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(c(ACCENT_BLUE)),
+                            )
+                            .child(format!(
+                                "待发送队列 · {queued_count} 条{}",
+                                if is_running {
+                                    "（当前轮次完成后自动发送）"
+                                } else {
+                                    ""
+                                }
+                            )),
+                    )
+                    .when(is_running && supports_live_steer, |hdr| {
+                        let steer_sid = queued_sid.clone();
+                        hdr.child(
+                            div()
+                                .id("queued-steer-now")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .text_size(crate::theme::fs(11.0))
+                                .text_color(c(ACCENT_BLUE))
+                                .tooltip(tip("立即插话到当前执行轮次 (Alt+M)"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(outcome) =
+                                        this.service.steer_next_queued_prompt(&steer_sid)
+                                    {
+                                        if outcome
+                                            == aio_workbench::PromptDispatchOutcome::Steered
+                                        {
+                                            this.show_toast("已立即插话到当前执行轮次", cx);
+                                        }
+                                        this.scroll_timeline_to_bottom(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("立即插话"),
+                        )
+                    })
+                    .when(!is_running, |hdr| {
+                        let flush_sid = queued_sid.clone();
+                        hdr.child(
+                            div()
+                                .id("queued-flush-now")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .text_size(crate::theme::fs(11.0))
+                                .text_color(c(ACCENT_BLUE))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.service.flush_next_queued_prompt(&flush_sid);
+                                    cx.notify();
+                                }))
+                                .child("立即发送"),
+                        )
+                    }),
+            )
+            .children(queued_items.into_iter().enumerate().map(|(qi, item)| {
+                let rm_sid = queued_sid.clone();
+                let rm_id = item.id.clone();
+                let preview = single_line_preview(&item.text, 120);
+                let img_suffix = if item.image_paths.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {} 张图片", item.image_paths.len())
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(c(BG_CARD))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::theme::fs(12.0))
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(format!("{preview}{img_suffix}")),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("rm-queued-prompt-{qi}")))
+                            .flex_shrink_0()
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(tip("取消排队"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.service.remove_queued_prompt(&rm_sid, &rm_id);
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                    )
+            }))
+    }
+
+    pub(super) fn render_pending_attachment_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        if !self.pending_context_refs.is_empty() {
+            let show_clear_all = self.pending_context_refs.len() > 1;
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .children(self.pending_context_refs.iter().enumerate().map(
+                        |(idx, ctx_ref)| {
+                            let (icon_name, bg_color, border_color, hover_border, icon_color, tip_text) =
+                                match ctx_ref {
+                                    PendingContextRef::Session(_) => (
+                                        IconName::MessagesSquare,
+                                        0x221B36,
+                                        0x453570,
+                                        0xA78BFA,
+                                        0xA78BFA,
+                                        "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）",
+                                    ),
+                                    PendingContextRef::Host(_) => (
+                                        IconName::Server,
+                                        ACCENT_GREEN_BG,
+                                        0x1E4B32,
+                                        ACCENT_GREEN,
+                                        ACCENT_GREEN,
+                                        "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示",
+                                    ),
+                                    PendingContextRef::Database(_) => (
+                                        IconName::Database,
+                                        ACCENT_BLUE_BG,
+                                        0x264470,
+                                        ACCENT_BLUE,
+                                        ACCENT_BLUE,
+                                        "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示",
+                                    ),
+                                };
+                            render_pending_ref_chip(
+                                PendingRefChipSpec {
+                                    id_prefix: "pending-ctx-ref",
+                                    idx,
+                                    icon_name,
+                                    icon_color,
+                                    bg_color,
+                                    border_color,
+                                    hover_border_color: hover_border,
+                                    max_width: 240.0,
+                                    label: ctx_ref.chip_label(),
+                                    tooltip: tip_text.to_owned(),
+                                },
+                                move |this, _, _, cx| this.remove_pending_context_ref(idx, cx),
+                                cx,
+                            )
+                        },
+                    ))
+                    .when(show_clear_all, |row| {
+                        row.child(render_clear_all_link(
+                            "clear-all-pending-ctx-refs",
+                            |this, _, _, cx| this.clear_pending_context_refs(cx),
+                            cx,
+                        ))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        if !self.pending_vault_refs.is_empty() {
+            let show_clear_all = self.pending_vault_refs.len() > 1;
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .children(self.pending_vault_refs.iter().enumerate().map(
+                        |(idx, entry)| {
+                            let is_encrypted =
+                                entry.kind == aio_workbench::VaultEntryKind::Secret;
+                            let (bg_color, border_color, hover_border, icon_name, icon_color, tip_text) =
+                                if is_encrypted {
+                                    (
+                                        ACCENT_AMBER_BG,
+                                        0x4A3A18,
+                                        ACCENT_AMBER,
+                                        IconName::Lock,
+                                        ACCENT_AMBER,
+                                        "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
+                                    )
+                                } else {
+                                    (
+                                        ACCENT_BLUE_BG,
+                                        0x264470,
+                                        ACCENT_BLUE,
+                                        IconName::Terminal,
+                                        ACCENT_BLUE,
+                                        "发送时自动将常用片段内容提供给 AI",
+                                    )
+                                };
+                            render_pending_ref_chip(
+                                PendingRefChipSpec {
+                                    id_prefix: "pending-vault-ref",
+                                    idx,
+                                    icon_name,
+                                    icon_color,
+                                    bg_color,
+                                    border_color,
+                                    hover_border_color: hover_border,
+                                    max_width: 220.0,
+                                    label: aio_workbench::format_vault_ref_badge(entry),
+                                    tooltip: tip_text.to_owned(),
+                                },
+                                move |this, _, _, cx| this.remove_pending_vault_ref(idx, cx),
+                                cx,
+                            )
+                        },
+                    ))
+                    .when(show_clear_all, |row| {
+                        row.child(render_clear_all_link(
+                            "clear-all-pending-vault-refs",
+                            |this, _, _, cx| this.clear_pending_vault_refs(cx),
+                            cx,
+                        ))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        if !self.pending_code_refs.is_empty() {
+            let show_clear_all = self.pending_code_refs.len() > 1;
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .children(self.pending_code_refs.iter().enumerate().map(
+                        |(idx, snippet)| {
+                            render_pending_ref_chip(
+                                PendingRefChipSpec {
+                                    id_prefix: "pending-code-ref",
+                                    idx,
+                                    icon_name: IconName::FileCode,
+                                    icon_color: ACCENT_BLUE,
+                                    bg_color: ACCENT_BLUE_BG,
+                                    border_color: BORDER_STRONG,
+                                    hover_border_color: ACCENT_BLUE,
+                                    max_width: 200.0,
+                                    label: snippet.chip_label(),
+                                    tooltip: snippet.tooltip_preview(),
+                                },
+                                move |this, _, _, cx| this.remove_pending_code_ref(idx, cx),
+                                cx,
+                            )
+                        },
+                    ))
+                    .when(show_clear_all, |row| {
+                        row.child(render_clear_all_link(
+                            "clear-all-pending-code-refs",
+                            |this, _, _, cx| this.clear_pending_code_refs(cx),
+                            cx,
+                        ))
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        if !self.pending_images.is_empty() {
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(self.pending_images.iter().enumerate().map(|(idx, path)| {
+                        let click_p = path.clone();
+                        let host_path = self.resolve_attachment_host_path(path);
+                        let fname = host_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("image")
+                            .to_string();
+                        div()
+                            .id(SharedString::from(format!("pending-img-{idx}")))
+                            .h(px(40.0))
+                            .pl_1()
+                            .pr_2()
+                            .rounded_lg()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                            .tooltip(tip("点击预览图片"))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_image_preview(click_p.clone(), cx);
+                            }))
+                            .child(img(host_path).w(px(30.0)).h(px(30.0)).rounded_md())
+                            .child(
+                                div()
+                                    .max_w(px(140.0))
+                                    .truncate()
+                                    .text_size(crate::theme::fs(11.0))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(fname),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("rm-pending-img-{idx}")))
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_pending_image(idx, cx);
+                                    }))
+                                    .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                            )
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        rows
+    }
+}
