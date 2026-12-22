@@ -55,6 +55,33 @@ for line in sys.stdin:
     elif method == "session/new":
         assert is_acp
         reply = {"sessionId": "acp", "_meta": {"antigravity": {"tier": {"name": "agy-tier"}}}}
+    elif method == "session/load":
+        assert is_acp
+        sid = params["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "你是一个小猪吗？"},
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "replayed-agy-1",
+                    "content": {"type": "text", "text": "不是小猪"},
+                },
+            },
+        })
+        reply = {"sessionId": sid}
     elif method in ("thread/start", "thread/resume"):
         assert not is_acp
         if params.get("threadId") == "missing":

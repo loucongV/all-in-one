@@ -382,3 +382,120 @@ async fn commands_route_to_the_right_thread_without_sending_slash_text() -> Resu
     assert!(!restarted.session_snapshot(&id).unwrap().record.archived);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let binary = dir.path().join("cli");
+    std::fs::write(&binary, include_str!("fake_cli.py"))?;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    let db = Database::open_in_memory()?;
+    let svc = service(db.clone())?;
+    let project = svc.add_project(
+        "handoff".into(),
+        dir.path().to_string_lossy().into_owned(),
+        ExecutionEnv::Local,
+    )?;
+    let mut settings = svc.agent_settings();
+    for config in settings.agents.values_mut() {
+        config.local_path = Some(binary.to_string_lossy().into_owned());
+        config.enabled = true;
+    }
+    svc.save_agent_settings(settings)?;
+
+    let session = svc
+        .create_session(&project.id, Agy, Some("交替测试".into()), false, None, vec![])
+        .await?;
+    let sid = session.id.clone();
+
+    // Turn 1 handled by AGY
+    let repo = aio_workbench::repo::WorkbenchRepo::new(db.clone());
+    svc.ensure_connected(&sid).await?;
+    assert_eq!(
+        svc.session_snapshot(&sid)
+            .unwrap()
+            .record
+            .native_session_id
+            .as_deref(),
+        Some("acp")
+    );
+    repo.replace_timeline(
+        &sid,
+        &[
+            TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "你是一个小猪吗？".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::AssistantMessage {
+                id: "a1".into(),
+                text: "不是小猪".into(),
+                agent_kind: Some(Agy),
+            },
+        ],
+    )?;
+    let svc = service(db.clone())?;
+
+    // Switch AGY -> Codex, simulate Codex turn
+    let inherited = svc.switch_session_agent(&sid, Codex)?;
+    assert_eq!(inherited, 1);
+    let mut codex_timeline = svc.session_snapshot(&sid).unwrap().timeline;
+    codex_timeline.push(TimelineItem::UserMessage {
+        id: "u2".into(),
+        text: "你是小狗吗？".into(),
+        image_paths: Vec::new(),
+        vault_refs: Vec::new(),
+    });
+    codex_timeline.push(TimelineItem::AssistantMessage {
+        id: "a2".into(),
+        text: "不是小狗".into(),
+        agent_kind: Some(Codex),
+    });
+    repo.replace_timeline(&sid, &codex_timeline)?;
+    let mut rec = svc.session_snapshot(&sid).unwrap().record;
+    rec.native_session_id = Some("thread".into());
+    repo.upsert_session(&rec)?;
+    let svc = service(db.clone())?;
+
+    // Switch Codex -> AGY and reconnect: AGY ACP replays its old thread, which must NOT wipe Codex's turn!
+    let delta = svc.switch_session_agent(&sid, Agy)?;
+    assert_eq!(delta, 1);
+    svc.ensure_connected(&sid).await?;
+
+    let after_agy = svc.session_snapshot(&sid).unwrap();
+    let user_texts: Vec<&str> = after_agy
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, vec!["你是一个小猪吗？", "你是小狗吗？"]);
+    assert_eq!(
+        after_agy
+            .timeline
+            .iter()
+            .filter(|i| matches!(i, TimelineItem::AgentSwitched { .. }))
+            .count(),
+        2
+    );
+
+    // Switch AGY -> Codex and reconnect: Codex thread/resume replays its history, which must ALSO preserve all turns!
+    svc.switch_session_agent(&sid, Codex)?;
+    svc.ensure_connected(&sid).await?;
+    let after_codex = svc.session_snapshot(&sid).unwrap();
+    let user_texts_codex: Vec<&str> = after_codex
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts_codex, vec!["你是一个小猪吗？", "你是小狗吗？"]);
+    Ok(())
+}

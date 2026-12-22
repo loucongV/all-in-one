@@ -1354,14 +1354,6 @@ impl WorkbenchService {
         }
 
         let sid = record.id.clone();
-        let has_replay = initial.iter().any(|event| {
-            matches!(
-                event,
-                AgentEvent::UserMessageReplayed { .. }
-                    | AgentEvent::MessageDelta { .. }
-                    | AgentEvent::ToolCall { .. }
-            )
-        });
         self.require_enabled(kind)?;
         {
             let mut live = self.live.write().unwrap();
@@ -1371,10 +1363,16 @@ impl WorkbenchService {
                 snapshot.record.status == SessionStatus::Connecting,
                 "连接已取消"
             );
-            if record.native_session_id.is_some() && has_replay {
-                snapshot.timeline.clear();
-            }
+            // Local SQLite timeline is authoritative once populated: it holds multi-agent turns,
+            // AgentSwitched dividers, masked vault badges, and clean display text (never raw
+            // `<handoff_context>` wire prompts). Only hydrate from backend replay when the local
+            // timeline is still empty (e.g. freshly imported native session).
+            let preserve_local_timeline =
+                record.native_session_id.is_some() && !snapshot.timeline.is_empty();
             for event in initial {
+                if preserve_local_timeline && is_replay_timeline_event(&event) {
+                    continue;
+                }
                 apply_agent_event(snapshot, &event);
             }
             live.insert(
@@ -2086,6 +2084,17 @@ pub fn is_image_path(path: &str) -> bool {
         || lower.ends_with(".jpeg")
         || lower.ends_with(".webp")
         || lower.ends_with(".gif")
+}
+
+fn is_replay_timeline_event(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::UserMessageReplayed { .. }
+            | AgentEvent::ThoughtDelta { .. }
+            | AgentEvent::MessageDelta { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::TurnFinished { .. }
+    )
 }
 
 fn select_allow_option(request: &aio_agent::PermissionRequest) -> Option<String> {
