@@ -150,7 +150,7 @@ impl VaultView {
         });
         let capture_body_input = cx.new(|cx| {
             new_markdown_editor_state(
-                "随手粘贴文档、报错日志、排查记录、会议纪要或任何零散想法...\n支持 Markdown 语法高亮、折叠与 Ctrl+F 搜索；点击上方「保存并让 AI 整理」即可自动归档进 Wiki",
+                "随手粘贴文档、报错日志、排查记录、会议纪要或任何零散想法...\n支持 Markdown 语法高亮、折叠与 Ctrl+F 搜索；按 Ctrl+S 或点击「保存」存入收件箱",
                 highlighter_factory,
                 window,
                 cx,
@@ -491,12 +491,7 @@ impl VaultView {
         cx.notify();
     }
 
-    pub(super) fn save_raw_capture(
-        &mut self,
-        trigger_ai_ingest: bool,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn save_raw_capture(&mut self, cx: &mut Context<Self>) {
         let title = self.capture_title_input.read(cx).value().to_string();
         let body = self.capture_body_input.read(cx).value().to_string();
         if body.trim().is_empty() {
@@ -509,14 +504,8 @@ impl VaultView {
                 self.capture_open = false;
                 self.capture_error = None;
                 self.reload_wiki(cx);
-                self.open_wiki_doc(rel_path.clone(), cx);
-                if trigger_ai_ingest {
-                    cx.emit(VaultEvent::TriggerWikiIngest {
-                        raw_paths: vec![rel_path],
-                    });
-                } else {
-                    cx.emit(VaultEvent::Toast("已保存到收件箱 (raw/)".to_owned()));
-                }
+                self.open_wiki_doc(rel_path, cx);
+                cx.emit(VaultEvent::Toast("已保存到收件箱 (raw/)".to_owned()));
             }
             Err(err) => {
                 self.capture_error = Some(format!("{err}"));

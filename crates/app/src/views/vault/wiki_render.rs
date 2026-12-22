@@ -44,6 +44,22 @@ impl VaultView {
             .bg(c(BG_CANVAS))
             .flex()
             .overflow_hidden()
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                let k = &ev.keystroke;
+                if (k.modifiers.control || k.modifiers.platform)
+                    && !k.modifiers.alt
+                    && !k.modifiers.shift
+                    && k.key.eq_ignore_ascii_case("s")
+                {
+                    if this.capture_open {
+                        this.save_raw_capture(cx);
+                        cx.stop_propagation();
+                    } else if this.doc_editing {
+                        this.save_active_doc(cx);
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             .when_some(sidebar, |row, layout| {
                 row.child(self.render_wiki_left_sidebar(layout, cx))
             })
@@ -623,18 +639,12 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                compact_button("capture-save-only")
-                                    .label("仅存入")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_raw_capture(false, window, cx);
-                                    })),
-                            )
-                            .child(
-                                compact_primary_button("capture-save-ingest")
-                                    .icon(IconName::Sparkles)
-                                    .label("保存并整理")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_raw_capture(true, window, cx);
+                                compact_primary_button("capture-save")
+                                    .icon(IconName::Save)
+                                    .label("保存")
+                                    .tooltip("保存到收件箱 (Ctrl+S)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_raw_capture(cx);
                                     })),
                             ),
                     ),
