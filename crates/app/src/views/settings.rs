@@ -885,17 +885,121 @@ impl AioApp {
         let is_auto = self.ui_font_size.is_none();
         let pct = ((f32::from(effective) / f32::from(UI_FONT_SIZE_DEFAULT)) * 100.0).round() as u32;
         let presets: &[(Option<u8>, &str)] = &[
-            (None, "自动适配"),
-            (Some(13), "紧凑 13px"),
-            (Some(14), "小屏 14px"),
-            (Some(16), "标准 16px"),
-            (Some(18), "大屏 18px"),
-            (Some(20), "超大 20px"),
+            (None, "自动"),
+            (Some(14), "紧凑"),
+            (Some(16), "标准"),
+            (Some(18), "大号"),
         ];
+
+        let preset_switcher = div()
+            .p_0p5()
+            .rounded_lg()
+            .bg(c(BG_CANVAS))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .children(presets.iter().enumerate().map(|(i, (target, label))| {
+                let selected = match target {
+                    None => is_auto,
+                    Some(v) => !is_auto && *v == effective,
+                };
+                let value = *target;
+                div()
+                    .id(SharedString::from(format!("ui-font-preset-{i}")))
+                    .h(px(26.))
+                    .px_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CANVAS) })
+                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(fs(12.))
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(c(if selected {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_ui_font_size(value, cx);
+                    }))
+                    .child(*label)
+            }));
+
+        let stepper = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(!is_auto, |row| {
+                row.child(
+                    Button::new("ui-font-reset")
+                        .xsmall()
+                        .ghost()
+                        .label("恢复自动")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_ui_font_size(None, cx);
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .p_0p5()
+                    .rounded_lg()
+                    .bg(c(BG_CANVAS))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(
+                        Button::new("ui-font-dec")
+                            .xsmall()
+                            .ghost()
+                            .h(px(24.))
+                            .w(px(26.))
+                            .disabled(effective <= UI_FONT_SIZE_MIN)
+                            .icon(IconName::Minus)
+                            .tooltip("缩小字号 (Ctrl+-)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_ui_font_size(-1, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(74.))
+                            .px_1p5()
+                            .text_center()
+                            .text_size(fs(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("{effective}px · {pct}%")),
+                    )
+                    .child(
+                        Button::new("ui-font-inc")
+                            .xsmall()
+                            .ghost()
+                            .h(px(24.))
+                            .w(px(26.))
+                            .disabled(effective >= UI_FONT_SIZE_MAX)
+                            .icon(IconName::Plus)
+                            .tooltip("放大字号 (Ctrl+=)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_ui_font_size(1, cx);
+                            })),
+                    ),
+            );
 
         div()
             .w_full()
-            .max_w(px(780.))
+            .max_w(px(760.))
             .mx_auto()
             .px_6()
             .py_6()
@@ -918,148 +1022,65 @@ impl AioApp {
                         div()
                             .text_size(fs(12.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("调整全局界面文字与阅读列缩放，适配大屏和高分辨率显示器"),
+                            .child("调整全局界面文字缩放，在保持组件紧凑的同时适配不同分辨率"),
                     ),
             )
             .child(
                 div()
+                    .w_full()
                     .rounded_xl()
                     .bg(c(BG_PANEL))
                     .border_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .p_4()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .child(setting_row(
+                        "字号预设",
+                        div()
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child(if is_auto {
+                                format!("按屏幕分辨率自动适配（当前 {effective}px）")
+                            } else {
+                                "固定字号，不随窗口或分辨率变化".to_owned()
+                            }),
+                        preset_switcher,
+                    ))
+                    .child(row_divider())
+                    .child(setting_row(
+                        "精细调节",
+                        div()
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "范围 {UI_FONT_SIZE_MIN}–{UI_FONT_SIZE_MAX}px，避免侧栏与按钮溢出；快捷键 Ctrl+= / Ctrl+- / Ctrl+0"
+                            )),
+                        stepper,
+                    )),
+            )
+            .child(
+                div()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_size(fs(13.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child("界面字号"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(fs(12.))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!(
-                                                "当前 {effective}px（{pct}%{}），也可使用 Ctrl+= / Ctrl+- / Ctrl+0 快速缩放",
-                                                if is_auto { " · 按屏幕分辨率自动" } else { "" }
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        action_button("ui-font-dec")
-                                            .secondary()
-                                            .disabled(effective <= UI_FONT_SIZE_MIN)
-                                            .label("A-")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.step_ui_font_size(-1, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w(px(52.))
-                                            .text_center()
-                                            .text_size(fs(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(format!("{effective}px")),
-                                    )
-                                    .child(
-                                        action_button("ui-font-inc")
-                                            .secondary()
-                                            .disabled(effective >= UI_FONT_SIZE_MAX)
-                                            .label("A+")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.step_ui_font_size(1, cx);
-                                            })),
-                                    ),
-                            ),
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("终端字号与字体可在「设置 → 终端」单独调节，互不干扰"),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .children(presets.iter().enumerate().map(|(i, (target, label))| {
-                                let selected = match target {
-                                    None => is_auto,
-                                    Some(v) => !is_auto && *v == effective,
-                                };
-                                let value = *target;
-                                div()
-                                    .id(SharedString::from(format!("ui-font-preset-{i}")))
-                                    .px_3()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if selected {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CARD)
-                                    })
-                                    .border_1()
-                                    .border_color(if selected {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                                    .text_size(fs(12.))
-                                    .text_color(if selected {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_ui_font_size(value, cx);
-                                    }))
-                                    .child(*label)
+                        Button::new("appearance-goto-terminal")
+                            .xsmall()
+                            .ghost()
+                            .label("前往终端设置")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_section = SettingsSection::Terminal;
+                                cx.notify();
                             })),
-                    )
-                    .child(
-                        div()
-                            .rounded_lg()
-                            .bg(c(BG_CANVAS))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .px_3p5()
-                            .py_3()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("预览：智能体对话与侧边栏文字将按当前字号同步缩放"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("终端字号可在「设置 → 终端」单独调节，互不干扰。"),
-                            ),
                     ),
             )
             .into_any_element()

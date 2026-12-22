@@ -233,8 +233,8 @@ pub const INSPECTOR_WIDTH: f32 = 560.0;
 pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
 pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
-pub const UI_FONT_SIZE_MIN: u8 = 12;
-pub const UI_FONT_SIZE_MAX: u8 = 24;
+pub const UI_FONT_SIZE_MIN: u8 = 13;
+pub const UI_FONT_SIZE_MAX: u8 = 18;
 pub const UI_FONT_SIZE_DEFAULT: u8 = 16;
 
 /// Converts a design-time pixel font size (authored against 16px root) into `Rems`
@@ -245,9 +245,10 @@ pub fn fs(base_px: f32) -> Rems {
 
 /// Picks a comfortable UI font size from the current logical window/display width
 /// when the user has not saved an explicit override (`ui_font_size = None`).
+/// Capped at 17px so fixed-height chrome (26–28px buttons & sidebar rows) never clips.
 pub fn recommended_ui_font_size(logical_width_px: f32) -> u8 {
     if logical_width_px >= 2300.0 {
-        18
+        17
     } else if logical_width_px >= 1800.0 {
         16
     } else if logical_width_px >= 1480.0 {
@@ -573,7 +574,7 @@ mod tests {
         assert_eq!(recommended_ui_font_size(1360.0), 14);
         assert_eq!(recommended_ui_font_size(1600.0), 15);
         assert_eq!(recommended_ui_font_size(1920.0), 16);
-        assert_eq!(recommended_ui_font_size(2560.0), 18);
+        assert_eq!(recommended_ui_font_size(2560.0), 17);
         assert!((fs(16.0).0 - 1.0).abs() < f32::EPSILON);
         assert!((fs(12.0).0 - 0.75).abs() < f32::EPSILON);
     }
