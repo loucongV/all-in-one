@@ -9,34 +9,34 @@ use aio_workbench::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::Disableable as _;
 use gpui_component::input::Input;
 use gpui_component::text::TextView;
 
-use super::{VaultEvent, VaultView, WikiAiRole, WikiResizeTarget};
+use super::{VaultEvent, VaultView, WikiAiRole};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, compact_button, compact_danger_button, compact_primary_button, field_input,
-    fs, icon, icon_button, primary_button, search_input, secondary_button, tip,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, action_button, c, compact_button, compact_danger_button,
+    compact_primary_button, field_input, fs, icon, icon_button, primary_button, search_input,
+    secondary_button, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
+use crate::views::workspace_sidebar::{InspectorLayout, SidebarLayout};
 
 impl VaultView {
     pub(super) fn render_wiki_workspace(
         &mut self,
+        sidebar: Option<SidebarLayout>,
+        inspector: InspectorLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let resizing = self.wiki_resizing;
-        let left_w = self.wiki_left_width;
         let ai_open = self.wiki_ai_open;
-        let ai_w = self.wiki_ai_width;
 
         div()
             .id("wiki-workspace")
@@ -47,105 +47,21 @@ impl VaultView {
             .bg(c(BG_CANVAS))
             .flex()
             .overflow_hidden()
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                let Some(target) = this.wiki_resizing else {
-                    return;
-                };
-                if !ev.dragging() {
-                    this.wiki_resizing = None;
-                    cx.notify();
-                    return;
-                }
-                let win_w = f32::from(window.viewport_size().width);
-                let mx = f32::from(ev.position.x);
-                match target {
-                    WikiResizeTarget::Left => {
-                        // Account for the 48px left activity rail.
-                        let next = (mx - 48.0).clamp(200.0, 420.0);
-                        if (this.wiki_left_width - next).abs() > 0.5 {
-                            this.wiki_left_width = next;
-                            cx.notify();
-                        }
-                    }
-                    WikiResizeTarget::Right => {
-                        let next = (win_w - mx).clamp(280.0, 560.0);
-                        if (this.wiki_ai_width - next).abs() > 0.5 {
-                            this.wiki_ai_width = next;
-                            cx.notify();
-                        }
-                    }
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if this.wiki_resizing.is_some() {
-                        this.wiki_resizing = None;
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(self.render_wiki_left_sidebar(left_w, cx))
-            .child(self.render_wiki_resize_handle(
-                "wiki-resize-left",
-                WikiResizeTarget::Left,
-                resizing == Some(WikiResizeTarget::Left),
-                cx,
-            ))
+            .when_some(sidebar, |row, layout| {
+                row.child(self.render_wiki_left_sidebar(layout, cx))
+            })
             .child(self.render_wiki_center_stage(window, cx))
             .when(ai_open, |row| {
-                row.child(self.render_wiki_resize_handle(
-                    "wiki-resize-right",
-                    WikiResizeTarget::Right,
-                    resizing == Some(WikiResizeTarget::Right),
-                    cx,
-                ))
-                .child(self.render_wiki_ai_panel(ai_w, cx))
+                row.child(self.render_wiki_ai_panel(inspector, cx))
             })
             .into_any_element()
     }
 
-    fn render_wiki_resize_handle(
+    fn render_wiki_left_sidebar(
         &self,
-        id: &'static str,
-        target: WikiResizeTarget,
-        active: bool,
+        layout: SidebarLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .id(id)
-            .w(px(4.0))
-            .flex_shrink_0()
-            .h_full()
-            .cursor_col_resize()
-            .bg(if active {
-                c(ACCENT_BLUE)
-            } else {
-                c(BG_CANVAS)
-            })
-            .hover(|s| s.bg(c(0x2B4D7E)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.wiki_resizing = Some(target);
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .w(px(1.0))
-                    .h_full()
-                    .mx_auto()
-                    .bg(if active {
-                        c(ACCENT_BLUE)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_wiki_left_sidebar(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let query = self.wiki_search_input.read(cx).value().trim().to_owned();
         let raw_docs: Vec<&WikiDocumentSummary> = self
             .wiki_docs
@@ -171,13 +87,8 @@ impl VaultView {
         let secret_count = self.secret_count();
         let root_display = self.wiki_root.to_string_lossy().into_owned();
 
-        div()
-            .w(px(width))
-            .flex_shrink_0()
-            .h_full()
-            .bg(c(BG_CHROME))
-            .flex()
-            .flex_col()
+        layout
+            .panel()
             .overflow_hidden()
             .child(
                 // Quick capture & new page action bar — primary button fills flex_1 while icon
@@ -748,8 +659,9 @@ impl VaultView {
             .overflow_hidden()
             .child(
                 div()
-                    .h(px(48.0))
-                    .px_6()
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_5()
+                    .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex_shrink_0()
@@ -761,10 +673,10 @@ impl VaultView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon(IconName::Inbox, 14.0).text_color(c(ACCENT_AMBER)))
+                            .child(icon(IconName::Inbox, 13.5).text_color(c(ACCENT_AMBER)))
                             .child(
                                 div()
-                                    .text_size(fs(13.5))
+                                    .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("投喂原始素材到收件箱 (raw/)"),
@@ -870,9 +782,9 @@ impl VaultView {
             .child(
                 // Diff review top bar
                 div()
-                    .h(px(48.0))
-                    .px_5()
-                    .bg(c(BG_CHROME))
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_4()
+                    .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex_shrink_0()
@@ -1123,9 +1035,9 @@ impl VaultView {
             .child(
                 // Document header bar
                 div()
-                    .h(px(48.0))
-                    .px_6()
-                    .bg(c(BG_CANVAS))
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_5()
+                    .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex_shrink_0()
@@ -1492,7 +1404,11 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_ai_panel(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_wiki_ai_panel(
+        &self,
+        inspector: InspectorLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let running = self.wiki_ai_running;
         let raw_count = self
             .wiki_docs
@@ -1500,34 +1416,32 @@ impl VaultView {
             .filter(|d| d.section == WikiSection::Raw)
             .count();
 
-        div()
-            .w(px(width))
-            .flex_shrink_0()
-            .h_full()
-            .bg(c(BG_CHROME))
-            .flex()
-            .flex_col()
+        inspector
+            .panel()
+            .bg(c(BG_PANEL))
             .overflow_hidden()
             .child(
-                // Right AI panel header
+                // Unified right panel subbar header (matches Inspector & Code split panels)
                 div()
-                    .h(px(48.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .px_4()
+                    .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon(IconName::Sparkles, 13.5).text_color(c(ACCENT_BLUE)))
+                            .child(icon(IconName::Sparkles, 13.0).text_color(c(ACCENT_BLUE)))
                             .child(
                                 div()
-                                    .text_size(fs(12.5))
+                                    .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("AI 知识库管理员"),
@@ -1552,7 +1466,7 @@ impl VaultView {
                             .child(
                                 icon_button("wiki-ai-close")
                                     .icon(IconName::X)
-                                    .tooltip("收起 AI 面板")
+                                    .tooltip("收起右侧面板")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.wiki_ai_open = false;
                                         cx.notify();
@@ -1576,7 +1490,7 @@ impl VaultView {
                             div()
                                 .p_3()
                                 .rounded_lg()
-                                .bg(c(BG_PANEL))
+                                .bg(c(BG_CARD))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
                                 .flex()
@@ -1612,7 +1526,7 @@ impl VaultView {
                                 div()
                                     .p_2p5()
                                     .rounded_lg()
-                                    .bg(c(if is_user { BG_CARD } else { BG_PANEL }))
+                                    .bg(c(if is_user { BG_CARD } else { BG_CHROME }))
                                     .border_1()
                                     .border_color(c(BORDER_SUBTLE))
                                     .flex()

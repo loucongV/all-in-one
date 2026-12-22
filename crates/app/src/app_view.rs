@@ -3227,8 +3227,13 @@ impl Render for AioApp {
                         let show_right_seam = !inspector.overlay && match self.domain {
                             DomainTab::Agent => self.inspector_open,
                             DomainTab::Ssh => self.hosts.read(cx).can_resize_details(cx),
+                            DomainTab::Vault => self.vault.read(cx).is_ai_panel_open(),
                             _ => false,
                         };
+                        let show_vault_right_expand = self.domain == DomainTab::Vault
+                            && self.active_modal.is_none()
+                            && self.resizing.is_none()
+                            && !self.vault.read(cx).is_ai_panel_open();
                         let right_seam_r = inspector.width - seam_w / 2.0;
                         let show_right_btn =
                             self.inspector_seam_hovered && self.resizing.is_none();
@@ -3306,7 +3311,7 @@ impl Render for AioApp {
                                                 .into_any_element()
                                         }),
                                         DomainTab::Vault => self.vault.update(cx, |view, cx| {
-                                            view.render_workspace(sidebar, window, cx)
+                                            view.render_workspace(sidebar, inspector, window, cx)
                                                 .into_any_element()
                                         }),
                                         DomainTab::Settings => {
@@ -3376,10 +3381,20 @@ impl Render for AioApp {
                                                         },
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        if this.domain == DomainTab::Ssh {
-                                                            this.hosts.update(cx, |view, cx| view.close_details(cx));
-                                                        } else {
-                                                            this.inspector_open = false;
+                                                        match this.domain {
+                                                            DomainTab::Ssh => {
+                                                                this.hosts.update(cx, |view, cx| {
+                                                                    view.close_details(cx)
+                                                                });
+                                                            }
+                                                            DomainTab::Vault => {
+                                                                this.vault.update(cx, |view, cx| {
+                                                                    view.set_ai_panel_open(false, cx);
+                                                                });
+                                                            }
+                                                            _ => {
+                                                                this.inspector_open = false;
+                                                            }
                                                         }
                                                         this.inspector_seam_hovered = false;
                                                         cx.notify();
@@ -3390,6 +3405,49 @@ impl Render for AioApp {
                                                     ),
                                             )
                                         }),
+                                )
+                            })
+                            .when(show_vault_right_expand, |d| {
+                                d.child(
+                                    div()
+                                        .id("vault-right-seam-expand")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .w(px(22.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .id("vault-right-seam-expand-btn")
+                                                .flex_shrink_0()
+                                                .w(px(18.0))
+                                                .h(px(36.0))
+                                                .rounded_md()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(BORDER_STRONG))
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER))
+                                                        .border_color(c(ACCENT_BLUE))
+                                                })
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .tooltip(tip("展开 AI 知识库管理员"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.vault.update(cx, |view, cx| {
+                                                        view.set_ai_panel_open(true, cx);
+                                                    });
+                                                }))
+                                                .child(
+                                                    icon(IconName::ChevronLeft, 13.0)
+                                                        .text_color(c(TEXT_PRIMARY)),
+                                                ),
+                                        ),
                                 )
                             })
                     })

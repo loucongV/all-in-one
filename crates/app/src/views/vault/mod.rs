@@ -27,12 +27,6 @@ use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WikiResizeTarget {
-    Left,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WikiAiRole {
     User,
     Assistant,
@@ -94,10 +88,7 @@ pub struct VaultView {
     pub(super) new_page_name_input: Entity<InputState>,
 
     // Right AI Knowledge Base Manager + Diff Proposal review queue
-    pub(super) wiki_left_width: f32,
     pub(super) wiki_ai_open: bool,
-    pub(super) wiki_ai_width: f32,
-    pub(super) wiki_resizing: Option<WikiResizeTarget>,
     pub(super) wiki_ai_input: Entity<InputState>,
     pub(super) wiki_ai_running: bool,
     pub(super) wiki_ai_status: Option<String>,
@@ -328,10 +319,7 @@ impl VaultView {
             capture_error: None,
             new_page_open: false,
             new_page_name_input,
-            wiki_left_width: 264.0,
             wiki_ai_open: true,
-            wiki_ai_width: 368.0,
-            wiki_resizing: None,
             wiki_ai_input,
             wiki_ai_running: false,
             wiki_ai_status: None,
@@ -378,6 +366,17 @@ impl VaultView {
                 sub_tags,
                 sub_extra,
             ],
+        }
+    }
+
+    pub fn is_ai_panel_open(&self) -> bool {
+        self.wiki_ai_open
+    }
+
+    pub fn set_ai_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.wiki_ai_open != open {
+            self.wiki_ai_open = open;
+            cx.notify();
         }
     }
 

@@ -46,7 +46,8 @@ impl Sidebars {
             DomainTab::Ssh => &mut self.ssh_open,
             DomainTab::Code => &mut self.code_open,
             DomainTab::Sql => &mut self.sql_open,
-            DomainTab::Terminal | DomainTab::Vault => return,
+            DomainTab::Vault => &mut self.vault_open,
+            DomainTab::Terminal => return,
         };
         *open = !*open;
         self.hovered = false;
@@ -68,7 +69,8 @@ impl Sidebars {
             DomainTab::Ssh => self.ssh_open,
             DomainTab::Code => self.code_open,
             DomainTab::Sql => self.sql_open,
-            DomainTab::Terminal | DomainTab::Vault => false,
+            DomainTab::Vault => self.vault_open,
+            DomainTab::Terminal => false,
         };
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
         open.then_some(SidebarLayout {
@@ -166,11 +168,11 @@ impl AioApp {
     pub fn can_toggle_sidebar(&self, cx: &App) -> bool {
         self.active_modal.is_none()
             && match self.domain {
-                DomainTab::Agent | DomainTab::Settings => true,
+                DomainTab::Agent | DomainTab::Settings | DomainTab::Vault => true,
                 DomainTab::Code => !self.code.read(cx).has_overlay(),
                 DomainTab::Sql => !self.sql.read(cx).has_overlay(),
                 DomainTab::Ssh => self.hosts.read(cx).sidebar_available(),
-                DomainTab::Terminal | DomainTab::Vault => false,
+                DomainTab::Terminal => false,
             }
     }
 
@@ -278,6 +280,9 @@ mod tests {
         assert_eq!(width(&bars, DomainTab::Sql, 1200.), Some(320.));
         bars.toggle(DomainTab::Sql);
         assert_eq!(width(&bars, DomainTab::Sql, 1200.), None);
+        assert_eq!(width(&bars, DomainTab::Vault, 1200.), Some(320.));
+        bars.toggle(DomainTab::Vault);
+        assert_eq!(width(&bars, DomainTab::Vault, 1200.), None);
     }
 
     #[test]
