@@ -402,7 +402,7 @@ impl CodeWorkbenchView {
                                     c(BG_HOVER)
                                 })
                             })
-                            .tooltip(tip("切换或打开代码工作空间"))
+                            .tooltip(tip("切换或打开工作区"))
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -1727,7 +1727,7 @@ impl CodeWorkbenchView {
                 "从左侧文件树选择文件开始阅读".to_string(),
             ),
             None => (
-                "代码工作台".to_string(),
+                "工作区".to_string(),
                 "打开一个本地代码目录，开始多项目阅读与轻量编辑".to_string(),
             ),
         };

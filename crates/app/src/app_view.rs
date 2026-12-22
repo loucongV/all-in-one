@@ -1593,7 +1593,7 @@ impl AioApp {
         let ws_name = match open_result {
             Ok(name) => name,
             Err(err) => {
-                self.show_toast(format!("无法在代码中打开目录：{err}"), cx);
+                self.show_toast(format!("无法打开工作区目录：{err}"), cx);
                 return;
             }
         };
@@ -1621,7 +1621,7 @@ impl AioApp {
             self.select_domain(DomainTab::Code, window, cx);
         }
         let kind_label = if is_wt { "Worktree" } else { "工作区" };
-        self.show_toast(format!("已在代码中打开 {kind_label}：{ws_name}"), cx);
+        self.show_toast(format!("已打开 {kind_label}：{ws_name}"), cx);
     }
 
     /// Jumps from a registered project workspace in the sidebar directly into the Code Workbench.
@@ -1646,10 +1646,10 @@ impl AioApp {
                 if self.domain != DomainTab::Code {
                     self.select_domain(DomainTab::Code, window, cx);
                 }
-                self.show_toast(format!("已在代码中打开工作区：{ws_name}"), cx);
+                self.show_toast(format!("已打开工作区：{ws_name}"), cx);
             }
             Err(err) => {
-                self.show_toast(format!("无法在代码中打开目录：{err}"), cx);
+                self.show_toast(format!("无法打开工作区目录：{err}"), cx);
             }
         }
     }

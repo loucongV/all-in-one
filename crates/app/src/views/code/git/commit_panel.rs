@@ -162,7 +162,7 @@ impl CodeWorkbenchView {
                     ),
             )
             .child(if self.active_workspace().is_none() {
-                self.render_git_empty_state("打开代码工作空间后可查看 Git 变更", cx)
+                self.render_git_empty_state("打开工作区后可查看 Git 变更", cx)
                     .into_any_element()
             } else if self.git.repos.is_empty() && !self.git.loading {
                 self.render_git_empty_state("当前工作空间未检测到 Git 仓库", cx)

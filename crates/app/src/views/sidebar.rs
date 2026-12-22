@@ -778,7 +778,7 @@ fn build_project_menu_panel(
                         });
                     }
                 })
-                .child(menu_label(IconName::Code, TEXT_SECONDARY, "打开代码")),
+                .child(menu_label(IconName::FolderOpen, TEXT_SECONDARY, "打开工作区")),
         )
         .child(menu_divider())
         .child(
@@ -877,7 +877,7 @@ fn build_session_menu_panel(
                         });
                     }
                 })
-                .child(menu_label(IconName::Code, TEXT_SECONDARY, "打开代码"))
+                .child(menu_label(IconName::FolderOpen, TEXT_SECONDARY, "打开工作区"))
                 .when(has_wt, |d| d.child(badge("Worktree", BadgeTone::Amber))),
         )
         .child(menu_divider())

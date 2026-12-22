@@ -898,9 +898,9 @@ impl AioApp {
                                             .cursor_pointer()
                                             .hover(|s| s.bg(c(BG_HOVER)))
                                             .tooltip(tip(if is_wt_sync {
-                                                "在左侧代码工作台打开此会话的 Worktree"
+                                                "在左侧工作区打开此会话的 Worktree"
                                             } else {
-                                                "在左侧代码工作台打开此会话的工作区"
+                                                "在左侧工作区打开此会话的目录"
                                             }))
                                             .flex()
                                             .items_center()
@@ -2028,12 +2028,12 @@ impl AioApp {
                                     Button::new("subbar-open-in-code")
                                         .xsmall()
                                         .ghost()
-                                        .icon(IconName::Code)
-                                        .label("打开代码")
+                                        .icon(IconName::FolderOpen)
+                                        .label("打开工作区")
                                         .tooltip(if let Some(br) = wt_branch_label {
-                                            format!("在代码工作台打开当前 Worktree（{br}）")
+                                            format!("在工作区中打开当前 Worktree（{br}）")
                                         } else {
-                                            "在代码工作台打开当前工作区".to_owned()
+                                            "在工作区中打开当前目录".to_owned()
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_session_in_code(

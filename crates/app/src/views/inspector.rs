@@ -181,7 +181,7 @@ impl AioApp {
                                             .cursor_pointer()
                                             .bg(c(BG_PANEL))
                                             .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                            .tooltip(tip("在代码工作台打开对应工作区 / Worktree 并定位到此文件"))
+                                            .tooltip(tip("在工作区中打开对应目录 / Worktree 并定位到此文件"))
                                             .flex()
                                             .items_center()
                                             .gap_1()
@@ -196,10 +196,10 @@ impl AioApp {
                                                 );
                                             }))
                                             .child(
-                                                icon(IconName::Code, 11.5)
+                                                icon(IconName::FolderOpen, 11.5)
                                                     .text_color(c(TEXT_SECONDARY)),
                                             )
-                                            .child("代码中打开"),
+                                            .child("工作区打开"),
                                     )
                                 },
                             )

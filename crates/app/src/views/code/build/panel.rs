@@ -312,7 +312,7 @@ impl CodeWorkbenchView {
                     .overflow_y_scroll()
                     .py_1()
                     .when(self.active_workspace().is_none(), |d| {
-                        d.child(render_build_empty("请先打开一个代码工作空间"))
+                        d.child(render_build_empty("请先打开一个工作区"))
                     })
                     .when(
                         self.active_workspace().is_some()

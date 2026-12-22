@@ -50,7 +50,7 @@ impl ShortcutCategory {
             Self::All => "全部",
             Self::Global => "全局",
             Self::Agent => "智能体",
-            Self::Code => "代码",
+            Self::Code => "工作区",
             Self::Terminal => "终端",
             Self::Sql => "数据库",
         }
@@ -174,7 +174,7 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     ShortcutEntry {
         category: ShortcutCategory::Code,
         title: "工作空间全文检索",
-        description: "在当前代码工作空间内并行搜索文本内容",
+        description: "在当前工作区内并行搜索文本内容",
         keys: &["Ctrl+Shift+F"],
     },
     ShortcutEntry {
@@ -288,7 +288,7 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     ShortcutEntry {
         category: ShortcutCategory::Code,
         title: "切换右侧 AI Agent 对话分屏",
-        description: "展开或收起代码工作台右侧的 AI Agent 并排对话分屏",
+        description: "展开或收起工作区右侧的 AI Agent 并排对话分屏",
         keys: &["Alt+7"],
     },
     ShortcutEntry {

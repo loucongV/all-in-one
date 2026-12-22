@@ -25,7 +25,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         if self.active_workspace().is_none() {
-            self.set_transient_notice("请先打开一个代码工作空间", 3, cx);
+            self.set_transient_notice("请先打开一个工作区", 3, cx);
             cx.notify();
             return;
         }

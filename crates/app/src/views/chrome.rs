@@ -289,9 +289,9 @@ impl AioApp {
             (
                 DomainTab::Code,
                 "code",
-                IconName::Code,
-                "代码",
-                "代码工作台",
+                IconName::FolderOpen,
+                "工作区",
+                "工作区",
                 false,
             ),
             (

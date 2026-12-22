@@ -320,7 +320,7 @@ impl CodeWorkbenchView {
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
-                            .child("打开代码工作空间"),
+                            .child("打开工作区"),
                     )
                     .child(
                         div()
