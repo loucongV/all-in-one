@@ -1980,6 +1980,7 @@ impl AioApp {
     }
 
     pub fn save_ui_prefs(&self) {
+        let prev = self.service.load_ui_prefs();
         self.service.save_ui_prefs(&UiPrefs {
             terminal: self.terminal_prefs.clone(),
             side_parents: self.side_parents.clone(),
@@ -1989,6 +1990,8 @@ impl AioApp {
             code_sidebar_open: Some(self.sidebars.code_open),
             sql_sidebar_open: Some(self.sidebars.sql_open),
             vault_sidebar_open: Some(self.sidebars.vault_open),
+            wiki_root: prev.wiki_root,
+            wiki_ai_open: prev.wiki_ai_open,
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             code_agent_split_width: Some(self.code_agent_split_width),

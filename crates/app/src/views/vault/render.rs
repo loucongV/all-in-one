@@ -13,7 +13,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
 use std::collections::BTreeSet;
 
-use super::{VaultEvent, VaultFilter, VaultView};
+use super::{KnowledgePaneMode, VaultEvent, VaultFilter, VaultView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
@@ -58,6 +58,9 @@ impl VaultView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if self.mode == KnowledgePaneMode::Wiki {
+            return self.render_wiki_workspace(window, cx);
+        }
         if self.editing {
             return self.render_editor_page(window, cx);
         }
@@ -128,36 +131,54 @@ impl VaultView {
             .justify_between()
             .gap_3()
             .child(
-                // Left: clean segmented category tabs
+                // Left: return to AI Wiki button + segmented secret/vault category tabs
                 div()
-                    .p(px(2.0))
-                    .rounded_lg()
-                    .bg(c(BG_CANVAS))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .gap_0p5()
-                    .children(tabs.into_iter().map(|(label, filter)| {
-                        let active = self.filter == filter;
-                        let count = count_for(filter);
+                    .gap_2p5()
+                    .child(
+                        Button::new("vault-back-to-wiki")
+                            .xsmall()
+                            .outline()
+                            .icon(IconName::BookOpen)
+                            .label("返回 AI 知识库")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.mode = KnowledgePaneMode::Wiki;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         div()
-                            .id(SharedString::from(format!("vault-tab-{label}")))
-                            .h(px(26.0))
-                            .px_2p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if active { c(BG_ACTIVE) } else { c(BG_CANVAS) })
-                            .hover(|s| s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) }))
+                            .p(px(2.0))
+                            .rounded_lg()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filter = filter;
-                                cx.notify();
-                            }))
-                            .child(
+                            .gap_0p5()
+                            .children(tabs.into_iter().map(|(label, filter)| {
+                                let active = self.filter == filter;
+                                let count = count_for(filter);
                                 div()
+                                    .id(SharedString::from(format!("vault-tab-{label}")))
+                                    .h(px(26.0))
+                                    .px_2p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if active { c(BG_ACTIVE) } else { c(BG_CANVAS) })
+                                    .hover(|s| {
+                                        s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.filter = filter;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
                                     .text_size(fs(12.0))
                                     .font_weight(if active {
                                         FontWeight::MEDIUM
@@ -180,6 +201,7 @@ impl VaultView {
                                 )
                             })
                     })),
+            )
             )
             .child(
                 // Right: compact search + primary "+ 新建"

@@ -106,6 +106,10 @@ pub struct UiPrefs {
     pub sql_sidebar_open: Option<bool>,
     #[serde(default)]
     pub vault_sidebar_open: Option<bool>,
+    #[serde(default)]
+    pub wiki_root: Option<String>,
+    #[serde(default)]
+    pub wiki_ai_open: Option<bool>,
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
     #[serde(default)]

@@ -331,6 +331,293 @@ impl WorkbenchService {
         }
     }
 
+    /// Resolves the active local LLM Wiki directory (user-configured path or profile-isolated default).
+    pub fn wiki_root(&self) -> PathBuf {
+        let prefs = self.load_ui_prefs();
+        if let Some(custom) = prefs.wiki_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return PathBuf::from(custom);
+        }
+        aio_platform::profile::app_data_dir().join("knowledge")
+    }
+
+    /// Updates the custom LLM Wiki root path (or resets to default when `None` / empty).
+    pub fn set_wiki_root(&self, path: Option<String>) -> Result<PathBuf> {
+        let mut prefs = self.load_ui_prefs();
+        let cleaned = path
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let resolved = cleaned
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| aio_platform::profile::app_data_dir().join("knowledge"));
+        crate::wiki::ensure_wiki_layout(&resolved)?;
+        prefs.wiki_root = cleaned;
+        self.save_ui_prefs(&prefs);
+        let _ = self.events_tx.send(WorkbenchEvent::VaultChanged);
+        Ok(resolved)
+    }
+
+    /// Runs an isolated AI Knowledge Base task (`Ingest` / `Query` / `Lint` / `Custom`) against a
+    /// temporary staging mirror of the local Wiki using the user's configured default Coding Agent.
+    /// Live `raw/` and `wiki/` remain untouched until the user reviews and accepts the returned diffs.
+    pub fn spawn_wiki_agent_task(
+        self: &Arc<Self>,
+        kind: crate::wiki::WikiAiTaskKind,
+        user_input: String,
+        raw_targets: Vec<String>,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<crate::wiki::WikiAiStreamEvent> {
+        use crate::wiki::{
+            WikiAiStreamEvent, WikiAiTaskKind, build_wiki_ai_prompt, collect_staging_proposals,
+            prepare_staging_mirror,
+        };
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let svc = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let _ = tx.send(WikiAiStreamEvent::Status("正在准备隔离沙箱与 Agent...".into()));
+
+            let real_root = svc.wiki_root();
+            let staging_base = aio_platform::profile::app_data_dir().join("knowledge-staging");
+            let staging_dir = match prepare_staging_mirror(&real_root, &staging_base) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    let _ = tx.send(WikiAiStreamEvent::Failed(format!("准备知识库沙箱失败: {err:#}")));
+                    return;
+                }
+            };
+
+            let settings = svc.agent_settings();
+            let agent_kind = if settings.agents.get(&settings.default).is_some_and(|c| c.enabled) {
+                settings.default
+            } else if let Some(first) = settings.enabled().next() {
+                first
+            } else {
+                let _ = tx.send(WikiAiStreamEvent::Failed(
+                    "尚未启用任何 Agent，请先在「设置 -> Agent」中启用 Agy 或 Codex".into(),
+                ));
+                return;
+            };
+
+            // Resolve a working execution environment (Local or configured WSL) where the Agent CLI exists.
+            let mut candidate_envs: Vec<ExecutionEnv> = Vec::new();
+            if let Some(cfg) = settings.agents.get(&agent_kind) {
+                if cfg.local_path.is_some() {
+                    candidate_envs.push(ExecutionEnv::Local);
+                }
+                for distro in cfg.wsl_paths.keys() {
+                    let env = ExecutionEnv::Wsl {
+                        distro: distro.clone(),
+                    };
+                    if !candidate_envs.contains(&env) {
+                        candidate_envs.push(env);
+                    }
+                }
+            }
+            for project in svc.list_projects() {
+                if !candidate_envs.contains(&project.env) {
+                    candidate_envs.push(project.env);
+                }
+            }
+            if !candidate_envs.contains(&ExecutionEnv::Local) {
+                candidate_envs.push(ExecutionEnv::Local);
+            }
+
+            let mut resolved_target: Option<(ExecutionEnv, String)> = None;
+            let mut last_err = String::new();
+            for env in candidate_envs {
+                match svc.binary(agent_kind, &env).await {
+                    Ok(bin) => {
+                        resolved_target = Some((env, bin));
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = format!("{err:#}");
+                    }
+                }
+            }
+            let Some((env, binary)) = resolved_target else {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                let _ = tx.send(WikiAiStreamEvent::Failed(format!(
+                    "未找到可用的 {} CLI（{last_err}）",
+                    agent_kind.name()
+                )));
+                return;
+            };
+
+            let cwd = env.to_env_path(&staging_dir);
+            let _ = tx.send(WikiAiStreamEvent::Status(format!(
+                "正在连接 {} ({})...",
+                agent_kind.name(),
+                env.label()
+            )));
+
+            let provider = svc.provider(agent_kind);
+            let Connection { client, mut events } = match provider
+                .connect(Target {
+                    env: &env,
+                    binary: &binary,
+                    cwd: &cwd,
+                })
+                .await
+            {
+                Ok(conn) => conn,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&staging_dir);
+                    let _ = tx.send(WikiAiStreamEvent::Failed(format!(
+                        "启动 {} 失败: {err:#}",
+                        agent_kind.name()
+                    )));
+                    return;
+                }
+            };
+
+            let config = match client.start(&cwd, None).await {
+                Ok(c) => c,
+                Err(err) => {
+                    client.shutdown().await;
+                    let _ = std::fs::remove_dir_all(&staging_dir);
+                    let _ = tx.send(WikiAiStreamEvent::Failed(format!(
+                        "初始化知识库 Agent 会话失败: {err:#}"
+                    )));
+                    return;
+                }
+            };
+
+            let mut native_id = None;
+            while let Ok(ev) = events.try_recv() {
+                if let AgentEvent::SessionInitialized { session_id, .. } = ev {
+                    native_id = Some(session_id);
+                }
+            }
+            let Some(native_id) = native_id else {
+                client.shutdown().await;
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                let _ = tx.send(WikiAiStreamEvent::Failed("Agent 未返回会话 ID".into()));
+                return;
+            };
+
+            // Use full access inside the isolated staging sandbox so file compilation runs smoothly.
+            if let Some(full_mode) = provider.full_access_mode() {
+                let _ = client.configure(&native_id, ConfigKey::Mode, full_mode).await;
+            }
+            if let Some(cfg) = settings.agents.get(&agent_kind) {
+                if let Some(model) = cfg.model.as_deref()
+                    && config.model.as_deref() != Some(model)
+                {
+                    let _ = client.configure(&native_id, ConfigKey::Model, model).await;
+                }
+                if let Some(effort) = cfg.effort.as_deref()
+                    && config.thought_level.as_deref() != Some(effort)
+                {
+                    let _ = client
+                        .configure(&native_id, ConfigKey::ThoughtLevel, effort)
+                        .await;
+                }
+            }
+
+            let secret_titles: Vec<String> = svc
+                .list_vault_entries()
+                .into_iter()
+                .filter(|e| e.kind == VaultEntryKind::Secret)
+                .map(|e| e.title)
+                .collect();
+            let prompt_text = build_wiki_ai_prompt(kind, &user_input, &raw_targets, &secret_titles);
+            let _ = tx.send(WikiAiStreamEvent::Status(format!(
+                "{} 正在执行「{}」...",
+                agent_kind.name(),
+                kind.label_zh()
+            )));
+
+            if let Err(err) = client
+                .prompt(
+                    &native_id,
+                    PromptInput {
+                        text: prompt_text,
+                        images: Vec::new(),
+                    },
+                )
+                .await
+            {
+                client.shutdown().await;
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                let _ = tx.send(WikiAiStreamEvent::Failed(format!("发送任务失败: {err:#}")));
+                return;
+            }
+
+            let mut answer = String::new();
+            let mut failed: Option<String> = None;
+            while let Some(ev) = events.recv().await {
+                match ev {
+                    AgentEvent::MessageDelta { text, .. } => {
+                        answer.push_str(&text);
+                        let _ = tx.send(WikiAiStreamEvent::Delta(text));
+                    }
+                    AgentEvent::ToolCall { tool_call } => {
+                        let label = tool_call
+                            .title
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&tool_call.name);
+                        let _ = tx.send(WikiAiStreamEvent::ToolActivity(format!(
+                            "执行 · {label}"
+                        )));
+                    }
+                    AgentEvent::PermissionRequested { request } => {
+                        if let Some(opt_id) = select_allow_option(&request) {
+                            let _ = client.respond_permission(request.request_id, &opt_id);
+                        }
+                    }
+                    AgentEvent::TurnFinished { .. } => break,
+                    AgentEvent::Error { message } => {
+                        failed = Some(message);
+                        break;
+                    }
+                    AgentEvent::ProcessExited {
+                        stderr_tail,
+                        unexpected,
+                        ..
+                    } => {
+                        if unexpected && answer.is_empty() {
+                            failed = Some(if stderr_tail.trim().is_empty() {
+                                "Agent 进程意外退出".into()
+                            } else {
+                                stderr_tail
+                            });
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
+            client.shutdown().await;
+
+            if let Some(err) = failed {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+                let _ = tx.send(WikiAiStreamEvent::Failed(err));
+                return;
+            }
+
+            let proposals = if kind == WikiAiTaskKind::Query {
+                Vec::new()
+            } else {
+                collect_staging_proposals(&real_root, &staging_dir).unwrap_or_default()
+            };
+
+            if proposals.is_empty() {
+                let _ = std::fs::remove_dir_all(&staging_dir);
+            }
+
+            let _ = tx.send(WikiAiStreamEvent::Completed {
+                answer,
+                proposals,
+                staging_dir,
+            });
+        });
+
+        rx
+    }
+
     pub fn list_projects(&self) -> Vec<ProjectRecord> {
         self.projects.read().expect("projects lock").clone()
     }

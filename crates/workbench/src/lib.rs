@@ -5,6 +5,7 @@ pub mod repo;
 pub mod service;
 pub mod terminal;
 pub mod vault;
+pub mod wiki;
 
 pub use aio_agent::AgentKind;
 pub use models::*;
@@ -17,4 +18,13 @@ pub use vault::{
     VaultTerminalBinding, VaultTerminalContext, extract_command_variables,
     format_vault_entry_for_agent, format_vault_ref_badge, parse_tags,
     rank_terminal_secret_candidates, render_command_template, score_vault_entry,
+};
+pub use wiki::{
+    DiffLineKind, WikiAiStreamEvent, WikiAiTaskKind, WikiChangeKind, WikiChangeProposal,
+    WikiDiffLine, WikiDocument, WikiDocumentSummary, WikiLinkRef, WikiSearchHit, WikiSection,
+    append_log_entry, apply_proposal, build_wiki_ai_prompt, collect_staging_proposals,
+    compute_line_diff, create_raw_capture, delete_wiki_document, ensure_wiki_layout,
+    extract_secret_refs, extract_wikilinks, list_wiki_documents, normalize_wiki_rel_path,
+    parse_frontmatter, prepare_staging_mirror, read_wiki_document, resolve_wikilink_path,
+    scan_plaintext_secrets, search_wiki, write_wiki_document,
 };
