@@ -157,11 +157,17 @@ impl VaultView {
             .iter()
             .filter(|d| d.section == WikiSection::Wiki)
             .collect();
-        let meta_docs: Vec<&WikiDocumentSummary> = self
+        let mut meta_docs: Vec<&WikiDocumentSummary> = self
             .wiki_docs
             .iter()
             .filter(|d| d.section == WikiSection::Meta)
             .collect();
+        meta_docs.sort_by_key(|d| match d.rel_path.as_str() {
+            "index.md" => 0,
+            "log.md" => 1,
+            "SCHEMA.md" => 2,
+            _ => 3,
+        });
         let secret_count = self.entries.len();
         let root_display = self.wiki_root.to_string_lossy().into_owned();
 
@@ -241,7 +247,8 @@ impl VaultView {
                     ),
             )
             .child(
-                // Quick capture & new page action bar
+                // Quick capture & new page action bar — primary button fills flex_1 while icon
+                // buttons stay fixed 28x28 so icons are never squished.
                 div()
                     .px_3()
                     .pb_2()
@@ -249,36 +256,47 @@ impl VaultView {
                     .items_center()
                     .gap_1p5()
                     .child(
-                        Button::new("wiki-quick-capture-btn")
-                            .small()
-                            .primary()
-                            .flex_1()
-                            .icon(IconName::Inbox)
-                            .label("投喂素材")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_raw_capture(window, cx);
-                            })),
+                        div().flex_1().min_w_0().child(
+                            Button::new("wiki-quick-capture-btn")
+                                .small()
+                                .primary()
+                                .w_full()
+                                .h(px(28.0))
+                                .icon(IconName::Inbox)
+                                .label("投喂素材")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_raw_capture(window, cx);
+                                })),
+                        ),
                     )
                     .child(
-                        action_button("wiki-new-page-btn")
-                            .icon(IconName::FilePlus)
-                            .tooltip("新建 Wiki 页面")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_page_open = !this.new_page_open;
-                                if this.new_page_open {
-                                    this.new_page_name_input
-                                        .update(cx, |s, cx| s.focus(window, cx));
-                                }
-                                cx.notify();
-                            })),
+                        div().flex_shrink_0().child(
+                            action_button("wiki-new-page-btn")
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .icon(IconName::FilePlus)
+                                .tooltip("新建 Wiki 页面")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_page_open = !this.new_page_open;
+                                    if this.new_page_open {
+                                        this.new_page_name_input
+                                            .update(cx, |s, cx| s.focus(window, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                     )
                     .child(
-                        action_button("wiki-refresh-btn")
-                            .icon(IconName::RefreshCw)
-                            .tooltip("刷新目录与全文索引")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_wiki(cx);
-                            })),
+                        div().flex_shrink_0().child(
+                            action_button("wiki-refresh-btn")
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .icon(IconName::RefreshCw)
+                                .tooltip("刷新目录与全文索引")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reload_wiki(cx);
+                                })),
+                        ),
                     ),
             )
             .when(self.new_page_open, |col| {
@@ -312,12 +330,16 @@ impl VaultView {
                 // Full-text FTS5 search input
                 div()
                     .px_3()
-                    .pb_2()
+                    .pb_2p5()
                     .child(
                         Input::new(&self.wiki_search_input)
                             .small()
                             .h(px(30.0))
-                            .text_size(fs(12.0)),
+                            .px_2p5()
+                            .bg(c(BG_CANVAS))
+                            .text_size(fs(12.0))
+                            .cleanable(true)
+                            .prefix(icon(IconName::Search, 12.0).text_color(c(TEXT_MUTED))),
                     ),
             )
             .child(
@@ -327,11 +349,11 @@ impl VaultView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
+                    .px_3()
                     .pb_3()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_3()
                     .when(!query.is_empty(), |list| {
                         list.child(
                             div()
@@ -406,23 +428,23 @@ impl VaultView {
                     })
                     .when(query.is_empty(), |list| {
                         list.child(self.render_wiki_section_group(
-                            "收件箱 (raw/)",
+                            "收件箱",
                             IconName::Inbox,
                             ACCENT_AMBER,
                             &raw_docs,
-                            "暂无原始素材，点击上方「投喂素材」随手记录",
+                            "暂无原始素材",
                             cx,
                         ))
                         .child(self.render_wiki_section_group(
-                            "知识 Wiki (wiki/)",
+                            "知识 Wiki",
                             IconName::FileText,
                             ACCENT_BLUE,
                             &wiki_docs,
-                            "暂无专题页，投喂素材后点右侧「整理收件箱」由 AI 自动生成",
+                            "暂无专题页",
                             cx,
                         ))
                         .child(self.render_wiki_section_group(
-                            "系统索引与规范",
+                            "系统索引",
                             IconName::BookOpen,
                             TEXT_MUTED,
                             &meta_docs,
@@ -517,7 +539,7 @@ impl VaultView {
             .gap_0p5()
             .child(
                 div()
-                    .px_2()
+                    .px_1()
                     .py_1()
                     .flex()
                     .items_center()
@@ -527,12 +549,12 @@ impl VaultView {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(icon(ic, 11.5).text_color(c(ic_color)))
+                            .child(icon(ic, 12.0).text_color(c(ic_color)))
                             .child(
                                 div()
-                                    .text_size(fs(11.0))
+                                    .text_size(fs(11.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_MUTED))
+                                    .text_color(c(TEXT_SECONDARY))
                                     .child(heading),
                             ),
                     )
@@ -546,8 +568,8 @@ impl VaultView {
             .when(docs.is_empty() && !empty_hint.is_empty(), |col| {
                 col.child(
                     div()
-                        .px_2p5()
-                        .py_1p5()
+                        .pl_5()
+                        .py_1()
                         .text_size(fs(11.0))
                         .text_color(c(TEXT_MUTED))
                         .child(empty_hint),
@@ -558,17 +580,27 @@ impl VaultView {
                 let active = self.selected_doc_path.as_deref() == Some(path.as_str())
                     && !self.reviewing_proposals
                     && !self.capture_open;
-                let subfolder = doc
-                    .folder
-                    .strip_prefix("wiki/")
-                    .or_else(|| doc.folder.strip_prefix("raw/"))
-                    .unwrap_or("");
+                let (display_title, trailing_badge) = match doc.rel_path.as_str() {
+                    "index.md" => ("总目录".to_owned(), Some("index.md".to_owned())),
+                    "log.md" => ("变更日志".to_owned(), Some("log.md".to_owned())),
+                    "SCHEMA.md" => ("维护规范".to_owned(), Some("SCHEMA".to_owned())),
+                    _ => {
+                        let sub = doc
+                            .folder
+                            .strip_prefix("wiki/")
+                            .or_else(|| doc.folder.strip_prefix("raw/"))
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned);
+                        (doc.title.clone(), sub)
+                    }
+                };
                 let backlinks = doc.backlinks_count;
 
                 div()
                     .id(SharedString::from(format!("wiki-doc-{heading}-{i}")))
                     .h(px(30.0))
-                    .px_2()
+                    .pl_4()
+                    .pr_2()
                     .rounded_md()
                     .cursor_pointer()
                     .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
@@ -602,21 +634,19 @@ impl VaultView {
                                     } else {
                                         c(TEXT_SECONDARY)
                                     })
-                                    .child(doc.title.clone()),
-                            )
-                            .when(!subfolder.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(c(BG_PANEL))
-                                        .text_size(fs(10.0))
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(subfolder.to_owned()),
-                                )
-                            }),
+                                    .child(display_title),
+                            ),
                     )
+                    .when_some(trailing_badge, |row, tag| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family("JetBrains Mono")
+                                .text_size(fs(10.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(tag),
+                        )
+                    })
                     .when(backlinks > 0, |row| {
                         row.child(
                             div()
