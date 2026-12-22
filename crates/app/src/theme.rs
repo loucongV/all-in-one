@@ -94,7 +94,7 @@ pub fn apply_input_theme(theme: &mut Theme) {
     theme.colors.border = c(BORDER_SUBTLE);
     theme.colors.input = c(0x242832);
     theme.colors.ring = c(ACCENT_BLUE);
-    theme.colors.popover = c(0x181A20);
+    theme.colors.popover = c(BG_CARD);
     theme.colors.popover_foreground = c(TEXT_PRIMARY);
     theme.colors.muted_foreground = c(0x646C7A);
 }

@@ -11,6 +11,7 @@ use gpui_component::popover::Popover;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use super::{AtMentionSuggestion, PendingContextRef, popover_shadow, single_line_preview};
+use crate::ui::{menu_divider, menu_hint, menu_item_row, menu_label, menu_panel, menu_section_header};
 use crate::app_view::{AioApp, DomainTab, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_ACTIVE, BG_CARD,
@@ -1160,372 +1161,241 @@ impl AioApp {
                                                         let app_vault = app.clone();
                                                         let pop_slash = pop;
                                                         let app_slash = app;
-                                                        div()
-                                                            .w(px(276.0))
-                                                            .p_2()
-                                                            .rounded_xl()
-                                                            .bg(c(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_STRONG))
-                                                            .shadow(popover_shadow())
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap_1()
+                                                        menu_panel()
+                                                            .min_w(px(276.0))
                                                             .child(
-                                                                div()
-                                                                    .id("plus-attach-img")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_img.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_img.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.open_attach_image_modal(cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::Image, 13.5)
-                                                                                    .text_color(c(TEXT_SECONDARY)),
-                                                                            )
-                                                                            .child("添加图片附件"),
-                                                                    ),
+                                                                menu_item_row(
+                                                                    "plus-attach-img",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_img.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_img.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.open_attach_image_modal(
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::Image,
+                                                                    TEXT_SECONDARY,
+                                                                    "添加图片附件",
+                                                                )),
                                                             )
                                                             .child(
-                                                                div()
-                                                                    .id("plus-paste-img")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_paste.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_paste.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                if !a.paste_clipboard_image(cx) {
-                                                                                    a.show_toast("剪贴板中未检测到图片", cx);
-                                                                                }
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::ClipboardPaste, 13.5)
-                                                                                    .text_color(c(TEXT_SECONDARY)),
-                                                                            )
-                                                                            .child("粘贴剪贴板图片"),
+                                                                menu_item_row(
+                                                                    "plus-paste-img",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_paste.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_paste.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            if !a.paste_clipboard_image(
+                                                                                cx,
+                                                                            ) {
+                                                                                a.show_toast(
+                                                                                    "剪贴板中未检测到图片",
+                                                                                    cx,
+                                                                                );
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::ClipboardPaste,
+                                                                    TEXT_SECONDARY,
+                                                                    "粘贴剪贴板图片",
+                                                                ))
+                                                                .child(menu_hint("Ctrl+V")),
+                                                            )
+                                                            .child(menu_divider())
+                                                            .child(
+                                                                menu_item_row(
+                                                                    "plus-at-host",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_host.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_host.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.insert_at_trigger(
+                                                                                "@主机", window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::Server,
+                                                                    ACCENT_GREEN,
+                                                                    "引用 SSH 主机",
+                                                                ))
+                                                                .child(menu_hint("@主机")),
+                                                            )
+                                                            .child(
+                                                                menu_item_row("plus-at-db", false)
+                                                                    .on_click(
+                                                                        move |_, window, cx| {
+                                                                            pop_db.update(
+                                                                                cx,
+                                                                                |st, cx| {
+                                                                                    st.dismiss(
+                                                                                        window, cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            let _ = app_db.update(
+                                                                                cx,
+                                                                                |a, cx| {
+                                                                                    a.insert_at_trigger(
+                                                                                        "@数据库",
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        },
                                                                     )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("Ctrl+V"),
-                                                                    ),
-                                                            )
-                                                            .child(div().h(px(1.0)).mx_1().bg(c(BORDER_SUBTLE)))
-                                                            .child(
-                                                                div()
-                                                                    .id("plus-at-host")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_host.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_host.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.insert_at_trigger("@主机", window, cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::Server, 13.5)
-                                                                                    .text_color(c(ACCENT_GREEN)),
-                                                                            )
-                                                                            .child("引用 SSH 主机"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("@主机"),
-                                                                    ),
+                                                                    .child(menu_label(
+                                                                        IconName::Database,
+                                                                        ACCENT_BLUE,
+                                                                        "引用数据库",
+                                                                    ))
+                                                                    .child(menu_hint("@数据库")),
                                                             )
                                                             .child(
-                                                                div()
-                                                                    .id("plus-at-db")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_db.update(cx, |st, cx| {
+                                                                menu_item_row(
+                                                                    "plus-at-secret",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_secret.update(
+                                                                        cx,
+                                                                        |st, cx| {
                                                                             st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_db.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.insert_at_trigger("@数据库", window, cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::Database, 13.5)
-                                                                                    .text_color(c(ACCENT_BLUE)),
-                                                                            )
-                                                                            .child("引用数据库"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("@数据库"),
-                                                                    ),
+                                                                        },
+                                                                    );
+                                                                    let _ = app_secret.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.insert_at_trigger(
+                                                                                "@凭据", window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::Lock,
+                                                                    ACCENT_AMBER,
+                                                                    "引用加密凭据",
+                                                                ))
+                                                                .child(menu_hint("@凭据")),
                                                             )
                                                             .child(
-                                                                div()
-                                                                    .id("plus-at-secret")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_secret.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_secret.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.insert_at_trigger("@凭据", window, cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::Lock, 13.5)
-                                                                                    .text_color(c(ACCENT_AMBER)),
-                                                                            )
-                                                                            .child("引用加密凭据"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("@凭据"),
-                                                                    ),
+                                                                menu_item_row(
+                                                                    "plus-at-file",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_at.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_at.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.insert_at_trigger(
+                                                                                "@", window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::AtSign,
+                                                                    TEXT_SECONDARY,
+                                                                    "引用项目文件",
+                                                                ))
+                                                                .child(menu_hint("@")),
                                                             )
                                                             .child(
-                                                                div()
-                                                                    .id("plus-at-file")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_at.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_at.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.insert_at_trigger("@", window, cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::AtSign, 13.5)
-                                                                                    .text_color(c(TEXT_SECONDARY)),
-                                                                            )
-                                                                            .child("引用项目文件"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("@"),
-                                                                    ),
+                                                                menu_item_row(
+                                                                    "plus-vault-ref",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_vault.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_vault.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.open_vault_picker(
+                                                                                window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::KeyRound,
+                                                                    TEXT_SECONDARY,
+                                                                    "管理加密凭据",
+                                                                ))
+                                                                .child(menu_hint("Ctrl+Shift+K")),
                                                             )
+                                                            .child(menu_divider())
                                                             .child(
-                                                                div()
-                                                                    .id("plus-vault-ref")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_vault.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_vault.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.open_vault_picker(window, cx);
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::KeyRound, 13.5)
-                                                                                    .text_color(c(TEXT_SECONDARY)),
-                                                                            )
-                                                                            .child("管理加密凭据"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("Ctrl+Shift+K"),
-                                                                    ),
-                                                            )
-                                                            .child(div().h(px(1.0)).mx_1().bg(c(BORDER_SUBTLE)))
-                                                            .child(
-                                                                div()
-                                                                    .id("plus-slash-cmd")
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_4()
-                                                                    .on_click(move |_, window, cx| {
-                                                                        pop_slash.update(cx, |st, cx| {
-                                                                            st.dismiss(window, cx);
-                                                                        });
-                                                                        let _ = app_slash.update(
-                                                                            cx,
-                                                                            |a, cx| {
-                                                                                a.composer.update(cx, |st, cx| {
-                                                                                    let cur = st.value().to_string();
-                                                                                    if cur.trim().is_empty() {
-                                                                                        st.set_value("/", window, cx);
+                                                                menu_item_row(
+                                                                    "plus-slash-cmd",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_slash.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                    let _ = app_slash.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.composer.update(
+                                                                                cx,
+                                                                                |st, cx| {
+                                                                                    let cur = st
+                                                                                        .value()
+                                                                                        .to_string();
+                                                                                    if cur
+                                                                                        .trim()
+                                                                                        .is_empty()
+                                                                                    {
+                                                                                        st.set_value(
+                                                                                            "/",
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
                                                                                     }
-                                                                                    st.focus(window, cx);
-                                                                                });
-                                                                                cx.notify();
-                                                                            },
-                                                                        );
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .text_xs()
-                                                                            .text_color(c(TEXT_PRIMARY))
-                                                                            .child(
-                                                                                icon(IconName::Terminal, 13.5)
-                                                                                    .text_color(c(TEXT_SECONDARY)),
-                                                                            )
-                                                                            .child("斜杠命令"),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(crate::theme::fs(10.5))
-                                                                            .text_color(c(TEXT_MUTED))
-                                                                            .child("/"),
-                                                                    ),
+                                                                                    st.focus(
+                                                                                        window, cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            cx.notify();
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::Terminal,
+                                                                    TEXT_SECONDARY,
+                                                                    "斜杠命令",
+                                                                ))
+                                                                .child(menu_hint("/")),
                                                             )
                                                     }),
                                             )
@@ -1576,17 +1446,8 @@ impl AioApp {
                                                         let choices = agent_choices.clone();
                                                         let pop_sum = pop.clone();
                                                         let app_sum = app.clone();
-                                                        div()
+                                                        menu_panel()
                                                             .w(px(284.0))
-                                                            .p_2()
-                                                            .rounded_xl()
-                                                            .bg(c(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_STRONG))
-                                                            .shadow(popover_shadow())
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap_1()
                                                             .child(
                                                                 div()
                                                                     .px_2p5()
@@ -1859,25 +1720,12 @@ impl AioApp {
                                                         let pop = cx.entity();
                                                         let app = weak_mode.clone();
                                                         let cur = cur_mode_val.clone();
-                                                        div()
-                                                            .w(px(292.0))
-                                                            .p_1p5()
-                                                            .rounded_xl()
-                                                            .bg(c(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_STRONG))
-                                                            .shadow(popover_shadow())
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap_0p5()
-                                                            .child(
-                                                                div()
-                                                                    .px_2p5()
-                                                                    .py_1p5()
-                                                                    .text_size(crate::theme::fs(11.0))
-                                                                    .text_color(c(TEXT_MUTED))
-                                                                    .child("执行权限模式"),
-                                                            )
+                                                        menu_panel()
+                                                            .w(px(296.0))
+                                                            .child(menu_section_header(
+                                                                "执行权限模式",
+                                                                None,
+                                                            ))
                                                             .children(
                                                                 mode_options.iter().map(
                                                                     move |opt| {
@@ -2028,28 +1876,15 @@ impl AioApp {
                                                         let pop = cx.entity();
                                                         let app = weak_model.clone();
                                                         let cur = cur_model_val.clone();
-                                                        div()
-                                                            .w(px(276.0))
-                                                            .max_h(px(300.0))
+                                                        menu_panel()
+                                                            .w(px(284.0))
+                                                            .max_h(px(320.0))
                                                             .id("model-popover-scroll")
                                                             .overflow_y_scroll()
-                                                            .p_1p5()
-                                                            .rounded_xl()
-                                                            .bg(c(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_STRONG))
-                                                            .shadow(popover_shadow())
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap_0p5()
-                                                            .child(
-                                                                div()
-                                                                    .px_2p5()
-                                                                    .py_1p5()
-                                                                    .text_size(crate::theme::fs(11.0))
-                                                                    .text_color(c(TEXT_MUTED))
-                                                                    .child("选择模型"),
-                                                            )
+                                                            .child(menu_section_header(
+                                                                "选择模型",
+                                                                None,
+                                                            ))
                                                             .when(model_options.is_empty(), |d| {
                                                                 d.child(
                                                                     div()
@@ -2202,25 +2037,12 @@ impl AioApp {
                                                         let pop = cx.entity();
                                                         let app = weak_thought.clone();
                                                         let cur = cur_thought_val.clone();
-                                                        div()
-                                                            .w(px(196.0))
-                                                            .p_1p5()
-                                                            .rounded_xl()
-                                                            .bg(c(BG_CARD))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_STRONG))
-                                                            .shadow(popover_shadow())
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap_0p5()
-                                                            .child(
-                                                                div()
-                                                                    .px_2p5()
-                                                                    .py_1p5()
-                                                                    .text_size(crate::theme::fs(11.0))
-                                                                    .text_color(c(TEXT_MUTED))
-                                                                    .child("思考深度"),
-                                                            )
+                                                        menu_panel()
+                                                            .min_w(px(212.0))
+                                                            .child(menu_section_header(
+                                                                "思考深度",
+                                                                None,
+                                                            ))
                                                             .children(
                                                                 thought_options
                                                                     .iter()

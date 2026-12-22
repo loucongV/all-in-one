@@ -7,7 +7,7 @@ pub mod vault_picker;
 
 use gpui::{
     BoxShadow, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, div, hsla, point,
+    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, div, hsla,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState};
@@ -343,13 +343,7 @@ pub(in crate::views) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
 }
 
 pub(in crate::views) fn modal_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.56),
-        offset: point(px(0.0), px(14.0)),
-        blur_radius: px(32.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    crate::ui::modal_shadow()
 }
 
 #[cfg(test)]

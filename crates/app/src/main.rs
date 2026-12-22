@@ -2,6 +2,7 @@
 
 mod app_view;
 mod theme;
+mod ui;
 mod views;
 
 use std::sync::Arc;

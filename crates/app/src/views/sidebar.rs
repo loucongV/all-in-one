@@ -1,7 +1,6 @@
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, hsla, point,
-    prelude::FluentBuilder as _, px,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -11,9 +10,12 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, c, icon, status_color, tip,
+};
+use crate::ui::{
+    BadgeTone, badge, menu_danger_row, menu_divider, menu_item_row, menu_label, menu_panel,
 };
 
 impl AioApp {
@@ -288,258 +290,167 @@ impl AioApp {
                                                     let pid5 = pid_menu.clone();
                                                     let root4 = proj_root_copy.clone();
 
-                                                    div()
-                                                        .min_w(px(188.0))
-                                                        .p_1p5()
-                                                        .rounded_xl()
-                                                        .bg(c(BG_CARD))
-                                                        .border_1()
-                                                        .border_color(c(BORDER_STRONG))
-                                                        .shadow(vec![BoxShadow {
-                                                            color: hsla(0.0, 0.0, 0.0, 0.45),
-                                                            offset: point(px(0.0), px(6.0)),
-                                                            blur_radius: px(18.0),
-                                                            spread_radius: px(0.0),
-                                                            inset: false,
-                                                        }])
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_0p5()
+                                                    menu_panel()
+                                                        .min_w(px(216.0))
                                                         .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
+                                                            menu_item_row(
+                                                                SharedString::from(format!(
                                                                     "pop-new-{pid1}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop1.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                                )),
+                                                                false,
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop1.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) = app1.upgrade() {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.open_new_session_modal(
+                                                                            pid1.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) = app1.upgrade() {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.open_new_session_modal(
-                                                                                pid1.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::Plus, 13.0)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                )
-                                                                .child("新建会话"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::Plus,
+                                                                TEXT_SECONDARY,
+                                                                "新建会话",
+                                                            )),
                                                         )
                                                         .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
+                                                            menu_item_row(
+                                                                SharedString::from(format!(
                                                                     "pop-code-{pid_code}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop_code.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                                )),
+                                                                false,
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop_code.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) =
+                                                                    app_code.upgrade()
+                                                                {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.open_project_in_code(
+                                                                            &pid_code, window, cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) =
-                                                                        app_code.upgrade()
-                                                                    {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.open_project_in_code(
-                                                                                &pid_code,
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::Code, 13.0)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                )
-                                                                .child("打开代码"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::Code,
+                                                                TEXT_SECONDARY,
+                                                                "打开代码",
+                                                            )),
                                                         )
+                                                        .child(menu_divider())
                                                         .child(
-                                                            div()
-                                                                .h(px(1.0))
-                                                                .w_full()
-                                                                .bg(c(BORDER_SUBTLE))
-                                                                .my_1(),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
+                                                            menu_item_row(
+                                                                SharedString::from(format!(
                                                                     "pop-imp-{pid2}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop2.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                                )),
+                                                                false,
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop2.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) = app2.upgrade() {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.open_import_native_modal(
+                                                                            pid2.clone(),
+                                                                            cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) = app2.upgrade() {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.open_import_native_modal(
-                                                                                pid2.clone(),
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::Download, 13.0)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                )
-                                                                .child("导入历史对话"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::Download,
+                                                                TEXT_SECONDARY,
+                                                                "导入历史对话",
+                                                            )),
                                                         )
                                                         .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
+                                                            menu_item_row(
+                                                                SharedString::from(format!(
                                                                     "pop-ren-{pid3}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop3.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                                )),
+                                                                false,
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop3.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) = app3.upgrade() {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.open_rename_project_modal(
+                                                                            pid3.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) = app3.upgrade() {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.open_rename_project_modal(
-                                                                                pid3.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::Pencil, 12.5)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                )
-                                                                .child("重命名项目"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::Pencil,
+                                                                TEXT_SECONDARY,
+                                                                "重命名项目",
+                                                            )),
                                                         )
                                                         .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
+                                                            menu_item_row(
+                                                                SharedString::from(format!(
                                                                     "pop-copy-{pid4}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(BG_HOVER)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop4.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                                )),
+                                                                false,
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop4.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) = app4.upgrade() {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.copy_text_with_feedback(
+                                                                            format!("proj-{pid4}"),
+                                                                            root4.clone(),
+                                                                            Some("已复制项目路径"),
+                                                                            cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) = app4.upgrade() {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.copy_text_with_feedback(
-                                                                                format!("proj-{pid4}"),
-                                                                                root4.clone(),
-                                                                                Some("已复制项目路径"),
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::Copy, 12.5)
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(TEXT_SECONDARY)),
-                                                                )
-                                                                .child("复制目录路径"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::Copy,
+                                                                TEXT_SECONDARY,
+                                                                "复制目录路径",
+                                                            )),
                                                         )
+                                                        .child(menu_divider())
                                                         .child(
-                                                            div()
-                                                                .h(px(1.0))
-                                                                .w_full()
-                                                                .bg(c(BORDER_SUBTLE))
-                                                                .my_1(),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(SharedString::from(format!(
-                                                                    "pop-del-{pid5}"
-                                                                )))
-                                                                .h(px(30.0))
-                                                                .px_2p5()
-                                                                .rounded_lg()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2p5()
-                                                                .whitespace_nowrap()
-                                                                .text_xs()
-                                                                .text_color(c(ACCENT_RED))
-                                                                .on_click(move |_, window, cx| {
-                                                                    pop5.update(cx, |st, cx| {
-                                                                        st.dismiss(window, cx);
+                                                            menu_danger_row(SharedString::from(
+                                                                format!("pop-del-{pid5}"),
+                                                            ))
+                                                            .on_click(move |_, window, cx| {
+                                                                pop5.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                if let Some(app) = app5.upgrade() {
+                                                                    app.update(cx, |this, cx| {
+                                                                        this.open_confirm_delete_project(
+                                                                            pid5.clone(),
+                                                                            cx,
+                                                                        );
                                                                     });
-                                                                    if let Some(app) = app5.upgrade() {
-                                                                        app.update(cx, |this, cx| {
-                                                                            this.open_confirm_delete_project(
-                                                                                pid5.clone(),
-                                                                                cx,
-                                                                            );
-                                                                        });
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    icon(IconName::X, 13.0)
-                                                                        .text_color(c(ACCENT_RED)),
-                                                                )
-                                                                .child("移除项目"),
+                                                                }
+                                                            })
+                                                            .child(menu_label(
+                                                                IconName::X,
+                                                                ACCENT_RED,
+                                                                "移除项目",
+                                                            )),
                                                         )
                                                 }),
                                             ),
@@ -796,431 +707,282 @@ impl AioApp {
                                                                 let s4 = sid_menu.clone();
                                                                 let s5 = sid_menu.clone();
 
-                                                                div()
-                                                                    .min_w(px(188.0))
-                                                                    .p_1p5()
-                                                                    .rounded_xl()
-                                                                    .bg(c(BG_CARD))
-                                                                    .border_1()
-                                                                    .border_color(c(BORDER_STRONG))
-                                                                    .shadow(vec![BoxShadow {
-                                                                        color: hsla(
-                                                                            0.0, 0.0, 0.0, 0.45,
-                                                                        ),
-                                                                        offset: point(
-                                                                            px(0.0),
-                                                                            px(6.0),
-                                                                        ),
-                                                                        blur_radius: px(18.0),
-                                                                        spread_radius: px(0.0),
-                                                                        inset: false,
-                                                                    }])
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .gap_0p5()
+                                                                menu_panel()
+                                                                    .min_w(px(216.0))
                                                                     .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_item_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-code-{s0}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_between()
-                                                                            .gap_3()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p0.update(
+                                                                            ),
+                                                                            false,
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p0.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a0.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.open_session_in_code(
+                                                                                                &s0,
+                                                                                                None,
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a0.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.open_session_in_code(
-                                                                                                    &s0,
-                                                                                                    None,
-                                                                                                    window,
-                                                                                                    cx,
-                                                                                                );
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap_2p5()
-                                                                                    .child(
-                                                                                        icon(
-                                                                                            IconName::Code,
-                                                                                            13.0,
-                                                                                        )
-                                                                                        .flex_shrink_0()
-                                                                                        .text_color(c(
-                                                                                            TEXT_SECONDARY,
-                                                                                        )),
-                                                                                    )
-                                                                                    .child("打开代码"),
-                                                                            )
-                                                                            .when(has_wt, |d| {
-                                                                                d.child(
-                                                                                    div()
-                                                                                        .flex_shrink_0()
-                                                                                        .px_1p5()
-                                                                                        .py(px(1.0))
-                                                                                        .rounded_sm()
-                                                                                        .bg(c(ACCENT_AMBER_BG))
-                                                                                        .text_size(crate::theme::fs(9.5))
-                                                                                        .text_color(c(ACCENT_AMBER))
-                                                                                        .child("Worktree"),
-                                                                                )
-                                                                            }),
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            IconName::Code,
+                                                                            TEXT_SECONDARY,
+                                                                            "打开代码",
+                                                                        ))
+                                                                        .when(has_wt, |d| {
+                                                                            d.child(badge(
+                                                                                "Worktree",
+                                                                                BadgeTone::Amber,
+                                                                            ))
+                                                                        }),
                                                                     )
+                                                                    .child(menu_divider())
                                                                     .child(
-                                                                        div()
-                                                                            .h(px(1.0))
-                                                                            .w_full()
-                                                                            .bg(c(BORDER_SUBTLE))
-                                                                            .my_1(),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_item_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-ren-{s1}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p1.update(
+                                                                            ),
+                                                                            false,
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p1.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a1.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.open_rename_session_modal(
+                                                                                                s1.clone(),
+                                                                                                window,
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a1.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.open_rename_session_modal(s1.clone(), window, cx);
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    IconName::Pencil,
-                                                                                    12.5,
-                                                                                )
-                                                                                .flex_shrink_0()
-                                                                                .text_color(c(
-                                                                                    TEXT_SECONDARY,
-                                                                                )),
-                                                                            )
-                                                                            .child("重命名"),
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            IconName::Pencil,
+                                                                            TEXT_SECONDARY,
+                                                                            "重命名",
+                                                                        )),
                                                                     )
                                                                     .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_item_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-pin-{s2}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p2.update(
+                                                                            ),
+                                                                            false,
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p2.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a2.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.toggle_pin_session(
+                                                                                                s2.clone(),
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a2.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.toggle_pin_session(s2.clone(), cx);
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    IconName::Pin,
-                                                                                    12.5,
-                                                                                )
-                                                                                .flex_shrink_0()
-                                                                                .text_color(c(
-                                                                                    TEXT_SECONDARY,
-                                                                                )),
-                                                                            )
-                                                                            .child(if is_pinned {
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            IconName::Pin,
+                                                                            TEXT_SECONDARY,
+                                                                            if is_pinned {
                                                                                 "取消置顶"
                                                                             } else {
                                                                                 "置顶会话"
-                                                                            }),
+                                                                            },
+                                                                        )),
                                                                     )
                                                                     .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_item_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-arch-{s3}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p3.update(
+                                                                            ),
+                                                                            false,
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p3.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a3.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.toggle_archive_session(
+                                                                                                s3.clone(),
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a3.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.toggle_archive_session(s3.clone(), cx);
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    if is_archived {
-                                                                                        IconName::ArchiveRestore
-                                                                                    } else {
-                                                                                        IconName::Archive
-                                                                                    },
-                                                                                    12.5,
-                                                                                )
-                                                                                .flex_shrink_0()
-                                                                                .text_color(c(
-                                                                                    TEXT_SECONDARY,
-                                                                                )),
-                                                                            )
-                                                                            .child(if is_archived {
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            if is_archived {
+                                                                                IconName::ArchiveRestore
+                                                                            } else {
+                                                                                IconName::Archive
+                                                                            },
+                                                                            TEXT_SECONDARY,
+                                                                            if is_archived {
                                                                                 "取消归档"
                                                                             } else {
                                                                                 "归档会话"
-                                                                            }),
+                                                                            },
+                                                                        )),
                                                                     )
                                                                     .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_item_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-exp-{s4}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                TEXT_PRIMARY,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p4.update(
+                                                                            ),
+                                                                            false,
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p4.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a4.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.export_session(
+                                                                                                s4.clone(),
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a4.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.export_session(s4.clone(), cx);
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    IconName::FileDown,
-                                                                                    12.5,
-                                                                                )
-                                                                                .flex_shrink_0()
-                                                                                .text_color(c(
-                                                                                    TEXT_SECONDARY,
-                                                                                )),
-                                                                            )
-                                                                            .child("导出 Markdown"),
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            IconName::FileDown,
+                                                                            TEXT_SECONDARY,
+                                                                            "导出 Markdown",
+                                                                        )),
                                                                     )
+                                                                    .child(menu_divider())
                                                                     .child(
-                                                                        div()
-                                                                            .h(px(1.0))
-                                                                            .w_full()
-                                                                            .bg(c(BORDER_SUBTLE))
-                                                                            .my_1(),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id(SharedString::from(
+                                                                        menu_danger_row(
+                                                                            SharedString::from(
                                                                                 format!(
                                                                                     "sp-del-{s5}"
                                                                                 ),
-                                                                            ))
-                                                                            .h(px(30.0))
-                                                                            .px_2p5()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(
-                                                                                    ACCENT_RED_BG,
-                                                                                ))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2p5()
-                                                                            .whitespace_nowrap()
-                                                                            .text_xs()
-                                                                            .text_color(c(
-                                                                                ACCENT_RED,
-                                                                            ))
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    p5.update(
+                                                                            ),
+                                                                        )
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                p5.update(
+                                                                                    cx,
+                                                                                    |st, cx| {
+                                                                                        st.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                if let Some(app) =
+                                                                                    a5.upgrade()
+                                                                                {
+                                                                                    app.update(
                                                                                         cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(window, cx);
+                                                                                        |this,
+                                                                                         cx| {
+                                                                                            this.open_confirm_delete_session(
+                                                                                                s5.clone(),
+                                                                                                has_wt,
+                                                                                                cx,
+                                                                                            );
                                                                                         },
                                                                                     );
-                                                                                    if let Some(
-                                                                                        app,
-                                                                                    ) = a5.upgrade()
-                                                                                    {
-                                                                                        app.update(
-                                                                                            cx,
-                                                                                            |this,
-                                                                                             cx| {
-                                                                                                this.open_confirm_delete_session(
-                                                                                                    s5.clone(),
-                                                                                                    has_wt,
-                                                                                                    cx,
-                                                                                                );
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    IconName::X,
-                                                                                    13.0,
-                                                                                )
-                                                                                .text_color(c(
-                                                                                    ACCENT_RED,
-                                                                                )),
-                                                                            )
-                                                                            .child("删除会话"),
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .child(menu_label(
+                                                                            IconName::X,
+                                                                            ACCENT_RED,
+                                                                            "删除会话",
+                                                                        )),
                                                                     )
                                                             }),
                                                         ),

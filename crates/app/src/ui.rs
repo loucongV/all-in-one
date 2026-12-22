@@ -1,0 +1,208 @@
+//! Unified UI component primitives for All-in-One (Single Source of Truth).
+//!
+//! All floating menus, dropdown panels, menu rows, dividers, section headers, semantic badges,
+//! and form select triggers should be composed from these helpers rather than hand-coding
+//! ad-hoc padding, border radii, widths, or `BoxShadow` specs in individual views.
+//!
+//! Design baseline: the Composer `+` menu rhythm (`p_2 rounded_xl BG_CARD BORDER_STRONG`,
+//! rows `px_3 py_2 rounded_lg gap_4`, icon `13.5px` + `gap_2p5` + `text_xs`).
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, div, hsla, point, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
+};
+
+/// Canonical elevated shadow for floating popovers, dropdown menus, and context menus.
+pub fn popover_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.48),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(24.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// Canonical elevated shadow for modal dialogs and command overlays.
+pub fn modal_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.65),
+        offset: point(px(0.0), px(12.0)),
+        blur_radius: px(32.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+/// Standard floating menu / dropdown surface container (`p_2 rounded_xl BG_CARD BORDER_STRONG`).
+/// Callers should set `.min_w(px(...))` or `.w(px(...))` as needed and never hard-code narrow
+/// fixed widths that clip CJK labels.
+pub fn menu_panel() -> Div {
+    div()
+        .p_2()
+        .rounded_xl()
+        .bg(c(BG_CARD))
+        .border_1()
+        .border_color(c(BORDER_STRONG))
+        .shadow(popover_shadow())
+        .flex()
+        .flex_col()
+        .gap_1()
+}
+
+/// Standard interactive menu row (`px_3 py_2 rounded_lg gap_4`, `BG_HOVER` on hover).
+pub fn menu_item_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .cursor_pointer()
+        .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
+        .hover(|s| s.bg(c(BG_HOVER)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(c(TEXT_PRIMARY))
+}
+
+/// Destructive menu row (`ACCENT_RED` text, `ACCENT_RED_BG` on hover).
+pub fn menu_danger_row(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .cursor_pointer()
+        .bg(c(BG_CARD))
+        .hover(|s| s.bg(c(ACCENT_RED_BG)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(c(ACCENT_RED))
+}
+
+/// Standard left-side icon + text cluster inside a menu row (`13.5px` icon + `gap_2p5`).
+pub fn menu_label(icon_name: IconName, icon_color: u32, text: impl IntoElement) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2p5()
+        .child(icon(icon_name, 13.5).flex_shrink_0().text_color(c(icon_color)))
+        .child(text)
+}
+
+/// Standard right-side shortcut or subtle hint inside a menu row (`11px`, `TEXT_MUTED`).
+pub fn menu_hint(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(fs(11.0))
+        .text_color(c(TEXT_MUTED))
+        .child(text.into())
+}
+
+/// Standard horizontal separator between menu groups.
+pub fn menu_divider() -> Div {
+    div().mx_1().my_1().h_px().bg(c(BORDER_SUBTLE))
+}
+
+/// Standard muted group header inside a menu or dropdown list, with optional right-aligned count.
+pub fn menu_section_header(title: impl Into<SharedString>, count: Option<usize>) -> Div {
+    div()
+        .px_3()
+        .pt_1p5()
+        .pb_0p5()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_size(fs(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(TEXT_MUTED))
+        .child(title.into())
+        .when_some(count, |d, n| {
+            d.child(div().text_size(fs(10.0)).child(n.to_string()))
+        })
+}
+
+/// Semantic tone for compact inline badges (full design-system token palette).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeTone {
+    Neutral,
+    Blue,
+    Green,
+    Amber,
+    Red,
+}
+
+impl BadgeTone {
+    pub const fn colors(self) -> (u32, u32) {
+        match self {
+            Self::Neutral => (BG_PANEL, TEXT_SECONDARY),
+            Self::Blue => (ACCENT_BLUE_BG, ACCENT_BLUE),
+            Self::Green => (ACCENT_GREEN_BG, ACCENT_GREEN),
+            Self::Amber => (ACCENT_AMBER_BG, ACCENT_AMBER),
+            Self::Red => (ACCENT_RED_BG, ACCENT_RED),
+        }
+    }
+}
+
+/// Unified compact inline badge (`px_1p5 py(1px) rounded_sm 10px`).
+pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
+    let (bg, fg) = tone.colors();
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py(px(1.0))
+        .rounded_sm()
+        .bg(c(bg))
+        .text_size(fs(10.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(fg))
+        .child(label.into())
+}
+
+/// Full-width form select trigger matching `form_input` (`34px` height, `BG_INPUT`, `6px` radius).
+/// Note: never chain `.hover(...)` on `gpui_component::Button`.
+pub fn select_trigger_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .ghost()
+        .compact()
+        .w_full()
+        .h(px(34.0))
+        .px_3()
+        .rounded(px(6.0))
+        .bg(c(BG_INPUT))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_tones_map_to_distinct_semantic_surfaces() {
+        assert_eq!(BadgeTone::Amber.colors(), (ACCENT_AMBER_BG, ACCENT_AMBER));
+        assert_eq!(BadgeTone::Blue.colors(), (ACCENT_BLUE_BG, ACCENT_BLUE));
+        assert_eq!(BadgeTone::Green.colors(), (ACCENT_GREEN_BG, ACCENT_GREEN));
+        assert_eq!(BadgeTone::Red.colors(), (ACCENT_RED_BG, ACCENT_RED));
+        assert_eq!(BadgeTone::Neutral.colors(), (BG_PANEL, TEXT_SECONDARY));
+    }
+}

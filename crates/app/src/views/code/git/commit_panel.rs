@@ -17,9 +17,9 @@ use super::branches_modal::repo_swatch_color;
 use super::{CommitPanelTab, DiffSource, git_kind_color};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, ACCENT_RED_BG,
-    BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
-    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG,
-    TREE_ROW_SELECTED_BG, c, fs, icon, tip,
+    BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c,
+    fs, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -434,39 +434,15 @@ impl CodeWorkbenchView {
                                 let pop_unv = pop;
                                 let v_grp = view.clone();
                                 let v_unv = view.clone();
-                                div()
-                                    .w(px(220.0))
+                                crate::ui::menu_panel()
+                                    .min_w(px(232.0))
                                     .mt_1()
-                                    .p_1()
-                                    .rounded_lg()
-                                    .bg(c(BG_PANEL))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .shadow(crate::views::modals::modal_shadow())
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
+                                    .child(crate::ui::menu_section_header(
+                                        "视图选项 (View Options)",
+                                        None,
+                                    ))
                                     .child(
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .text_size(fs(10.5))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("视图选项 (View Options)"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("code-git-opt-group-repo")
-                                            .h(px(28.0))
-                                            .px_2()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
+                                        crate::ui::menu_item_row("code-git-opt-group-repo", false)
                                             .on_click(move |_, window, cx| {
                                                 pop_grp.update(cx, |st, cx| {
                                                     st.dismiss(window, cx);
@@ -491,18 +467,11 @@ impl CodeWorkbenchView {
                                             }),
                                     )
                                     .child(
-                                        div()
-                                            .id("code-git-opt-show-unversioned")
-                                            .h(px(28.0))
-                                            .px_2()
-                                            .rounded_md()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .on_click(move |_, window, cx| {
+                                        crate::ui::menu_item_row(
+                                            "code-git-opt-show-unversioned",
+                                            false,
+                                        )
+                                        .on_click(move |_, window, cx| {
                                                 pop_unv.update(cx, |st, cx| {
                                                     st.dismiss(window, cx);
                                                 });

@@ -14,7 +14,7 @@ use aio_agent::AgentKind;
 use aio_workbench::{SessionStatus, SessionViewSnapshot, TimelineItem, WIKI_PROJECT_ID};
 use gpui::{
     Anchor, BoxShadow, Context, FollowMode, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, hsla, list, point,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, list,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -178,27 +178,13 @@ impl AioApp {
                                 let weak = weak_app.clone();
                                 let agents = agent_choices.clone();
 
-                                div()
+                                crate::ui::menu_panel()
                                     .w(px(popover_width))
-                                    .rounded_xl()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .shadow(popover_shadow())
-                                    .p_2()
-                                    .flex()
-                                    .flex_col()
                                     .gap_1p5()
-                                    .child(
-                                        div()
-                                            .px_2p5()
-                                            .pt_1()
-                                            .pb_0p5()
-                                            .text_size(crate::theme::fs(11.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("知识库会话（工作区已固定为本地知识库）"),
-                                    )
+                                    .child(crate::ui::menu_section_header(
+                                        "知识库会话（工作区已固定为本地知识库）",
+                                        None,
+                                    ))
                                     .child(
                                         div()
                                             .id("wiki-agent-session-list")
@@ -799,17 +785,8 @@ impl AioApp {
                                 let empty =
                                     matching_sessions.is_empty() && other_sessions.is_empty();
 
-                                div()
+                                crate::ui::menu_panel()
                                     .w(px(popover_width))
-                                    .rounded_xl()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .shadow(popover_shadow())
-                                    .p_1p5()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
                                     .child(
                                         div()
                                             .id("code-agent-session-list")
@@ -1657,16 +1634,9 @@ impl AioApp {
                                             let weak = weak_wt.clone();
                                             let can_demote = st.isolated_repos.len() > 1;
                                             let weak_fetch = weak.clone();
-                                            div()
+                                            crate::ui::menu_panel()
                                                 .w(px(336.0))
                                                 .p_3()
-                                                .rounded_xl()
-                                                .bg(c(BG_CARD))
-                                                .border_1()
-                                                .border_color(c(BORDER_STRONG))
-                                                .shadow(popover_shadow())
-                                                .flex()
-                                                .flex_col()
                                                 .gap_2p5()
                                                 .child(
                                                     div()
@@ -2206,13 +2176,7 @@ impl AioApp {
 }
 
 pub(super) fn popover_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.48),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(24.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    crate::ui::popover_shadow()
 }
 
 /// Collapses newlines and consecutive whitespace into single spaces so fixed-height

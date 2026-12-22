@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, hsla, point, px,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,9 +15,9 @@ use gpui_component::popover::Popover;
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
-    status_color,
+    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, status_color,
 };
+use crate::ui::{menu_divider, menu_panel, menu_section_header, popover_shadow};
 
 use super::icons::{file_name_of, render_file_icon};
 use super::{CodeAgentSessionOption, CodeWorkbenchView, EditorPane};
@@ -94,27 +94,12 @@ impl CodeWorkbenchView {
             )
             .content(move |_, _, cx| {
                 let pop = cx.entity();
-                div()
-                    .w(px(290.0))
-                    .rounded_xl()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .shadow(vec![BoxShadow {
-                        color: hsla(0.0, 0.0, 0.0, 0.52),
-                        offset: point(px(0.0), px(8.0)),
-                        blur_radius: px(24.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
-                    .p_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                menu_panel()
+                    .w(px(300.0))
                     .child(
                         div()
-                            .px_2()
-                            .py_0p5()
+                            .px_3()
+                            .py_1()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -123,7 +108,7 @@ impl CodeWorkbenchView {
                             .child(format!("已打开标签页 ({tab_count})"))
                             .child("滚轮可横向滚动"),
                     )
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                    .child(menu_divider())
                     .child(
                         div()
                             .id(SharedString::from(format!("code-tab-overflow-list-{pane:?}")))
@@ -299,15 +284,7 @@ impl CodeWorkbenchView {
                     } else {
                         c(ACCENT_BLUE)
                     })
-                    .when(!compact_breadcrumb, |b| {
-                        b.shadow(vec![BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.55),
-                            offset: point(px(0.0), px(6.0)),
-                            blur_radius: px(16.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
-                    })
+                    .when(!compact_breadcrumb, |b| b.shadow(popover_shadow()))
                     .tooltip("选择目标会话并引用当前代码片段 (Ctrl+L)")
                     .child(
                         div()
@@ -450,16 +427,7 @@ impl CodeWorkbenchView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .pt_1()
-                                    .pb_0p5()
-                                    .text_size(fs(10.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(group_label),
-                            )
+                            .child(menu_section_header(group_label, None))
                             .children(rows)
                     };
 
@@ -468,23 +436,8 @@ impl CodeWorkbenchView {
                 let path_new = path.clone();
                 let empty = matching.is_empty() && others.is_empty();
 
-                div()
-                    .w(px(304.0))
-                    .rounded_xl()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .shadow(vec![BoxShadow {
-                        color: hsla(0.0, 0.0, 0.0, 0.52),
-                        offset: point(px(0.0), px(8.0)),
-                        blur_radius: px(24.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
-                    .p_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                menu_panel()
+                    .w(px(308.0))
                     .child(
                         div()
                             .px_2()

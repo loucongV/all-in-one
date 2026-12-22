@@ -5,16 +5,17 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::Disableable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::{Popover, PopoverState};
 
 use super::{field_label, form_input, inline_error, modal_shadow};
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, width_probe,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, action_button, c, icon, width_probe,
 };
+use crate::ui::{menu_divider, menu_panel, menu_section_header, select_trigger_button};
 
 impl AioApp {
     pub(super) fn render_new_session_modal(
@@ -477,20 +478,9 @@ impl AioApp {
                                                                                 .w_full(),
                                                                         )
                                                                         .trigger(
-                                                                            Button::new(
+                                                                            select_trigger_button(
                                                                                 "wt-base-ref-trigger",
                                                                             )
-                                                                            .ghost()
-                                                                            .compact()
-                                                                            .w_full()
-                                                                            .h(px(34.0))
-                                                                            .px_3()
-                                                                            .rounded(px(6.0))
-                                                                            .bg(c(BG_INPUT))
-                                                                            .border_1()
-                                                                            .border_color(c(
-                                                                                BORDER_SUBTLE,
-                                                                            ))
                                                                             .child(
                                                                                 div()
                                                                                     .w_full()
@@ -622,60 +612,16 @@ impl AioApp {
                                                                             {
                                                                                 if sec_idx > 0 {
                                                                                     rows.push(
-                                                                                        div()
-                                                                                            .my_1()
-                                                                                            .h(px(
-                                                                                                1.0,
-                                                                                            ))
-                                                                                            .bg(c(
-                                                                                                BORDER_SUBTLE,
-                                                                                            ))
+                                                                                        menu_divider()
                                                                                             .into_any_element(),
                                                                                     );
                                                                                 }
                                                                                 rows.push(
-                                                                                    div()
-                                                                                        .px_2p5()
-                                                                                        .pt_1()
-                                                                                        .pb_0p5()
-                                                                                        .flex()
-                                                                                        .items_center()
-                                                                                        .justify_between()
-                                                                                        .child(
-                                                                                            div()
-                                                                                                .text_size(
-                                                                                                    crate::theme::fs(
-                                                                                                        10.5,
-                                                                                                    ),
-                                                                                                )
-                                                                                                .font_weight(
-                                                                                                    gpui::FontWeight::MEDIUM,
-                                                                                                )
-                                                                                                .text_color(
-                                                                                                    c(TEXT_MUTED),
-                                                                                                )
-                                                                                                .child(
-                                                                                                    section.title,
-                                                                                                ),
-                                                                                        )
-                                                                                        .child(
-                                                                                            div()
-                                                                                                .text_size(
-                                                                                                    crate::theme::fs(
-                                                                                                        10.0,
-                                                                                                    ),
-                                                                                                )
-                                                                                                .text_color(
-                                                                                                    c(TEXT_MUTED),
-                                                                                                )
-                                                                                                .child(
-                                                                                                    format!(
-                                                                                                        "{}",
-                                                                                                        section.count
-                                                                                                    ),
-                                                                                                ),
-                                                                                        )
-                                                                                        .into_any_element(),
+                                                                                    menu_section_header(
+                                                                                        section.title,
+                                                                                        Some(section.count),
+                                                                                    )
+                                                                                    .into_any_element(),
                                                                                 );
                                                                                 for entry in
                                                                                     section.entries
@@ -812,18 +758,8 @@ impl AioApp {
                                                                                     }
                                                                                 }
                                                                             }
-                                                                            div()
+                                                                            menu_panel()
                                                                                 .w(px(pop_w))
-                                                                                .p_2()
-                                                                                .rounded_xl()
-                                                                                .bg(c(BG_CARD))
-                                                                                .border_1()
-                                                                                .border_color(c(
-                                                                                    BORDER_STRONG,
-                                                                                ))
-                                                                                .shadow(modal_shadow())
-                                                                                .flex()
-                                                                                .flex_col()
                                                                                 .gap_1p5()
                                                                                 .child(form_input(
                                                                                     &base_ref_input,

@@ -23,9 +23,8 @@ use super::commit_panel::format_file_count;
 use super::{GitStashOp, git_kind_color};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_CHROME,
-    BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon,
-    tip,
+    BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
 
@@ -188,46 +187,21 @@ impl CodeWorkbenchView {
                                         let pop = cx.entity();
                                         let items = repo_items.clone();
                                         let view = weak_view.clone();
-                                        div()
+                                        crate::ui::menu_panel()
                                             .w(px(stash_repo_w))
                                             .mt_1()
-                                            .p_1()
-                                            .rounded_lg()
-                                            .bg(c(BG_PANEL))
-                                            .border_1()
-                                            .border_color(c(BORDER_STRONG))
-                                            .shadow(crate::views::modals::modal_shadow())
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
                                             .children(items.into_iter().map(
                                                 move |(ix, name, root, is_active)| {
                                                     let pop_item = pop.clone();
                                                     let v = view.clone();
-                                                    div()
-                                                        .id(SharedString::from(format!(
+                                                    crate::ui::menu_item_row(
+                                                        SharedString::from(format!(
                                                             "code-stash-repo-opt-{ix}"
-                                                        )))
-                                                        .h(px(26.0))
-                                                        .px_2()
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(if is_active {
-                                                            c(ACCENT_BLUE_BG)
-                                                        } else {
-                                                            c(BG_PANEL)
-                                                        })
-                                                        .hover(|s| {
-                                                            s.bg(if is_active {
-                                                                c(ACCENT_BLUE_BG)
-                                                            } else {
-                                                                c(TREE_ROW_HOVER_BG)
-                                                            })
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1p5()
-                                                        .on_click(move |_, window, cx| {
+                                                        )),
+                                                        is_active,
+                                                    )
+                                                    .gap_2()
+                                                    .on_click(move |_, window, cx| {
                                                             pop_item.update(cx, |st, cx| {
                                                                 st.dismiss(window, cx);
                                                             });

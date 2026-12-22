@@ -18,9 +18,9 @@ use gpui_component::popover::Popover;
 use super::branches_modal::{BranchTreeNode, build_branch_tree};
 use super::{git_kind_color, ref_badge_color};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_CHROME,
-    BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
 
@@ -165,42 +165,21 @@ impl CodeWorkbenchView {
                                             let pop = cx.entity();
                                             let items_c = items.clone();
                                             let view_c = view.clone();
-                                            div()
-                                                .w(px(260.0))
-                                                .max_h(px(240.0))
-                                                .rounded_lg()
-                                                .bg(c(BG_PANEL))
-                                                .border_1()
-                                                .border_color(c(BORDER_STRONG))
-                                                .shadow(crate::views::modals::modal_shadow())
-                                                .p_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_0p5()
+                                            crate::ui::menu_panel()
+                                                .w(px(268.0))
+                                                .max_h(px(260.0))
                                                 .children(items_c.into_iter().enumerate().map(
                                                     move |(ix, (name, root, is_active))| {
                                                         let pop_item = pop.clone();
                                                         let view_item = view_c.clone();
-                                                        div()
-                                                            .id(SharedString::from(format!(
+                                                        crate::ui::menu_item_row(
+                                                            SharedString::from(format!(
                                                                 "code-log-repo-opt-{ix}"
-                                                            )))
-                                                            .w_full()
-                                                            .px_2()
-                                                            .py_1()
-                                                            .rounded_sm()
-                                                            .cursor_pointer()
-                                                            .bg(if is_active {
-                                                                c(ACCENT_BLUE_BG)
-                                                            } else {
-                                                                c(BG_PANEL)
-                                                            })
-                                                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .on_click(move |_, window, cx| {
+                                                            )),
+                                                            is_active,
+                                                        )
+                                                        .w_full()
+                                                        .on_click(move |_, window, cx| {
                                                                 pop_item.update(cx, |st, cx| {
                                                                     st.dismiss(window, cx);
                                                                 });

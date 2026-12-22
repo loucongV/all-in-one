@@ -1,8 +1,28 @@
 # All-in-One UI Design System
 
 ## Single Source of Truth
-- **Design Tokens**: `crates/app/src/theme.rs`（唯一配色、语义状态与数值格式化真源，禁止视图文件散写硬编码颜色）
-- **Workspace Shell & Views**: `crates/app/src/views/`（`chrome.rs`, `workspace_sidebar.rs`, `sidebar.rs`, `agent_stage.rs`, `inspector.rs`）
+- **Design Tokens**: `crates/app/src/theme.rs`（唯一配色、语义状态、按钮/输入框工厂与数值格式化真源，禁止视图文件散写硬编码颜色）
+- **Shared Component Primitives**: `crates/app/src/ui.rs`（唯一弹出菜单、下拉浮层、分割线、分组头、状态徽章、阴影与表单下拉触发器真源；**所有视图禁止手写零散 `BoxShadow`、自定义菜单内边距或过窄固定宽度**）
+- **Workspace Shell & Views**: `crates/app/src/views/`（`chrome.rs`, `workspace_sidebar.rs`, `sidebar.rs`, `agent_stage/`, `code/`, `inspector.rs`, `modals/`）
+
+## 弹出菜单、下拉与表单组件规范（强制走 `crate::ui` 原语）
+- **弹出菜单容器（`ui::menu_panel`）**：
+  - 表面与层次：`BG_CARD` + `1px BORDER_STRONG` + `rounded_xl (12px)` + `ui::popover_shadow()`。
+  - 内边距与节奏：容器内边距 `p_2 (8px)`、行间距 `gap_1 (4px)`；菜单宽度用 `min_w` 自适应并禁止文字折行（`whitespace_nowrap`），避免高缩放下贴右边框或被裁切。
+- **菜单行（`ui::menu_item_row` / `ui::menu_danger_row` / `ui::menu_label` / `ui::menu_hint`）**：
+  - 呼吸感：统一 `px_3 (12px) × py_2 (8px)`、`rounded_lg (8px)`；左右槽位最小间距 `gap_4 (16px)`。
+  - 图标与文字：统一 `13.5px` 图标 + `gap_2p5 (10px)` + `text_xs`（随全局 `rem` 缩放）；右侧快捷键 / 提示使用 `11px TEXT_MUTED`，当前选中项用 `BG_ACTIVE` 底色或蓝色 `Check`。
+  - 危险项（删除、移除）：使用 `menu_danger_row`（`ACCENT_RED` 文字 + 悬停 `ACCENT_RED_BG`），上方必有 `menu_divider()` 分隔。
+- **分组与分割（`ui::menu_divider` / `ui::menu_section_header`）**：
+  - 主动作区 / 管理区 / 危险区之间统一使用 `ui::menu_divider()`（`mx_1 my_1 h_px BORDER_SUBTLE`）。
+  - 分类下拉（如基准分支本地/远端分组、会话按工作区分组）统一使用 `ui::menu_section_header(title, count)`。
+- **表单下拉选择器（`ui::select_trigger_button` + `theme::width_probe`）**：
+  - 触发框高度 `34px`、圆角 `6px`、`BG_INPUT`、`1px BORDER_SUBTLE`，与 `form_input` 像素级等高齐平。
+  - 浮层默认使用 `width_probe` 实时对齐触发框宽度（左右边缘齐平），不写死脱节的固定像素宽度。
+- **紧凑状态徽章（`ui::badge(label, BadgeTone)`）**：
+  - 统一 `px_1p5 py(1px) rounded_sm 10px`，通过 `BadgeTone::{Neutral, Blue, Green, Amber, Red}` 约束色板，禁止手写散落色值。
+- **阴影（`ui::popover_shadow` / `ui::modal_shadow`）**：
+  - 浮层菜单统一用 `ui::popover_shadow()`，模态弹窗统一用 `ui::modal_shadow()`，禁止在视图文件里内联构造 `BoxShadow`。
 
 ## Visual Language (Carbon Neutral Industrial Workbench)
 - **Surfaces**: 纯中性炭黑灰阶（无重蓝色底噪），按层级递进：`BG_CANVAS (#0E0F12)` < `BG_CHROME (#121316)` < `BG_PANEL (#15161A)` < `BG_CARD (#1C1E23)` < `BG_HOVER (#23262D)`。
