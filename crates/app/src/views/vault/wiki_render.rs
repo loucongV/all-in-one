@@ -18,9 +18,11 @@ use crate::theme::{
     BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c,
     compact_button, compact_danger_button, compact_primary_button, field_input, fs, icon,
-    icon_button, primary_button, search_input, secondary_button, tip,
+    icon_button, primary_button, search_input, tip,
 };
-use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
+use crate::views::markdown_editor::{
+    MarkdownEditorMode, render_markdown_code_canvas, render_markdown_mode_switcher,
+};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 impl VaultView {
@@ -28,7 +30,7 @@ impl VaultView {
         &mut self,
         sidebar: Option<SidebarLayout>,
         ai_split_pane: Option<AnyElement>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ai_open = ai_split_pane.is_some();
@@ -45,7 +47,7 @@ impl VaultView {
             .when_some(sidebar, |row, layout| {
                 row.child(self.render_wiki_left_sidebar(layout, cx))
             })
-            .child(self.render_wiki_center_stage(ai_open, window, cx))
+            .child(self.render_wiki_center_stage(ai_open, cx))
             .when_some(ai_split_pane, |row, pane| row.child(pane))
             .into_any_element()
     }
@@ -486,7 +488,6 @@ impl VaultView {
     fn render_wiki_center_stage(
         &mut self,
         ai_open: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -498,9 +499,9 @@ impl VaultView {
             .flex_col()
             .overflow_hidden()
             .child(if self.capture_open {
-                self.render_wiki_capture_view(window, cx)
+                self.render_wiki_capture_view(cx)
             } else if let Some(doc) = self.active_doc.clone() {
-                self.render_wiki_document_view(&doc, ai_open, window, cx)
+                self.render_wiki_document_view(&doc, ai_open, cx)
             } else {
                 self.render_wiki_empty_stage(cx)
             })
@@ -543,7 +544,7 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_capture_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_wiki_capture_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let set_capture_mode =
             |this: &mut Self, next: MarkdownEditorMode, cx: &mut Context<Self>| {
                 this.capture_editor_mode = next;
@@ -559,7 +560,7 @@ impl VaultView {
             .child(
                 div()
                     .h(px(SUBBAR_HEIGHT))
-                    .px_5()
+                    .px_4()
                     .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
@@ -567,27 +568,55 @@ impl VaultView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Inbox, 13.5).text_color(c(ACCENT_AMBER)))
+                            .gap_1p5()
+                            .child(
+                                icon(IconName::Inbox, 13.0)
+                                    .flex_shrink_0()
+                                    .text_color(c(ACCENT_AMBER)),
+                            )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("投喂原始素材到收件箱 (raw/)"),
+                                    .flex_shrink_0()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(fs(11.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("raw/"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.capture_title_input)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .h(px(26.0))
+                                        .px_0()
+                                        .text_size(fs(12.5))
+                                        .font_weight(FontWeight::MEDIUM),
+                                ),
                             ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
+                            .child(render_markdown_mode_switcher(
+                                "wiki-capture-mode",
+                                self.capture_editor_mode,
+                                set_capture_mode,
+                                cx,
+                            ))
                             .child(
                                 action_button("capture-cancel")
+                                    .h(px(26.))
+                                    .text_size(fs(12.0))
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.capture_open = false;
@@ -596,70 +625,41 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                secondary_button("capture-save-only")
-                                    .label("仅存入收件箱")
+                                compact_button("capture-save-only")
+                                    .label("仅存入")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_raw_capture(false, window, cx);
                                     })),
                             )
                             .child(
-                                primary_button("capture-save-ingest")
+                                compact_primary_button("capture-save-ingest")
                                     .icon(IconName::Sparkles)
-                                    .label("保存并让 AI 整理")
+                                    .label("保存并整理")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_raw_capture(true, window, cx);
                                     })),
                             ),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px_8()
-                    .py_6()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .when_some(self.capture_error.clone(), |d, err| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_lg()
-                                .bg(c(ACCENT_RED_BG))
-                                .border_1()
-                                .border_color(c(ACCENT_RED))
-                                .text_xs()
-                                .text_color(c(0xFF9DA5))
-                                .child(err),
-                        )
-                    })
-                    .child(
-                        div()
-                            .pb_2p5()
-                            .border_b_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .child(
-                                Input::new(&self.capture_title_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .h(px(38.0))
-                                    .px_0()
-                                    .text_size(fs(18.0))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(render_markdown_toolbar_editor(
-                        "wiki-capture-editor",
-                        &self.capture_body_input,
-                        self.capture_editor_mode,
-                        260.0,
-                        set_capture_mode,
-                        window,
-                        cx,
-                    )),
-            )
+            .when_some(self.capture_error.clone(), |d, err| {
+                d.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .bg(c(ACCENT_RED_BG))
+                        .border_b_1()
+                        .border_color(c(ACCENT_RED))
+                        .text_xs()
+                        .text_color(c(0xFF9DA5))
+                        .child(err),
+                )
+            })
+            .child(render_markdown_code_canvas(
+                "wiki-capture-editor",
+                &self.capture_body_input,
+                self.capture_editor_mode,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -667,7 +667,6 @@ impl VaultView {
         &self,
         doc: &WikiDocument,
         ai_open: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rel_path = doc.summary.rel_path.clone();
@@ -765,7 +764,13 @@ impl VaultView {
                                 )
                             })
                             .when(self.doc_editing, |row| {
-                                row.child(
+                                row.child(render_markdown_mode_switcher(
+                                    "wiki-doc-mode",
+                                    self.doc_editor_mode,
+                                    set_mode,
+                                    cx,
+                                ))
+                                .child(
                                     action_button("wiki-cancel-edit-btn")
                                         .h(px(26.))
                                         .text_size(fs(12.0))
@@ -824,23 +829,12 @@ impl VaultView {
                     ),
             )
             .child(if self.doc_editing {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px_6()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .child(render_markdown_toolbar_editor(
-                        "wiki-doc-editor",
-                        &self.doc_editor_input,
-                        self.doc_editor_mode,
-                        320.0,
-                        set_mode,
-                        window,
-                        cx,
-                    ))
-                    .into_any_element()
+                render_markdown_code_canvas(
+                    "wiki-doc-editor",
+                    &self.doc_editor_input,
+                    self.doc_editor_mode,
+                    cx,
+                )
             } else {
                 let normalized =
                     crate::views::markdown::normalize_cjk_markdown_emphasis(&doc.content);
