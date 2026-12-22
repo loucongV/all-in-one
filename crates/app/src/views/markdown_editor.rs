@@ -1,7 +1,7 @@
-//! Reusable integrated Markdown Rich-Text Toolbar Editor:
-//! a single cohesive bordered frame (focusing with a crisp 1px accent border) combining
-//! an inline formatting toolbar (`正文 ⌄ | B I S <> | lists / quote | link / table / code | Edit / Split / Preview`)
-//! with a borderless `Textarea` and live `TextView::markdown` preview.
+//! Reusable integrated Markdown Code-Editor with inline formatting toolbar:
+//! powered by `gpui-component`'s full `EditorState` (same engine as the Code tab) with
+//! OpenIDEA Markdown syntax highlighting, soft wrap, code folding, line numbers, native
+//! `Ctrl+F` search/replace, formatting toolbar, and live `TextView::markdown` preview.
 
 use std::ops::Range;
 
@@ -10,14 +10,15 @@ use gpui::{
     AnyElement, App, Context, Entity, Focusable as _, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use gpui_base::input::{InputHighlighterFactory, TabSize};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Textarea, TextareaState};
+use gpui_component::input::{Editor, EditorState};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextView;
 
 use crate::theme::{
-    ACCENT_BLUE, BG_ACTIVE, BG_CANVAS, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, matched_dropdown_menu, tip,
+    ACCENT_BLUE, BG_ACTIVE, BG_CANVAS, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG,
+    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, matched_dropdown_menu, tip,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -127,9 +128,33 @@ pub fn compute_markdown_edit(
     }
 }
 
-/// Applies a Markdown formatting action directly to a `TextareaState` and restores focus.
+/// Creates a Markdown-configured code `EditorState` with syntax highlighting, soft wrap,
+/// folding, line numbers, and native `Ctrl+F` search/replace.
+pub fn new_markdown_editor_state(
+    placeholder: &'static str,
+    highlighter_factory: InputHighlighterFactory,
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) -> EditorState {
+    let mut state = EditorState::new(window, cx)
+        .placeholder(placeholder)
+        .line_number(true)
+        .folding(true)
+        .searchable(true)
+        .soft_wrap(true)
+        .indent_guides(true)
+        .tab_size(TabSize {
+            tab_size: 2,
+            hard_tabs: false,
+        });
+    state.set_highlighter_factory(highlighter_factory, cx);
+    state.set_highlighter("markdown", cx);
+    state
+}
+
+/// Applies a Markdown formatting action directly to an `EditorState` and restores focus.
 pub fn apply_markdown_action(
-    state: &Entity<TextareaState>,
+    state: &Entity<EditorState>,
     action: MarkdownFormatAction,
     window: &mut Window,
     cx: &mut App,
@@ -145,12 +170,12 @@ pub fn apply_markdown_action(
     });
 }
 
-/// Renders an integrated bordered Markdown rich-text editor with an inline formatting toolbar
+/// Renders an integrated bordered Markdown code editor with an inline formatting toolbar
 /// and Edit / Split / Preview mode switching.
 #[allow(clippy::too_many_arguments)]
 pub fn render_markdown_toolbar_editor<V: 'static>(
     id_prefix: &'static str,
-    state: &Entity<TextareaState>,
+    state: &Entity<EditorState>,
     mode: MarkdownEditorMode,
     min_height_px: f32,
     on_mode_change: impl Fn(&mut V, MarkdownEditorMode, &mut Context<V>) + Copy + 'static,
@@ -443,18 +468,17 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .p_3()
+                            .bg(c(EDITOR_BG))
                             .overflow_hidden()
                             .when(mode == MarkdownEditorMode::Split, |left| {
                                 left.border_r_1().border_color(c(BORDER_SUBTLE))
                             })
                             .child(
-                                Textarea::new(state)
+                                Editor::new(state)
                                     .h(gpui::relative(1.0))
-                                    .w_full()
+                                    .size_full()
                                     .appearance(false)
-                                    .bordered(false)
-                                    .text_size(fs(13.0)),
+                                    .bordered(false),
                             ),
                     )
                 })

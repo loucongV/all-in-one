@@ -410,6 +410,7 @@ impl AioApp {
             },
         );
         let preview_factory = code.read(cx).preview_highlighter_factory();
+        let vault_highlighter_factory = preview_factory.clone();
         let preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>> =
             Arc::new(std::sync::RwLock::new(None));
         let preview_editor = cx.new(|cx| {
@@ -440,7 +441,9 @@ impl AioApp {
                 cx.notify();
             }
         });
-        let vault = cx.new(|cx| VaultView::new(service.clone(), window, cx));
+        let vault = cx.new(|cx| {
+            VaultView::new(service.clone(), vault_highlighter_factory, window, cx)
+        });
         let observe_vault = cx.observe(&vault, |this, _, cx| {
             if this.domain == DomainTab::Vault
                 || matches!(this.active_modal, Some(ActiveModal::VaultPicker))

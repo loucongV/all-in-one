@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_component::{Disableable as _, Sizable as _};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, Textarea};
+use gpui_component::input::Input;
 use gpui_component::text::TextView;
 
 use super::{VaultEvent, VaultView, WikiAiRole, WikiResizeTarget};
@@ -714,7 +714,7 @@ impl VaultView {
             .child(if self.reviewing_proposals && !self.pending_proposals.is_empty() {
                 self.render_wiki_diff_review(cx)
             } else if self.capture_open {
-                self.render_wiki_capture_view(cx)
+                self.render_wiki_capture_view(window, cx)
             } else if let Some(doc) = self.active_doc.clone() {
                 self.render_wiki_document_view(&doc, window, cx)
             } else {
@@ -761,7 +761,13 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_capture_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_wiki_capture_view(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let set_capture_mode =
+            |this: &mut Self, next: MarkdownEditorMode, cx: &mut Context<Self>| {
+                this.capture_editor_mode = next;
+                cx.notify();
+            };
+
         div()
             .flex_1()
             .min_h_0()
@@ -867,30 +873,20 @@ impl VaultView {
                                     .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(220.0))
-                            .rounded(px(8.0))
-                            .bg(c(BG_CANVAS))
-                            .border_1()
-                            .border_color(c(BORDER_STRONG))
-                            .p_3()
-                            .overflow_hidden()
-                            .child(
-                                Textarea::new(&self.capture_body_input)
-                                    .h(gpui::relative(1.0))
-                                    .w_full()
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .text_size(fs(13.0)),
-                            ),
-                    )
+                    .child(render_markdown_toolbar_editor(
+                        "wiki-capture-editor",
+                        &self.capture_body_input,
+                        self.capture_editor_mode,
+                        260.0,
+                        set_capture_mode,
+                        window,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(fs(11.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("提示：原始素材写入 raw/ 后 AI 严格只读不篡改；如含密码/Token 会被安全门禁拦截，请存入左侧「加密凭据」区并用 secret://<名称> 引用。"),
+                            .child("提示：原始素材写入 raw/ 后 AI 严格只读不篡改；如含密码/Token 会被安全门禁拦截，请存入左下角「加密凭据」弹窗（Ctrl+Shift+K）并用 secret://<名称> 引用。"),
                     ),
             )
             .into_any_element()

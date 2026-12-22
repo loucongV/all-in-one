@@ -20,10 +20,11 @@ use aio_workbench::{
     resolve_wikilink_path, scan_plaintext_secrets, score_vault_entry, search_wiki,
     write_wiki_document,
 };
-use crate::views::markdown_editor::MarkdownEditorMode;
+use crate::views::markdown_editor::{MarkdownEditorMode, new_markdown_editor_state};
 use crate::views::modals::vault_picker::VaultPickerContext;
 use gpui::{AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Subscription, Window};
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_base::input::InputHighlighterFactory;
+use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WikiResizeTarget {
@@ -76,7 +77,7 @@ pub struct VaultView {
     pub(super) selected_doc_path: Option<String>,
     pub(super) active_doc: Option<WikiDocument>,
     pub(super) doc_editing: bool,
-    pub(super) doc_editor_input: Entity<TextareaState>,
+    pub(super) doc_editor_input: Entity<EditorState>,
     pub(super) doc_editor_mode: MarkdownEditorMode,
     pub(super) doc_dirty: bool,
     pub(super) confirm_delete_doc: Option<String>,
@@ -84,7 +85,8 @@ pub struct VaultView {
     // Quick Raw Capture (Inbox) composer state
     pub(super) capture_open: bool,
     pub(super) capture_title_input: Entity<InputState>,
-    pub(super) capture_body_input: Entity<TextareaState>,
+    pub(super) capture_body_input: Entity<EditorState>,
+    pub(super) capture_editor_mode: MarkdownEditorMode,
     pub(super) capture_error: Option<String>,
 
     // New Wiki page inline state
@@ -140,7 +142,12 @@ pub struct VaultView {
 }
 
 impl VaultView {
-    pub fn new(service: Arc<WorkbenchService>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        service: Arc<WorkbenchService>,
+        highlighter_factory: InputHighlighterFactory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let entries = service.list_vault_entries();
         let ssh_hosts = service.load_hosts().unwrap_or_default();
         let selected_id = entries
@@ -168,17 +175,23 @@ impl VaultView {
         let wiki_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("全文检索 Wiki / 收件箱 / 标签..."));
         let doc_editor_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("输入 Markdown 正文，支持 [[双向链接]] 与 secret://<凭据名>...")
-                .rows(16)
+            new_markdown_editor_state(
+                "输入 Markdown 正文，支持 [[双向链接]] 与 secret://<凭据名>（Ctrl+F 可页内搜索）...",
+                highlighter_factory.clone(),
+                window,
+                cx,
+            )
         });
         let capture_title_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("标题（可选，留空自动按时间命名）...")
         });
         let capture_body_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("随手粘贴文档、报错日志、排查记录、会议纪要或任何零散想法...\n点击下方「保存并让 AI 整理」即可自动编译归档进 Wiki")
-                .rows(14)
+            new_markdown_editor_state(
+                "随手粘贴文档、报错日志、排查记录、会议纪要或任何零散想法...\n支持 Markdown 语法高亮、折叠与 Ctrl+F 搜索；点击上方「保存并让 AI 整理」即可自动归档进 Wiki",
+                highlighter_factory,
+                window,
+                cx,
+            )
         });
         let new_page_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("页面名称，如：deploy/k8s-troubleshooting")
@@ -219,10 +232,25 @@ impl VaultView {
         let sub_doc_editor =
             cx.subscribe_in(&doc_editor_input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) && this.doc_editing {
+                    let dirty_changed = !this.doc_dirty;
                     this.doc_dirty = true;
-                    cx.notify();
+                    if dirty_changed || this.doc_editor_mode != MarkdownEditorMode::Edit {
+                        cx.notify();
+                    }
                 }
             });
+        let sub_capture_body = cx.subscribe_in(
+            &capture_body_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) && this.capture_open {
+                    let cleared_err = this.capture_error.take().is_some();
+                    if cleared_err || this.capture_editor_mode != MarkdownEditorMode::Edit {
+                        cx.notify();
+                    }
+                }
+            },
+        );
         let sub_wiki_root =
             cx.subscribe_in(&wiki_root_input, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) && this.wiki_root_editing {
@@ -296,6 +324,7 @@ impl VaultView {
             capture_open: false,
             capture_title_input,
             capture_body_input,
+            capture_editor_mode: MarkdownEditorMode::Edit,
             capture_error: None,
             new_page_open: false,
             new_page_name_input,
@@ -340,6 +369,7 @@ impl VaultView {
             _subs: vec![
                 sub_wiki_search,
                 sub_doc_editor,
+                sub_capture_body,
                 sub_wiki_root,
                 sub_new_page,
                 sub_wiki_ai,
@@ -513,6 +543,7 @@ impl VaultView {
         self.capture_open = true;
         self.reviewing_proposals = false;
         self.doc_editing = false;
+        self.capture_editor_mode = MarkdownEditorMode::Edit;
         self.capture_error = None;
         self.capture_title_input
             .update(cx, |s, cx| s.set_value("", window, cx));
