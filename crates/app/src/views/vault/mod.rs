@@ -71,7 +71,7 @@ pub struct VaultView {
     pub(super) capture_editor_mode: MarkdownEditorMode,
     pub(super) capture_error: Option<String>,
 
-    // Encrypted Secret Vault state (DPAPI / Keychain / sudo autofill)
+    // Quick Snippets & Encrypted Secrets state (plain commands + DPAPI / Keychain secrets)
     pub(super) entries: Vec<VaultEntry>,
     pub(super) ssh_hosts: Vec<Host>,
     pub(super) env_filter: Option<VaultEnv>,
@@ -82,10 +82,11 @@ pub struct VaultView {
     pub(super) revealed_payload: Option<VaultSecretPayload>,
     pub(super) confirm_delete_id: Option<String>,
 
-    // Create / edit secret form state (rendered inside the unified Secrets modal)
+    // Create / edit form state (rendered inside the unified Quick Vault modal)
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
-    pub(super) form_show_extra_secrets: bool,
+    pub(super) form_encrypted: bool,
+    pub(super) form_show_more: bool,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_tags: Vec<String>,
     pub(super) form_pinned: bool,
@@ -93,14 +94,15 @@ pub struct VaultView {
     pub(super) form_has_existing_secret: bool,
     pub(super) form_secret_dirty: bool,
     pub(super) form_error: Option<String>,
+    // Preserved legacy metadata when editing older multi-field records
+    pub(super) form_preserved_username: String,
+    pub(super) form_preserved_target: String,
+    pub(super) form_preserved_notes: String,
+    pub(super) form_preserved_extras: Vec<VaultSecretField>,
 
     pub(super) title_input: Entity<InputState>,
+    pub(super) body_input: Entity<TextareaState>,
     pub(super) tags_input: Entity<InputState>,
-    pub(super) username_input: Entity<InputState>,
-    pub(super) target_input: Entity<InputState>,
-    pub(super) secret_input: Entity<InputState>,
-    pub(super) extra_secrets_input: Entity<TextareaState>,
-    pub(super) notes_input: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
 
@@ -113,10 +115,7 @@ impl VaultView {
     ) -> Self {
         let entries = service.list_vault_entries();
         let ssh_hosts = service.load_hosts().unwrap_or_default();
-        let selected_id = entries
-            .iter()
-            .find(|e| e.kind == VaultEntryKind::Secret)
-            .map(|e| e.id.clone());
+        let selected_id = entries.first().map(|e| e.id.clone());
 
         let wiki_root = service.wiki_root();
         let _ = ensure_wiki_layout(&wiki_root);
@@ -157,27 +156,17 @@ impl VaultView {
             )
         });
 
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("检索凭据名 / 账号 / 标签..."));
-        let title_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入凭据名称，如：WSL sudo 密码 / 测试环境 MySQL..."));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("检索标题、内容或标签..."));
+        let title_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("标题，如：重启测试服务 / WSL sudo 密码...")
+        });
+        let body_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("输入常用命令、密码、Token 或文本片段...")
+                .rows(7)
+        });
         let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签后按回车"));
-        let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号 / AppID"));
-        let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("主机 / 地址 / URL"));
-        let secret_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("输入密码、Token 或密钥")
-                .masked(true)
-        });
-        let extra_secrets_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("每行 名称=值（例如 AK=xxx）")
-                .rows(3)
-        });
-        let notes_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("补充使用说明、适用范围或轮换周期...")
-                .rows(5)
-        });
 
         let sub_wiki_search =
             cx.subscribe_in(&wiki_search_input, window, |this, _, event: &InputEvent, _, cx| {
@@ -238,28 +227,32 @@ impl VaultView {
                 cx.notify();
             }
         });
-        let sub_secret = cx.subscribe_in(&secret_input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
+        let sub_title = cx.subscribe_in(&title_input, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    if this.form_error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } if this.editing => {
+                    this.body_input.update(cx, |s, cx| s.focus(window, cx));
+                }
+                _ => {}
+            }
+        });
+        let sub_body = cx.subscribe_in(&body_input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
                 this.form_secret_dirty = true;
-                cx.notify();
+                if this.form_error.take().is_some() {
+                    cx.notify();
+                }
             }
-            InputEvent::PressEnter { .. } if this.editing => {
-                this.save_form(window, cx);
-            }
-            _ => {}
         });
         let sub_tags = cx.subscribe_in(&tags_input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && this.editing {
                 this.add_form_tags(window, cx);
             }
         });
-        let sub_extra =
-            cx.subscribe_in(&extra_secrets_input, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.form_secret_dirty = true;
-                    cx.notify();
-                }
-            });
 
         Self {
             service,
@@ -291,7 +284,8 @@ impl VaultView {
             confirm_delete_id: None,
             editing: false,
             editing_id: None,
-            form_show_extra_secrets: false,
+            form_encrypted: false,
+            form_show_more: false,
             form_env: None,
             form_tags: Vec::new(),
             form_pinned: false,
@@ -299,22 +293,22 @@ impl VaultView {
             form_has_existing_secret: false,
             form_secret_dirty: false,
             form_error: None,
+            form_preserved_username: String::new(),
+            form_preserved_target: String::new(),
+            form_preserved_notes: String::new(),
+            form_preserved_extras: Vec::new(),
             title_input,
+            body_input,
             tags_input,
-            username_input,
-            target_input,
-            secret_input,
-            extra_secrets_input,
-            notes_input,
             _subs: vec![
                 sub_wiki_search,
                 sub_doc_editor,
                 sub_capture_body,
                 sub_wiki_root,
                 sub_search,
-                sub_secret,
+                sub_title,
+                sub_body,
                 sub_tags,
-                sub_extra,
             ],
         }
     }
@@ -361,24 +355,13 @@ impl VaultView {
         self.entries = self.service.list_vault_entries();
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
         if let Some(sel) = &self.selected_id
-            && !self
-                .entries
-                .iter()
-                .any(|e| e.kind == VaultEntryKind::Secret && &e.id == sel)
+            && !self.entries.iter().any(|e| &e.id == sel)
         {
-            self.selected_id = self
-                .entries
-                .iter()
-                .find(|e| e.kind == VaultEntryKind::Secret)
-                .map(|e| e.id.clone());
+            self.selected_id = self.entries.first().map(|e| e.id.clone());
             self.clear_revealed();
         }
         if self.selected_id.is_none() {
-            self.selected_id = self
-                .entries
-                .iter()
-                .find(|e| e.kind == VaultEntryKind::Secret)
-                .map(|e| e.id.clone());
+            self.selected_id = self.entries.first().map(|e| e.id.clone());
         }
         self.reload_wiki(cx);
     }
@@ -588,27 +571,21 @@ impl VaultView {
                 .entries
                 .iter()
                 .find(|e| {
-                    e.kind == VaultEntryKind::Secret
-                        && (e.title.to_ascii_lowercase() == needle
-                            || e.title.to_ascii_lowercase().replace(' ', "-") == needle
-                            || e.title.to_ascii_lowercase().contains(&needle))
+                    e.title.to_ascii_lowercase() == needle
+                        || e.title.to_ascii_lowercase().replace(' ', "-") == needle
+                        || e.title.to_ascii_lowercase().contains(&needle)
                 })
                 .map(|e| e.id.clone());
             if matched.is_some() {
                 self.selected_id = matched;
             }
         }
-        let valid = self.selected_id.as_deref().is_some_and(|id| {
-            self.entries
-                .iter()
-                .any(|e| e.kind == VaultEntryKind::Secret && e.id == id)
-        });
+        let valid = self
+            .selected_id
+            .as_deref()
+            .is_some_and(|id| self.entries.iter().any(|e| e.id == id));
         if !valid {
-            self.selected_id = self
-                .entries
-                .iter()
-                .find(|e| e.kind == VaultEntryKind::Secret)
-                .map(|e| e.id.clone());
+            self.selected_id = self.entries.first().map(|e| e.id.clone());
         }
         self.search_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
@@ -645,7 +622,7 @@ impl VaultView {
             VaultPickerContext::Terminal => {
                 cx.emit(VaultEvent::FillSecretToTerminal {
                     entry_id: entry.id,
-                    submit_enter: true,
+                    submit_enter: entry.kind == VaultEntryKind::Secret,
                 });
             }
             VaultPickerContext::Agent => {
@@ -654,13 +631,7 @@ impl VaultView {
                 });
             }
             VaultPickerContext::General => {
-                if entry.has_secret {
-                    self.copy_primary_secret(&entry.id, cx);
-                } else if !entry.username.trim().is_empty() {
-                    self.copy_plain(&entry.id, "账号", entry.username.clone(), cx);
-                } else {
-                    self.copy_secret_ref(&entry.title, cx);
-                }
+                self.copy_entry_value(&entry, cx);
                 cx.emit(VaultEvent::CloseSecretsModal);
             }
         }
@@ -684,67 +655,20 @@ impl VaultView {
         cx.emit(VaultEvent::Toast(format!("已复制引用符 {placeholder}")));
     }
 
-    pub(super) fn legacy_non_secret_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.kind != VaultEntryKind::Secret)
-            .count()
-    }
-
-    pub(super) fn migrate_legacy_entries_to_wiki(&mut self, cx: &mut Context<Self>) {
-        let legacy: Vec<VaultEntry> = self
-            .entries
-            .iter()
-            .filter(|e| e.kind != VaultEntryKind::Secret)
-            .cloned()
-            .collect();
-        if legacy.is_empty() {
-            return;
+    pub(super) fn copy_entry_value(&mut self, entry: &VaultEntry, cx: &mut Context<Self>) {
+        if entry.kind == VaultEntryKind::Secret {
+            if entry.has_secret {
+                self.copy_primary_secret(&entry.id, cx);
+            } else if !entry.username.trim().is_empty() {
+                self.copy_plain(&entry.id, "账号", entry.username.clone(), cx);
+            } else {
+                self.copy_secret_ref(&entry.title, cx);
+            }
+        } else if !entry.content.is_empty() {
+            self.copy_plain(&entry.id, "内容", entry.content.clone(), cx);
+        } else {
+            cx.emit(VaultEvent::Toast("该条目内容为空".to_owned()));
         }
-        let mut migrated = 0usize;
-        for entry in legacy {
-            let mut body = String::new();
-            body.push_str(&format!("# {}\n\n", entry.title));
-            body.push_str(&format!("- 迁移自旧版：{}\n", entry.kind.label_zh()));
-            if let Some(env) = entry.env {
-                body.push_str(&format!("- 环境：{}\n", env.label_zh()));
-            }
-            if !entry.tags.is_empty() {
-                body.push_str(&format!("- 标签：{}\n", entry.tags.join(", ")));
-            }
-            if !entry.target.trim().is_empty() {
-                body.push_str(&format!("- 地址：{}\n", entry.target.trim()));
-            }
-            body.push('\n');
-            if !entry.content.trim().is_empty() {
-                if entry.kind == VaultEntryKind::Command {
-                    body.push_str("```bash\n");
-                    body.push_str(entry.content.trim());
-                    body.push_str("\n```\n\n");
-                } else {
-                    body.push_str(entry.content.trim());
-                    body.push_str("\n\n");
-                }
-            }
-            if !entry.notes.trim().is_empty() {
-                body.push_str("## 备注\n\n");
-                body.push_str(entry.notes.trim());
-                body.push('\n');
-            }
-            if create_raw_capture(&self.wiki_root, &entry.title, &body).is_ok()
-                && self.service.delete_vault_entry(&entry.id).is_ok()
-            {
-                migrated += 1;
-            }
-        }
-        self.entries = self.service.list_vault_entries();
-        self.reload_wiki(cx);
-        if migrated > 0 {
-            cx.emit(VaultEvent::Toast(format!(
-                "已将 {migrated} 条旧笔记/命令/链接迁移至知识库收件箱 (raw/)"
-            )));
-        }
-        cx.notify();
     }
 
     pub(super) fn add_form_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -761,7 +685,8 @@ impl VaultView {
         self.clear_revealed();
         self.editing = true;
         self.editing_id = None;
-        self.form_show_extra_secrets = false;
+        self.form_encrypted = false;
+        self.form_show_more = false;
         self.form_env = None;
         self.form_tags.clear();
         self.form_pinned = false;
@@ -769,21 +694,21 @@ impl VaultView {
         self.form_has_existing_secret = false;
         self.form_secret_dirty = true;
         self.form_error = None;
+        self.form_preserved_username.clear();
+        self.form_preserved_target.clear();
+        self.form_preserved_notes.clear();
+        self.form_preserved_extras.clear();
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
-        self.title_input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.tags_input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.username_input
+        self.title_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.target_input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.secret_input.update(cx, |s, cx| {
-            s.set_placeholder("输入密码、Token 或密钥", window, cx);
+        self.body_input.update(cx, |s, cx| {
+            s.set_placeholder("输入常用命令、密码、Token 或文本片段...", window, cx);
             s.set_value("", window, cx);
         });
-        self.extra_secrets_input
+        self.tags_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.notes_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.title_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
@@ -797,12 +722,13 @@ impl VaultView {
         self.clear_revealed();
         self.editing = true;
         self.editing_id = Some(entry.id.clone());
+        self.form_encrypted = entry.kind == VaultEntryKind::Secret;
+        self.form_show_more = false;
         self.form_env = entry.env;
         self.form_tags = entry.tags.clone();
         self.form_pinned = entry.pinned;
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
-        self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
@@ -813,38 +739,36 @@ impl VaultView {
             None
         };
 
+        self.form_preserved_username = entry.username.clone();
+        self.form_preserved_target = entry.target.clone();
+        self.form_preserved_notes = entry.notes.clone();
+        self.form_preserved_extras = existing_secret
+            .as_ref()
+            .map(|p| p.extras.clone())
+            .unwrap_or_default();
+
+        let body_value = if entry.kind == VaultEntryKind::Secret {
+            existing_secret
+                .as_ref()
+                .map(|p| p.primary.clone())
+                .unwrap_or_default()
+        } else {
+            entry.content.clone()
+        };
+
         self.title_input
             .update(cx, |s, cx| s.set_value(entry.title.clone(), window, cx));
-        self.tags_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        self.username_input
-            .update(cx, |s, cx| s.set_value(entry.username.clone(), window, cx));
-        self.target_input
-            .update(cx, |s, cx| s.set_value(entry.target.clone(), window, cx));
-        self.secret_input.update(cx, |s, cx| {
-            let ph = if entry.has_secret {
-                "留空保留原密码"
+        self.body_input.update(cx, |s, cx| {
+            let ph = if entry.kind == VaultEntryKind::Secret && entry.has_secret {
+                "留空保留原加密内容，或输入新内容覆盖..."
             } else {
-                "输入密码、Token 或密钥"
+                "输入常用命令、密码、Token 或文本片段..."
             };
             s.set_placeholder(ph, window, cx);
-            s.set_value(
-                existing_secret
-                    .as_ref()
-                    .map(|p| p.primary.clone())
-                    .unwrap_or_default(),
-                window,
-                cx,
-            );
+            s.set_value(body_value, window, cx);
         });
-        let extras_text = existing_secret
-            .as_ref()
-            .map(|p| format_extra_secrets(&p.extras))
-            .unwrap_or_default();
-        self.extra_secrets_input
-            .update(cx, |s, cx| s.set_value(extras_text, window, cx));
-        self.notes_input
-            .update(cx, |s, cx| s.set_value(entry.notes.clone(), window, cx));
+        self.tags_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         // Reset dirty flag AFTER programmatically populating inputs.
         self.form_secret_dirty = false;
         self.title_input.update(cx, |s, cx| s.focus(window, cx));
@@ -854,24 +778,38 @@ impl VaultView {
     pub(super) fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.title_input.read(cx).value().trim().to_owned();
         if title.is_empty() {
-            self.form_error = Some("请填写凭据名称".to_owned());
+            self.form_error = Some("请填写标题".to_owned());
             self.title_input.update(cx, |s, cx| s.focus(window, cx));
             cx.notify();
             return;
         }
-        let target = self.target_input.read(cx).value().trim().to_owned();
+        let body = self.body_input.read(cx).value().to_string();
 
-        let secret_update = {
-            let primary = self.secret_input.read(cx).value().to_string();
-            let extras = parse_extra_secrets(&self.extra_secrets_input.read(cx).value());
-            if self.editing_id.is_some()
+        let (kind, content, terminal_binding, secret_update) = if self.form_encrypted {
+            let update = if self.editing_id.is_some()
                 && !self.form_secret_dirty
                 && self.form_has_existing_secret
             {
                 None
             } else {
-                Some(VaultSecretPayload { primary, extras })
-            }
+                Some(VaultSecretPayload {
+                    primary: body,
+                    extras: self.form_preserved_extras.clone(),
+                })
+            };
+            (
+                VaultEntryKind::Secret,
+                String::new(),
+                self.form_binding.clone(),
+                update,
+            )
+        } else {
+            (
+                VaultEntryKind::Command,
+                body,
+                None,
+                Some(VaultSecretPayload::default()),
+            )
         };
 
         let mut tags = self.form_tags.clone();
@@ -879,28 +817,34 @@ impl VaultView {
 
         let draft = VaultEntryDraft {
             id: self.editing_id.clone(),
-            kind: VaultEntryKind::Secret,
+            kind,
             title,
             env: self.form_env,
             tags,
             pinned: self.form_pinned,
-            username: self.username_input.read(cx).value().trim().to_owned(),
-            target,
-            content: String::new(),
-            notes: self.notes_input.read(cx).value().to_string(),
-            terminal_binding: self.form_binding.clone(),
+            username: self.form_preserved_username.clone(),
+            target: self.form_preserved_target.clone(),
+            content,
+            notes: self.form_preserved_notes.clone(),
+            terminal_binding,
             secret_update,
         };
 
         match self.service.upsert_vault_entry(draft) {
             Ok(saved) => {
+                let encrypted = saved.kind == VaultEntryKind::Secret;
                 self.editing = false;
                 self.editing_id = None;
                 self.form_error = None;
                 self.selected_id = Some(saved.id.clone());
                 self.clear_revealed();
                 self.entries = self.service.list_vault_entries();
-                cx.emit(VaultEvent::Toast(format!("已保存加密凭据「{}」", saved.title)));
+                let toast = if encrypted {
+                    format!("已加密保存「{}」", saved.title)
+                } else {
+                    format!("已保存「{}」", saved.title)
+                };
+                cx.emit(VaultEvent::Toast(toast));
                 cx.notify();
             }
             Err(err) => {
@@ -918,13 +862,9 @@ impl VaultView {
                 self.clear_revealed();
                 self.entries = self.service.list_vault_entries();
                 if self.selected_id.as_deref() == Some(id) {
-                    self.selected_id = self
-                        .entries
-                        .iter()
-                        .find(|e| e.kind == VaultEntryKind::Secret)
-                        .map(|e| e.id.clone());
+                    self.selected_id = self.entries.first().map(|e| e.id.clone());
                 }
-                cx.emit(VaultEvent::Toast("已删除加密凭据".to_owned()));
+                cx.emit(VaultEvent::Toast("已删除".to_owned()));
                 cx.notify();
             }
             Err(err) => {
@@ -1011,10 +951,7 @@ impl VaultView {
     }
 
     pub(super) fn secret_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.kind == VaultEntryKind::Secret)
-            .count()
+        self.entries.len()
     }
 
     pub(super) fn filtered_secrets(&self, cx: &Context<Self>) -> Vec<VaultEntry> {
@@ -1022,7 +959,6 @@ impl VaultView {
         let mut scored: Vec<(i32, VaultEntry)> = self
             .entries
             .iter()
-            .filter(|e| e.kind == VaultEntryKind::Secret)
             .filter(|e| self.env_filter.is_none_or(|env| e.env == Some(env)))
             .filter_map(|e| score_vault_entry(e, &query).map(|score| (score, e.clone())))
             .collect();
@@ -1037,34 +973,8 @@ impl VaultView {
 
     pub(super) fn selected_secret(&self) -> Option<VaultEntry> {
         let id = self.selected_id.as_deref()?;
-        self.entries
-            .iter()
-            .find(|e| e.kind == VaultEntryKind::Secret && e.id == id)
-            .cloned()
+        self.entries.iter().find(|e| e.id == id).cloned()
     }
-}
-
-pub(super) fn parse_extra_secrets(raw: &str) -> Vec<VaultSecretField> {
-    raw.lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let (k, v) = trimmed
-                .split_once('=')
-                .or_else(|| trimmed.split_once(':'))?;
-            let label = k.trim();
-            let value = v.trim();
-            if label.is_empty() || value.is_empty() {
-                return None;
-            }
-            Some(VaultSecretField {
-                label: label.to_owned(),
-                value: value.to_owned(),
-            })
-        })
-        .collect()
 }
 
 pub(super) fn append_vault_tags(tags: &mut Vec<String>, raw: &str) {
@@ -1073,14 +983,6 @@ pub(super) fn append_vault_tags(tags: &mut Vec<String>, raw: &str) {
             tags.push(tag);
         }
     }
-}
-
-pub(super) fn format_extra_secrets(fields: &[VaultSecretField]) -> String {
-    fields
-        .iter()
-        .map(|f| format!("{}={}", f.label, f.value))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[cfg(test)]

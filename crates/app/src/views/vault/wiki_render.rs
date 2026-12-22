@@ -241,7 +241,7 @@ impl VaultView {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                            .tooltip(tip("打开加密凭据保险箱弹窗 (Ctrl+Shift+K)"))
+                            .tooltip(tip("打开常用片段与凭据 (Ctrl+Shift+K)"))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -254,16 +254,16 @@ impl VaultView {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(icon(IconName::Lock, 12.0).text_color(c(ACCENT_AMBER)))
+                                    .child(icon(IconName::KeyRound, 12.0).text_color(c(ACCENT_AMBER)))
                                     .child(
                                         div()
                                             .text_size(fs(11.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(if secret_count > 0 {
-                                                format!("加密凭据 ({secret_count})")
+                                                format!("常用片段与凭据 ({secret_count})")
                                             } else {
-                                                "加密凭据".to_owned()
+                                                "常用片段与凭据".to_owned()
                                             }),
                                     ),
                             )

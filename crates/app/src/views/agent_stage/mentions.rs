@@ -7,7 +7,7 @@
 
 use aio_platform::ExecutionEnv;
 use aio_platform::ssh::{Auth, Host};
-use aio_workbench::{VaultEntry, VaultEntryKind};
+use aio_workbench::VaultEntry;
 use uuid::Uuid;
 
 /// Read-only snapshot of a configured SQL or Redis data source for `@数据库` completion & AI context.
@@ -109,7 +109,10 @@ fn parse_mention_scope(raw_query: &str) -> MentionFilterScope<'_> {
             return MentionFilterScope::DatabasesOnly(sub);
         }
     }
-    for prefix in ["凭据", "凭证", "密钥", "密码", "secret", "vault", "token"] {
+    for prefix in [
+        "凭据", "凭证", "密钥", "密码", "片段", "命令", "secret", "vault", "token", "snippet",
+        "cmd",
+    ] {
         if let Some(rest) = strip_prefix_case_insensitive(trimmed, prefix) {
             let sub = rest.trim_start_matches([':', '：', '/', '-']).trim();
             return MentionFilterScope::SecretsOnly(sub);
@@ -177,9 +180,6 @@ fn score_database(db: &DbMentionTarget, q_lower: &str) -> Option<u8> {
 }
 
 fn score_secret(entry: &VaultEntry, q_lower: &str) -> Option<u8> {
-    if entry.kind != VaultEntryKind::Secret {
-        return None;
-    }
     if q_lower.is_empty() {
         return Some(if entry.pinned { 0 } else { 1 });
     }
@@ -194,6 +194,7 @@ fn score_secret(entry: &VaultEntry, q_lower: &str) -> Option<u8> {
         || entry
             .env
             .is_some_and(|e| e.label_zh().to_lowercase().contains(q_lower))
+        || entry.content.to_lowercase().contains(q_lower)
     {
         Some(2)
     } else {
@@ -428,6 +429,7 @@ pub fn format_database_for_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aio_workbench::VaultEntryKind;
 
     fn sample_host() -> Host {
         Host {
@@ -470,25 +472,46 @@ mod tests {
     fn filters_hosts_and_databases_by_chinese_and_english_prefixes() {
         let hosts = vec![sample_host()];
         let dbs = vec![sample_db()];
-        let secrets = vec![VaultEntry {
-            id: "sec-1".into(),
-            kind: VaultEntryKind::Secret,
-            title: "服务器密码".into(),
-            env: None,
-            tags: vec!["sudo".into()],
-            pinned: false,
-            username: "root".into(),
-            target: "10.0.1.8".into(),
-            content: String::new(),
-            notes: String::new(),
-            terminal_binding: None,
-            has_secret: true,
-            extra_secret_labels: Vec::new(),
-            use_count: 0,
-            last_used_at: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-        }];
+        let secrets = vec![
+            VaultEntry {
+                id: "sec-1".into(),
+                kind: VaultEntryKind::Secret,
+                title: "服务器密码".into(),
+                env: None,
+                tags: vec!["sudo".into()],
+                pinned: false,
+                username: "root".into(),
+                target: "10.0.1.8".into(),
+                content: String::new(),
+                notes: String::new(),
+                terminal_binding: None,
+                has_secret: true,
+                extra_secret_labels: Vec::new(),
+                use_count: 0,
+                last_used_at: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            VaultEntry {
+                id: "cmd-1".into(),
+                kind: VaultEntryKind::Command,
+                title: "重启网关".into(),
+                env: None,
+                tags: vec!["ops".into()],
+                pinned: false,
+                username: String::new(),
+                target: String::new(),
+                content: "systemctl restart gateway".into(),
+                notes: String::new(),
+                terminal_binding: None,
+                has_secret: false,
+                extra_secret_labels: Vec::new(),
+                use_count: 0,
+                last_used_at: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+        ];
         let files = vec!["src/main.rs".into(), "README.md".into()];
 
         let only_hosts = build_at_mention_suggestions("主机", &hosts, &dbs, &secrets, &files);
@@ -510,7 +533,7 @@ mod tests {
         assert!(matches!(filtered_db[0], AtMentionSuggestion::Database(_)));
 
         let only_secrets = build_at_mention_suggestions("凭据", &hosts, &dbs, &secrets, &files);
-        assert_eq!(only_secrets.len(), 1);
+        assert_eq!(only_secrets.len(), 2);
         assert!(matches!(only_secrets[0], AtMentionSuggestion::Secret(_)));
 
         let filtered_secret =
@@ -518,8 +541,13 @@ mod tests {
         assert_eq!(filtered_secret.len(), 1);
         assert!(matches!(filtered_secret[0], AtMentionSuggestion::Secret(_)));
 
+        let filtered_cmd =
+            build_at_mention_suggestions("命令:systemctl", &hosts, &dbs, &secrets, &files);
+        assert_eq!(filtered_cmd.len(), 1);
+        assert!(matches!(filtered_cmd[0], AtMentionSuggestion::Secret(_)));
+
         let empty_all = build_at_mention_suggestions("", &hosts, &dbs, &secrets, &files);
-        assert_eq!(empty_all.len(), 5);
+        assert_eq!(empty_all.len(), 6);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Global Encrypted Secrets Vault modal controller (`Ctrl+Shift+K`)
 //! and Production Secret AI confirmation dialog.
 
-use aio_workbench::{VaultEntry, VaultEnv};
+use aio_workbench::{VaultEntry, VaultEntryKind, VaultEnv};
 use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     Window, div, px,
@@ -24,9 +24,9 @@ pub enum VaultPickerContext {
 impl VaultPickerContext {
     pub fn hint_text(self) -> &'static str {
         match self {
-            Self::Terminal => "回车直接写入当前终端 PTY（不经过剪贴板）",
-            Self::Agent => "回车脱敏引用给 AI · 输入框直接 @凭据 可免弹窗引用",
-            Self::General => "本机系统加密保管 · 回车一键复制密码",
+            Self::Terminal => "回车填入当前终端（加密凭据自动回车，明文命令仅粘贴不执行）",
+            Self::Agent => "回车引用给 AI · 输入框直接 @凭据 / @命令 可免弹窗引用",
+            Self::General => "常用命令与系统加密凭据 · 回车一键复制",
         }
     }
 }
@@ -75,26 +75,50 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         self.active_modal = None;
-        let secret = match self.service.load_vault_secret(entry_id) {
-            Ok(Some(p)) if !p.primary.is_empty() => p.primary,
-            Ok(_) => {
-                self.show_toast("该凭据未保存密码内容", cx);
+        let entry = self
+            .service
+            .list_vault_entries()
+            .into_iter()
+            .find(|e| e.id == entry_id);
+        let is_encrypted = entry
+            .as_ref()
+            .is_none_or(|e| e.kind == VaultEntryKind::Secret);
+
+        let payload = if is_encrypted {
+            match self.service.load_vault_secret(entry_id) {
+                Ok(Some(p)) if !p.primary.is_empty() => p.primary,
+                Ok(_) => {
+                    self.show_toast("该凭据未保存密码内容", cx);
+                    return;
+                }
+                Err(err) => {
+                    self.show_toast(format!("读取加密密码失败：{err}"), cx);
+                    return;
+                }
+            }
+        } else {
+            let content = entry.map(|e| e.content).unwrap_or_default();
+            if content.is_empty() {
+                self.show_toast("该条目内容为空", cx);
                 return;
             }
-            Err(err) => {
-                self.show_toast(format!("读取加密密码失败：{err}"), cx);
-                return;
-            }
+            content
         };
+        let effective_enter = is_encrypted && submit_enter;
         let has_terminal_tab = self.terminal.read(cx).has_active_terminal();
         if !has_terminal_tab {
-            self.show_toast("当前没有打开的终端，已复制密码到剪贴板", cx);
-            cx.write_to_clipboard(ClipboardItem::new_string(secret));
+            let msg = if is_encrypted {
+                "当前没有打开的终端，已复制密码到剪贴板"
+            } else {
+                "当前没有打开的终端，已复制内容到剪贴板"
+            };
+            self.show_toast(msg, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(payload));
             self.service.record_vault_use(entry_id);
             return;
         }
         let result = self.terminal.update(cx, |view, cx| {
-            view.send_secret_to_active(&secret, submit_enter, window, cx)
+            view.send_secret_to_active(&payload, effective_enter, window, cx)
         });
         match result {
             Ok(()) => {
@@ -102,7 +126,12 @@ impl AioApp {
                 if self.domain == DomainTab::Vault {
                     self.domain = DomainTab::Terminal;
                 }
-                self.show_toast("已安全写入终端 PTY（未经过剪贴板）", cx);
+                let msg = if is_encrypted {
+                    "已安全写入终端 PTY（未经过剪贴板）"
+                } else {
+                    "已填入终端（未自动执行）"
+                };
+                self.show_toast(msg, cx);
             }
             Err(err) => self.show_toast(format!("写入终端失败：{err}"), cx),
         }
@@ -142,10 +171,12 @@ impl AioApp {
             self.select_domain(DomainTab::Agent, window, cx);
         }
         self.composer.update(cx, |st, cx| st.focus(window, cx));
-        self.show_toast(
-            format!("已脱敏挂载凭据「{}」（发送时自动提供给 AI）", entry.title),
-            cx,
-        );
+        let toast = if entry.kind == VaultEntryKind::Secret {
+            format!("已脱敏挂载凭据「{}」（发送时自动提供给 AI）", entry.title)
+        } else {
+            format!("已挂载片段「{}」（发送时提供给 AI）", entry.title)
+        };
+        self.show_toast(toast, cx);
         cx.notify();
     }
 

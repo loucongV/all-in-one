@@ -310,29 +310,51 @@ impl AioApp {
                                                 Some(db.engine_label.clone()),
                                             ),
                                             AtMentionSuggestion::Secret(entry) => {
-                                                let sub = [
-                                                    entry.username.trim(),
-                                                    entry.target.trim(),
-                                                ]
-                                                .into_iter()
-                                                .filter(|s| !s.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join(" · ");
-                                                let badge = entry
-                                                    .env
-                                                    .map(|e| format!("凭据·{}", e.label_zh()))
-                                                    .unwrap_or_else(|| "凭据".to_owned());
-                                                (
-                                                    IconName::Lock,
-                                                    ACCENT_AMBER,
-                                                    entry.title.clone(),
-                                                    if sub.is_empty() {
-                                                        Some("本机加密凭据".to_owned())
-                                                    } else {
-                                                        Some(sub)
-                                                    },
-                                                    Some(badge),
-                                                )
+                                                let is_encrypted = entry.kind
+                                                    == aio_workbench::VaultEntryKind::Secret;
+                                                if is_encrypted {
+                                                    let sub = [
+                                                        entry.username.trim(),
+                                                        entry.target.trim(),
+                                                    ]
+                                                    .into_iter()
+                                                    .filter(|s| !s.is_empty())
+                                                    .collect::<Vec<_>>()
+                                                    .join(" · ");
+                                                    let badge = entry
+                                                        .env
+                                                        .map(|e| format!("凭据·{}", e.label_zh()))
+                                                        .unwrap_or_else(|| "凭据".to_owned());
+                                                    (
+                                                        IconName::Lock,
+                                                        ACCENT_AMBER,
+                                                        entry.title.clone(),
+                                                        if sub.is_empty() {
+                                                            Some("系统加密保管".to_owned())
+                                                        } else {
+                                                            Some(sub)
+                                                        },
+                                                        Some(badge),
+                                                    )
+                                                } else {
+                                                    let preview = entry
+                                                        .content
+                                                        .lines()
+                                                        .map(str::trim)
+                                                        .find(|l| !l.is_empty())
+                                                        .map(str::to_owned);
+                                                    let badge = entry
+                                                        .env
+                                                        .map(|e| format!("片段·{}", e.label_zh()))
+                                                        .unwrap_or_else(|| "片段".to_owned());
+                                                    (
+                                                        IconName::Terminal,
+                                                        ACCENT_BLUE,
+                                                        entry.title.clone(),
+                                                        preview.or_else(|| Some("常用片段".to_owned())),
+                                                        Some(badge),
+                                                    )
+                                                }
                                             }
                                             AtMentionSuggestion::File(rel) => {
                                                 let (dir_part, file_part) = match rel.rsplit_once('/') {
@@ -751,8 +773,30 @@ impl AioApp {
                                         .gap_1p5()
                                         .children(self.pending_vault_refs.iter().enumerate().map(
                                             |(idx, entry)| {
+                                                let is_encrypted = entry.kind
+                                                    == aio_workbench::VaultEntryKind::Secret;
                                                 let label =
                                                     aio_workbench::format_vault_ref_badge(entry);
+                                                let (chip_bg, chip_border, chip_hover, chip_icon, chip_fg, chip_tip) =
+                                                    if is_encrypted {
+                                                        (
+                                                            crate::theme::ACCENT_AMBER_BG,
+                                                            0x4A3A18,
+                                                            ACCENT_AMBER,
+                                                            IconName::Lock,
+                                                            ACCENT_AMBER,
+                                                            "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
+                                                        )
+                                                    } else {
+                                                        (
+                                                            crate::theme::ACCENT_BLUE_BG,
+                                                            0x264470,
+                                                            ACCENT_BLUE,
+                                                            IconName::Terminal,
+                                                            ACCENT_BLUE,
+                                                            "发送时自动将常用片段内容提供给 AI",
+                                                        )
+                                                    };
                                                 div()
                                                     .id(SharedString::from(format!(
                                                         "pending-vault-ref-{idx}"
@@ -761,19 +805,17 @@ impl AioApp {
                                                     .pl_2()
                                                     .pr_1()
                                                     .rounded_md()
-                                                    .bg(c(crate::theme::ACCENT_AMBER_BG))
+                                                    .bg(c(chip_bg))
                                                     .border_1()
-                                                    .border_color(c(0x4A3A18))
-                                                    .hover(|s| s.border_color(c(ACCENT_AMBER)))
-                                                    .tooltip(tip(
-                                                        "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
-                                                    ))
+                                                    .border_color(c(chip_border))
+                                                    .hover(|s| s.border_color(c(chip_hover)))
+                                                    .tooltip(tip(chip_tip))
                                                     .flex()
                                                     .items_center()
                                                     .gap_1p5()
                                                     .child(
-                                                        icon(IconName::Lock, 12.0)
-                                                            .text_color(c(ACCENT_AMBER)),
+                                                        icon(chip_icon, 12.0)
+                                                            .text_color(c(chip_fg)),
                                                     )
                                                     .child(
                                                         div()
@@ -1298,7 +1340,7 @@ impl AioApp {
                                                                 .child(menu_label(
                                                                     IconName::Lock,
                                                                     ACCENT_AMBER,
-                                                                    "引用加密凭据",
+                                                                    "引用片段 / 凭据",
                                                                 ))
                                                                 .child(menu_hint("@凭据")),
                                                             )
@@ -1348,7 +1390,7 @@ impl AioApp {
                                                                 .child(menu_label(
                                                                     IconName::KeyRound,
                                                                     TEXT_SECONDARY,
-                                                                    "管理加密凭据",
+                                                                    "常用片段与凭据",
                                                                 ))
                                                                 .child(menu_hint("Ctrl+Shift+K")),
                                                             )
