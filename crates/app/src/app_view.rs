@@ -9,7 +9,7 @@ use aio_platform::ExecutionEnv;
 use aio_platform::worktree::ChangedFile;
 use aio_workbench::{
     PreviewContent, PromptDelivery, PromptDispatchOutcome, SessionStatus, SessionViewSnapshot,
-    UiPrefs, VaultEntry, VaultEntryKind, WorkbenchEvent, WorkbenchService,
+    UiPrefs, VaultEntry, WorkbenchEvent, WorkbenchService,
     format_vault_entry_for_agent, format_vault_ref_badge, list_workspace_files,
 };
 use gpui::{
@@ -131,12 +131,8 @@ pub enum ActiveModal {
         has_worktree: bool,
     },
     VaultPicker,
-    VaultCommandVars {
-        entry: VaultEntry,
-        execute: bool,
-    },
     ConfirmProdVaultForAgent {
-        entry: VaultEntry,
+        entry: Box<VaultEntry>,
     },
 }
 
@@ -313,11 +309,7 @@ pub struct AioApp {
     pub pending_images: Vec<String>,
     pub pending_code_refs: Vec<CodeSnippetRef>,
     pub pending_vault_refs: Vec<VaultEntry>,
-    pub vault_picker_input: Entity<InputState>,
-    pub vault_picker_kind: Option<VaultEntryKind>,
     pub vault_picker_ctx: VaultPickerContext,
-    pub vault_picker_selection: ListSelection,
-    pub vault_var_inputs: Vec<(String, Entity<InputState>)>,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
     pub code_agent_split_width: f32,
@@ -450,7 +442,9 @@ impl AioApp {
         });
         let vault = cx.new(|cx| VaultView::new(service.clone(), window, cx));
         let observe_vault = cx.observe(&vault, |this, _, cx| {
-            if this.domain == DomainTab::Vault {
+            if this.domain == DomainTab::Vault
+                || matches!(this.active_modal, Some(ActiveModal::VaultPicker))
+            {
                 cx.notify();
             }
         });
@@ -467,21 +461,17 @@ impl AioApp {
                 VaultEvent::AttachEntryToAgent { entry } => {
                     this.attach_vault_entry_to_agent((**entry).clone(), window, cx);
                 }
+                VaultEvent::OpenSecretsModal { ref_name } => {
+                    this.open_secrets_modal(ref_name.as_deref(), window, cx);
+                }
+                VaultEvent::CloseSecretsModal => {
+                    this.close_modal(cx);
+                }
                 VaultEvent::Toast(msg) => {
                     this.show_toast(msg.clone(), cx);
                 }
             },
         );
-        let vault_picker_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索密码、命令、笔记、链接或标签...")
-        });
-        let sub_vault_picker_input =
-            cx.subscribe_in(&vault_picker_input, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.vault_picker_selection.reset();
-                    cx.notify();
-                }
-            });
         let observe_hosts = cx.observe(&hosts, |this, _, cx| {
             if this.domain == DomainTab::Ssh {
                 cx.notify();
@@ -817,7 +807,6 @@ impl AioApp {
                 observe_sql,
                 observe_vault,
                 sub_vault,
-                sub_vault_picker_input,
                 observe_hosts,
                 sub_hosts,
                 sub_credentials,
@@ -848,11 +837,7 @@ impl AioApp {
             pending_images: Vec::new(),
             pending_code_refs: Vec::new(),
             pending_vault_refs: Vec::new(),
-            vault_picker_input,
-            vault_picker_kind: None,
             vault_picker_ctx: VaultPickerContext::General,
-            vault_picker_selection: ListSelection::new(),
-            vault_var_inputs: Vec::new(),
             code_agent_split_open: false,
             code_split_awaiting_session: false,
             code_agent_split_width: saved_code_agent_split_width,
@@ -2614,24 +2599,32 @@ impl AioApp {
         }
         if matches!(
             self.active_modal,
-            Some(
-                ActiveModal::VaultPicker
-                    | ActiveModal::VaultCommandVars { .. }
-                    | ActiveModal::ConfirmProdVaultForAgent { .. }
-            )
+            Some(ActiveModal::VaultPicker | ActiveModal::ConfirmProdVaultForAgent { .. })
         ) {
             if keystroke.key == "escape" {
-                self.close_modal(cx);
+                if matches!(self.active_modal, Some(ActiveModal::VaultPicker))
+                    && self.vault.read(cx).is_editing_secret()
+                {
+                    self.vault.update(cx, |v, cx| v.cancel_secret_editing(cx));
+                } else {
+                    self.close_modal(cx);
+                }
                 return true;
             }
-            if matches!(self.active_modal, Some(ActiveModal::VaultPicker)) {
-                let len = self.filtered_vault_picker_entries(cx).len();
-                if self.vault_picker_selection.handle_arrow_key(&keystroke.key, len) {
-                    cx.notify();
+            if matches!(self.active_modal, Some(ActiveModal::VaultPicker))
+                && !self.vault.read(cx).is_editing_secret()
+            {
+                if keystroke.key == "up" {
+                    self.vault.update(cx, |v, cx| v.move_secret_selection(-1, cx));
+                    return true;
+                }
+                if keystroke.key == "down" {
+                    self.vault.update(cx, |v, cx| v.move_secret_selection(1, cx));
                     return true;
                 }
                 if keystroke.key == "enter" {
-                    self.confirm_vault_picker_selection(window, cx);
+                    let ctx = self.vault_picker_ctx;
+                    self.vault.update(cx, |v, cx| v.confirm_secret_primary(ctx, cx));
                     return true;
                 }
             }

@@ -146,23 +146,6 @@ impl TerminalView {
         Ok(())
     }
 
-    pub fn send_command_to_active(
-        &mut self,
-        command: &str,
-        execute: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let Some(term) = self.workspace.terminal() else {
-            return Err("当前没有活动终端".to_owned());
-        };
-        term.send_command_snippet(command, execute)
-            .map_err(|e| e.to_string())?;
-        self.focus_grid(window, cx);
-        cx.notify();
-        Ok(())
-    }
-
     fn active_password_prompt(&self) -> Option<(PaneId, String)> {
         let pane_id = self.workspace.active_id()?;
         let prompt = self.workspace.terminal()?.detect_password_prompt()?;
