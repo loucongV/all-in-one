@@ -464,14 +464,8 @@ impl AioApp {
                 } => {
                     this.fill_vault_secret_to_terminal(entry_id, *submit_enter, window, cx);
                 }
-                VaultEvent::SendCommandToTerminal { entry, execute } => {
-                    this.send_vault_command_to_terminal(entry.clone(), *execute, window, cx);
-                }
                 VaultEvent::AttachEntryToAgent { entry } => {
-                    this.attach_vault_entry_to_agent(entry.clone(), window, cx);
-                }
-                VaultEvent::OpenUrl(url) => {
-                    this.open_external_url(url, cx);
+                    this.attach_vault_entry_to_agent((**entry).clone(), window, cx);
                 }
                 VaultEvent::Toast(msg) => {
                     this.show_toast(msg.clone(), cx);

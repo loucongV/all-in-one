@@ -339,31 +339,6 @@ impl AioApp {
         self.show_toast(format!("已复制{label}"), cx);
     }
 
-    pub fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let target = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_owned()
-        } else {
-            format!("https://{trimmed}")
-        };
-        #[cfg(target_os = "windows")]
-        let spawn_res = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &target])
-            .spawn();
-        #[cfg(target_os = "macos")]
-        let spawn_res = std::process::Command::new("open").arg(&target).spawn();
-        #[cfg(target_os = "linux")]
-        let spawn_res = std::process::Command::new("xdg-open").arg(&target).spawn();
-
-        if let Err(err) = spawn_res {
-            cx.write_to_clipboard(ClipboardItem::new_string(target));
-            self.show_toast(format!("无法直接打开浏览器（已复制链接）：{err}"), cx);
-        }
-    }
-
     pub(super) fn render_vault_picker_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.filtered_vault_picker_entries(cx);
         let active_idx = self.vault_picker_selection.clamped(items.len());
@@ -431,7 +406,7 @@ impl AioApp {
                                         this.active_modal = None;
                                         this.select_domain(DomainTab::Vault, window, cx);
                                         this.vault.update(cx, |v, cx| {
-                                            v.start_new_entry(VaultEntryKind::Secret, window, cx);
+                                            v.start_new_secret(window, cx);
                                         });
                                     })),
                             )

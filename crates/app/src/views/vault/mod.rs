@@ -1,12 +1,13 @@
-//! Developer Knowledge Base & Vault view (`DomainTab::Vault`):
-//! manages structured Secrets (OS keyring/DPAPI), parameterized Commands (`{{var}}`),
-//! Markdown Notes, and environment Quicklinks.
+//! Developer AI Knowledge Base (LLM Wiki) & Encrypted Secret Vault view (`DomainTab::Vault`):
+//! - AI Knowledge Base (`KnowledgePaneMode::Wiki`): local Markdown LLM Wiki (`raw/`, `wiki/`,
+//!   `index.md`, `log.md`, `SCHEMA.md`), FTS5 search, backlinks, and Diff-gated AI curation.
+//! - Encrypted Secret Vault (`KnowledgePaneMode::Secrets`): OS-encrypted passwords/tokens/API keys
+//!   with terminal `sudo` autofill, `Ctrl+Shift+K` quick picker, and `secret://` Wiki placeholders.
 
 mod render;
 mod wiki_render;
 pub(crate) use render::{env_badge_colors, kind_icon};
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -51,26 +52,14 @@ pub(super) struct WikiAiMessage {
     pub tool_logs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VaultFilter {
-    All,
-    Pinned,
-    Kind(VaultEntryKind),
-}
-
 pub enum VaultEvent {
     FillSecretToTerminal {
         entry_id: String,
         submit_enter: bool,
     },
-    SendCommandToTerminal {
-        entry: VaultEntry,
-        execute: bool,
-    },
     AttachEntryToAgent {
-        entry: VaultEntry,
+        entry: Box<VaultEntry>,
     },
-    OpenUrl(String),
     Toast(String),
 }
 
@@ -123,22 +112,19 @@ pub struct VaultView {
     // Encrypted Secret Vault state (DPAPI / Keychain / sudo autofill)
     pub(super) entries: Vec<VaultEntry>,
     pub(super) ssh_hosts: Vec<Host>,
-    pub(super) filter: VaultFilter,
-    pub(super) tag_filter: Option<String>,
+    pub(super) env_filter: Option<VaultEnv>,
     pub(super) search_input: Entity<InputState>,
     pub(super) selected_id: Option<String>,
-    pub(super) detail_open: bool,
 
     pub(super) revealed_id: Option<String>,
     pub(super) revealed_payload: Option<VaultSecretPayload>,
     pub(super) confirm_delete_id: Option<String>,
 
-    // Create / edit full-canvas editorial page state
+    // Create / edit secret form state (rendered inline in center stage)
     pub(super) editing: bool,
     pub(super) editing_id: Option<String>,
     pub(super) form_show_extra_secrets: bool,
     pub(super) form_md_mode: MarkdownEditorMode,
-    pub(super) form_kind: VaultEntryKind,
     pub(super) form_env: Option<VaultEnv>,
     pub(super) form_tags: Vec<String>,
     pub(super) form_pinned: bool,
@@ -153,7 +139,6 @@ pub struct VaultView {
     pub(super) target_input: Entity<InputState>,
     pub(super) secret_input: Entity<InputState>,
     pub(super) extra_secrets_input: Entity<TextareaState>,
-    pub(super) content_input: Entity<TextareaState>,
     pub(super) notes_input: Entity<TextareaState>,
     _subs: Vec<Subscription>,
 }
@@ -162,7 +147,10 @@ impl VaultView {
     pub fn new(service: Arc<WorkbenchService>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let entries = service.list_vault_entries();
         let ssh_hosts = service.load_hosts().unwrap_or_default();
-        let selected_id = entries.first().map(|e| e.id.clone());
+        let selected_id = entries
+            .iter()
+            .find(|e| e.kind == VaultEntryKind::Secret)
+            .map(|e| e.id.clone());
 
         let wiki_root = service.wiki_root();
         let _ = ensure_wiki_layout(&wiki_root);
@@ -203,9 +191,9 @@ impl VaultView {
             InputState::new(window, cx).placeholder("向 AI 提问或下达整理指令（Enter 发送）...")
         });
 
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索..."));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("检索凭据名 / 账号 / 标签..."));
         let title_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入名称，如：WSL sudo 密码 / 测试环境 MySQL..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入凭据名称，如：WSL sudo 密码 / 测试环境 MySQL..."));
         let tags_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签后按回车"));
         let username_input = cx.new(|cx| InputState::new(window, cx).placeholder("用户名 / 账号 / AppID"));
         let target_input = cx.new(|cx| InputState::new(window, cx).placeholder("主机 / 地址 / URL"));
@@ -219,14 +207,9 @@ impl VaultView {
                 .placeholder("每行 名称=值（例如 AK=xxx）")
                 .rows(3)
         });
-        let content_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("输入命令（支持 {{变量}} 占位符）或 Markdown 正文...")
-                .rows(10)
-        });
         let notes_input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("补充使用说明、注意事项或相关背景...")
+                .placeholder("补充使用说明、适用范围或轮换周期...")
                 .rows(5)
         });
 
@@ -327,11 +310,9 @@ impl VaultView {
             staging_dir: None,
             entries,
             ssh_hosts,
-            filter: VaultFilter::All,
-            tag_filter: None,
+            env_filter: None,
             search_input,
             selected_id,
-            detail_open: false,
             revealed_id: None,
             revealed_payload: None,
             confirm_delete_id: None,
@@ -339,7 +320,6 @@ impl VaultView {
             editing_id: None,
             form_show_extra_secrets: false,
             form_md_mode: MarkdownEditorMode::Edit,
-            form_kind: VaultEntryKind::Secret,
             form_env: None,
             form_tags: Vec::new(),
             form_pinned: false,
@@ -353,7 +333,6 @@ impl VaultView {
             target_input,
             secret_input,
             extra_secrets_input,
-            content_input,
             notes_input,
             _subs: vec![
                 sub_wiki_search,
@@ -403,12 +382,6 @@ impl VaultView {
             cx.notify();
             return true;
         }
-        if self.detail_open {
-            self.detail_open = false;
-            self.clear_revealed();
-            cx.notify();
-            return true;
-        }
         false
     }
 
@@ -416,13 +389,24 @@ impl VaultView {
         self.entries = self.service.list_vault_entries();
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
         if let Some(sel) = &self.selected_id
-            && !self.entries.iter().any(|e| &e.id == sel)
+            && !self
+                .entries
+                .iter()
+                .any(|e| e.kind == VaultEntryKind::Secret && &e.id == sel)
         {
-            self.selected_id = self.entries.first().map(|e| e.id.clone());
+            self.selected_id = self
+                .entries
+                .iter()
+                .find(|e| e.kind == VaultEntryKind::Secret)
+                .map(|e| e.id.clone());
             self.clear_revealed();
         }
         if self.selected_id.is_none() {
-            self.selected_id = self.entries.first().map(|e| e.id.clone());
+            self.selected_id = self
+                .entries
+                .iter()
+                .find(|e| e.kind == VaultEntryKind::Secret)
+                .map(|e| e.id.clone());
         }
         self.reload_wiki(cx);
     }
@@ -919,58 +903,108 @@ impl VaultView {
         self.revealed_payload = None;
     }
 
-    pub(super) fn select_entry(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.selected_id.as_deref() == Some(id.as_str()) && self.detail_open {
-            self.detail_open = false;
-            self.clear_revealed();
-            cx.notify();
-            return;
-        }
+    pub(super) fn select_secret(&mut self, id: String, cx: &mut Context<Self>) {
         if self.selected_id.as_deref() != Some(id.as_str()) {
             self.clear_revealed();
         }
         self.selected_id = Some(id);
-        self.detail_open = true;
+        self.editing = false;
+        self.form_error = None;
         self.confirm_delete_id = None;
         cx.notify();
     }
 
-    pub(super) fn apply_kind_placeholders(
-        &self,
-        kind: VaultEntryKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title_ph = match kind {
-            VaultEntryKind::Secret => "输入凭证名称，如：WSL sudo 密码 / 测试环境 MySQL...",
-            VaultEntryKind::Command => "输入命令名称，如：查看 Pod 实时日志...",
-            VaultEntryKind::Note => "输入笔记标题，如：线上故障排查手册...",
-            VaultEntryKind::Link => "输入链接名称，如：测试环境 Kibana 控制台...",
-        };
-        let content_ph = match kind {
-            VaultEntryKind::Command => "输入命令模板，支持 {{变量名}} 占位符（发送终端前自动弹窗填空）...",
-            VaultEntryKind::Note => "输入 Markdown 正文，支持标题、列表、表格、代码块与任务清单...",
-            _ => "输入正文内容...",
-        };
-        self.title_input
-            .update(cx, |s, cx| s.set_placeholder(title_ph, window, cx));
-        self.content_input
-            .update(cx, |s, cx| s.set_placeholder(content_ph, window, cx));
+    pub(super) fn open_secret_by_ref(&mut self, ref_name: &str, cx: &mut Context<Self>) {
+        self.mode = KnowledgePaneMode::Secrets;
+        self.editing = false;
+        self.form_error = None;
+        let needle = ref_name.trim().to_ascii_lowercase();
+        let matched_id = self
+            .entries
+            .iter()
+            .find(|e| {
+                e.kind == VaultEntryKind::Secret
+                    && (e.title.to_ascii_lowercase() == needle
+                        || e.title.to_ascii_lowercase().replace(' ', "-") == needle
+                        || e.title.to_ascii_lowercase().contains(&needle))
+            })
+            .map(|e| e.id.clone());
+        if let Some(found_id) = matched_id {
+            if self.selected_id.as_deref() != Some(found_id.as_str()) {
+                self.clear_revealed();
+            }
+            self.selected_id = Some(found_id);
+        }
+        cx.notify();
     }
 
-    pub(super) fn set_form_kind(
-        &mut self,
-        kind: VaultEntryKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.form_kind = kind;
-        self.form_md_mode = if kind == VaultEntryKind::Note {
-            MarkdownEditorMode::Split
-        } else {
-            MarkdownEditorMode::Edit
-        };
-        self.apply_kind_placeholders(kind, window, cx);
+    pub(super) fn copy_secret_ref(&mut self, title: &str, cx: &mut Context<Self>) {
+        let placeholder = format!("secret://{title}");
+        cx.write_to_clipboard(ClipboardItem::new_string(placeholder.clone()));
+        cx.emit(VaultEvent::Toast(format!("已复制引用符 {placeholder}")));
+    }
+
+    pub(super) fn legacy_non_secret_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.kind != VaultEntryKind::Secret)
+            .count()
+    }
+
+    pub(super) fn migrate_legacy_entries_to_wiki(&mut self, cx: &mut Context<Self>) {
+        let legacy: Vec<VaultEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind != VaultEntryKind::Secret)
+            .cloned()
+            .collect();
+        if legacy.is_empty() {
+            return;
+        }
+        let mut migrated = 0usize;
+        for entry in legacy {
+            let mut body = String::new();
+            body.push_str(&format!("# {}\n\n", entry.title));
+            body.push_str(&format!("- 迁移自旧版：{}\n", entry.kind.label_zh()));
+            if let Some(env) = entry.env {
+                body.push_str(&format!("- 环境：{}\n", env.label_zh()));
+            }
+            if !entry.tags.is_empty() {
+                body.push_str(&format!("- 标签：{}\n", entry.tags.join(", ")));
+            }
+            if !entry.target.trim().is_empty() {
+                body.push_str(&format!("- 地址：{}\n", entry.target.trim()));
+            }
+            body.push('\n');
+            if !entry.content.trim().is_empty() {
+                if entry.kind == VaultEntryKind::Command {
+                    body.push_str("```bash\n");
+                    body.push_str(entry.content.trim());
+                    body.push_str("\n```\n\n");
+                } else {
+                    body.push_str(entry.content.trim());
+                    body.push_str("\n\n");
+                }
+            }
+            if !entry.notes.trim().is_empty() {
+                body.push_str("## 备注\n\n");
+                body.push_str(entry.notes.trim());
+                body.push('\n');
+            }
+            if create_raw_capture(&self.wiki_root, &entry.title, &body).is_ok()
+                && self.service.delete_vault_entry(&entry.id).is_ok()
+            {
+                migrated += 1;
+            }
+        }
+        self.entries = self.service.list_vault_entries();
+        self.reload_wiki(cx);
+        if migrated > 0 {
+            self.mode = KnowledgePaneMode::Wiki;
+            cx.emit(VaultEvent::Toast(format!(
+                "已将 {migrated} 条旧笔记/命令/链接迁移至知识库收件箱 (raw/)"
+            )));
+        }
         cx.notify();
     }
 
@@ -984,22 +1018,13 @@ impl VaultView {
         cx.notify();
     }
 
-    pub fn start_new_entry(
-        &mut self,
-        kind: VaultEntryKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn start_new_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = KnowledgePaneMode::Secrets;
         self.clear_revealed();
         self.editing = true;
         self.editing_id = None;
         self.form_show_extra_secrets = false;
-        self.form_md_mode = if kind == VaultEntryKind::Note {
-            MarkdownEditorMode::Split
-        } else {
-            MarkdownEditorMode::Edit
-        };
-        self.form_kind = kind;
+        self.form_md_mode = MarkdownEditorMode::Edit;
         self.form_env = None;
         self.form_tags.clear();
         self.form_pinned = false;
@@ -1010,7 +1035,6 @@ impl VaultView {
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
-        self.apply_kind_placeholders(kind, window, cx);
         self.title_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.tags_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.username_input
@@ -1021,8 +1045,6 @@ impl VaultView {
             s.set_value("", window, cx);
         });
         self.extra_secrets_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        self.content_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         self.notes_input.update(cx, |s, cx| s.set_value("", window, cx));
         self.title_input.update(cx, |s, cx| s.focus(window, cx));
@@ -1035,27 +1057,22 @@ impl VaultView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mode = KnowledgePaneMode::Secrets;
         self.clear_revealed();
         self.editing = true;
         self.editing_id = Some(entry.id.clone());
-        self.form_kind = entry.kind;
         self.form_env = entry.env;
         self.form_tags = entry.tags.clone();
         self.form_pinned = entry.pinned;
         self.form_binding = entry.terminal_binding.clone();
         self.form_has_existing_secret = entry.has_secret || !entry.extra_secret_labels.is_empty();
         self.form_show_extra_secrets = !entry.extra_secret_labels.is_empty();
-        self.form_md_mode = if entry.kind == VaultEntryKind::Note {
-            MarkdownEditorMode::Split
-        } else {
-            MarkdownEditorMode::Edit
-        };
-        self.apply_kind_placeholders(entry.kind, window, cx);
+        self.form_md_mode = MarkdownEditorMode::Edit;
         self.form_error = None;
         self.confirm_delete_id = None;
         self.ssh_hosts = self.service.load_hosts().unwrap_or_default();
 
-        let existing_secret = if entry.kind == VaultEntryKind::Secret && self.form_has_existing_secret {
+        let existing_secret = if self.form_has_existing_secret {
             self.service.load_vault_secret(&entry.id).ok().flatten()
         } else {
             None
@@ -1091,8 +1108,6 @@ impl VaultView {
             .unwrap_or_default();
         self.extra_secrets_input
             .update(cx, |s, cx| s.set_value(extras_text, window, cx));
-        self.content_input
-            .update(cx, |s, cx| s.set_value(entry.content.clone(), window, cx));
         self.notes_input
             .update(cx, |s, cx| s.set_value(entry.notes.clone(), window, cx));
         // Reset dirty flag AFTER programmatically populating inputs.
@@ -1104,25 +1119,14 @@ impl VaultView {
     pub(super) fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.title_input.read(cx).value().trim().to_owned();
         if title.is_empty() {
-            self.form_error = Some("请填写条目标题".to_owned());
+            self.form_error = Some("请填写凭据名称".to_owned());
             self.title_input.update(cx, |s, cx| s.focus(window, cx));
             cx.notify();
             return;
         }
         let target = self.target_input.read(cx).value().trim().to_owned();
-        let content = self.content_input.read(cx).value().to_string();
-        if self.form_kind == VaultEntryKind::Command && content.trim().is_empty() {
-            self.form_error = Some("请填写命令内容".to_owned());
-            cx.notify();
-            return;
-        }
-        if self.form_kind == VaultEntryKind::Link && target.is_empty() {
-            self.form_error = Some("请填写常用链接 URL".to_owned());
-            cx.notify();
-            return;
-        }
 
-        let secret_update = if self.form_kind == VaultEntryKind::Secret {
+        let secret_update = {
             let primary = self.secret_input.read(cx).value().to_string();
             let extras = parse_extra_secrets(&self.extra_secrets_input.read(cx).value());
             if self.editing_id.is_some()
@@ -1133,8 +1137,6 @@ impl VaultView {
             } else {
                 Some(VaultSecretPayload { primary, extras })
             }
-        } else {
-            None
         };
 
         let mut tags = self.form_tags.clone();
@@ -1142,14 +1144,14 @@ impl VaultView {
 
         let draft = VaultEntryDraft {
             id: self.editing_id.clone(),
-            kind: self.form_kind,
+            kind: VaultEntryKind::Secret,
             title,
             env: self.form_env,
             tags,
             pinned: self.form_pinned,
             username: self.username_input.read(cx).value().trim().to_owned(),
             target,
-            content,
+            content: String::new(),
             notes: self.notes_input.read(cx).value().to_string(),
             terminal_binding: self.form_binding.clone(),
             secret_update,
@@ -1163,7 +1165,7 @@ impl VaultView {
                 self.selected_id = Some(saved.id.clone());
                 self.clear_revealed();
                 self.entries = self.service.list_vault_entries();
-                cx.emit(VaultEvent::Toast(format!("已保存「{}」", saved.title)));
+                cx.emit(VaultEvent::Toast(format!("已保存加密凭据「{}」", saved.title)));
                 cx.notify();
             }
             Err(err) => {
@@ -1181,9 +1183,13 @@ impl VaultView {
                 self.clear_revealed();
                 self.entries = self.service.list_vault_entries();
                 if self.selected_id.as_deref() == Some(id) {
-                    self.selected_id = self.entries.first().map(|e| e.id.clone());
+                    self.selected_id = self
+                        .entries
+                        .iter()
+                        .find(|e| e.kind == VaultEntryKind::Secret)
+                        .map(|e| e.id.clone());
                 }
-                cx.emit(VaultEvent::Toast("已删除知识库条目".to_owned()));
+                cx.emit(VaultEvent::Toast("已删除加密凭据".to_owned()));
                 cx.notify();
             }
             Err(err) => {
@@ -1269,45 +1275,37 @@ impl VaultView {
         cx.notify();
     }
 
-    pub(super) fn filtered_entries(&self, cx: &Context<Self>) -> Vec<VaultEntry> {
+    pub(super) fn secret_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.kind == VaultEntryKind::Secret)
+            .count()
+    }
+
+    pub(super) fn filtered_secrets(&self, cx: &Context<Self>) -> Vec<VaultEntry> {
         let query = self.search_input.read(cx).value().to_string();
         let mut scored: Vec<(i32, VaultEntry)> = self
             .entries
             .iter()
-            .filter(|e| match self.filter {
-                VaultFilter::All => true,
-                VaultFilter::Pinned => e.pinned,
-                VaultFilter::Kind(k) => e.kind == k,
-            })
-            .filter(|e| {
-                self.tag_filter.as_ref().is_none_or(|tag| {
-                    e.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
-                })
-            })
+            .filter(|e| e.kind == VaultEntryKind::Secret)
+            .filter(|e| self.env_filter.is_none_or(|env| e.env == Some(env)))
             .filter_map(|e| score_vault_entry(e, &query).map(|score| (score, e.clone())))
             .collect();
         scored.sort_by(|a, b| {
-            b.0.cmp(&a.0)
+            b.1.pinned
+                .cmp(&a.1.pinned)
+                .then_with(|| b.0.cmp(&a.0))
                 .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
         });
         scored.into_iter().map(|(_, e)| e).collect()
     }
 
-    pub(super) fn all_tags(&self) -> Vec<(String, usize)> {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for entry in &self.entries {
-            for tag in &entry.tags {
-                *counts.entry(tag.clone()).or_insert(0) += 1;
-            }
-        }
-        let mut items: Vec<(String, usize)> = counts.into_iter().collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items
-    }
-
-    pub(super) fn selected_entry(&self) -> Option<VaultEntry> {
+    pub(super) fn selected_secret(&self) -> Option<VaultEntry> {
         let id = self.selected_id.as_deref()?;
-        self.entries.iter().find(|e| e.id == id).cloned()
+        self.entries
+            .iter()
+            .find(|e| e.kind == VaultEntryKind::Secret && e.id == id)
+            .cloned()
     }
 }
 

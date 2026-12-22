@@ -28,14 +28,15 @@ use crate::theme::{
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
 
 impl VaultView {
-    pub(super) fn render_wiki_workspace(
+    pub(super) fn render_unified_workspace(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let resizing = self.wiki_resizing;
         let left_w = self.wiki_left_width;
-        let ai_open = self.wiki_ai_open;
+        let is_wiki = self.mode == KnowledgePaneMode::Wiki;
+        let ai_open = is_wiki && self.wiki_ai_open;
         let ai_w = self.wiki_ai_width;
 
         div()
@@ -85,14 +86,18 @@ impl VaultView {
                     }
                 }),
             )
-            .child(self.render_wiki_left_sidebar(left_w, cx))
+            .child(self.render_left_sidebar_shell(left_w, cx))
             .child(self.render_wiki_resize_handle(
                 "wiki-resize-left",
                 WikiResizeTarget::Left,
                 resizing == Some(WikiResizeTarget::Left),
                 cx,
             ))
-            .child(self.render_wiki_center_stage(window, cx))
+            .child(if is_wiki {
+                self.render_wiki_center_stage(window, cx)
+            } else {
+                self.render_secrets_center_stage(window, cx)
+            })
             .when(ai_open, |row| {
                 row.child(self.render_wiki_resize_handle(
                     "wiki-resize-right",
@@ -101,6 +106,121 @@ impl VaultView {
                     cx,
                 ))
                 .child(self.render_wiki_ai_panel(ai_w, cx))
+            })
+            .into_any_element()
+    }
+
+    fn render_left_sidebar_shell(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let is_wiki = self.mode == KnowledgePaneMode::Wiki;
+        let secret_count = self.secret_count();
+
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .bg(c(BG_CHROME))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                // Shared top mode switcher inside the unified resizable left sidebar:
+                // AI Knowledge Base (LLM Wiki) | Encrypted Secrets Vault
+                div()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .w_full()
+                            .p(px(2.0))
+                            .rounded_lg()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .id("kb-mode-wiki")
+                                    .flex_1()
+                                    .h(px(26.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if is_wiki { c(BG_ACTIVE) } else { c(BG_CANVAS) })
+                                    .hover(|s| {
+                                        s.bg(if is_wiki { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .text_size(fs(11.5))
+                                    .font_weight(if is_wiki {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_wiki {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.mode != KnowledgePaneMode::Wiki {
+                                            this.mode = KnowledgePaneMode::Wiki;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(icon(IconName::BookOpen, 12.0).text_color(c(ACCENT_BLUE)))
+                                    .child("AI 知识库"),
+                            )
+                            .child(
+                                div()
+                                    .id("kb-mode-secrets")
+                                    .flex_1()
+                                    .h(px(26.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if !is_wiki { c(BG_ACTIVE) } else { c(BG_CANVAS) })
+                                    .hover(|s| {
+                                        s.bg(if !is_wiki { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .text_size(fs(11.5))
+                                    .font_weight(if !is_wiki {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if !is_wiki {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.mode != KnowledgePaneMode::Secrets {
+                                            this.mode = KnowledgePaneMode::Secrets;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(icon(IconName::Lock, 11.5).text_color(c(ACCENT_AMBER)))
+                                    .child(if secret_count > 0 {
+                                        format!("加密凭据 ({secret_count})")
+                                    } else {
+                                        "加密凭据".to_owned()
+                                    }),
+                            ),
+                    ),
+            )
+            .child(if is_wiki {
+                self.render_wiki_sidebar_body(cx)
+            } else {
+                self.render_secrets_sidebar_body(cx)
             })
             .into_any_element()
     }
@@ -145,7 +265,7 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_left_sidebar(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_wiki_sidebar_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.wiki_search_input.read(cx).value().trim().to_owned();
         let raw_docs: Vec<&WikiDocumentSummary> = self
             .wiki_docs
@@ -168,84 +288,15 @@ impl VaultView {
             "SCHEMA.md" => 2,
             _ => 3,
         });
-        let secret_count = self.entries.len();
         let root_display = self.wiki_root.to_string_lossy().into_owned();
 
         div()
-            .w(px(width))
-            .flex_shrink_0()
-            .h_full()
-            .bg(c(BG_CHROME))
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                // Top mode switcher: AI Wiki | Encrypted Secrets
-                div()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .p(px(2.0))
-                            .rounded_lg()
-                            .bg(c(BG_CANVAS))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .id("kb-mode-wiki")
-                                    .flex_1()
-                                    .h(px(26.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(c(BG_ACTIVE))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .text_size(fs(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(icon(IconName::BookOpen, 12.0).text_color(c(ACCENT_BLUE)))
-                                    .child("AI 知识库"),
-                            )
-                            .child(
-                                div()
-                                    .id("kb-mode-secrets")
-                                    .flex_1()
-                                    .h(px(26.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(c(BG_CANVAS))
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .text_size(fs(11.5))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.mode = KnowledgePaneMode::Secrets;
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Lock, 11.5).text_color(c(ACCENT_AMBER)))
-                                    .child(if secret_count > 0 {
-                                        format!("凭据 ({secret_count})")
-                                    } else {
-                                        "加密凭据".to_owned()
-                                    }),
-                            ),
-                    ),
-            )
             .child(
                 // Quick capture & new page action bar — primary button fills flex_1 while icon
                 // buttons stay fixed 28x28 so icons are never squished.
@@ -1403,6 +1454,7 @@ impl VaultView {
                                             .child(format!("#{tag}"))
                                     }))
                                     .children(doc.secret_refs.iter().enumerate().map(|(i, sref)| {
+                                        let target_ref = sref.clone();
                                         div()
                                             .id(("wiki-secret-ref", i))
                                             .px_2()
@@ -1419,9 +1471,8 @@ impl VaultView {
                                             .gap_1()
                                             .text_size(fs(11.0))
                                             .text_color(c(ACCENT_AMBER))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mode = KnowledgePaneMode::Secrets;
-                                                cx.notify();
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_secret_by_ref(&target_ref, cx);
                                             }))
                                             .child(icon(IconName::Lock, 10.5))
                                             .child(format!("secret://{sref}"))
