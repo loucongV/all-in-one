@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aio_agent::{
     AgentEvent, AgentKind, PermissionRequest, RpcId, SessionConfigState, SlashCommandInfo,
@@ -182,10 +183,20 @@ pub struct SessionViewSnapshot {
     pub record: SessionRecord,
     pub config: SessionConfigState,
     pub commands: Vec<SlashCommandInfo>,
-    pub timeline: Vec<TimelineItem>,
+    pub timeline: Arc<Vec<TimelineItem>>,
+    pub timeline_revision: u64,
     pub pending_permissions: Vec<PermissionRequest>,
     pub queued_prompts: Vec<QueuedPrompt>,
     pub connected: bool,
+}
+
+impl SessionViewSnapshot {
+    /// Returns a mutable reference to the timeline via copy-on-write and advances
+    /// `timeline_revision` so UI/persistence layers can skip work when unchanged.
+    pub fn timeline_mut(&mut self) -> &mut Vec<TimelineItem> {
+        self.timeline_revision = self.timeline_revision.wrapping_add(1);
+        Arc::make_mut(&mut self.timeline)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -285,7 +296,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         }
         AgentEvent::UserMessageReplayed { text } => {
             if !text.is_empty() {
-                snapshot.timeline.push(TimelineItem::UserMessage {
+                snapshot.timeline_mut().push(TimelineItem::UserMessage {
                     id: uuid::Uuid::new_v4().to_string(),
                     text: text.clone(),
                     image_paths: Vec::new(),
@@ -295,13 +306,14 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         }
         AgentEvent::ThoughtDelta { text, message_id } => {
             let key = message_id.clone().unwrap_or_else(|| "thought".to_string());
-            if let Some(TimelineItem::Thought { id, text: buf }) = snapshot.timeline.last_mut()
+            let timeline = snapshot.timeline_mut();
+            if let Some(TimelineItem::Thought { id, text: buf }) = timeline.last_mut()
                 && *id == key
             {
                 buf.push_str(text);
                 return;
             }
-            snapshot.timeline.push(TimelineItem::Thought {
+            timeline.push(TimelineItem::Thought {
                 id: key,
                 text: text.clone(),
             });
@@ -309,21 +321,23 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         AgentEvent::MessageDelta { text, message_id } => {
             let key = message_id.clone().unwrap_or_else(|| "msg".to_string());
             let active_agent = snapshot.record.agent_kind;
+            let timeline = snapshot.timeline_mut();
             if let Some(TimelineItem::AssistantMessage { id, text: buf, .. }) =
-                snapshot.timeline.last_mut()
+                timeline.last_mut()
                 && *id == key
             {
                 buf.push_str(text);
                 return;
             }
-            snapshot.timeline.push(TimelineItem::AssistantMessage {
+            timeline.push(TimelineItem::AssistantMessage {
                 id: key,
                 text: text.clone(),
                 agent_kind: Some(active_agent),
             });
         }
         AgentEvent::ToolCall { tool_call } => {
-            if let Some(existing) = snapshot.timeline.iter_mut().rev().find_map(|item| {
+            let timeline = snapshot.timeline_mut();
+            if let Some(existing) = timeline.iter_mut().rev().find_map(|item| {
                 if let TimelineItem::ToolCall(tc) = item
                     && tc.tool_call_id == tool_call.tool_call_id
                 {
@@ -333,15 +347,13 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             }) {
                 *existing = tool_call.clone();
             } else {
-                snapshot
-                    .timeline
-                    .push(TimelineItem::ToolCall(tool_call.clone()));
+                timeline.push(TimelineItem::ToolCall(tool_call.clone()));
             }
         }
         AgentEvent::PermissionRequested { request } => {
             snapshot.record.status = SessionStatus::WaitingPermission;
             snapshot.pending_permissions.push(request.clone());
-            snapshot.timeline.push(TimelineItem::Permission {
+            snapshot.timeline_mut().push(TimelineItem::Permission {
                 request: request.clone(),
                 resolved_option: None,
             });
@@ -375,19 +387,19 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             if stop_reason == "compacted" {
                 snapshot.record.status = SessionStatus::Idle;
                 snapshot.record.last_error = None;
-                snapshot.timeline.push(TimelineItem::SystemNotice {
+                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Info,
                     message: "上下文已压缩，历史消息保留在会话中。".into(),
                 });
             } else if stop_reason == "cancelled" {
                 snapshot.record.status = SessionStatus::Interrupted;
-                snapshot.timeline.push(TimelineItem::SystemNotice {
+                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: "当前轮次已手动中断，保留已有进度，可继续发送消息。".to_string(),
                 });
             } else if *empty_reply {
                 snapshot.record.status = SessionStatus::Interrupted;
-                snapshot.timeline.push(TimelineItem::SystemNotice {
+                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: "本轮未收到回复内容，已保留进度，可直接继续发送。".to_string(),
                 });
@@ -415,7 +427,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
                 };
                 snapshot.record.status = SessionStatus::Error;
                 snapshot.record.last_error = Some(msg.clone());
-                snapshot.timeline.push(TimelineItem::SystemNotice {
+                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Error,
                     message: msg,
                 });
@@ -426,7 +438,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         AgentEvent::Error { message } => {
             snapshot.record.status = SessionStatus::Error;
             snapshot.record.last_error = Some(message.clone());
-            snapshot.timeline.push(TimelineItem::SystemNotice {
+            snapshot.timeline_mut().push(TimelineItem::SystemNotice {
                 level: NoticeLevel::Error,
                 message: message.clone(),
             });
@@ -442,7 +454,7 @@ fn mark_permission_resolved(
     snapshot
         .pending_permissions
         .retain(|r| &r.request_id != request_id);
-    for item in snapshot.timeline.iter_mut().rev() {
+    for item in snapshot.timeline_mut().iter_mut().rev() {
         if let TimelineItem::Permission {
             request,
             resolved_option,

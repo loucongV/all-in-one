@@ -442,7 +442,7 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
     // Switch AGY -> Codex, simulate Codex turn
     let inherited = svc.switch_session_agent(&sid, Codex)?;
     assert_eq!(inherited, 1);
-    let mut codex_timeline = svc.session_snapshot(&sid).unwrap().timeline;
+    let mut codex_timeline = (*svc.session_snapshot(&sid).unwrap().timeline).clone();
     codex_timeline.push(TimelineItem::UserMessage {
         id: "u2".into(),
         text: "你是小狗吗？".into(),
@@ -587,7 +587,7 @@ async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> R
     svc.save_agent_settings(bad_settings)?;
 
     // Add 1 unsynced turn on AGY so AlwaysSummarize triggers
-    let mut tl = svc.session_snapshot(&sid).unwrap().timeline;
+    let mut tl = (*svc.session_snapshot(&sid).unwrap().timeline).clone();
     tl.push(TimelineItem::UserMessage {
         id: "u2".into(),
         text: "补充约束".into(),

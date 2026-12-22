@@ -208,8 +208,37 @@ fn collect_turns(
 }
 
 /// Counts how many completed/partial conversational turns exist in `timeline[from_index..]`.
+/// Zero-allocation equivalent of `collect_turns(timeline, from_index, None).len()`.
 pub fn count_handoff_turns(timeline: &[TimelineItem], from_index: usize) -> usize {
-    collect_turns(timeline, from_index, None).len()
+    let mut count = 0usize;
+    let mut current_non_empty: Option<bool> = None;
+    for item in timeline.iter().skip(from_index) {
+        match item {
+            TimelineItem::UserMessage {
+                text, vault_refs, ..
+            } => {
+                if current_non_empty == Some(true) {
+                    count += 1;
+                }
+                let has_user_content = !vault_refs.is_empty() || !text.trim().is_empty();
+                current_non_empty = Some(has_user_content);
+            }
+            TimelineItem::AssistantMessage { text, .. } => {
+                if !text.trim().is_empty() {
+                    current_non_empty = Some(true);
+                }
+            }
+            TimelineItem::ToolCall(_)
+            | TimelineItem::Thought { .. }
+            | TimelineItem::Permission { .. }
+            | TimelineItem::SystemNotice { .. }
+            | TimelineItem::AgentSwitched { .. } => {}
+        }
+    }
+    if current_non_empty == Some(true) {
+        count += 1;
+    }
+    count
 }
 
 /// Builds an incremental `<handoff_context>` wire block for `target_agent` covering
@@ -656,5 +685,57 @@ mod tests {
             ),
             "/home/liqin/.aio/worktrees/erp/wt1-other/src/layout.ts"
         );
+    }
+
+    #[test]
+    fn zero_alloc_count_handoff_turns_matches_collect_turns_across_edge_cases() {
+        let timeline = vec![
+            TimelineItem::AssistantMessage {
+                id: "orphan".into(),
+                text: "先导回复".into(),
+                agent_kind: Some(AgentKind::Agy),
+            },
+            TimelineItem::UserMessage {
+                id: "u_empty".into(),
+                text: "   ".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::UserMessage {
+                id: "u_vault".into(),
+                text: "".into(),
+                image_paths: Vec::new(),
+                vault_refs: vec!["主机·prod".into()],
+            },
+            TimelineItem::UserMessage {
+                id: "u_empty_answered".into(),
+                text: "".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::AssistantMessage {
+                id: "a_blank".into(),
+                text: "  \n ".into(),
+                agent_kind: Some(AgentKind::Codex),
+            },
+            TimelineItem::AssistantMessage {
+                id: "a_real".into(),
+                text: "收到".into(),
+                agent_kind: Some(AgentKind::Codex),
+            },
+            TimelineItem::UserMessage {
+                id: "u_tail".into(),
+                text: "最后一个问题".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+        ];
+        for start in 0..=timeline.len() {
+            assert_eq!(
+                count_handoff_turns(&timeline, start),
+                collect_turns(&timeline, start, None).len(),
+                "mismatch at from_index={start}"
+            );
+        }
     }
 }

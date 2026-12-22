@@ -183,15 +183,21 @@ impl AgyAcpClient {
                         }
                     }
                     IncomingMessage::Request { id, method, params } => {
-                        handle_agent_request(
-                            id,
-                            &method,
-                            &params,
-                            &reader_env,
-                            &reader_stdin,
-                            &reader_events,
-                        )
-                        .await;
+                        let req_env = reader_env.clone();
+                        let req_stdin = reader_stdin.clone();
+                        let req_events = reader_events.clone();
+                        // 磁盘/WSL 文件 I/O 可能较慢，必须独立 spawn，避免阻塞 stdout 协议读循环。
+                        tokio::spawn(async move {
+                            handle_agent_request(
+                                id,
+                                &method,
+                                &params,
+                                &req_env,
+                                &req_stdin,
+                                &req_events,
+                            )
+                            .await;
+                        });
                     }
                 }
             }
@@ -413,7 +419,7 @@ impl AgyAcpClient {
         };
 
         let res = self
-            .call(
+            .call_unbounded(
                 "session/prompt",
                 json!({
                     "sessionId": session_id,
@@ -487,6 +493,21 @@ impl AgyAcpClient {
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_timeout(method, params, Some(std::time::Duration::from_secs(45)))
+            .await
+    }
+
+    /// Used by `session/prompt`, which can legitimately stream for minutes until cancelled.
+    async fn call_unbounded(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_timeout(method, params, None).await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Value> {
         let id = RpcId::Number(self.next_id.fetch_add(1, Ordering::SeqCst));
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
@@ -502,7 +523,16 @@ impl AgyAcpClient {
             self.pending.lock().await.remove(&id);
             bail!("ACP process stdin is closed");
         }
-        rx.await.context("ACP response channel dropped")?
+        match timeout {
+            Some(dur) => match tokio::time::timeout(dur, rx).await {
+                Ok(received) => received.context("ACP response channel dropped")?,
+                Err(_) => {
+                    self.pending.lock().await.remove(&id);
+                    bail!("ACP `{method}` timed out after {}s", dur.as_secs());
+                }
+            },
+            None => rx.await.context("ACP response channel dropped")?,
+        }
     }
 
     fn notify(&self, method: &str, params: Value) -> Result<()> {

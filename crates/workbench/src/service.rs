@@ -1,7 +1,7 @@
 mod commands;
 pub use commands::{CommandOutcome, SessionCommand};
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -84,6 +84,9 @@ pub struct WorkbenchService {
     pub(crate) agents: Agents,
     vault_entries: RwLock<Vec<VaultEntry>>,
     vault_secrets: OsSecretStore,
+    hosts_cache: RwLock<Option<Vec<aio_platform::ssh::Host>>>,
+    persisted_timeline_revisions: std::sync::Mutex<HashMap<String, u64>>,
+    pending_timeline_persists: std::sync::Mutex<HashSet<String>>,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
     pending_handoff_switches: std::sync::Mutex<HashMap<String, AgentKind>>,
@@ -142,7 +145,8 @@ impl WorkbenchService {
                     record: rec,
                     config: initial_config,
                     commands: Vec::new(),
-                    timeline,
+                    timeline: Arc::new(timeline),
+                    timeline_revision: 0,
                     pending_permissions: Vec::new(),
                     queued_prompts: Vec::new(),
                     connected: false,
@@ -152,6 +156,8 @@ impl WorkbenchService {
 
         let agents = Agents::new(registry, repo.load_agent_settings()?)?;
         let (events_tx, _) = broadcast::channel(512);
+        let initial_revisions: HashMap<String, u64> =
+            sessions_map.keys().map(|id| (id.clone(), 0)).collect();
 
         Ok(Arc::new(Self {
             repo,
@@ -165,6 +171,9 @@ impl WorkbenchService {
             agents,
             vault_entries: RwLock::new(vault_entries),
             vault_secrets,
+            hosts_cache: RwLock::new(None),
+            persisted_timeline_revisions: std::sync::Mutex::new(initial_revisions),
+            pending_timeline_persists: Default::default(),
             connecting: Default::default(),
             in_flight_turns: Default::default(),
             pending_handoff_switches: Default::default(),
@@ -194,15 +203,24 @@ impl WorkbenchService {
     }
 
     pub fn load_hosts(&self) -> Result<Vec<aio_platform::ssh::Host>> {
-        self.repo.load_hosts()
+        if let Some(cached) = self.hosts_cache.read().expect("hosts_cache lock").as_ref() {
+            return Ok(cached.clone());
+        }
+        let hosts = self.repo.load_hosts()?;
+        *self.hosts_cache.write().expect("hosts_cache lock") = Some(hosts.clone());
+        Ok(hosts)
     }
 
     pub fn save_hosts(&self, hosts: &[aio_platform::ssh::Host]) -> Result<()> {
-        self.repo.save_hosts(hosts)
+        self.repo.save_hosts(hosts)?;
+        *self.hosts_cache.write().expect("hosts_cache lock") = Some(hosts.to_vec());
+        Ok(())
     }
 
     pub fn load_host_library(&self) -> Result<(Vec<aio_platform::ssh::Host>, BTreeSet<String>)> {
-        self.repo.load_host_library()
+        let (hosts, groups) = self.repo.load_host_library()?;
+        *self.hosts_cache.write().expect("hosts_cache lock") = Some(hosts.clone());
+        Ok((hosts, groups))
     }
 
     pub fn save_host_library(
@@ -210,7 +228,9 @@ impl WorkbenchService {
         hosts: &[aio_platform::ssh::Host],
         groups: &BTreeSet<String>,
     ) -> Result<()> {
-        self.repo.save_host_library(hosts, groups)
+        self.repo.save_host_library(hosts, groups)?;
+        *self.hosts_cache.write().expect("hosts_cache lock") = Some(hosts.to_vec());
+        Ok(())
     }
 
     pub fn list_vault_entries(&self) -> Vec<VaultEntry> {
@@ -529,12 +549,17 @@ impl WorkbenchService {
                     ..self.provider(kind).options()
                 },
                 commands: Vec::new(),
-                timeline: Vec::new(),
+                timeline: Arc::new(Vec::new()),
+                timeline_revision: 0,
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
             },
         );
+        self.persisted_timeline_revisions
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -612,10 +637,14 @@ impl WorkbenchService {
             .filter(|s| s.record.project_id == project_id)
             .map(|s| s.record.id.clone())
             .collect();
-        for sid in session_ids {
-            let _ = self.disconnect_session(&sid);
-            self.connecting.lock().unwrap().remove(&sid);
-            self.sessions.write().expect("sessions lock").remove(&sid);
+        let removed_any = !session_ids.is_empty();
+        for sid in &session_ids {
+            let _ = self.disconnect_session(sid);
+            self.evict_session_state(sid);
+        }
+        if removed_any {
+            self.persist_session_ref_summaries();
+            self.persist_agent_threads();
         }
         self.repo.delete_project(project_id)?;
         self.projects
@@ -656,9 +685,8 @@ impl WorkbenchService {
             s.record.title = trimmed.to_string();
             s.record.title_locked = true;
         });
-        self.persist_session(session_id);
-        self.session_snapshot(session_id)
-            .map(|s| s.record)
+        self.persist_session_record(session_id);
+        self.session_record(session_id)
             .ok_or_else(|| anyhow!("会话不存在"))
     }
 
@@ -666,9 +694,8 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.pinned = pinned;
         });
-        self.persist_session(session_id);
-        self.session_snapshot(session_id)
-            .map(|s| s.record)
+        self.persist_session_record(session_id);
+        self.session_record(session_id)
             .ok_or_else(|| anyhow!("会话不存在"))
     }
 
@@ -679,9 +706,8 @@ impl WorkbenchService {
                 s.record.pinned = false;
             }
         });
-        self.persist_session(session_id);
-        self.session_snapshot(session_id)
-            .map(|s| s.record)
+        self.persist_session_record(session_id);
+        self.session_record(session_id)
             .ok_or_else(|| anyhow!("会话不存在"))
     }
 
@@ -703,7 +729,7 @@ impl WorkbenchService {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S")
         ));
 
-        for item in &snap.timeline {
+        for item in snap.timeline.iter() {
             match item {
                 TimelineItem::UserMessage {
                     text, image_paths, ..
@@ -827,6 +853,37 @@ impl WorkbenchService {
             .cloned()
     }
 
+    /// Lightweight metadata-only read avoiding timeline or permission cloning.
+    pub fn session_record(&self, session_id: &str) -> Option<SessionRecord> {
+        self.sessions
+            .read()
+            .expect("sessions lock")
+            .get(session_id)
+            .map(|s| s.record.clone())
+    }
+
+    /// Lightweight status check avoiding any allocation or cloning.
+    pub fn session_status(&self, session_id: &str) -> Option<SessionStatus> {
+        self.sessions
+            .read()
+            .expect("sessions lock")
+            .get(session_id)
+            .map(|s| s.record.status)
+    }
+
+    /// Borrows a session snapshot under a short read lock without cloning.
+    pub fn with_session<R>(
+        &self,
+        session_id: &str,
+        f: impl FnOnce(&SessionViewSnapshot) -> R,
+    ) -> Option<R> {
+        self.sessions
+            .read()
+            .expect("sessions lock")
+            .get(session_id)
+            .map(f)
+    }
+
     pub fn project_repo_kind(&self, project_id: &str) -> RepoKind {
         let Some(project) = self.get_project(project_id) else {
             return RepoKind::Plain;
@@ -849,10 +906,14 @@ impl WorkbenchService {
         &self,
         session_id: &str,
     ) -> Option<worktree::MultiWorktreeStatus> {
-        let snap = self.session_snapshot(session_id)?;
-        snap.record.worktree_branch.as_ref()?;
-        let project = self.get_project(&snap.record.project_id)?;
-        worktree::inspect_multi_worktree(&project.env, &snap.record.cwd)
+        let (project_id, cwd) = self.with_session(session_id, |snap| {
+            snap.record
+                .worktree_branch
+                .as_ref()
+                .map(|_| (snap.record.project_id.clone(), snap.record.cwd.clone()))
+        })??;
+        let project = self.get_project(&project_id)?;
+        worktree::inspect_multi_worktree(&project.env, &cwd)
             .ok()
             .flatten()
     }
@@ -989,11 +1050,13 @@ impl WorkbenchService {
         // then switch to `target` as soon as the turn finishes (or fall back on error/cancel).
         {
             self.session_ref_summaries
-            .write()
-            .expect("session_ref_summaries lock")
-            .remove(session_id);
+                .write()
+                .expect("session_ref_summaries lock")
+                .remove(session_id);
+        }
         self.persist_session_ref_summaries();
-        self.pending_handoff_switches
+        {
+            self.pending_handoff_switches
                 .lock()
                 .unwrap()
                 .insert(session_id.to_owned(), target);
@@ -1005,7 +1068,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Running;
             s.record.last_error = None;
-            s.timeline.push(TimelineItem::SystemNotice {
+            s.timeline_mut().push(TimelineItem::SystemNotice {
                 level: NoticeLevel::Info,
                 message: format!(
                     "正在由 {} 自动生成交接摘要，完成后切换至 {}…",
@@ -1072,7 +1135,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Idle;
             if fallback {
-                s.timeline.push(TimelineItem::SystemNotice {
+                s.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: format!(
                         "交接摘要未完成，已自动降级为本地上下文切换至 {}",
@@ -1163,7 +1226,7 @@ impl WorkbenchService {
             s.pending_permissions.clear();
             s.connected = false;
             if !s.timeline.is_empty() {
-                s.timeline.push(TimelineItem::AgentSwitched {
+                s.timeline_mut().push(TimelineItem::AgentSwitched {
                     from: from_kind,
                     to: target,
                     inherited_turns,
@@ -1284,7 +1347,7 @@ impl WorkbenchService {
             .should_auto_summarize(turn_count, settings.handoff_auto_turns)
         {
             self.mutate_session(requester_session_id, |s| {
-                s.timeline.push(TimelineItem::SystemNotice {
+                s.timeline_mut().push(TimelineItem::SystemNotice {
                     level: NoticeLevel::Info,
                     message: format!(
                         "正在提炼引用会话「{title}」（{turn_count} 轮）的核心结论并缓存…"
@@ -1330,7 +1393,7 @@ impl WorkbenchService {
                 Err(err) => {
                     tracing::warn!(%err, target_session_id, "ephemeral session distill failed; falling back to local extract");
                     self.mutate_session(requester_session_id, |s| {
-                        s.timeline.push(TimelineItem::SystemNotice {
+                        s.timeline_mut().push(TimelineItem::SystemNotice {
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "提炼引用会话「{title}」失败，已自动降级为本地分层上下文"
@@ -1453,21 +1516,26 @@ impl WorkbenchService {
     }
 
     fn sync_active_agent_thread_progress(&self, session_id: &str) {
-        let Some(snap) = self.session_snapshot(session_id) else {
+        let Some((agent_kind, native_session_id, timeline_len)) =
+            self.with_session(session_id, |snap| {
+                (
+                    snap.record.agent_kind,
+                    snap.record.native_session_id.clone(),
+                    snap.timeline.len(),
+                )
+            })
+        else {
             return;
         };
         {
             let mut threads = self.agent_threads.write().expect("agent_threads lock");
-            threads
-                .entry(session_id.to_owned())
-                .or_default()
-                .insert(
-                    snap.record.agent_kind,
-                    crate::AgentThreadState {
-                        native_session_id: snap.record.native_session_id,
-                        synced_timeline_len: snap.timeline.len(),
-                    },
-                );
+            threads.entry(session_id.to_owned()).or_default().insert(
+                agent_kind,
+                crate::AgentThreadState {
+                    native_session_id,
+                    synced_timeline_len: timeline_len,
+                },
+            );
         }
         self.persist_agent_threads();
     }
@@ -1615,12 +1683,17 @@ impl WorkbenchService {
                     ..self.provider(agent_kind).options()
                 },
                 commands: Vec::new(),
-                timeline: Vec::new(),
+                timeline: Arc::new(Vec::new()),
+                timeline_revision: 0,
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
             },
         );
+        self.persisted_timeline_revisions
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -1698,14 +1771,22 @@ impl WorkbenchService {
             record.id.clone(),
             SessionViewSnapshot {
                 record: record.clone(),
-                config: SessionConfigState::default(),
+                config: SessionConfigState {
+                    ..self.provider(agent_kind).options()
+                },
                 commands: Vec::new(),
-                timeline: Vec::new(),
+                timeline: Arc::new(Vec::new()),
+                timeline_revision: 0,
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
             },
         );
+        drop(sessions);
+        self.persisted_timeline_revisions
+            .lock()
+            .unwrap()
+            .insert(record.id.clone(), 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -1856,33 +1937,40 @@ impl WorkbenchService {
                     break;
                 };
                 let exited = matches!(event, AgentEvent::ProcessExited { .. });
-                let mut auto_approve: Option<(Arc<dyn AgentClient>, RpcId, String)> = None;
-                {
+                let live_client = if exited {
                     let mut live = this.live.write().unwrap();
-                    let Some(live_client) = live
+                    let matched = live
                         .get(&sid)
                         .filter(|session| client.ptr_eq(&Arc::downgrade(&session.client)))
-                        .map(|session| Arc::clone(&session.client))
-                    else {
-                        break;
-                    };
-                    if let AgentEvent::PermissionRequested { request } = &event
-                        && this.is_session_full_access(&sid)
-                        && let Some(allow_id) = select_allow_option(request)
-                    {
-                        auto_approve = Some((live_client, request.request_id.clone(), allow_id));
-                    } else {
-                        this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
-                    }
-                    if exited {
+                        .map(|session| Arc::clone(&session.client));
+                    if matched.is_some() {
                         live.remove(&sid);
                     }
+                    matched
+                } else {
+                    let live = this.live.read().unwrap();
+                    live.get(&sid)
+                        .filter(|session| client.ptr_eq(&Arc::downgrade(&session.client)))
+                        .map(|session| Arc::clone(&session.client))
+                };
+                let Some(live_client) = live_client else {
+                    break;
+                };
+                // 释放 live 锁后再读写 sessions，避免逐 token 持有写锁并杜绝锁嵌套。
+                let mut auto_approve: Option<(Arc<dyn AgentClient>, RpcId, String)> = None;
+                if let AgentEvent::PermissionRequested { request } = &event
+                    && this.is_session_full_access(&sid)
+                    && let Some(allow_id) = select_allow_option(request)
+                {
+                    auto_approve = Some((live_client, request.request_id.clone(), allow_id));
+                } else {
+                    this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
                 }
                 if let Some((live_client, req_id, allow_id)) = auto_approve {
                     if let Err(err) = live_client.respond_permission(req_id, &allow_id) {
                         tracing::warn!(%err, session_id = %sid, "failed to auto-approve permission in full-access mode");
                         this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
-                        this.persist_session(&sid);
+                        this.schedule_persist_session(&sid);
                     }
                     continue;
                 }
@@ -1913,13 +2001,23 @@ impl WorkbenchService {
                     }
                     _ => None,
                 };
-                if !matches!(
-                    event,
+                match &event {
                     AgentEvent::MessageDelta { .. }
-                        | AgentEvent::ThoughtDelta { .. }
-                        | AgentEvent::AvailableCommands { .. }
-                ) {
-                    this.persist_session(&sid);
+                    | AgentEvent::ThoughtDelta { .. }
+                    | AgentEvent::AvailableCommands { .. } => {}
+                    AgentEvent::UsageUpdated { .. }
+                    | AgentEvent::ConfigUpdated { .. }
+                    | AgentEvent::SessionPersisted { .. } => {
+                        this.persist_session_record(&sid);
+                    }
+                    AgentEvent::ToolCall { .. }
+                    | AgentEvent::PermissionRequested { .. }
+                    | AgentEvent::PermissionResolved { .. } => {
+                        this.schedule_persist_session(&sid);
+                    }
+                    _ => {
+                        this.persist_session(&sid);
+                    }
                 }
                 if let Some(queued) = next_queued {
                     let wire = queued.wire_text.unwrap_or_else(|| queued.text.clone());
@@ -2015,19 +2113,21 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
-        let supports_steer = self
-            .session_snapshot(&session_id)
-            .is_some_and(|s| self.provider(s.record.agent_kind).supports_live_steer());
+        let (supports_steer, active_status) = self
+            .with_session(&session_id, |s| {
+                (
+                    self.provider(s.record.agent_kind).supports_live_steer(),
+                    matches!(
+                        s.record.status,
+                        SessionStatus::Running | SessionStatus::WaitingPermission
+                    ),
+                )
+            })
+            .unwrap_or((false, false));
 
         let outcome = {
             let mut in_flight = self.in_flight_turns.lock().unwrap();
             let active_count = in_flight.get(&session_id).copied().unwrap_or(0);
-            let active_status = self.session_snapshot(&session_id).is_some_and(|s| {
-                matches!(
-                    s.record.status,
-                    SessionStatus::Running | SessionStatus::WaitingPermission
-                )
-            });
             let is_busy = active_count > 0 || active_status;
             if !is_busy {
                 in_flight.insert(session_id.clone(), 1);
@@ -2101,7 +2201,7 @@ impl WorkbenchService {
                     this.record_session_error(&session_id, err.to_string());
                 } else {
                     this.mutate_session(&session_id, |s| {
-                        s.timeline.push(TimelineItem::SystemNotice {
+                        s.timeline_mut().push(TimelineItem::SystemNotice {
                             level: NoticeLevel::Warning,
                             message: format!("插话发送失败: {err}"),
                         });
@@ -2200,7 +2300,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Running;
             s.record.last_error = None;
-            s.timeline.push(TimelineItem::UserMessage {
+            s.timeline_mut().push(TimelineItem::UserMessage {
                 id: uuid::Uuid::new_v4().to_string(),
                 text: display_text,
                 image_paths: image_paths.clone(),
@@ -2265,8 +2365,14 @@ impl WorkbenchService {
             } else {
                 project.env.read_file_bytes(p, 15 * 1024 * 1024).await?
             };
-            let (normalized_bytes, mime) = normalize_image_payload(bytes, p)?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(normalized_bytes);
+            let path_for_encode = p.clone();
+            let (b64, mime) = tokio::task::spawn_blocking(move || {
+                let (normalized_bytes, mime) = normalize_image_payload(bytes, &path_for_encode)?;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(normalized_bytes);
+                Ok::<_, anyhow::Error>((b64, mime))
+            })
+            .await
+            .context("image encode task panicked")??;
             images.push(ImageAttachment {
                 mime_type: mime.to_string(),
                 base64_data: b64,
@@ -2323,10 +2429,10 @@ impl WorkbenchService {
         key: ConfigKey,
         value: String,
     ) {
-        let Some(snap) = self.session_snapshot(&session_id) else {
+        let Some(agent_kind) = self.with_session(&session_id, |s| s.record.agent_kind) else {
             return;
         };
-        if self.require_enabled(snap.record.agent_kind).is_err() {
+        if self.require_enabled(agent_kind).is_err() {
             return;
         }
         let this = self.clone();
@@ -2358,12 +2464,13 @@ impl WorkbenchService {
                     s.record.thought_level = Some(value);
                 }
             });
-            this.persist_session(&session_id);
+            this.persist_session_record(&session_id);
             if key == ConfigKey::Mode
                 && this.is_session_full_access(&session_id)
-                && let Some(snap) = this.session_snapshot(&session_id)
+                && let Some(pending) =
+                    this.with_session(&session_id, |s| s.pending_permissions.clone())
             {
-                for req in snap.pending_permissions {
+                for req in pending {
                     if let Some(allow_id) = select_allow_option(&req) {
                         let _ = this.respond_permission(&session_id, req.request_id, &allow_id);
                     }
@@ -2376,18 +2483,18 @@ impl WorkbenchService {
     }
 
     fn is_session_full_access(&self, session_id: &str) -> bool {
-        let Some(snap) = self.session_snapshot(session_id) else {
-            return false;
-        };
-        let Some(full_mode) = self.provider(snap.record.agent_kind).full_access_mode() else {
-            return false;
-        };
-        let active_mode = snap
-            .config
-            .mode
-            .as_deref()
-            .or(snap.record.mode_id.as_deref());
-        active_mode == Some(full_mode)
+        self.with_session(session_id, |snap| {
+            let Some(full_mode) = self.provider(snap.record.agent_kind).full_access_mode() else {
+                return false;
+            };
+            let active_mode = snap
+                .config
+                .mode
+                .as_deref()
+                .or(snap.record.mode_id.as_deref());
+            active_mode == Some(full_mode)
+        })
+        .unwrap_or(false)
     }
 
     pub async fn changed_files(&self, session_id: &str) -> Result<Vec<ChangedFile>> {
@@ -2519,7 +2626,28 @@ impl WorkbenchService {
             .await;
         }
         self.repo.delete_session(session_id)?;
+        self.evict_session_state(session_id);
+        self.persist_session_ref_summaries();
+        self.persist_agent_threads();
+        let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
+        Ok(())
+    }
+
+    fn evict_session_state(&self, session_id: &str) {
         self.connecting.lock().unwrap().remove(session_id);
+        self.in_flight_turns.lock().unwrap().remove(session_id);
+        self.pending_handoff_switches
+            .lock()
+            .unwrap()
+            .remove(session_id);
+        self.persisted_timeline_revisions
+            .lock()
+            .unwrap()
+            .remove(session_id);
+        self.pending_timeline_persists
+            .lock()
+            .unwrap()
+            .remove(session_id);
         self.sessions
             .write()
             .expect("sessions lock")
@@ -2528,18 +2656,10 @@ impl WorkbenchService {
             .write()
             .expect("session_ref_summaries lock")
             .remove(session_id);
-        self.persist_session_ref_summaries();
-        self.pending_handoff_switches
-            .lock()
-            .unwrap()
-            .remove(session_id);
         self.agent_threads
             .write()
             .expect("agent_threads lock")
             .remove(session_id);
-        self.persist_agent_threads();
-        let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
-        Ok(())
     }
 
     pub fn shutdown_all(&self) {
@@ -2555,27 +2675,48 @@ impl WorkbenchService {
             return;
         }
         self.runtime.block_on(async {
+            let mut set = tokio::task::JoinSet::new();
             for live in all {
-                live.client.shutdown().await;
+                set.spawn(async move {
+                    live.client.shutdown().await;
+                });
             }
+            while set.join_next().await.is_some() {}
         });
     }
 
     fn mutate_session(&self, session_id: &str, f: impl FnOnce(&mut SessionViewSnapshot)) {
         let mut updated = false;
+        let mut sidebar_changed = false;
         {
             let mut guard = self.sessions.write().expect("sessions lock");
             if let Some(snap) = guard.get_mut(session_id) {
+                let before = (
+                    snap.record.title.clone(),
+                    snap.record.status,
+                    snap.record.pinned,
+                    snap.record.archived,
+                    snap.record.agent_kind,
+                    snap.record.worktree_branch.clone(),
+                );
                 f(snap);
                 snap.record.updated_at = chrono::Utc::now().to_rfc3339();
                 updated = true;
+                sidebar_changed = before.0 != snap.record.title
+                    || before.1 != snap.record.status
+                    || before.2 != snap.record.pinned
+                    || before.3 != snap.record.archived
+                    || before.4 != snap.record.agent_kind
+                    || before.5 != snap.record.worktree_branch;
             }
         }
         if updated {
             let _ = self.events_tx.send(WorkbenchEvent::SessionUpdated {
                 session_id: session_id.to_string(),
             });
-            let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
+            if sidebar_changed {
+                let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
+            }
         }
     }
 
@@ -2583,7 +2724,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Error;
             s.record.last_error = Some(msg.clone());
-            s.timeline.push(TimelineItem::SystemNotice {
+            s.timeline_mut().push(TimelineItem::SystemNotice {
                 level: NoticeLevel::Error,
                 message: msg,
             });
@@ -2591,15 +2732,73 @@ impl WorkbenchService {
         self.persist_session(session_id);
     }
 
+    /// Persists only `sessions` metadata row without touching `session_events`.
+    fn persist_session_record(&self, session_id: &str) {
+        if let Some(record) = self.session_record(session_id)
+            && let Err(err) = self.repo.upsert_session(&record)
+        {
+            tracing::warn!(%err, session_id, "failed to persist session record");
+        }
+    }
+
+    /// Persists session metadata and, only when `timeline_revision` advanced, writes `session_events`.
     fn persist_session(&self, session_id: &str) {
-        if let Some(snap) = self.session_snapshot(session_id) {
-            if let Err(err) = self.repo.upsert_session(&snap.record) {
-                tracing::warn!(%err, session_id, "failed to persist session record");
-            }
-            if let Err(err) = self.repo.replace_timeline(session_id, &snap.timeline) {
-                tracing::warn!(%err, session_id, "failed to persist session timeline");
+        let Some((record, timeline, revision)) = self.with_session(session_id, |snap| {
+            (
+                snap.record.clone(),
+                Arc::clone(&snap.timeline),
+                snap.timeline_revision,
+            )
+        }) else {
+            return;
+        };
+        if let Err(err) = self.repo.upsert_session(&record) {
+            tracing::warn!(%err, session_id, "failed to persist session record");
+        }
+        let already_persisted = self
+            .persisted_timeline_revisions
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .copied()
+            == Some(revision);
+        if !already_persisted {
+            match self.repo.replace_timeline(session_id, &timeline) {
+                Ok(()) => {
+                    self.persisted_timeline_revisions
+                        .lock()
+                        .unwrap()
+                        .insert(session_id.to_owned(), revision);
+                }
+                Err(err) => {
+                    tracing::warn!(%err, session_id, "failed to persist session timeline");
+                }
             }
         }
+    }
+
+    /// Debounced background persistence for rapid mid-turn events (`ToolCall`, permissions).
+    /// Coalesces bursts over 350ms and offloads SQLite writes onto `spawn_blocking`.
+    fn schedule_persist_session(self: &Arc<Self>, session_id: &str) {
+        {
+            let mut pending = self.pending_timeline_persists.lock().unwrap();
+            if !pending.insert(session_id.to_owned()) {
+                return;
+            }
+        }
+        let this = Arc::downgrade(self);
+        let sid = session_id.to_owned();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.pending_timeline_persists.lock().unwrap().remove(&sid);
+            let _ = tokio::task::spawn_blocking(move || {
+                this.persist_session(&sid);
+            })
+            .await;
+        });
     }
 }
 
@@ -3336,13 +3535,14 @@ mod tests {
         // Simulate Agy completing a turn with a persisted native thread ID
         svc.mutate_session(&s1.id, |snap| {
             snap.record.native_session_id = Some("agy-thread-1".into());
-            snap.timeline.push(TimelineItem::UserMessage {
+            let timeline = snap.timeline_mut();
+            timeline.push(TimelineItem::UserMessage {
                 id: "u1".into(),
                 text: "设计方案".into(),
                 image_paths: Vec::new(),
                 vault_refs: Vec::new(),
             });
-            snap.timeline.push(TimelineItem::AssistantMessage {
+            timeline.push(TimelineItem::AssistantMessage {
                 id: "a1".into(),
                 text: "方案如下".into(),
                 agent_kind: Some(AgentKind::Agy),
@@ -3368,13 +3568,14 @@ mod tests {
         // Simulate Codex completing a turn
         svc.mutate_session(&s1.id, |snap| {
             snap.record.native_session_id = Some("codex-thread-1".into());
-            snap.timeline.push(TimelineItem::UserMessage {
+            let timeline = snap.timeline_mut();
+            timeline.push(TimelineItem::UserMessage {
                 id: "u2".into(),
                 text: "开始实现".into(),
                 image_paths: Vec::new(),
                 vault_refs: Vec::new(),
             });
-            snap.timeline.push(TimelineItem::AssistantMessage {
+            timeline.push(TimelineItem::AssistantMessage {
                 id: "a2".into(),
                 text: "已修改文件".into(),
                 agent_kind: Some(AgentKind::Codex),
