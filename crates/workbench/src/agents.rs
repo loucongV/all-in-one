@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{SessionStatus, WorkbenchEvent, WorkbenchService};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentConfig {
     pub enabled: bool,
     pub local_path: Option<String>,
@@ -119,10 +119,31 @@ impl Default for AgentSettings {
 }
 
 impl AgentSettings {
+    pub fn is_enabled(&self, kind: AgentKind) -> bool {
+        self.agents.get(&kind).is_some_and(|cfg| cfg.enabled)
+    }
+
+    /// Backfills any `AgentKind::ALL` variants absent from legacy persisted JSON with a
+    /// disabled default config so upgrading to a release with new Agent backends never fails.
+    pub fn backfill_missing_agents(&mut self) {
+        for kind in AgentKind::ALL {
+            self.agents.entry(kind).or_insert_with(|| AgentConfig {
+                enabled: false,
+                ..Default::default()
+            });
+        }
+        if !self.is_enabled(self.default) {
+            let first_enabled = self.enabled().next();
+            if let Some(first) = first_enabled {
+                self.default = first;
+            }
+        }
+    }
+
     pub fn enabled(&self) -> impl Iterator<Item = AgentKind> + '_ {
         AgentKind::ALL
             .into_iter()
-            .filter(|kind| self.agents[kind].enabled)
+            .filter(|&kind| self.is_enabled(kind))
     }
 
     fn validate(&self, registry: &AgentRegistry) -> Result<()> {
@@ -131,7 +152,7 @@ impl AgentSettings {
             config.validate(registry.get(kind).options())?;
         }
         ensure!(
-            self.agents[&self.default].enabled,
+            self.is_enabled(self.default),
             "请先将其他已启用的 Agent 设为默认"
         );
         ensure!(
@@ -323,7 +344,15 @@ impl WorkbenchService {
     }
 
     pub(crate) fn require_enabled(&self, kind: AgentKind) -> Result<AgentConfig> {
-        let config = self.agents.settings.read().unwrap().agents[&kind].clone();
+        let config = self
+            .agents
+            .settings
+            .read()
+            .unwrap()
+            .agents
+            .get(&kind)
+            .cloned()
+            .with_context(|| format!("{} 配置缺失", kind.name()))?;
         ensure!(config.enabled, "{} 已停用，请在设置中启用", kind.name());
         Ok(config)
     }
@@ -333,7 +362,8 @@ impl WorkbenchService {
         if let Some(path) = config.path(env) {
             return Ok(path.into());
         }
-        env.resolve_binary(kind.id()).await
+        env.resolve_binary(self.provider(kind).default_binary())
+            .await
     }
 
     pub(crate) fn set_tier(&self, kind: AgentKind, project_id: &str, tier: String) {
@@ -503,5 +533,24 @@ impl WorkbenchService {
             .write()
             .unwrap()
             .insert((kind, project_id), report);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_missing_agents_fills_legacy_partial_settings_safely() {
+        let mut partial: AgentSettings = serde_json::from_str(
+            r#"{"default":"agy","agents":{"agy":{"enabled":true}}}"#,
+        )
+        .expect("parse partial legacy settings");
+        assert!(!partial.agents.contains_key(&AgentKind::Codex));
+
+        partial.backfill_missing_agents();
+        assert!(partial.is_enabled(AgentKind::Agy));
+        assert!(partial.agents.contains_key(&AgentKind::Codex));
+        assert!(!partial.is_enabled(AgentKind::Codex));
     }
 }

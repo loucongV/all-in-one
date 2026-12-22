@@ -79,7 +79,7 @@ impl AioApp {
         });
         let enabled = snap
             .as_ref()
-            .is_none_or(|s| agent_settings.agents[&s.record.agent_kind].enabled);
+            .is_none_or(|s| agent_settings.is_enabled(s.record.agent_kind));
         let sid_reconnect = snap.as_ref().map(|s| s.record.id.clone());
 
         let weak_app = cx.entity().downgrade();
@@ -560,7 +560,7 @@ impl AioApp {
                 )
         });
         let enabled = snap.as_ref().is_none_or(|s| {
-            self.service.agent_settings().agents[&s.record.agent_kind].enabled
+            self.service.agent_settings().is_enabled(s.record.agent_kind)
         });
         let sid_reconnect = snap.as_ref().map(|s| s.record.id.clone());
 
@@ -1441,7 +1441,7 @@ impl AioApp {
             snap.record.status,
             SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
         );
-        let enabled = self.service.agent_settings().agents[&snap.record.agent_kind].enabled;
+        let enabled = self.service.agent_settings().is_enabled(snap.record.agent_kind);
         let needs_reconnect = !snap.connected
             || matches!(
                 snap.record.status,
@@ -2188,14 +2188,25 @@ impl AioApp {
                         )
                     }),
             )
-            .child(self.render_composer_area(
-                &snap_rc,
-                is_running,
-                running_status_text,
-                slash_suggestions,
-                embedded_in_code,
-                cx,
-            ))
+            .child({
+                let composer_ctx = if self.domain == DomainTab::Vault {
+                    composer::ComposerContext::Wiki {
+                        mode: self.wiki_composer_mode,
+                        raw_count: self.vault.read(cx).raw_doc_count(),
+                    }
+                } else {
+                    composer::ComposerContext::Standard
+                };
+                self.render_composer_area(
+                    &snap_rc,
+                    is_running,
+                    running_status_text,
+                    slash_suggestions,
+                    composer_ctx,
+                    embedded_in_code,
+                    cx,
+                )
+            })
     }
 }
 

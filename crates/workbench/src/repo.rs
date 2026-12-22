@@ -291,7 +291,11 @@ impl WorkbenchRepo {
 
     pub fn load_agent_settings(&self) -> Result<AgentSettings> {
         match self.db.get_kv(SETTINGS_KEY)? {
-            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            Some(raw) => {
+                let mut settings: AgentSettings = serde_json::from_str(&raw)?;
+                settings.backfill_missing_agents();
+                Ok(settings)
+            }
             None => Ok(AgentSettings::default()),
         }
     }

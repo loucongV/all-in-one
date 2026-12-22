@@ -104,6 +104,25 @@ pub enum DomainTab {
     Settings,
 }
 
+impl DomainTab {
+    /// Whether the Agent composer can receive keystrokes in this domain.
+    pub fn accepts_agent_composer(
+        self,
+        code_split_open: bool,
+        wiki_ai_open: bool,
+        composer_focused: bool,
+    ) -> bool {
+        self == Self::Agent
+            || (self == Self::Code && code_split_open)
+            || (self == Self::Vault && wiki_ai_open && composer_focused)
+    }
+
+    /// Whether the global bottom status bar is shown in this domain.
+    pub fn has_status_bar(self) -> bool {
+        matches!(self, Self::Agent | Self::Settings)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Agent,
@@ -2892,7 +2911,7 @@ impl AioApp {
             self.show_toast("请等待当前指令完成", cx);
             return;
         }
-        if !self.service.agent_settings().agents[&self.current_scope().0].enabled {
+        if !self.service.agent_settings().is_enabled(self.current_scope().0) {
             self.banner_message = Some("当前 Agent 已停用，请在设置中启用后再发送".into());
             cx.notify();
             return;
@@ -3787,11 +3806,12 @@ impl AioApp {
                 _ => {}
             }
         }
-        let agent_composer_domain = self.domain == DomainTab::Agent
-            || (self.domain == DomainTab::Code && self.code_agent_split_open)
-            || (self.domain == DomainTab::Vault
-                && self.wiki_ai_open
-                && self.composer.read(cx).focus_handle(cx).is_focused(window));
+        let composer_focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let agent_composer_domain = self.domain.accepts_agent_composer(
+            self.code_agent_split_open,
+            self.wiki_ai_open,
+            composer_focused,
+        );
         // 输入框聚焦但没有框选文本时，Ctrl+C 仍会被 Textarea 自己的 Copy 动作吞掉，
         // 导致在对话区划选的文本无法复制；仅在非弹窗且输入框自身无选区时优先复制窗口文本选区。
         let composer_has_selection = agent_composer_domain
@@ -4557,7 +4577,7 @@ impl Render for AioApp {
                                 )
                             })
                     })
-            .when(!matches!(self.domain, DomainTab::Terminal | DomainTab::Ssh | DomainTab::Code | DomainTab::Sql | DomainTab::Vault), |d| d.child(self.render_status_bar(window, cx)))
+            .when(self.domain.has_status_bar(), |d| d.child(self.render_status_bar(window, cx)))
             .when_some(self.sidebar_context_menu.clone(), |d, menu| {
                 d.child(self.render_sidebar_context_menu(menu, cx))
             })

@@ -103,6 +103,10 @@ pub struct Connection {
 #[async_trait]
 pub trait AgentProvider: Send + Sync {
     fn kind(&self) -> AgentKind;
+    /// Default CLI binary name resolved from `PATH` when no explicit override is configured.
+    fn default_binary(&self) -> &'static str {
+        self.kind().id()
+    }
     fn protocol(&self) -> &'static str;
     fn options(&self) -> SessionConfigState;
     fn commands(&self) -> &'static [AgentCommand] {

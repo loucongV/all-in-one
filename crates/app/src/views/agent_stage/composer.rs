@@ -12,20 +12,31 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use super::{AtMentionSuggestion, PendingContextRef, popover_shadow, single_line_preview};
 use crate::ui::{menu_divider, menu_hint, menu_item_row, menu_label, menu_panel, menu_section_header};
-use crate::app_view::{AioApp, DomainTab, is_ui_meta_command};
+use crate::app_view::{AioApp, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_ACTIVE, BG_CARD,
     BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, c, icon, status_color, tip,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ComposerContext {
+    Standard,
+    Wiki {
+        mode: Option<WikiAiTaskKind>,
+        raw_count: usize,
+    },
+}
+
 impl AioApp {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_composer_area(
         &self,
         snap: &SessionViewSnapshot,
         is_running: bool,
         running_status_text: Option<String>,
         slash_suggestions: Vec<aio_agent::SlashCommandInfo>,
+        composer_ctx: ComposerContext,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -74,16 +85,9 @@ impl AioApp {
         let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
 
         let draft = self.composer.read(cx).value().to_string();
-        let is_wiki_domain = self.domain == DomainTab::Vault;
-        let wiki_mode = if is_wiki_domain {
-            self.wiki_composer_mode
-        } else {
-            None
-        };
-        let wiki_raw_count = if is_wiki_domain {
-            self.vault.read(cx).raw_doc_count()
-        } else {
-            0
+        let (is_wiki_domain, wiki_mode, wiki_raw_count) = match composer_ctx {
+            ComposerContext::Standard => (false, None, 0),
+            ComposerContext::Wiki { mode, raw_count } => (true, mode, raw_count),
         };
         let has_draft = !draft.trim().is_empty()
             || !self.pending_images.is_empty()

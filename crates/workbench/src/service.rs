@@ -2818,46 +2818,11 @@ fn is_replay_timeline_event(event: &AgentEvent) -> bool {
 }
 
 fn select_reject_option(request: &aio_agent::PermissionRequest) -> Option<String> {
-    request
-        .options
-        .iter()
-        .find(|opt| {
-            opt.kind
-                .as_deref()
-                .is_some_and(|k| k.to_ascii_lowercase().contains("reject"))
-                || opt.option_id.to_ascii_lowercase().contains("deny")
-                || opt.option_id.to_ascii_lowercase().contains("reject")
-                || opt.option_id.to_ascii_lowercase().contains("decline")
-        })
-        .map(|opt| opt.option_id.clone())
+    request.select_reject_option_id()
 }
 
 fn select_allow_option(request: &aio_agent::PermissionRequest) -> Option<String> {
-    let is_reject = |opt: &aio_agent::PermissionOption| {
-        opt.kind
-            .as_deref()
-            .is_some_and(|k| k.to_ascii_lowercase().contains("reject"))
-            || opt.option_id.to_ascii_lowercase().contains("deny")
-            || opt.option_id.to_ascii_lowercase().contains("reject")
-    };
-    request
-        .options
-        .iter()
-        .find(|opt| {
-            !is_reject(opt)
-                && opt
-                    .kind
-                    .as_deref()
-                    .is_some_and(|k| k.to_ascii_lowercase().contains("allow"))
-        })
-        .or_else(|| {
-            request.options.iter().find(|opt| {
-                !is_reject(opt)
-                    && (opt.option_id.to_ascii_lowercase().contains("allow")
-                        || opt.option_id.to_ascii_lowercase().contains("accept"))
-            })
-        })
-        .map(|opt| opt.option_id.clone())
+    request.select_allow_option_id()
 }
 
 /// Detects the true image format from magic header bytes (never trusting file extensions)
