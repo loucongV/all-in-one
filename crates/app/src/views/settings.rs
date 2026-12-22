@@ -1122,53 +1122,55 @@ impl AioApp {
             });
 
         let control = div()
-            .w(px(340.))
+            .id("cli-location")
+            .w(px(280.))
             .max_w_full()
+            .h(px(34.))
+            .px_2p5()
+            .rounded_md()
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .bg(c(BG_INPUT))
+            .cursor_pointer()
+            .hover(|s| s.border_color(c(BORDER_STRONG)))
             .flex()
             .items_center()
-            .gap_1p5()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
-                    .id("cli-location")
                     .flex_1()
                     .min_w_0()
-                    .h(px(34.))
-                    .px_2p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .bg(c(BG_INPUT))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(c(BORDER_STRONG)))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon(IconName::Terminal, 13.5).text_color(c(TEXT_SECONDARY)))
+                    .child(
+                        icon(IconName::Terminal, 13.5)
+                            .flex_shrink_0()
+                            .text_color(c(TEXT_SECONDARY)),
+                    )
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_ellipsis_middle()
                             .child(path.clone()),
-                    )
-                    .tooltip(path_tooltip(
-                        if !manual && let Some(Err(message)) = &self.editor.detected {
-                            message.clone()
-                        } else {
-                            path
-                        },
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_cli_picker(window, cx))),
+                    ),
             )
             .child(
-                action_button("change-cli")
-                    .secondary()
-                    .h(px(34.))
-                    .icon(IconName::FolderOpen)
-                    .label("修改")
-                    .accessibility_label("修改 CLI 路径")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_cli_picker(window, cx))),
-            );
+                icon(IconName::FolderOpen, 13.0)
+                    .flex_shrink_0()
+                    .text_color(c(TEXT_MUTED)),
+            )
+            .tooltip(path_tooltip(
+                if !manual && let Some(Err(message)) = &self.editor.detected {
+                    message.clone()
+                } else {
+                    format!("{path}（点击选择路径）")
+                },
+            ))
+            .on_click(cx.listener(|this, _, window, cx| this.open_cli_picker(window, cx)));
 
         setting_row("CLI 可执行路径", subtitle, control)
     }
