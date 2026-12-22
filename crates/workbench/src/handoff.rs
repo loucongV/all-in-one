@@ -91,6 +91,29 @@ pub struct AgentThreadState {
     pub synced_timeline_len: usize,
 }
 
+/// Cached AI-distilled summary of a session used when another session `@` mentions it.
+/// Invalidated automatically whenever the referenced session's `timeline_len` changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedSessionSummary {
+    pub timeline_len: usize,
+    pub summary: String,
+    pub updated_at: String,
+}
+
+/// Read-only metadata snapshot of a non-archived session eligible for `@会话` completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMentionInfo {
+    pub id: String,
+    pub title: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub agent_kind: AgentKind,
+    pub worktree_branch: Option<String>,
+    pub turn_count: usize,
+    pub pinned: bool,
+    pub updated_at: String,
+}
+
 #[derive(Debug)]
 struct LogicalTurn {
     user_text: String,
@@ -323,6 +346,136 @@ pub fn build_handoff_summary_prompt(target_agent: AgentKind) -> String {
     )
 }
 
+/// Builds a `<referenced_session>` wire block when the user `@` mentions another session.
+/// Uses `cached_summary` when available (AI-distilled for long sessions), otherwise falls back
+/// to bounded deterministic tiered extraction emphasizing initial goals and final conclusions.
+pub fn build_referenced_session_context(
+    title: &str,
+    project_name: &str,
+    worktree_branch: Option<&str>,
+    timeline: &[TimelineItem],
+    cached_summary: Option<&str>,
+) -> Option<String> {
+    let turns = collect_turns(timeline, 0);
+    let summary_trimmed = cached_summary.map(str::trim).filter(|s| !s.is_empty());
+    if turns.is_empty() && summary_trimmed.is_none() {
+        return None;
+    }
+
+    let mut out = String::new();
+    out.push_str("<referenced_session>\n");
+    out.push_str(&format!("- 引用会话: {title}\n"));
+    if !project_name.trim().is_empty() {
+        out.push_str(&format!("- 所属项目: {}\n", project_name.trim()));
+    }
+    if let Some(branch) = worktree_branch.filter(|b| !b.trim().is_empty()) {
+        out.push_str(&format!("- 原会话分支: `{branch}`\n"));
+    }
+    out.push_str(&format!("- 对话轮数: {} 轮\n\n", turns.len()));
+
+    if let Some(summary) = summary_trimmed {
+        out.push_str("## AI 提炼结论与上下文摘要\n");
+        out.push_str(&truncate_chars(summary, 12_000));
+        out.push_str("\n</referenced_session>");
+        return Some(out);
+    }
+
+    let total = turns.len();
+    let recent_start = total.saturating_sub(FULL_RECENT_TURNS);
+    if recent_start > 0 {
+        out.push_str("## 早期讨论摘要\n");
+        let early = &turns[..recent_start];
+        let write_summary = |buf: &mut String, idx: usize, turn: &LogicalTurn| {
+            let n = idx + 1;
+            let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
+            let u = single_line_truncate(&turn.user_text, MAX_SUMMARY_CHARS);
+            let a = single_line_truncate(&turn.assistant_text, MAX_SUMMARY_CHARS);
+            buf.push_str(&format!("- 第 {n} 轮 | 用户: {u}\n"));
+            if !a.is_empty() {
+                buf.push_str(&format!("  {author} 结论: {a}\n"));
+            }
+            if !turn.tool_summaries.is_empty() {
+                buf.push_str(&format!("  涉及操作: {}\n", turn.tool_summaries.join("；")));
+            }
+        };
+        if early.len() > MAX_EARLY_HEAD_TURNS + MAX_EARLY_TAIL_TURNS {
+            let tail_start = early.len() - MAX_EARLY_TAIL_TURNS;
+            let omitted = tail_start - MAX_EARLY_HEAD_TURNS;
+            for (idx, turn) in early[..MAX_EARLY_HEAD_TURNS].iter().enumerate() {
+                write_summary(&mut out, idx, turn);
+            }
+            out.push_str(&format!(
+                "- …（中间省略 {omitted} 轮较早讨论，请重点参考下方最终结论）…\n"
+            ));
+            for (offset, turn) in early[tail_start..].iter().enumerate() {
+                write_summary(&mut out, tail_start + offset, turn);
+            }
+        } else {
+            for (idx, turn) in early.iter().enumerate() {
+                write_summary(&mut out, idx, turn);
+            }
+        }
+        out.push('\n');
+    }
+
+    out.push_str("## 近期对话与最终结论\n");
+    for (offset, turn) in turns[recent_start..].iter().enumerate() {
+        let n = recent_start + offset + 1;
+        let is_final = n == total;
+        let msg_limit = if is_final { 4200 } else { MAX_FULL_MSG_CHARS };
+        let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
+        out.push_str(&format!("### 第 {n} 轮\n"));
+        if !turn.user_text.is_empty() {
+            out.push_str(&format!(
+                "**用户**：{}\n",
+                truncate_chars(&turn.user_text, msg_limit)
+            ));
+        }
+        if !turn.tool_summaries.is_empty() {
+            out.push_str(&format!(
+                "**涉及操作**：{}\n",
+                turn.tool_summaries.join("；")
+            ));
+        }
+        if !turn.assistant_text.is_empty() {
+            out.push_str(&format!(
+                "**{author}**：{}\n",
+                truncate_chars(&turn.assistant_text, msg_limit)
+            ));
+        }
+        out.push('\n');
+    }
+
+    if out.chars().count() > MAX_HANDOFF_TOTAL_CHARS {
+        let trimmed = truncate_chars(&out, MAX_HANDOFF_TOTAL_CHARS);
+        out = format!("{trimmed}\n");
+    }
+    out.push_str("</referenced_session>");
+    Some(out)
+}
+
+/// Builds a strictly read-only prompt instructing an ephemeral Agent session to distill
+/// a long referenced session into a compact, reusable Markdown conclusion memo.
+pub fn build_session_distill_prompt(
+    title: &str,
+    project_name: &str,
+    timeline: &[TimelineItem],
+) -> Option<String> {
+    let transcript = build_referenced_session_context(title, project_name, None, timeline, None)?;
+    Some(format!(
+        "请将下方历史会话记录提炼为一份精炼、高信息密度的结构化交接摘要，供另一个新会话直接复用并开始开发。\n\
+         严格要求：\n\
+         - 只输出纯文本 Markdown 摘要，禁止调用任何工具、禁止读取或修改任何文件、禁止执行任何命令。\n\
+         - 重点保留最终敲定的结论与约束，过滤已被推翻的早期尝试。\n\
+         - 请按以下 4 点组织：\n\
+           1. 最终确认的目标与方案结论\n\
+           2. 关键约束、边界条件与已达成共识\n\
+           3. 涉及的核心文件、模块或接口约定\n\
+           4. 待执行的开发步骤或注意事项\n\n\
+         {transcript}"
+    ))
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -444,5 +597,24 @@ mod tests {
         assert!(handoff.contains("第 35 轮"));
         assert!(handoff.contains("### 第 40 轮"));
         assert!(handoff.chars().count() <= MAX_HANDOFF_TOTAL_CHARS + 64);
+
+        // Referenced session uses cached summary when present, or deterministic bounded transcript otherwise
+        let ref_cached = build_referenced_session_context(
+            "架构讨论",
+            "金融",
+            Some("feat/arch"),
+            &timeline,
+            Some("1. 采用事件驱动方案"),
+        )
+        .expect("cached ref");
+        assert!(ref_cached.contains("架构讨论"));
+        assert!(ref_cached.contains("采用事件驱动方案"));
+        assert!(!ref_cached.contains("第 40 轮"));
+
+        let ref_local = build_referenced_session_context("架构讨论", "金融", None, &timeline, None)
+            .expect("local ref");
+        assert!(ref_local.contains("中间省略 21 轮"));
+        assert!(ref_local.contains("### 第 40 轮"));
+        assert!(build_session_distill_prompt("架构讨论", "金融", &timeline).is_some());
     }
 }

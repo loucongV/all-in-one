@@ -79,6 +79,7 @@ pub struct WorkbenchService {
     projects: RwLock<Vec<ProjectRecord>>,
     pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
     agent_threads: RwLock<HashMap<String, HashMap<AgentKind, crate::AgentThreadState>>>,
+    session_ref_summaries: RwLock<HashMap<String, crate::CachedSessionSummary>>,
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
     vault_entries: RwLock<Vec<VaultEntry>>,
@@ -117,6 +118,7 @@ impl WorkbenchService {
         let projects = repo.list_projects()?;
         let vault_entries = repo.load_vault_entries().unwrap_or_default();
         let mut agent_threads = repo.load_session_agent_threads().unwrap_or_default();
+        let session_ref_summaries = repo.load_session_ref_summaries().unwrap_or_default();
         let mut sessions_map = HashMap::new();
         for rec in repo.list_sessions(None)? {
             let timeline = repo.load_timeline(&rec.id).unwrap_or_default();
@@ -158,6 +160,7 @@ impl WorkbenchService {
             projects: RwLock::new(projects),
             sessions: RwLock::new(sessions_map),
             agent_threads: RwLock::new(agent_threads),
+            session_ref_summaries: RwLock::new(session_ref_summaries),
             live: RwLock::new(HashMap::new()),
             agents,
             vault_entries: RwLock::new(vault_entries),
@@ -985,7 +988,12 @@ impl WorkbenchService {
         // Automatically ask the outgoing Agent to author a structured handoff summary,
         // then switch to `target` as soon as the turn finishes (or fall back on error/cancel).
         {
-            self.pending_handoff_switches
+            self.session_ref_summaries
+            .write()
+            .expect("session_ref_summaries lock")
+            .remove(session_id);
+        self.persist_session_ref_summaries();
+        self.pending_handoff_switches
                 .lock()
                 .unwrap()
                 .insert(session_id.to_owned(), target);
@@ -1166,6 +1174,268 @@ impl WorkbenchService {
         self.persist_agent_threads();
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(inherited_turns)
+    }
+
+    fn persist_session_ref_summaries(&self) {
+        let snapshot = self
+            .session_ref_summaries
+            .read()
+            .expect("session_ref_summaries lock")
+            .clone();
+        if let Err(err) = self.repo.save_session_ref_summaries(&snapshot) {
+            tracing::warn!(%err, "failed to persist session reference summaries");
+        }
+    }
+
+    /// Lists all non-archived, non-Wiki sessions with at least 1 conversational turn so the
+    /// composer `@会话` popup can reference them across projects (excluding the active session).
+    pub fn list_mentionable_sessions(
+        &self,
+        exclude_session_id: Option<&str>,
+    ) -> Vec<crate::SessionMentionInfo> {
+        let project_names: HashMap<String, String> = self
+            .projects
+            .read()
+            .expect("projects lock")
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        let sessions = self.sessions.read().expect("sessions lock");
+        let mut items: Vec<crate::SessionMentionInfo> = sessions
+            .values()
+            .filter(|snap| {
+                !snap.record.archived
+                    && snap.record.project_id != crate::WIKI_PROJECT_ID
+                    && exclude_session_id != Some(snap.record.id.as_str())
+            })
+            .filter_map(|snap| {
+                let turn_count = crate::count_handoff_turns(&snap.timeline, 0);
+                if turn_count == 0 {
+                    return None;
+                }
+                let project_name = project_names
+                    .get(&snap.record.project_id)
+                    .cloned()
+                    .unwrap_or_default();
+                Some(crate::SessionMentionInfo {
+                    id: snap.record.id.clone(),
+                    title: snap.record.title.clone(),
+                    project_id: snap.record.project_id.clone(),
+                    project_name,
+                    agent_kind: snap.record.agent_kind,
+                    worktree_branch: snap.record.worktree_branch.clone(),
+                    turn_count,
+                    pinned: snap.record.pinned,
+                    updated_at: snap.record.updated_at.clone(),
+                })
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        items
+    }
+
+    /// Resolves a referenced session into a `<referenced_session>` wire block.
+    /// Honors the shared `HandoffMode` + `handoff_auto_turns` settings: short sessions return
+    /// immediately; long sessions check the SQLite summary cache keyed by `timeline_len` and
+    /// run an ephemeral read-only AI distillation on cache miss (falling back cleanly on error).
+    pub async fn resolve_referenced_session_context(
+        self: &Arc<Self>,
+        requester_session_id: &str,
+        target_session_id: &str,
+    ) -> Option<String> {
+        let target_snap = self.session_snapshot(target_session_id)?;
+        let project_name = self
+            .get_project(&target_snap.record.project_id)
+            .map(|p| p.name)
+            .unwrap_or_default();
+        let turn_count = crate::count_handoff_turns(&target_snap.timeline, 0);
+        if turn_count == 0 {
+            return None;
+        }
+        let timeline_len = target_snap.timeline.len();
+        let title = target_snap.record.title.clone();
+        let branch = target_snap.record.worktree_branch.clone();
+
+        let cached_hit = self
+            .session_ref_summaries
+            .read()
+            .expect("session_ref_summaries lock")
+            .get(target_session_id)
+            .filter(|c| c.timeline_len == timeline_len && !c.summary.trim().is_empty())
+            .map(|c| c.summary.clone());
+
+        if let Some(summary) = cached_hit {
+            return crate::build_referenced_session_context(
+                &title,
+                &project_name,
+                branch.as_deref(),
+                &target_snap.timeline,
+                Some(&summary),
+            );
+        }
+
+        let settings = self.agent_settings();
+        if settings
+            .handoff_mode
+            .should_auto_summarize(turn_count, settings.handoff_auto_turns)
+        {
+            self.mutate_session(requester_session_id, |s| {
+                s.timeline.push(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Info,
+                    message: format!(
+                        "正在提炼引用会话「{title}」（{turn_count} 轮）的核心结论并缓存…"
+                    ),
+                });
+            });
+            match self
+                .distill_session_ephemeral(
+                    requester_session_id,
+                    &title,
+                    &project_name,
+                    &target_snap.timeline,
+                )
+                .await
+            {
+                Ok(summary) if !summary.trim().is_empty() => {
+                    {
+                        self.session_ref_summaries
+                            .write()
+                            .expect("session_ref_summaries lock")
+                            .insert(
+                                target_session_id.to_owned(),
+                                crate::CachedSessionSummary {
+                                    timeline_len,
+                                    summary: summary.clone(),
+                                    updated_at: chrono::Utc::now().to_rfc3339(),
+                                },
+                            );
+                    }
+                    self.persist_session_ref_summaries();
+                    return crate::build_referenced_session_context(
+                        &title,
+                        &project_name,
+                        branch.as_deref(),
+                        &target_snap.timeline,
+                        Some(&summary),
+                    );
+                }
+                Ok(_) => {
+                    tracing::warn!(target_session_id, "ephemeral session distill returned empty summary");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, target_session_id, "ephemeral session distill failed; falling back to local extract");
+                    self.mutate_session(requester_session_id, |s| {
+                        s.timeline.push(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "提炼引用会话「{title}」失败，已自动降级为本地分层上下文"
+                            ),
+                        });
+                    });
+                }
+            }
+        }
+
+        crate::build_referenced_session_context(
+            &title,
+            &project_name,
+            branch.as_deref(),
+            &target_snap.timeline,
+            None,
+        )
+    }
+
+    async fn distill_session_ephemeral(
+        self: &Arc<Self>,
+        requester_session_id: &str,
+        title: &str,
+        project_name: &str,
+        timeline: &[TimelineItem],
+    ) -> Result<String> {
+        let prompt_text = crate::build_session_distill_prompt(title, project_name, timeline)
+            .context("引用会话无有效内容")?;
+        let req_snap = self
+            .session_snapshot(requester_session_id)
+            .context("当前会话不存在")?;
+        let project = self
+            .get_project(&req_snap.record.project_id)
+            .context("项目不存在")?;
+        let settings = self.agent_settings();
+        let kind = if settings
+            .agents
+            .get(&req_snap.record.agent_kind)
+            .is_some_and(|c| c.enabled)
+        {
+            req_snap.record.agent_kind
+        } else {
+            settings.default
+        };
+        let binary = self.binary(kind, &project.env).await?;
+        let cwd = req_snap.record.cwd.clone();
+
+        let Connection { client, mut events } = self
+            .provider(kind)
+            .connect(Target {
+                env: &project.env,
+                binary: &binary,
+                cwd: &cwd,
+            })
+            .await?;
+
+        let run_result: Result<String> = tokio::time::timeout(
+            std::time::Duration::from_secs(75),
+            async {
+                let _ = client.start(&cwd, None).await?;
+                let mut native_id = None;
+                while let Ok(ev) = events.try_recv() {
+                    if let AgentEvent::SessionInitialized { session_id, .. } = ev {
+                        native_id = Some(session_id);
+                    }
+                }
+                let native_id = native_id.context("临时提炼会话未返回会话 ID")?;
+                let client_for_events = Arc::clone(&client);
+                let collector = tokio::spawn(async move {
+                    let mut buf = String::new();
+                    while let Some(ev) = events.recv().await {
+                        match ev {
+                            AgentEvent::MessageDelta { text, .. } => buf.push_str(&text),
+                            AgentEvent::PermissionRequested { request } => {
+                                if let Some(reject) = select_reject_option(&request) {
+                                    let _ = client_for_events
+                                        .respond_permission(request.request_id, &reject);
+                                }
+                            }
+                            AgentEvent::TurnFinished { .. } | AgentEvent::ProcessExited { .. } => {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    buf
+                });
+                client
+                    .prompt(
+                        &native_id,
+                        PromptInput {
+                            text: prompt_text,
+                            images: Vec::new(),
+                        },
+                    )
+                    .await?;
+                let collected = collector.await.unwrap_or_default();
+                Ok(collected.trim().to_owned())
+            },
+        )
+        .await
+        .context("提炼引用会话超时")
+        .and_then(|res| res);
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), client.shutdown()).await;
+        run_result
     }
 
     fn persist_agent_threads(&self) {
@@ -1650,11 +1920,12 @@ impl WorkbenchService {
                 }
                 if let Some(queued) = next_queued {
                     let wire = queued.wire_text.unwrap_or_else(|| queued.text.clone());
-                    this.spawn_send_prompt_masked(
+                    this.spawn_send_prompt_with_sessions(
                         sid.clone(),
                         queued.text,
                         wire,
                         queued.vault_refs,
+                        queued.referenced_session_ids,
                         queued.image_paths,
                         PromptDelivery::QueueIfBusy,
                     );
@@ -1717,6 +1988,30 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
+        self.spawn_send_prompt_with_sessions(
+            session_id,
+            display_text,
+            wire_text,
+            vault_refs,
+            Vec::new(),
+            image_paths,
+            delivery,
+        )
+    }
+
+    /// Extended prompt dispatch that also hydrates `@会话` references asynchronously (with
+    /// automatic AI distillation + SQLite caching for long sessions).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_send_prompt_with_sessions(
+        self: &Arc<Self>,
+        session_id: String,
+        display_text: String,
+        wire_text: String,
+        vault_refs: Vec<String>,
+        referenced_session_ids: Vec<String>,
+        image_paths: Vec<String>,
+        delivery: PromptDelivery,
+    ) -> PromptDispatchOutcome {
         let supports_steer = self
             .session_snapshot(&session_id)
             .is_some_and(|s| self.provider(s.record.agent_kind).supports_live_steer());
@@ -1755,6 +2050,7 @@ impl WorkbenchService {
                         text: display_text,
                         wire_text: wire_opt,
                         vault_refs,
+                        referenced_session_ids,
                         image_paths,
                     });
                 });
@@ -1769,6 +2065,7 @@ impl WorkbenchService {
                             text: display_text,
                             wire_text: wire_opt,
                             vault_refs,
+                            referenced_session_ids,
                             image_paths,
                         },
                     );
@@ -1786,7 +2083,14 @@ impl WorkbenchService {
                 return;
             }
             if let Err(err) = this
-                .send_prompt_inner(&session_id, display_text, wire_text, vault_refs, image_paths)
+                .send_prompt_inner(
+                    &session_id,
+                    display_text,
+                    wire_text,
+                    vault_refs,
+                    referenced_session_ids,
+                    image_paths,
+                )
                 .await
             {
                 let remaining = this.decrement_in_flight(&session_id);
@@ -1812,11 +2116,12 @@ impl WorkbenchService {
     ) -> Option<PromptDispatchOutcome> {
         let next = self.pop_next_queued_prompt(session_id)?;
         let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
-        Some(self.spawn_send_prompt_masked(
+        Some(self.spawn_send_prompt_with_sessions(
             session_id.to_string(),
             next.text,
             wire,
             next.vault_refs,
+            next.referenced_session_ids,
             next.image_paths,
             PromptDelivery::SteerImmediate,
         ))
@@ -1846,11 +2151,12 @@ impl WorkbenchService {
     pub fn flush_next_queued_prompt(self: &Arc<Self>, session_id: &str) {
         if let Some(next) = self.pop_next_queued_prompt(session_id) {
             let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
-            self.spawn_send_prompt_masked(
+            self.spawn_send_prompt_with_sessions(
                 session_id.to_string(),
                 next.text,
                 wire,
                 next.vault_refs,
+                next.referenced_session_ids,
                 next.image_paths,
                 PromptDelivery::QueueIfBusy,
             );
@@ -1873,6 +2179,7 @@ impl WorkbenchService {
         display_text: String,
         wire_text: String,
         vault_refs: Vec<String>,
+        referenced_session_ids: Vec<String>,
         image_paths: Vec<String>,
     ) -> Result<()> {
         let (project, snap_before) = {
@@ -1885,6 +2192,30 @@ impl WorkbenchService {
             (proj, snap)
         };
 
+        // Immediately record the user's visible message and enter Running state so the UI
+        // responds instantaneously even when an uncached long `@会话` triggers AI distillation.
+        self.mutate_session(session_id, |s| {
+            s.record.status = SessionStatus::Running;
+            s.record.last_error = None;
+            s.timeline.push(TimelineItem::UserMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                text: display_text,
+                image_paths: image_paths.clone(),
+                vault_refs,
+            });
+        });
+        self.persist_session(session_id);
+
+        let mut prefix_blocks: Vec<String> = Vec::new();
+        for ref_sid in &referenced_session_ids {
+            if let Some(block) = self
+                .resolve_referenced_session_context(session_id, ref_sid)
+                .await
+            {
+                prefix_blocks.push(block);
+            }
+        }
+
         // If the session was switched to another Agent with unsynced turns, synthesize an
         // incremental `<handoff_context>` block (plus live Git worktree state) invisibly onto
         // `wire_text` while keeping `display_text` completely clean.
@@ -1896,7 +2227,7 @@ impl WorkbenchService {
             .and_then(|m| m.get(&snap_before.record.agent_kind))
             .map(|st| st.synced_timeline_len)
             .unwrap_or(0);
-        let final_wire_text = if synced_len < snap_before.timeline.len() {
+        if synced_len < snap_before.timeline.len() {
             let changed = worktree::changed_files(&project.env, &snap_before.record.cwd)
                 .await
                 .unwrap_or_default();
@@ -1907,12 +2238,13 @@ impl WorkbenchService {
                 snap_before.record.worktree_branch.as_deref(),
                 &changed,
             ) {
-                format!("{handoff}\n\n[用户当前新指令]\n{wire_text}")
-            } else {
-                wire_text
+                prefix_blocks.push(handoff);
             }
-        } else {
+        }
+        let final_wire_text = if prefix_blocks.is_empty() {
             wire_text
+        } else {
+            format!("{}\n\n[用户当前新指令]\n{wire_text}", prefix_blocks.join("\n\n"))
         };
 
         let clipboard_dir = aio_platform::env::clipboard_temp_dir();
@@ -1938,18 +2270,6 @@ impl WorkbenchService {
                 display_path: Some(p.clone()),
             });
         }
-
-        self.mutate_session(session_id, |s| {
-            s.record.status = SessionStatus::Running;
-            s.record.last_error = None;
-            s.timeline.push(TimelineItem::UserMessage {
-                id: uuid::Uuid::new_v4().to_string(),
-                text: display_text,
-                image_paths: image_paths.clone(),
-                vault_refs,
-            });
-        });
-        self.persist_session(session_id);
 
         let (client, native_id) = {
             let guard = self.live.read().expect("live lock");
@@ -2201,6 +2521,11 @@ impl WorkbenchService {
             .write()
             .expect("sessions lock")
             .remove(session_id);
+        self.session_ref_summaries
+            .write()
+            .expect("session_ref_summaries lock")
+            .remove(session_id);
+        self.persist_session_ref_summaries();
         self.pending_handoff_switches
             .lock()
             .unwrap()
@@ -2293,6 +2618,21 @@ fn is_replay_timeline_event(event: &AgentEvent) -> bool {
             | AgentEvent::ToolCall { .. }
             | AgentEvent::TurnFinished { .. }
     )
+}
+
+fn select_reject_option(request: &aio_agent::PermissionRequest) -> Option<String> {
+    request
+        .options
+        .iter()
+        .find(|opt| {
+            opt.kind
+                .as_deref()
+                .is_some_and(|k| k.to_ascii_lowercase().contains("reject"))
+                || opt.option_id.to_ascii_lowercase().contains("deny")
+                || opt.option_id.to_ascii_lowercase().contains("reject")
+                || opt.option_id.to_ascii_lowercase().contains("decline")
+        })
+        .map(|opt| opt.option_id.clone())
 }
 
 fn select_allow_option(request: &aio_agent::PermissionRequest) -> Option<String> {

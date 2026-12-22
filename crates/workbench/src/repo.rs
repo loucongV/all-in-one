@@ -402,6 +402,23 @@ impl WorkbenchRepo {
         self.db.set_kv("workbench.session_agent_threads", &json)
     }
 
+    pub fn load_session_ref_summaries(
+        &self,
+    ) -> Result<std::collections::HashMap<String, crate::CachedSessionSummary>> {
+        let Some(raw) = self.db.get_kv("workbench.session_ref_summaries")? else {
+            return Ok(std::collections::HashMap::new());
+        };
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_session_ref_summaries(
+        &self,
+        summaries: &std::collections::HashMap<String, crate::CachedSessionSummary>,
+    ) -> Result<()> {
+        let json = serde_json::to_string(summaries)?;
+        self.db.set_kv("workbench.session_ref_summaries", &json)
+    }
+
     pub fn load_vault_entries(&self) -> Result<Vec<VaultEntry>> {
         let Some(json) = self.db.get_kv(VAULT_ENTRIES_KEY)? else {
             return Ok(Vec::new());

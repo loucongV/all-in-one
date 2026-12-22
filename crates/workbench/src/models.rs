@@ -172,6 +172,8 @@ pub struct QueuedPrompt {
     pub wire_text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vault_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_session_ids: Vec<String>,
     pub image_paths: Vec<String>,
 }
 

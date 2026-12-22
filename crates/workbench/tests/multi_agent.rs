@@ -609,3 +609,120 @@ async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> R
     )));
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn referencing_session_excludes_archived_and_caches_ephemeral_ai_distill() -> Result<()> {
+    use aio_workbench::HandoffMode;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let binary = dir.path().join("cli");
+    std::fs::write(&binary, include_str!("fake_cli.py"))?;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    let db = Database::open_in_memory()?;
+    let svc = service(db.clone())?;
+    let p1 = svc.add_project(
+        "金融".into(),
+        dir.path().to_string_lossy().into_owned(),
+        ExecutionEnv::Local,
+    )?;
+    let p2 = svc.add_project(
+        "支付".into(),
+        dir.path().to_string_lossy().into_owned(),
+        ExecutionEnv::Local,
+    )?;
+    let mut settings = svc.agent_settings();
+    settings.agents.get_mut(&Agy).unwrap().local_path =
+        Some(binary.to_string_lossy().into_owned());
+    settings.handoff_mode = HandoffMode::Auto;
+    settings.handoff_auto_turns = 2;
+    svc.save_agent_settings(settings)?;
+
+    let active = svc
+        .create_session(&p1.id, Agy, Some("当前开发".into()), false, None, vec![])
+        .await?;
+    let short_ref = svc
+        .create_session(&p1.id, Agy, Some("短讨论".into()), false, None, vec![])
+        .await?;
+    let long_ref = svc
+        .create_session(&p2.id, Agy, Some("跨项目长讨论".into()), false, None, vec![])
+        .await?;
+    let archived = svc
+        .create_session(&p1.id, Agy, Some("已归档讨论".into()), false, None, vec![])
+        .await?;
+
+    let repo = aio_workbench::repo::WorkbenchRepo::new(db.clone());
+    repo.replace_timeline(
+        &short_ref.id,
+        &[
+            TimelineItem::UserMessage {
+                id: "s1".into(),
+                text: "字段怎么命名".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::AssistantMessage {
+                id: "sa1".into(),
+                text: "统一用 snake_case".into(),
+                agent_kind: Some(Agy),
+            },
+        ],
+    )?;
+    let mut long_tl = Vec::new();
+    for i in 1..=3 {
+        long_tl.push(TimelineItem::UserMessage {
+            id: format!("lu{i}"),
+            text: format!("架构问题 {i}"),
+            image_paths: Vec::new(),
+            vault_refs: Vec::new(),
+        });
+        long_tl.push(TimelineItem::AssistantMessage {
+            id: format!("la{i}"),
+            text: format!("架构结论 {i}"),
+            agent_kind: Some(Agy),
+        });
+    }
+    repo.replace_timeline(&long_ref.id, &long_tl)?;
+    repo.replace_timeline(&archived.id, &long_tl)?;
+    let mut arch_rec = svc.session_snapshot(&archived.id).unwrap().record;
+    arch_rec.archived = true;
+    repo.upsert_session(&arch_rec)?;
+
+    let svc = service(db.clone())?;
+    let mentionable = svc.list_mentionable_sessions(Some(&active.id));
+    let ids: Vec<&str> = mentionable.iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.contains(&short_ref.id.as_str()));
+    assert!(ids.contains(&long_ref.id.as_str()));
+    assert!(!ids.contains(&active.id.as_str()));
+    assert!(!ids.contains(&archived.id.as_str()));
+
+    // Short session (1 <= 2 turns): instant deterministic extract
+    let short_ctx = svc
+        .resolve_referenced_session_context(&active.id, &short_ref.id)
+        .await
+        .expect("short ref context");
+    assert!(short_ctx.contains("snake_case"));
+    assert!(short_ctx.contains("## 近期对话与最终结论"));
+
+    // Long session (3 > 2 turns): runs ephemeral AI distillation and caches result in SQLite
+    let long_ctx = svc
+        .resolve_referenced_session_context(&active.id, &long_ref.id)
+        .await
+        .expect("long ref distilled context");
+    assert!(long_ctx.contains("## AI 提炼结论与上下文摘要"));
+    assert!(long_ctx.contains("交接摘要"));
+
+    // Break CLI binary and restart service: second reference MUST hit SQLite cache without invoking CLI!
+    let mut broken = svc.agent_settings();
+    broken.agents.get_mut(&Agy).unwrap().local_path =
+        Some(dir.path().join("missing-cli").to_string_lossy().into_owned());
+    svc.save_agent_settings(broken)?;
+    let restarted = service(db)?;
+    let cached_ctx = restarted
+        .resolve_referenced_session_context(&active.id, &long_ref.id)
+        .await
+        .expect("cached context");
+    assert!(cached_ctx.contains("## AI 提炼结论与上下文摘要"));
+    assert!(cached_ctx.contains("交接摘要"));
+    Ok(())
+}

@@ -7,7 +7,7 @@
 
 use aio_platform::ExecutionEnv;
 use aio_platform::ssh::{Auth, Host};
-use aio_workbench::VaultEntry;
+use aio_workbench::{SessionMentionInfo, VaultEntry};
 use uuid::Uuid;
 
 /// Read-only snapshot of a configured SQL or Redis data source for `@数据库` completion & AI context.
@@ -37,15 +37,17 @@ pub struct DbMentionTarget {
 /// Unified autocomplete item shown in the composer `@` popup.
 #[derive(Debug, Clone)]
 pub enum AtMentionSuggestion {
+    Session(SessionMentionInfo),
     Host(Host),
     Database(DbMentionTarget),
     Secret(VaultEntry),
     File(String),
 }
 
-/// Attached SSH Host or Database chip held in the composer until prompt dispatch.
+/// Attached Session, SSH Host, or Database chip held in the composer until prompt dispatch.
 #[derive(Debug, Clone)]
 pub enum PendingContextRef {
+    Session(SessionMentionInfo),
     Host(Host),
     Database(DbMentionTarget),
 }
@@ -53,6 +55,7 @@ pub enum PendingContextRef {
 impl PendingContextRef {
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Session(a), Self::Session(b)) => a.id == b.id,
             (Self::Host(a), Self::Host(b)) => a.id == b.id,
             (Self::Database(a), Self::Database(b)) => a.id == b.id,
             _ => false,
@@ -61,6 +64,7 @@ impl PendingContextRef {
 
     pub fn chip_label(&self) -> String {
         match self {
+            Self::Session(s) => format!("{} · {}轮", s.title, s.turn_count),
             Self::Host(h) => format!("{} · {}", h.name, h.endpoint()),
             Self::Database(d) => {
                 if d.endpoint.is_empty() {
@@ -75,6 +79,13 @@ impl PendingContextRef {
     /// Safe masked badge persisted into the visible timeline (never includes passwords/keys).
     pub fn masked_badge(&self) -> String {
         match self {
+            Self::Session(s) => {
+                if s.project_name.is_empty() {
+                    format!("会话: {} ({}轮)", s.title, s.turn_count)
+                } else {
+                    format!("会话: {} [{} · {}轮]", s.title, s.project_name, s.turn_count)
+                }
+            }
             Self::Host(h) => format!("主机: {} ({})", h.name, h.endpoint()),
             Self::Database(d) => {
                 if d.endpoint.is_empty() {
@@ -89,6 +100,7 @@ impl PendingContextRef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MentionFilterScope<'a> {
+    SessionsOnly(&'a str),
     HostsOnly(&'a str),
     DatabasesOnly(&'a str),
     SecretsOnly(&'a str),
@@ -97,6 +109,12 @@ enum MentionFilterScope<'a> {
 
 fn parse_mention_scope(raw_query: &str) -> MentionFilterScope<'_> {
     let trimmed = raw_query.trim();
+    for prefix in ["会话", "对话", "session", "chat"] {
+        if let Some(rest) = strip_prefix_case_insensitive(trimmed, prefix) {
+            let sub = rest.trim_start_matches([':', '：', '/', '-']).trim();
+            return MentionFilterScope::SessionsOnly(sub);
+        }
+    }
     for prefix in ["主机", "host", "ssh"] {
         if let Some(rest) = strip_prefix_case_insensitive(trimmed, prefix) {
             let sub = rest.trim_start_matches([':', '：', '/', '-']).trim();
@@ -202,15 +220,70 @@ fn score_secret(entry: &VaultEntry, q_lower: &str) -> Option<u8> {
     }
 }
 
-/// Builds ranked unified `@` completion items across SSH Hosts, Databases, Secrets, and workspace files.
+fn score_session(
+    sess: &SessionMentionInfo,
+    current_project_id: Option<&str>,
+    q_lower: &str,
+) -> Option<(u8, u8)> {
+    let project_tier = if current_project_id == Some(sess.project_id.as_str()) {
+        0
+    } else {
+        1
+    };
+    if q_lower.is_empty() {
+        return Some((project_tier, if sess.pinned { 0 } else { 1 }));
+    }
+    let title = sess.title.to_lowercase();
+    let project = sess.project_name.to_lowercase();
+    let branch = sess
+        .worktree_branch
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    let match_tier = if title.starts_with(q_lower) {
+        0
+    } else if title.contains(q_lower) || branch.contains(q_lower) {
+        1
+    } else if project.contains(q_lower) {
+        2
+    } else {
+        return None;
+    };
+    Some((project_tier, match_tier))
+}
+
+/// Builds ranked unified `@` completion items across Sessions, SSH Hosts, Databases, Secrets, and workspace files.
 pub fn build_at_mention_suggestions(
     query: &str,
     hosts: &[Host],
     dbs: &[DbMentionTarget],
     secrets: &[VaultEntry],
+    sessions: &[SessionMentionInfo],
+    current_project_id: Option<&str>,
     files: &[String],
 ) -> Vec<AtMentionSuggestion> {
+    let sort_sessions = |matched: &mut Vec<((u8, u8), &SessionMentionInfo)>| {
+        matched.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.pinned.cmp(&a.1.pinned))
+                .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
+        });
+    };
+
     match parse_mention_scope(query) {
+        MentionFilterScope::SessionsOnly(sub) => {
+            let q = sub.to_lowercase();
+            let mut matched: Vec<((u8, u8), &SessionMentionInfo)> = sessions
+                .iter()
+                .filter_map(|s| score_session(s, current_project_id, &q).map(|rank| (rank, s)))
+                .collect();
+            sort_sessions(&mut matched);
+            matched
+                .into_iter()
+                .take(30)
+                .map(|(_, s)| AtMentionSuggestion::Session(s.clone()))
+                .collect()
+        }
         MentionFilterScope::HostsOnly(sub) => {
             let q = sub.to_lowercase();
             let mut matched: Vec<(u8, &Host)> = hosts
@@ -253,6 +326,16 @@ pub fn build_at_mention_suggestions(
         MentionFilterScope::All(sub) => {
             let q = sub.to_lowercase();
             let mut out = Vec::new();
+
+            let mut matched_sessions: Vec<((u8, u8), &SessionMentionInfo)> = sessions
+                .iter()
+                .filter_map(|s| score_session(s, current_project_id, &q).map(|rank| (rank, s)))
+                .collect();
+            sort_sessions(&mut matched_sessions);
+            let session_limit = if q.is_empty() { 4 } else { 8 };
+            for (_, s) in matched_sessions.into_iter().take(session_limit) {
+                out.push(AtMentionSuggestion::Session(s.clone()));
+            }
 
             let mut matched_hosts: Vec<(u8, &Host)> = hosts
                 .iter()
@@ -512,42 +595,144 @@ mod tests {
                 updated_at: String::new(),
             },
         ];
+        let sessions = vec![
+            SessionMentionInfo {
+                id: "s-other".into(),
+                title: "其他项目架构".into(),
+                project_id: "p2".into(),
+                project_name: "支付系统".into(),
+                agent_kind: aio_workbench::AgentKind::Codex,
+                worktree_branch: Some("feat/pay".into()),
+                turn_count: 14,
+                pinned: true,
+                updated_at: "2026-12-22T10:00:00Z".into(),
+            },
+            SessionMentionInfo {
+                id: "s-cur".into(),
+                title: "订单重构方案".into(),
+                project_id: "p1".into(),
+                project_name: "金融".into(),
+                agent_kind: aio_workbench::AgentKind::Agy,
+                worktree_branch: None,
+                turn_count: 6,
+                pinned: false,
+                updated_at: "2026-12-22T09:00:00Z".into(),
+            },
+        ];
         let files = vec!["src/main.rs".into(), "README.md".into()];
 
-        let only_hosts = build_at_mention_suggestions("主机", &hosts, &dbs, &secrets, &files);
+        let only_sessions = build_at_mention_suggestions(
+            "会话",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
+        assert_eq!(only_sessions.len(), 2);
+        // Current project session ranks ahead of cross-project session even if cross-project is pinned
+        assert!(
+            matches!(&only_sessions[0], AtMentionSuggestion::Session(s) if s.id == "s-cur")
+        );
+        assert!(
+            matches!(&only_sessions[1], AtMentionSuggestion::Session(s) if s.id == "s-other")
+        );
+
+        let only_hosts = build_at_mention_suggestions(
+            "主机",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(only_hosts.len(), 1);
         assert!(matches!(only_hosts[0], AtMentionSuggestion::Host(_)));
 
-        let filtered_host =
-            build_at_mention_suggestions("host:10.0.1", &hosts, &dbs, &secrets, &files);
+        let filtered_host = build_at_mention_suggestions(
+            "host:10.0.1",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(filtered_host.len(), 1);
         assert!(matches!(filtered_host[0], AtMentionSuggestion::Host(_)));
 
-        let only_dbs = build_at_mention_suggestions("数据库", &hosts, &dbs, &secrets, &files);
+        let only_dbs = build_at_mention_suggestions(
+            "数据库",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(only_dbs.len(), 1);
         assert!(matches!(only_dbs[0], AtMentionSuggestion::Database(_)));
 
-        let filtered_db =
-            build_at_mention_suggestions("db:orders", &hosts, &dbs, &secrets, &files);
+        let filtered_db = build_at_mention_suggestions(
+            "db:orders",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(filtered_db.len(), 1);
         assert!(matches!(filtered_db[0], AtMentionSuggestion::Database(_)));
 
-        let only_secrets = build_at_mention_suggestions("凭据", &hosts, &dbs, &secrets, &files);
+        let only_secrets = build_at_mention_suggestions(
+            "凭据",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(only_secrets.len(), 2);
         assert!(matches!(only_secrets[0], AtMentionSuggestion::Secret(_)));
 
-        let filtered_secret =
-            build_at_mention_suggestions("secret:服务器", &hosts, &dbs, &secrets, &files);
+        let filtered_secret = build_at_mention_suggestions(
+            "secret:服务器",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(filtered_secret.len(), 1);
         assert!(matches!(filtered_secret[0], AtMentionSuggestion::Secret(_)));
 
-        let filtered_cmd =
-            build_at_mention_suggestions("命令:systemctl", &hosts, &dbs, &secrets, &files);
+        let filtered_cmd = build_at_mention_suggestions(
+            "命令:systemctl",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
         assert_eq!(filtered_cmd.len(), 1);
         assert!(matches!(filtered_cmd[0], AtMentionSuggestion::Secret(_)));
 
-        let empty_all = build_at_mention_suggestions("", &hosts, &dbs, &secrets, &files);
-        assert_eq!(empty_all.len(), 6);
+        let empty_all = build_at_mention_suggestions(
+            "",
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            Some("p1"),
+            &files,
+        );
+        assert_eq!(empty_all.len(), 8);
     }
 
     #[test]

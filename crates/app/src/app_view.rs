@@ -2825,6 +2825,7 @@ impl AioApp {
         };
         let mut vault_badges = Vec::with_capacity(vault_refs.len() + context_refs.len());
         let mut wire_blocks = Vec::with_capacity(vault_refs.len() + context_refs.len() + 1);
+        let mut referenced_session_ids = Vec::new();
         for entry in &vault_refs {
             let secret = self.service.load_vault_secret(&entry.id).ok().flatten();
             wire_blocks.push(format_vault_entry_for_agent(entry, secret.as_ref()));
@@ -2836,6 +2837,11 @@ impl AioApp {
             for ctx_ref in &context_refs {
                 vault_badges.push(ctx_ref.masked_badge());
                 match ctx_ref {
+                    PendingContextRef::Session(sess) => {
+                        if !referenced_session_ids.iter().any(|id| id == &sess.id) {
+                            referenced_session_ids.push(sess.id.clone());
+                        }
+                    }
                     PendingContextRef::Host(host) => {
                         let secret = aio_platform::ssh::read_secret(host).ok().flatten();
                         wire_blocks.push(format_host_for_agent(
@@ -2885,11 +2891,12 @@ impl AioApp {
             st.set_value("", window, cx);
         });
         self.banner_message = None;
-        let outcome = self.service.spawn_send_prompt_masked(
+        let outcome = self.service.spawn_send_prompt_with_sessions(
             sid,
             display_text,
             wire_text,
             vault_badges,
+            referenced_session_ids,
             images,
             delivery,
         );
@@ -3294,12 +3301,23 @@ impl AioApp {
         let hosts = self.service.load_hosts().unwrap_or_default();
         let dbs = self.sql.read(cx).list_mention_targets();
         let secrets = self.service.list_vault_entries();
+        let sessions = self
+            .service
+            .list_mentionable_sessions(self.selected_session_id.as_deref());
         let files = self
             .at_file_cache
             .as_ref()
             .map(|(_, f)| f.as_slice())
             .unwrap_or(&[]);
-        build_at_mention_suggestions(&query, &hosts, &dbs, &secrets, files)
+        build_at_mention_suggestions(
+            &query,
+            &hosts,
+            &dbs,
+            &secrets,
+            &sessions,
+            self.selected_project_id.as_deref(),
+            files,
+        )
     }
 
     pub fn apply_at_mention(
@@ -3310,6 +3328,33 @@ impl AioApp {
     ) {
         let draft = self.composer.read(cx).value().to_string();
         match item {
+            AtMentionSuggestion::Session(sess) => {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                    draft[..at_pos].to_string()
+                } else {
+                    draft
+                };
+                let target = PendingContextRef::Session(sess.clone());
+                if !self
+                    .pending_context_refs
+                    .iter()
+                    .any(|existing| existing.same_target(&target))
+                {
+                    self.pending_context_refs.push(target);
+                }
+                self.slash_selection.reset();
+                self.composer.update(cx, |st, cx| {
+                    st.set_value(replaced, window, cx);
+                    st.focus(window, cx);
+                });
+                self.show_toast(
+                    format!(
+                        "已挂载会话「{}」（{} 轮，发送时自动注入上下文）",
+                        sess.title, sess.turn_count
+                    ),
+                    cx,
+                );
+            }
             AtMentionSuggestion::File(rel_path) => {
                 let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
                     format!("{}@{} ", &draft[..at_pos], rel_path)

@@ -289,6 +289,30 @@ impl AioApp {
                                     let item_click = item.clone();
                                     let (row_icon, icon_col, primary_label, secondary_label, badge_text) =
                                         match &item {
+                                            AtMentionSuggestion::Session(sess) => {
+                                                let cross_project = self
+                                                    .selected_project_id
+                                                    .as_deref()
+                                                    != Some(sess.project_id.as_str());
+                                                let mut meta = vec![format!("{} 轮", sess.turn_count)];
+                                                if let Some(branch) = &sess.worktree_branch {
+                                                    meta.push(branch.clone());
+                                                }
+                                                let badge = if cross_project
+                                                    && !sess.project_name.is_empty()
+                                                {
+                                                    format!("会话·{}", sess.project_name)
+                                                } else {
+                                                    "会话".to_owned()
+                                                };
+                                                (
+                                                    IconName::MessagesSquare,
+                                                    0xA78BFA,
+                                                    sess.title.clone(),
+                                                    Some(meta.join(" · ")),
+                                                    Some(badge),
+                                                )
+                                            }
                                             AtMentionSuggestion::Host(h) => (
                                                 IconName::Server,
                                                 ACCENT_GREEN,
@@ -660,6 +684,14 @@ impl AioApp {
                                             |(idx, ctx_ref)| {
                                                 let (chip_icon, bg_col, border_col, hover_col, ic_col, tip_text) =
                                                     match ctx_ref {
+                                                        PendingContextRef::Session(_) => (
+                                                            IconName::MessagesSquare,
+                                                            0x221B36,
+                                                            0x453570,
+                                                            0xA78BFA,
+                                                            0xA78BFA,
+                                                            "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）",
+                                                        ),
                                                         PendingContextRef::Host(_) => (
                                                             IconName::Server,
                                                             ACCENT_GREEN_BG,
@@ -1186,6 +1218,8 @@ impl AioApp {
                                                         let app_img = app.clone();
                                                         let pop_paste = pop.clone();
                                                         let app_paste = app.clone();
+                                                        let pop_session = pop.clone();
+                                                        let app_session = app.clone();
                                                         let pop_host = pop.clone();
                                                         let app_host = app.clone();
                                                         let pop_db = pop.clone();
@@ -1255,6 +1289,34 @@ impl AioApp {
                                                                 .child(menu_hint("Ctrl+V")),
                                                             )
                                                             .child(menu_divider())
+                                                            .child(
+                                                                menu_item_row(
+                                                                    "plus-at-session",
+                                                                    false,
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop_session.update(
+                                                                        cx,
+                                                                        |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        },
+                                                                    );
+                                                                    let _ = app_session.update(
+                                                                        cx,
+                                                                        |a, cx| {
+                                                                            a.insert_at_trigger(
+                                                                                "@会话", window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                })
+                                                                .child(menu_label(
+                                                                    IconName::MessagesSquare,
+                                                                    0xA78BFA,
+                                                                    "引用历史会话",
+                                                                ))
+                                                                .child(menu_hint("@会话")),
+                                                            )
                                                             .child(
                                                                 menu_item_row(
                                                                     "plus-at-host",

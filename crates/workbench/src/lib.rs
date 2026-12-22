@@ -11,8 +11,10 @@ pub mod wiki;
 pub use aio_agent::AgentKind;
 pub use handoff::{
     AUTO_SUMMARIZE_TURN_THRESHOLD_DEFAULT, AUTO_SUMMARIZE_TURN_THRESHOLD_MAX,
-    AUTO_SUMMARIZE_TURN_THRESHOLD_MIN, AgentThreadState, HandoffMode, build_handoff_context,
-    build_handoff_summary_prompt, clamp_handoff_threshold, count_handoff_turns,
+    AUTO_SUMMARIZE_TURN_THRESHOLD_MIN, AgentThreadState, CachedSessionSummary, HandoffMode,
+    SessionMentionInfo, build_handoff_context, build_handoff_summary_prompt,
+    build_referenced_session_context, build_session_distill_prompt, clamp_handoff_threshold,
+    count_handoff_turns,
 };
 pub use models::*;
 pub use service::{
