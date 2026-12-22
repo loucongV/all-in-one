@@ -84,25 +84,15 @@ impl VaultView {
             .panel()
             .overflow_hidden()
             .child(
-                // Quick capture & refresh action bar
+                // Full-text FTS5 search input + subtle refresh icon
                 div()
                     .px_3()
                     .pt_3()
-                    .pb_2()
+                    .pb_2p5()
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            primary_button("wiki-quick-capture-btn")
-                                .w_full()
-                                .icon(IconName::Inbox)
-                                .label("投喂素材")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_raw_capture(window, cx);
-                                })),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().child(search_input(&self.wiki_search_input)))
                     .child(
                         div().flex_shrink_0().child(
                             icon_button("wiki-refresh-btn")
@@ -113,13 +103,6 @@ impl VaultView {
                                 })),
                         ),
                     ),
-            )
-            .child(
-                // Full-text FTS5 search input
-                div()
-                    .px_3()
-                    .pb_2p5()
-                    .child(search_input(&self.wiki_search_input)),
             )
             .child(
                 // Scrollable tree or FTS5 search hits
@@ -205,30 +188,17 @@ impl VaultView {
                         }))
                     })
                     .when(query.is_empty(), |list| {
-                        list.child(self.render_wiki_section_group(
-                            "收件箱",
-                            IconName::Inbox,
-                            ACCENT_AMBER,
-                            &raw_docs,
-                            "暂无原始素材",
-                            cx,
-                        ))
-                        .child(self.render_wiki_section_group(
-                            "知识 Wiki",
-                            IconName::FileText,
-                            ACCENT_BLUE,
-                            &wiki_docs,
-                            "暂无专题页",
-                            cx,
-                        ))
-                        .child(self.render_wiki_section_group(
-                            "系统索引",
-                            IconName::BookOpen,
-                            TEXT_MUTED,
-                            &meta_docs,
-                            "",
-                            cx,
-                        ))
+                        list.child(self.render_wiki_section_group(WikiSection::Raw, &raw_docs, cx))
+                            .child(self.render_wiki_section_group(
+                                WikiSection::Wiki,
+                                &wiki_docs,
+                                cx,
+                            ))
+                            .child(self.render_wiki_section_group(
+                                WikiSection::Meta,
+                                &meta_docs,
+                                cx,
+                            ))
                     }),
             )
             .child(
@@ -344,13 +314,21 @@ impl VaultView {
 
     fn render_wiki_section_group(
         &self,
-        heading: &'static str,
-        ic: IconName,
-        ic_color: u32,
+        section: WikiSection,
         docs: &[&WikiDocumentSummary],
-        empty_hint: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (heading, ic, ic_color, empty_hint, show_add_raw) = match section {
+            WikiSection::Raw => ("收件箱", IconName::Inbox, ACCENT_AMBER, "暂无原始素材", true),
+            WikiSection::Wiki => (
+                "知识 Wiki",
+                IconName::FileText,
+                ACCENT_BLUE,
+                "暂无专题页",
+                false,
+            ),
+            WikiSection::Meta => ("系统索引", IconName::BookOpen, TEXT_MUTED, "", false),
+        };
         div()
             .flex()
             .flex_col()
@@ -378,9 +356,37 @@ impl VaultView {
                     )
                     .child(
                         div()
-                            .text_size(fs(10.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child(docs.len().to_string()),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(fs(10.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(docs.len().to_string()),
+                            )
+                            .when(show_add_raw, |d| {
+                                d.child(
+                                    div()
+                                        .id("wiki-quick-capture-btn")
+                                        .w(px(20.0))
+                                        .h(px(20.0))
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                        .tooltip(tip("投喂原始素材到收件箱"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_raw_capture(window, cx);
+                                        }))
+                                        .child(
+                                            icon(IconName::Plus, 12.0)
+                                                .text_color(c(TEXT_SECONDARY)),
+                                        ),
+                                )
+                            }),
                     ),
             )
             .when(docs.is_empty() && !empty_hint.is_empty(), |col| {
