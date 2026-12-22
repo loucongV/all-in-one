@@ -881,13 +881,7 @@ impl VaultView {
                         set_capture_mode,
                         window,
                         cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("提示：原始素材写入 raw/ 后 AI 严格只读不篡改；如含密码/Token 会被安全门禁拦截，请存入左下角「加密凭据」弹窗（Ctrl+Shift+K）并用 secret://<名称> 引用。"),
-                    ),
+                    )),
             )
             .into_any_element()
     }
