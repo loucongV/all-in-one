@@ -843,9 +843,10 @@ pub fn build_wiki_ai_prompt(
         WikiAiTaskKind::Custom => {
             format!(
                 "你是当前本地 LLM Wiki 知识库的 AI 管理员，请遵守根目录 `SCHEMA.md` 规范：\n\
-                 - 严禁修改 `raw/` 与 `SCHEMA.md`；如涉及修改 `wiki/`，请同步更新 `index.md` 与 `log.md`。\n\
+                 - 若用户只是提问、检索或总结，请先阅读 `index.md` 与相关 `wiki/`/`raw/` 文件直接回答并用 `[[页面标题]]` 标注来源，**不要修改任何文件**。\n\
+                 - 若用户明确要求新建、整理、补充或修改知识，请按 `SCHEMA.md` 修改 `wiki/` 并同步更新 `index.md` 与 `log.md`，**严禁修改 `raw/`**。\n\
                  - {secret_hint}\n\n\
-                 用户指令：{}",
+                 用户输入：{}",
                 user_input.trim()
             )
         }

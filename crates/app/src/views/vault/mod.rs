@@ -202,7 +202,7 @@ impl VaultView {
             InputState::new(window, cx).placeholder("页面名称，如：deploy/k8s-troubleshooting")
         });
         let wiki_ai_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("向 AI 提问或下达整理指令（Enter 发送）...")
+            InputState::new(window, cx).placeholder("向 AI 提问或下达整理指令...")
         });
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("检索凭据名 / 账号 / 标签..."));
@@ -290,8 +290,14 @@ impl VaultView {
             });
         let sub_wiki_ai =
             cx.subscribe_in(&wiki_ai_input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && !this.wiki_ai_running {
-                    this.submit_wiki_ai_prompt(WikiAiTaskKind::Query, window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } if !this.wiki_ai_running => {
+                        this.submit_wiki_ai_prompt(WikiAiTaskKind::Custom, window, cx);
+                    }
+                    InputEvent::Change => {
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             });
         let sub_search = cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, _, cx| {

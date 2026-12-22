@@ -10,24 +10,26 @@ use aio_workbench::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::Disableable as _;
+use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::text::TextView;
 
 use super::{VaultEvent, VaultView, WikiAiRole};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, action_button, agent_icon, c, compact_button, compact_danger_button,
     compact_primary_button, field_input, fs, icon, icon_button, primary_button, search_input,
     secondary_button, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
+use crate::views::modals::modal_shadow;
 use crate::views::workspace_sidebar::{InspectorLayout, SidebarLayout};
 
 impl VaultView {
@@ -1418,6 +1420,7 @@ impl VaultView {
             .filter(|d| d.section == WikiSection::Raw)
             .count();
 
+        let has_draft = !self.wiki_ai_input.read(cx).value().trim().is_empty();
         let agent_settings = self.service.agent_settings();
         let active_agent = self.wiki_ai_agent;
         let active_model = self.wiki_ai_model.clone();
@@ -1441,86 +1444,227 @@ impl VaultView {
                 (k, enabled)
             })
             .collect();
-        let agent_selector = action_button("wiki-ai-agent-picker")
-            .h(px(26.))
-            .px_2()
-            .disabled(running)
-            .tooltip("切换知识库 AI Agent")
-            .child(agent_icon(active_agent, 13.5))
-            .child(
-                div()
-                    .text_size(fs(11.5))
-                    .text_color(c(TEXT_PRIMARY))
-                    .child(active_agent.name()),
+        let agent_selector = Popover::new("wiki-ai-agent-popover")
+            .anchor(Anchor::BottomLeft)
+            .appearance(false)
+            .trigger(
+                Button::new("wiki-ai-agent-trigger")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .disabled(running)
+                    .tooltip("切换知识库 AI Agent")
+                    .child(
+                        div()
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(agent_icon(active_agent, 13.5))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(active_agent.name()),
+                            )
+                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                    ),
             )
-            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED)))
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |mut menu, _, _| {
-                for &(kind, enabled) in &agent_choices {
-                    let weak = weak_agent.clone();
-                    let label = if enabled {
-                        kind.name().to_owned()
-                    } else {
-                        format!("{} (未启用)", kind.name())
-                    };
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(kind == active_agent)
-                            .disabled(!enabled)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.select_wiki_ai_agent(kind, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
+                let weak = weak_agent.clone();
+                div()
+                    .w(px(210.0))
+                    .p_1p5()
+                    .rounded_xl()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(c(BORDER_STRONG))
+                    .shadow(modal_shadow())
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .px_2p5()
+                            .py_1()
+                            .text_size(fs(11.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child("选择 Agent"),
+                    )
+                    .children(agent_choices.iter().map(move |&(kind, enabled)| {
+                        let selected = kind == active_agent;
+                        let pop_c = pop.clone();
+                        let weak_c = weak.clone();
+                        div()
+                            .id(SharedString::from(format!("wiki-agent-opt-{}", kind.id())))
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_lg()
+                            .when(enabled, |d| {
+                                d.cursor_pointer()
+                                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .on_click(move |_, window, cx| {
+                                        pop_c.update(cx, |st, cx| st.dismiss(window, cx));
+                                        let _ = weak_c.update(cx, |this, cx| {
+                                            this.select_wiki_ai_agent(kind, cx);
+                                        });
+                                    })
+                            })
+                            .when(!enabled, |d| d.opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(agent_icon(kind, 15.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(if enabled {
+                                                kind.name().to_owned()
+                                            } else {
+                                                format!("{} (未启用)", kind.name())
+                                            }),
+                                    ),
+                            )
+                            .when(selected, |d| {
+                                d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
+                            })
+                    }))
             });
 
         let weak_model = cx.entity().downgrade();
         let model_selector = (!available_models.is_empty()).then(|| {
             let current_model = active_model.clone();
             let models = available_models.clone();
-            action_button("wiki-ai-model-picker")
-                .h(px(26.))
-                .px_2()
-                .max_w(px(150.))
-                .disabled(running)
-                .tooltip("切换模型")
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(fs(11.5))
-                        .text_color(c(TEXT_SECONDARY))
-                        .child(active_model_label),
+            Popover::new("wiki-ai-model-popover")
+                .anchor(Anchor::BottomRight)
+                .appearance(false)
+                .trigger(
+                    Button::new("wiki-ai-model-trigger")
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .disabled(running)
+                        .tooltip("切换模型")
+                        .child(
+                            div()
+                                .max_w(px(148.0))
+                                .px_1p5()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(active_model_label),
+                                )
+                                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                        ),
                 )
-                .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED)))
-                .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |mut menu, _, _| {
-                    let weak_def = weak_model.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("跟随默认")
-                            .checked(current_model.is_none())
-                            .on_click(move |_, _, cx| {
-                                let _ = weak_def.update(cx, |this, cx| {
-                                    this.select_wiki_ai_model(None, cx);
-                                });
-                            }),
-                    );
-                    for opt in &models {
-                        let weak = weak_model.clone();
-                        let val = opt.value.clone();
-                        let checked = current_model.as_deref() == Some(opt.value.as_str());
-                        menu = menu.item(
-                            PopupMenuItem::new(opt.name.clone())
-                                .checked(checked)
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak.update(cx, |this, cx| {
+                .content(move |_, _, cx| {
+                    let pop = cx.entity();
+                    let weak = weak_model.clone();
+                    let cur = current_model.clone();
+                    let pop_def = pop.clone();
+                    let weak_def = weak.clone();
+                    let is_default = cur.is_none();
+                    div()
+                        .id("wiki-model-popover-scroll")
+                        .w(px(248.0))
+                        .max_h(px(280.0))
+                        .overflow_y_scroll()
+                        .p_1p5()
+                        .rounded_xl()
+                        .bg(c(BG_CARD))
+                        .border_1()
+                        .border_color(c(BORDER_STRONG))
+                        .shadow(modal_shadow())
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .px_2p5()
+                                .py_1()
+                                .text_size(fs(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child("选择模型"),
+                        )
+                        .child(
+                            div()
+                                .id("wiki-model-opt-default")
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .bg(if is_default { c(BG_ACTIVE) } else { c(BG_CARD) })
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .on_click(move |_, window, cx| {
+                                    pop_def.update(cx, |st, cx| st.dismiss(window, cx));
+                                    let _ = weak_def.update(cx, |this, cx| {
+                                        this.select_wiki_ai_model(None, cx);
+                                    });
+                                })
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child("跟随默认"),
+                                )
+                                .when(is_default, |d| {
+                                    d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
+                                }),
+                        )
+                        .children(models.iter().map(move |opt| {
+                            let selected = cur.as_deref() == Some(opt.value.as_str());
+                            let val = opt.value.clone();
+                            let name = opt.name.clone();
+                            let pop_c = pop.clone();
+                            let weak_c = weak.clone();
+                            div()
+                                .id(SharedString::from(format!("wiki-model-opt-{val}")))
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_click(move |_, window, cx| {
+                                    pop_c.update(cx, |st, cx| st.dismiss(window, cx));
+                                    let _ = weak_c.update(cx, |this, cx| {
                                         this.select_wiki_ai_model(Some(val.clone()), cx);
                                     });
-                                }),
-                        );
-                    }
-                    menu
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(name),
+                                )
+                                .when(selected, |d| {
+                                    d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
+                                })
+                        }))
                 })
         });
 
@@ -1743,9 +1887,11 @@ impl VaultView {
                     }),
             )
             .child(
-                // Bottom composer card + 1-click quick command strip underneath
+                // Unified Agent-style composer card + whisper-quiet quick command pills underneath
                 div()
-                    .p_3()
+                    .px_3()
+                    .pt_2p5()
+                    .pb_3()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -1753,11 +1899,13 @@ impl VaultView {
                     .gap_2()
                     .child(
                         div()
-                            .rounded_lg()
-                            .bg(c(BG_INPUT))
+                            .rounded_xl()
+                            .bg(c(BG_CANVAS))
                             .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .p_2()
+                            .border_color(c(BORDER_STRONG))
+                            .px_3()
+                            .pt_2p5()
+                            .pb_2()
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -1765,48 +1913,34 @@ impl VaultView {
                                 Input::new(&self.wiki_ai_input)
                                     .appearance(false)
                                     .bordered(false)
-                                    .h(px(30.0))
-                                    .px_1()
+                                    .h(px(32.0))
+                                    .px_0()
                                     .text_size(fs(12.5)),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap_1p5()
+                                    .child(agent_selector)
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_0p5()
-                                            .child(agent_selector)
+                                            .gap_1()
                                             .when_some(model_selector, |row, picker| {
                                                 row.child(picker)
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
+                                            })
                                             .child(
-                                                compact_button("wiki-ai-send-query")
-                                                    .disabled(running)
-                                                    .label("基于库问答")
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.submit_wiki_ai_prompt(
-                                                            WikiAiTaskKind::Query,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                compact_primary_button("wiki-ai-send-edit")
-                                                    .disabled(running)
-                                                    .label("执行整理/修改")
+                                                Button::new("wiki-ai-send-btn")
+                                                    .small()
+                                                    .primary()
+                                                    .size(px(28.))
+                                                    .rounded(px(14.))
+                                                    .disabled(running || !has_draft)
+                                                    .tooltip("发送 (Enter)")
+                                                    .icon(IconName::ArrowUp)
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.submit_wiki_ai_prompt(
                                                             WikiAiTaskKind::Custom,
@@ -1819,14 +1953,18 @@ impl VaultView {
                             ),
                     )
                     .child(
-                        // Quick preset workflow triggers right below the composer
+                        // Minimal ghost quick-action triggers underneath the composer
                         div()
+                            .px_1()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_1p5()
+                            .gap_1()
                             .child(
-                                compact_button("wiki-ai-ingest-all")
+                                action_button("wiki-ai-ingest-all")
+                                    .h(px(24.))
+                                    .px_2()
+                                    .text_size(fs(11.5))
                                     .disabled(running)
                                     .icon(IconName::Sparkles)
                                     .label(if raw_count > 0 {
@@ -1845,7 +1983,10 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                compact_button("wiki-ai-lint")
+                                action_button("wiki-ai-lint")
+                                    .h(px(24.))
+                                    .px_2()
+                                    .text_size(fs(11.5))
                                     .disabled(running)
                                     .icon(IconName::ShieldCheck)
                                     .label("知识库体检")
