@@ -6,8 +6,7 @@ use gpui::{
     ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     Window, div, px,
 };
-use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 
 use super::modal_shadow;
 use crate::app_view::{ActiveModal, AioApp, DomainTab};
@@ -218,9 +217,10 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                     )
                     .child(
-                        Button::new("vault-prod-confirm")
-                            .small()
+                        action_button("vault-prod-confirm")
                             .danger()
+                            .border_1()
+                            .border_color(c(0x52232B))
                             .icon(IconName::Lock)
                             .label("确认引用到 AI")
                             .on_click(cx.listener(move |this, _, window, cx| {

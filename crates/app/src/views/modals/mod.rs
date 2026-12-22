@@ -148,13 +148,13 @@ pub(in crate::views) fn form_input_frame(has_error: bool) -> gpui::Div {
     div()
         .w_full()
         .px_3()
-        .rounded(px(7.0))
-        .bg(c(crate::theme::BG_CANVAS))
+        .rounded(px(6.0))
+        .bg(c(crate::theme::BG_INPUT))
         .border_1()
         .border_color(if has_error {
             c(ACCENT_RED)
         } else {
-            c(0x2A2E37)
+            c(BORDER_SUBTLE)
         })
         .hover(|s| {
             s.border_color(if has_error {

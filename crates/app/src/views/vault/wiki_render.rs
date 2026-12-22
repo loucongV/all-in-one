@@ -13,17 +13,17 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
-use gpui_component::{Disableable as _, Sizable as _};
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::Disableable as _;
 use gpui_component::input::Input;
 use gpui_component::text::TextView;
 
 use super::{VaultEvent, VaultView, WikiAiRole, WikiResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
-    icon_button, tip,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    action_button, c, compact_button, compact_danger_button, compact_primary_button, field_input,
+    fs, icon, icon_button, primary_button, search_input, secondary_button, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
 
@@ -191,11 +191,8 @@ impl VaultView {
                     .gap_1p5()
                     .child(
                         div().flex_1().min_w_0().child(
-                            Button::new("wiki-quick-capture-btn")
-                                .small()
-                                .primary()
+                            primary_button("wiki-quick-capture-btn")
                                 .w_full()
-                                .h(px(28.0))
                                 .icon(IconName::Inbox)
                                 .label("投喂素材")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -248,12 +245,7 @@ impl VaultView {
                                 .text_color(c(TEXT_SECONDARY))
                                 .child("新建 Wiki 页面（回车创建）"),
                         )
-                        .child(
-                            Input::new(&self.new_page_name_input)
-                                .small()
-                                .h(px(28.0))
-                                .text_size(fs(12.0)),
-                        ),
+                        .child(field_input(&self.new_page_name_input).h(px(28.0))),
                 )
             })
             .child(
@@ -261,16 +253,7 @@ impl VaultView {
                 div()
                     .px_3()
                     .pb_2p5()
-                    .child(
-                        Input::new(&self.wiki_search_input)
-                            .small()
-                            .h(px(30.0))
-                            .px_2p5()
-                            .bg(c(BG_CANVAS))
-                            .text_size(fs(12.0))
-                            .cleanable(true)
-                            .prefix(icon(IconName::Search, 12.0).text_color(c(TEXT_MUTED))),
-                    ),
+                    .child(search_input(&self.wiki_search_input)),
             )
             .child(
                 // Scrollable tree or FTS5 search hits
@@ -445,12 +428,7 @@ impl VaultView {
                                 .text_color(c(TEXT_SECONDARY))
                                 .child("自定义知识库目录（留空恢复默认，回车确认）"),
                         )
-                        .child(
-                            Input::new(&self.wiki_root_input)
-                                .small()
-                                .h(px(28.0))
-                                .text_size(fs(11.5)),
-                        )
+                        .child(field_input(&self.wiki_root_input).h(px(28.0)))
                     })
                     .child(
                         div()
@@ -681,9 +659,7 @@ impl VaultView {
                                 .items_center()
                                 .gap_1p5()
                                 .child(
-                                    Button::new("wiki-banner-review")
-                                        .xsmall()
-                                        .primary()
+                                    compact_primary_button("wiki-banner-review")
                                         .label("审阅 Diff")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.reviewing_proposals = true;
@@ -691,18 +667,16 @@ impl VaultView {
                                         })),
                                 )
                                 .child(
-                                    Button::new("wiki-banner-accept-all")
-                                        .xsmall()
-                                        .outline()
+                                    compact_button("wiki-banner-accept-all")
                                         .label("全部采纳")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.accept_all_proposals(cx);
                                         })),
                                 )
                                 .child(
-                                    Button::new("wiki-banner-discard")
-                                        .xsmall()
-                                        .ghost()
+                                    action_button("wiki-banner-discard")
+                                        .h(px(26.))
+                                        .text_size(fs(12.0))
                                         .label("忽略")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.discard_all_proposals(cx);
@@ -749,9 +723,7 @@ impl VaultView {
                     .child("把零散笔记、报错日志或文档丢进「收件箱」，点击右侧 AI 知识库助手即可自动归档整理、建立双向链接并生成可审阅的 Diff。"),
             )
             .child(
-                Button::new("wiki-empty-capture")
-                    .small()
-                    .primary()
+                primary_button("wiki-empty-capture")
                     .icon(IconName::Inbox)
                     .label("投喂第一条素材")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -804,9 +776,7 @@ impl VaultView {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("capture-cancel")
-                                    .small()
-                                    .outline()
+                                action_button("capture-cancel")
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.capture_open = false;
@@ -815,18 +785,14 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                Button::new("capture-save-only")
-                                    .small()
-                                    .outline()
+                                secondary_button("capture-save-only")
                                     .label("仅存入收件箱")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_raw_capture(false, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("capture-save-ingest")
-                                    .small()
-                                    .primary()
+                                primary_button("capture-save-ingest")
                                     .icon(IconName::Sparkles)
                                     .label("保存并让 AI 整理")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -946,18 +912,14 @@ impl VaultView {
                             .items_center()
                             .gap_2()
                             .child(
-                                Button::new("diff-discard-all")
-                                    .small()
-                                    .outline()
+                                secondary_button("diff-discard-all")
                                     .label("全部拒绝")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.discard_all_proposals(cx);
                                     })),
                             )
                             .child(
-                                Button::new("diff-accept-all")
-                                    .small()
-                                    .primary()
+                                primary_button("diff-accept-all")
                                     .icon(IconName::Check)
                                     .label("全部采纳落盘")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1072,18 +1034,14 @@ impl VaultView {
                                 .items_center()
                                 .gap_1p5()
                                 .child(
-                                    Button::new("diff-reject-one")
-                                        .xsmall()
-                                        .outline()
+                                    compact_button("diff-reject-one")
                                         .label("拒绝此文件")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.reject_proposal(&pid_reject, cx);
                                         })),
                                 )
                                 .child(
-                                    Button::new("diff-accept-one")
-                                        .xsmall()
-                                        .primary()
+                                    compact_primary_button("diff-accept-one")
                                         .disabled(has_secrets)
                                         .label("采纳此文件")
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1221,9 +1179,7 @@ impl VaultView {
                             .when(is_raw && !self.doc_editing, |row| {
                                 let target_path = rel_path.clone();
                                 row.child(
-                                    Button::new("wiki-ingest-current-raw")
-                                        .xsmall()
-                                        .primary()
+                                    compact_primary_button("wiki-ingest-current-raw")
                                         .disabled(self.wiki_ai_running)
                                         .icon(IconName::Sparkles)
                                         .label("AI 整理此素材")
@@ -1240,9 +1196,7 @@ impl VaultView {
                             })
                             .when(!self.doc_editing, |row| {
                                 row.child(
-                                    Button::new("wiki-edit-doc-btn")
-                                        .xsmall()
-                                        .outline()
+                                    compact_button("wiki-edit-doc-btn")
                                         .icon(IconName::PenLine)
                                         .label("编辑")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1252,9 +1206,9 @@ impl VaultView {
                             })
                             .when(self.doc_editing, |row| {
                                 row.child(
-                                    Button::new("wiki-cancel-edit-btn")
-                                        .xsmall()
-                                        .outline()
+                                    action_button("wiki-cancel-edit-btn")
+                                        .h(px(26.))
+                                        .text_size(fs(12.0))
                                         .label("取消")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.doc_editing = false;
@@ -1263,9 +1217,7 @@ impl VaultView {
                                         })),
                                 )
                                 .child(
-                                    Button::new("wiki-save-doc-btn")
-                                        .xsmall()
-                                        .primary()
+                                    compact_primary_button("wiki-save-doc-btn")
                                         .icon(IconName::Save)
                                         .label(if self.doc_dirty { "保存 *" } else { "保存" })
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1277,9 +1229,7 @@ impl VaultView {
                                 let del_path = rel_path.clone();
                                 if confirm_del {
                                     row.child(
-                                        Button::new("wiki-confirm-del-btn")
-                                            .xsmall()
-                                            .danger()
+                                        compact_danger_button("wiki-confirm-del-btn")
                                             .label("确认删除")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.delete_selected_wiki_doc(&del_path, cx);
@@ -1298,9 +1248,9 @@ impl VaultView {
                                 }
                             })
                             .child(
-                                Button::new("wiki-toggle-ai-panel")
-                                    .xsmall()
-                                    .ghost()
+                                action_button("wiki-toggle-ai-panel")
+                                    .h(px(26.))
+                                    .text_size(fs(12.0))
                                     .icon(IconName::Sparkles)
                                     .label(if self.wiki_ai_open {
                                         "收起 AI"
@@ -1621,9 +1571,7 @@ impl VaultView {
                     .flex_wrap()
                     .gap_1p5()
                     .child(
-                        Button::new("wiki-ai-ingest-all")
-                            .xsmall()
-                            .primary()
+                        compact_primary_button("wiki-ai-ingest-all")
                             .disabled(running)
                             .icon(IconName::Sparkles)
                             .label(if raw_count > 0 {
@@ -1642,9 +1590,7 @@ impl VaultView {
                             })),
                     )
                     .child(
-                        Button::new("wiki-ai-lint")
-                            .xsmall()
-                            .outline()
+                        compact_button("wiki-ai-lint")
                             .disabled(running)
                             .icon(IconName::ShieldCheck)
                             .label("知识库体检 (Lint)")
@@ -1739,9 +1685,10 @@ impl VaultView {
                                             )
                                             .when(can_save, |hdr| {
                                                 hdr.child(
-                                                    Button::new(("wiki-save-ans", i))
-                                                        .xsmall()
-                                                        .ghost()
+                                                    action_button(("wiki-save-ans", i))
+                                                        .h(px(24.))
+                                                        .px_2()
+                                                        .text_size(fs(11.0))
                                                         .label("沉淀为 Wiki 页")
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -1819,52 +1766,59 @@ impl VaultView {
                     }),
             )
             .child(
-                // Bottom input composer
+                // Unified Carbon AI composer card matching the main Agent composer surface
                 div()
                     .p_3()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        Input::new(&self.wiki_ai_input)
-                            .h(px(34.0))
-                            .text_size(fs(12.0)),
-                    )
                     .child(
                         div()
+                            .rounded_lg()
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .p_2()
                             .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_1p5()
+                            .flex_col()
+                            .gap_2()
                             .child(
-                                Button::new("wiki-ai-send-query")
-                                    .xsmall()
-                                    .outline()
-                                    .disabled(running)
-                                    .label("基于库问答")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_wiki_ai_prompt(
-                                            WikiAiTaskKind::Query,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
+                                Input::new(&self.wiki_ai_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .h(px(30.0))
+                                    .px_1()
+                                    .text_size(fs(12.5)),
                             )
                             .child(
-                                Button::new("wiki-ai-send-edit")
-                                    .xsmall()
-                                    .primary()
-                                    .disabled(running)
-                                    .label("执行整理/修改")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_wiki_ai_prompt(
-                                            WikiAiTaskKind::Custom,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_1p5()
+                                    .child(
+                                        compact_button("wiki-ai-send-query")
+                                            .disabled(running)
+                                            .label("基于库问答")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit_wiki_ai_prompt(
+                                                    WikiAiTaskKind::Query,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        compact_primary_button("wiki-ai-send-edit")
+                                            .disabled(running)
+                                            .label("执行整理/修改")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit_wiki_ai_prompt(
+                                                    WikiAiTaskKind::Custom,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
                             ),
                     ),
             )

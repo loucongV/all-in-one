@@ -22,9 +22,10 @@ use std::collections::BTreeSet;
 use super::{VaultEvent, VaultView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED,
-    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon,
-    icon_button, matched_dropdown_menu,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    action_button, c, compact_button, compact_danger_button, compact_primary_button, field_input,
+    fs, icon, icon_button, matched_dropdown_menu, primary_button, search_input, secondary_button,
 };
 use crate::views::modals::modal_shadow;
 use crate::views::modals::vault_picker::VaultPickerContext;
@@ -131,9 +132,7 @@ impl VaultView {
                             .items_center()
                             .gap_1p5()
                             .child(
-                                Button::new("secrets-modal-new")
-                                    .small()
-                                    .primary()
+                                primary_button("secrets-modal-new")
                                     .icon(IconName::Plus)
                                     .label("新建凭据")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -190,14 +189,7 @@ impl VaultView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div().p_2p5().pb_2().child(
-                    Input::new(&self.search_input)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, 12.5).text_color(c(TEXT_MUTED))),
-                ),
-            )
+            .child(div().p_2p5().pb_2().child(search_input(&self.search_input)))
             .when(!present_envs.is_empty(), |col| {
                 col.child(
                     div()
@@ -270,9 +262,7 @@ impl VaultView {
                                 )),
                         )
                         .child(
-                            Button::new("secrets-migrate-legacy")
-                                .xsmall()
-                                .outline()
+                            compact_button("secrets-migrate-legacy")
                                 .icon(IconName::BookOpen)
                                 .label("迁移到知识库 (raw/)")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -495,9 +485,7 @@ impl VaultView {
                     )
                     .child(
                         div().pt_1().child(
-                            Button::new("secrets-empty-new")
-                                .small()
-                                .primary()
+                            primary_button("secrets-empty-new")
                                 .icon(IconName::Plus)
                                 .label("新建加密凭据")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -621,55 +609,43 @@ impl VaultView {
             );
         }
 
-        let fill_btn = {
-            let b = Button::new("sec-fill-tty")
-                .xsmall()
-                .icon(IconName::Terminal)
-                .label("填入终端")
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(VaultEvent::FillSecretToTerminal {
-                        entry_id: id_fill.clone(),
-                        submit_enter: true,
-                    });
-                }));
-            if ctx == VaultPickerContext::Terminal {
-                b.primary()
-            } else {
-                b.outline()
-            }
-        };
+        let fill_btn = if ctx == VaultPickerContext::Terminal {
+            compact_primary_button("sec-fill-tty")
+        } else {
+            compact_button("sec-fill-tty")
+        }
+        .icon(IconName::Terminal)
+        .label("填入终端")
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(VaultEvent::FillSecretToTerminal {
+                entry_id: id_fill.clone(),
+                submit_enter: true,
+            });
+        }));
 
-        let ai_btn = {
-            let b = Button::new("sec-attach-ai")
-                .xsmall()
-                .icon(IconName::Sparkles)
-                .label("引用给 AI")
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(VaultEvent::AttachEntryToAgent {
-                        entry: Box::new(entry_agent.clone()),
-                    });
-                }));
-            if ctx == VaultPickerContext::Agent {
-                b.primary()
-            } else {
-                b.outline()
-            }
-        };
+        let ai_btn = if ctx == VaultPickerContext::Agent {
+            compact_primary_button("sec-attach-ai")
+        } else {
+            compact_button("sec-attach-ai")
+        }
+        .icon(IconName::Sparkles)
+        .label("引用给 AI")
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(VaultEvent::AttachEntryToAgent {
+                entry: Box::new(entry_agent.clone()),
+            });
+        }));
 
-        let copy_pwd_btn = {
-            let b = Button::new("sec-quick-copy")
-                .xsmall()
-                .icon(IconName::Copy)
-                .label("复制密码")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.copy_primary_secret(&id_copy_primary, cx);
-                }));
-            if ctx == VaultPickerContext::General {
-                b.primary()
-            } else {
-                b.outline()
-            }
-        };
+        let copy_pwd_btn = if ctx == VaultPickerContext::General {
+            compact_primary_button("sec-quick-copy")
+        } else {
+            compact_button("sec-quick-copy")
+        }
+        .icon(IconName::Copy)
+        .label("复制密码")
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.copy_primary_secret(&id_copy_primary, cx);
+        }));
 
         div()
             .flex_1()
@@ -763,9 +739,7 @@ impl VaultView {
                                     })
                                     .when(confirming_delete, |row| {
                                         row.child(
-                                            Button::new("sec-del-ok")
-                                                .xsmall()
-                                                .danger()
+                                            compact_danger_button("sec-del-ok")
                                                 .label("确认删除")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.delete_entry(&id_del_confirm, cx);
@@ -785,9 +759,7 @@ impl VaultView {
                             .when(entry.has_secret, |row| row.child(fill_btn))
                             .child(ai_btn)
                             .child(
-                                Button::new("sec-copy-ref")
-                                    .xsmall()
-                                    .outline()
+                                compact_button("sec-copy-ref")
                                     .icon(IconName::Link2)
                                     .label("复制 secret://")
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1204,14 +1176,14 @@ impl VaultView {
                             .flex_col()
                             .gap_1()
                             .child(section_heading("凭据名称"))
-                            .child(Input::new(&self.title_input).small()),
+                            .child(field_input(&self.title_input)),
                     )
                     .child(
                         div()
-                            .rounded(px(8.0))
-                            .bg(c(BG_CANVAS))
+                            .rounded(px(6.0))
+                            .bg(c(BG_INPUT))
                             .border_1()
-                            .border_color(c(BORDER_STRONG))
+                            .border_color(c(BORDER_SUBTLE))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -1316,18 +1288,14 @@ impl VaultView {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("ve-cancel")
-                            .small()
-                            .outline()
+                        secondary_button("ve-cancel")
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_secret_editing(cx);
                             })),
                     )
                     .child(
-                        Button::new("ve-save")
-                            .small()
-                            .primary()
+                        primary_button("ve-save")
                             .label(if is_edit { "保存修改" } else { "保存凭据" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_form(window, cx);
@@ -1395,10 +1363,10 @@ impl VaultView {
             .w_full()
             .min_h(px(32.))
             .py_0p5()
-            .rounded(px(7.))
-            .bg(c(BG_CANVAS))
+            .rounded(px(6.))
+            .bg(c(BG_INPUT))
             .border_1()
-            .border_color(c(BORDER_STRONG))
+            .border_color(c(BORDER_SUBTLE))
             .flex()
             .items_center()
             .when(!self.form_tags.is_empty(), |d| d.pl_1p5())
@@ -1480,9 +1448,10 @@ fn inline_field_row(
 
 fn editorial_textarea(state: &Entity<TextareaState>, mono: bool) -> Textarea {
     let mut ta = Textarea::new(state)
-        .bg(c(BG_CANVAS))
-        .rounded(px(7.0))
-        .text_size(fs(12.0));
+        .bg(c(BG_INPUT))
+        .border_color(c(BORDER_SUBTLE))
+        .rounded(px(6.0))
+        .text_size(fs(12.5));
     if mono {
         ta = ta.font_family("JetBrains Mono");
     }
@@ -1496,11 +1465,14 @@ fn compact_attr_button(
     value_color: u32,
 ) -> Button {
     Button::new(id)
-        .outline()
+        .secondary()
         .w_full()
         .h(px(32.0))
         .px_2p5()
-        .rounded(px(7.0))
+        .rounded(px(6.0))
+        .bg(c(BG_INPUT))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
         .child(
             div()
                 .w_full()

@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use aio_workbench::SessionStatus;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyView, App, Context, Div, ElementId, Hsla, IntoElement, ParentElement, Rems, Styled, Window, canvas, div, px, rems, rgb};
+use gpui::{AnyView, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Rems, Styled, Window, canvas, div, px, rems, rgb};
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
+use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
@@ -44,40 +45,119 @@ pub const ACCENT_RED: u32 = 0xEF4444;
 pub const ACCENT_RED_BG: u32 = 0x2C1518;
 
 pub fn apply_button_colors(theme: &mut Theme) {
-    theme.button_primary = c(ACCENT_BLUE_BG);
-    theme.button_primary_hover = c(0x203657);
-    theme.button_primary_active = c(0x25416B);
-    theme.button_primary_foreground = c(0x97C4FF);
-    theme.button_secondary = c(BG_HOVER);
-    theme.button_secondary_hover = c(BG_ACTIVE);
-    theme.button_secondary_active = c(BORDER_STRONG);
-    theme.button_secondary_foreground = c(0xCFD4DD);
-    theme.button_danger = c(ACCENT_RED_BG);
-    theme.button_danger_hover = c(0x421F25);
-    theme.button_danger_active = c(0x53242A);
-    theme.button_danger_foreground = c(0xFF9DA5);
+    theme.shadow = false;
+    // Default / Outline buttons share the subtle Carbon elevated surface instead of hollow wireframes.
+    theme.button = c(BG_CARD);
+    theme.button_hover = c(BG_HOVER);
+    theme.button_active = c(BG_ACTIVE);
+    theme.button_foreground = c(0xD8DCE4);
+    // Primary CTA: crisp JetBrains/Linear cobalt that stands out cleanly without harsh glare.
+    theme.primary = c(0x3574F0);
+    theme.primary_hover = c(0x4682F6);
+    theme.primary_active = c(0x2B62D1);
+    theme.primary_foreground = c(0xF8FAFC);
+    theme.button_primary = c(0x2B67D9);
+    theme.button_primary_hover = c(0x3774E8);
+    theme.button_primary_active = c(0x2458BD);
+    theme.button_primary_foreground = c(0xF8FAFC);
+    // Secondary / subtle buttons: soft elevated Carbon fill with restrained contrast.
+    theme.secondary = c(BG_CARD);
+    theme.secondary_hover = c(BG_HOVER);
+    theme.secondary_active = c(BG_ACTIVE);
+    theme.secondary_foreground = c(0xA6AEBC);
+    theme.button_secondary = c(BG_CARD);
+    theme.button_secondary_hover = c(BG_HOVER);
+    theme.button_secondary_active = c(BG_ACTIVE);
+    theme.button_secondary_foreground = c(0xD6DAE2);
+    // Semantic danger & success buttons: restrained dark tints with crisp legibility.
+    theme.danger = c(0xE0525E);
+    theme.button_danger = c(0x36181D);
+    theme.button_danger_hover = c(0x481F26);
+    theme.button_danger_active = c(0x59262F);
+    theme.button_danger_foreground = c(0xFF9EA6);
     theme.button_success = c(ACCENT_GREEN_BG);
     theme.button_success_hover = c(0x173B29);
     theme.button_success_active = c(0x1C4934);
     theme.button_success_foreground = c(0x86E3AD);
-    // Ghost buttons inherit the secondary foreground and accent hover colors.
-    theme.secondary_foreground = c(0xB1B8C4);
+    // Ghost buttons and menu items inherit accent hover surface and primary text.
+    theme.accent = c(BG_HOVER);
     theme.accent_foreground = c(TEXT_PRIMARY);
 }
 
 /// Applies refined Carbon dark styling to all `gpui-component` inputs, textareas, and popovers
 /// globally: removes the thick muddy outer focus halo in favor of a crisp 1px accent border,
-/// lowers placeholder contrast, and harmonizes surface depth and corner radii.
+/// calibrates the dark recessed input surface and hairline border, and unifies corner radii at 6px.
 pub fn apply_input_theme(theme: &mut Theme) {
     theme.focus_ring = false;
-    theme.radius = px(7.0);
+    theme.radius = px(6.0);
     theme.colors.background = c(BG_CANVAS);
     theme.colors.border = c(BORDER_SUBTLE);
-    theme.colors.input = c(0x2A2E37);
+    theme.colors.input = c(0x242832);
     theme.colors.ring = c(ACCENT_BLUE);
-    theme.colors.popover = c(BG_PANEL);
+    theme.colors.popover = c(0x181A20);
     theme.colors.popover_foreground = c(TEXT_PRIMARY);
-    theme.colors.muted_foreground = c(0x5C6370);
+    theme.colors.muted_foreground = c(0x646C7A);
+}
+
+/// Primary CTA button (`28px` height, cobalt accent fill, crisp white label).
+pub fn primary_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .primary()
+        .h(px(28.))
+        .px_3()
+        .rounded(px(6.))
+        .text_size(fs(12.5))
+}
+
+/// Secondary Carbon button (`28px` height, subtle `BG_CARD` fill + hairline border).
+pub fn secondary_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .secondary()
+        .h(px(28.))
+        .px_3()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .text_size(fs(12.5))
+}
+
+/// Compact toolbar secondary button (`26px` height, generous padding for CJK labels).
+pub fn compact_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .secondary()
+        .h(px(26.))
+        .px_2p5()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .text_size(fs(12.0))
+}
+
+/// Compact toolbar primary button (`26px` height, cobalt accent fill).
+pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .primary()
+        .h(px(26.))
+        .px_2p5()
+        .rounded(px(6.))
+        .text_size(fs(12.0))
+}
+
+/// Compact inline danger button (`26px` height, restrained crimson tint + hairline border).
+pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .xsmall()
+        .danger()
+        .h(px(26.))
+        .px_2p5()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c(0x52232B))
+        .text_size(fs(12.0))
 }
 
 /// Labeled ghost action button (`28px` height with horizontal text padding).
@@ -89,6 +169,7 @@ pub fn action_button(id: impl Into<ElementId>) -> Button {
         .h(px(28.))
         .px_2p5()
         .rounded(px(6.))
+        .text_size(fs(12.5))
 }
 
 /// Square ghost icon-only button (`28x28`, zero horizontal padding) so the icon is centered
@@ -101,6 +182,32 @@ pub fn icon_button(id: impl Into<ElementId>) -> Button {
         .h(px(28.))
         .px_0()
         .rounded(px(6.))
+}
+
+/// Unified Carbon recessed search input (`30px` height, subtle hairline border, clear button).
+pub fn search_input(state: &Entity<InputState>) -> Input {
+    Input::new(state)
+        .small()
+        .h(px(30.))
+        .px_2p5()
+        .rounded(px(6.))
+        .bg(c(BG_INPUT))
+        .border_color(c(BORDER_SUBTLE))
+        .text_size(fs(12.5))
+        .cleanable(true)
+        .prefix(icon(IconName::Search, 12.5).text_color(c(TEXT_MUTED)))
+}
+
+/// Unified Carbon form text input (`32px` height, recessed `BG_INPUT` fill + hairline border).
+pub fn field_input(state: &Entity<InputState>) -> Input {
+    Input::new(state)
+        .small()
+        .h(px(32.))
+        .px_2p5()
+        .rounded(px(6.))
+        .bg(c(BG_INPUT))
+        .border_color(c(BORDER_SUBTLE))
+        .text_size(fs(12.5))
 }
 
 // Layout Metrics

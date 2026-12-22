@@ -17,8 +17,8 @@ use gpui_component::menu::PopupMenuItem;
 use gpui_component::text::TextView;
 
 use crate::theme::{
-    ACCENT_BLUE, BG_ACTIVE, BG_CANVAS, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG,
-    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, matched_dropdown_menu, tip,
+    ACCENT_BLUE, BG_ACTIVE, BG_CANVAS, BG_CHROME, BG_HOVER, BORDER_SUBTLE, EDITOR_BG, IconName,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, matched_dropdown_menu, tip,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -314,7 +314,7 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
         .border_color(if focused {
             c(ACCENT_BLUE)
         } else {
-            c(BORDER_STRONG)
+            c(BORDER_SUBTLE)
         })
         .overflow_hidden()
         .flex()
@@ -324,6 +324,7 @@ pub fn render_markdown_toolbar_editor<V: 'static>(
             div()
                 .h(px(38.0))
                 .px_2p5()
+                .bg(c(BG_CHROME))
                 .border_b_1()
                 .border_color(c(BORDER_SUBTLE))
                 .flex_shrink_0()
