@@ -267,7 +267,8 @@ impl WorkbenchService {
     }
 
     pub fn agent_report_for_env(&self, kind: AgentKind, env: &ExecutionEnv) -> AgentReport {
-        if let Some(report) = self
+        let project_cached = self.cached_project_report_for_env(kind, env);
+        if let Some(mut report) = self
             .agents
             .env_reports
             .read()
@@ -276,10 +277,44 @@ impl WorkbenchService {
             .cloned()
             && (report.probing || report.health.version.is_some() || report.health.error.is_some())
         {
+            if report.health.signed_in.is_none()
+                && let Some(proj) = project_cached
+                && proj.health.signed_in.is_some()
+                && (report.health.binary_path.is_none()
+                    || proj.health.binary_path.is_none()
+                    || report.health.binary_path == proj.health.binary_path)
+            {
+                report.health.signed_in = proj.health.signed_in;
+                if report.health.tier_name.is_none() {
+                    report.health.tier_name = proj.health.tier_name;
+                }
+            }
             return report;
         }
-        self.cached_project_report_for_env(kind, env)
-            .unwrap_or_default()
+        project_cached.unwrap_or_default()
+    }
+
+    /// Caches a verified environment-level installation and login result (e.g. from Onboarding)
+    /// so reopening Settings or the onboarding wizard immediately reflects the known auth state.
+    pub fn record_env_auth_status(
+        &self,
+        kind: AgentKind,
+        env: &ExecutionEnv,
+        binary_path: String,
+        version: Option<String>,
+        signed_in: Option<bool>,
+    ) {
+        let mut reports = self.agents.env_reports.write().unwrap();
+        let slot = reports.entry((kind, env.clone())).or_default();
+        slot.health.installed = true;
+        slot.health.binary_path = Some(binary_path);
+        if version.is_some() {
+            slot.health.version = version;
+        }
+        if signed_in.is_some() {
+            slot.health.signed_in = signed_in;
+        }
+        slot.health.error = None;
     }
 
     pub fn save_agent_settings(&self, settings: AgentSettings) -> Result<()> {

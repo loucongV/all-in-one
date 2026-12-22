@@ -184,6 +184,7 @@ impl AioApp {
                     return;
                 }
                 app.onboarding.probing = false;
+                let mut needs_auth_check = Vec::new();
                 for probe in results {
                     let kind = probe.kind;
                     let cached_signed_in = app
@@ -194,7 +195,13 @@ impl AioApp {
                     app.onboarding.apply_quick_probe(&env, probe);
                     if app.onboarding.card(kind).phase == InstallPhase::Installed {
                         app.onboarding.card_mut(kind).signed_in = cached_signed_in;
+                        if cached_signed_in.is_none() {
+                            needs_auth_check.push(kind);
+                        }
                     }
+                }
+                for kind in needs_auth_check {
+                    app.check_onboarding_agent_auth(kind, env.clone(), true, cx);
                 }
                 cx.notify();
             });
@@ -327,7 +334,7 @@ impl AioApp {
                 cx,
             );
         }
-        self.check_onboarding_agent_auth(kind, env.clone(), cx);
+        self.check_onboarding_agent_auth(kind, env.clone(), true, cx);
     }
 
     /// Launches `<binary> login` inside All-in-One's built-in interactive terminal for `kind`.
@@ -355,17 +362,20 @@ impl AioApp {
     }
 
     /// Runs the provider's lightweight login/health check for `kind` in `env` and updates the
-    /// onboarding card's `signed_in` status badge.
+    /// onboarding row's `signed_in` status badge. When `silent` is `true` (automatic check on
+    /// probe), avoids showing toast noise.
     pub fn check_onboarding_agent_auth(
         &mut self,
         kind: AgentKind,
         env: ExecutionEnv,
+        silent: bool,
         cx: &mut Context<Self>,
     ) {
         let binary = self.onboarding.card(kind).binary_path.clone();
         self.onboarding.card_mut(kind).checking_auth = true;
         let service = self.service.clone();
         let runtime = service.runtime().clone();
+        let expected_env = env.clone();
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
@@ -383,7 +393,7 @@ impl AioApp {
                         cwd: &cwd,
                     };
                     let _ = tokio::time::timeout(
-                        Duration::from_secs(20),
+                        Duration::from_secs(30),
                         service.provider(kind).probe(target, &mut report),
                     )
                     .await;
@@ -393,16 +403,28 @@ impl AioApp {
 
             let _ = this.update(cx, |app, cx| {
                 let card = app.onboarding.card_mut(kind);
+                // Ignore stale results if the user switched target environment while probing.
+                if card.env != expected_env {
+                    return;
+                }
                 card.checking_auth = false;
                 if let Ok(Ok((bin, signed_in, version))) = result {
-                    card.binary_path = Some(bin);
+                    card.binary_path = Some(bin.clone());
                     if version.is_some() {
-                        card.version = version;
+                        card.version = version.clone();
                     }
                     card.signed_in = signed_in;
+                    app.service
+                        .record_env_auth_status(kind, &expected_env, bin, version, signed_in);
                     if signed_in == Some(true) {
-                        app.onboarding.login_terminal_kind = None;
-                        app.show_toast(format!("{} 已完成登录并就绪", kind.name()), cx);
+                        if app.onboarding.login_terminal_kind == Some(kind) {
+                            app.onboarding.login_terminal_kind = None;
+                        }
+                        if !silent {
+                            app.show_toast(format!("{} 已完成登录并就绪", kind.name()), cx);
+                        }
+                    } else if !silent && signed_in == Some(false) {
+                        app.show_toast(format!("{} 尚未登录，请点击「登录」完成授权", kind.name()), cx);
                     }
                 }
                 cx.notify();
@@ -883,7 +905,12 @@ impl AioApp {
                                         .disabled(checking_auth)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let env = this.onboarding.env.clone();
-                                            this.check_onboarding_agent_auth(login_kind, env, cx);
+                                            this.check_onboarding_agent_auth(
+                                                login_kind,
+                                                env,
+                                                false,
+                                                cx,
+                                            );
                                         })),
                                 )
                                 .child(
@@ -1093,6 +1120,17 @@ impl AioApp {
                                 .child("已就绪"),
                         )
                         .into_any_element()
+                } else if card.checking_auth {
+                    div()
+                        .h(px(26.0))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(fs(11.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child("验证登录…")
+                        .into_any_element()
                 } else {
                     div()
                         .flex()
@@ -1103,10 +1141,9 @@ impl AioApp {
                                 "onboarding-check-auth-{}",
                                 kind.id()
                             )))
-                            .label(if card.checking_auth { "检测中" } else { "检测" })
-                            .disabled(card.checking_auth)
+                            .label(if card.signed_in.is_none() { "重检" } else { "检测" })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.check_onboarding_agent_auth(kind, auth_env.clone(), cx);
+                                this.check_onboarding_agent_auth(kind, auth_env.clone(), false, cx);
                             })),
                         )
                         .child(
