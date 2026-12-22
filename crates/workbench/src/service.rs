@@ -2881,4 +2881,38 @@ mod tests {
         svc.remove_session(&w1.id, true).await.unwrap();
         assert_eq!(svc.worktree_shared_count(&w2.id), 1);
     }
+
+    #[tokio::test]
+    async fn env_report_reuses_workspace_probe_cache_without_reprobing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).unwrap();
+        let project = svc
+            .add_project(
+                "demo".into(),
+                dir.path().to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .unwrap();
+
+        let mut cached = aio_agent::AgentReport::default();
+        cached.health.installed = true;
+        cached.health.version = Some("1.2.3".into());
+        cached.health.binary_path = Some("/usr/local/bin/agy".into());
+        cached.health.signed_in = Some(true);
+        svc.seed_report_for_test(AgentKind::Agy, Some(project.id.clone()), cached);
+
+        let via_env = svc.agent_report_for_env(AgentKind::Agy, &ExecutionEnv::Local);
+        assert_eq!(via_env.health.version.as_deref(), Some("1.2.3"));
+        assert_eq!(
+            via_env.health.binary_path.as_deref(),
+            Some("/usr/local/bin/agy")
+        );
+
+        // Non-forced env refresh must short-circuit and backfill `env_reports` without entering `probing`.
+        svc.refresh_agent_for_env(AgentKind::Agy, ExecutionEnv::Local, false);
+        let after = svc.agent_report_for_env(AgentKind::Agy, &ExecutionEnv::Local);
+        assert!(!after.probing);
+        assert_eq!(after.health.version.as_deref(), Some("1.2.3"));
+    }
 }

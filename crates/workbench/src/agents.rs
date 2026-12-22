@@ -194,13 +194,53 @@ impl WorkbenchService {
             .unwrap_or_default()
     }
 
+    fn cached_project_report_for_env(
+        &self,
+        kind: AgentKind,
+        env: &ExecutionEnv,
+    ) -> Option<AgentReport> {
+        let matching_projects: std::collections::HashSet<String> = self
+            .list_projects()
+            .into_iter()
+            .filter(|p| &p.env == env)
+            .map(|p| p.id)
+            .collect();
+        let reports = self.agents.reports.read().unwrap();
+        let mut fallback_error: Option<AgentReport> = None;
+        for ((k, pid), report) in reports.iter() {
+            if *k != kind {
+                continue;
+            }
+            let same_env = match pid {
+                Some(id) => matching_projects.contains(id),
+                None => matches!(env, ExecutionEnv::Local),
+            };
+            if !same_env {
+                continue;
+            }
+            if report.health.version.is_some() {
+                return Some(report.clone());
+            }
+            if fallback_error.is_none() && report.health.error.is_some() {
+                fallback_error = Some(report.clone());
+            }
+        }
+        fallback_error
+    }
+
     pub fn agent_report_for_env(&self, kind: AgentKind, env: &ExecutionEnv) -> AgentReport {
-        self.agents
+        if let Some(report) = self
+            .agents
             .env_reports
             .read()
             .unwrap()
             .get(&(kind, env.clone()))
             .cloned()
+            && (report.probing || report.health.version.is_some() || report.health.error.is_some())
+        {
+            return report;
+        }
+        self.cached_project_report_for_env(kind, env)
             .unwrap_or_default()
     }
 
@@ -356,13 +396,22 @@ impl WorkbenchService {
             if report.health.signed_in == Some(true) && report.health.tier_name.is_none() {
                 report.health.tier_name = previous.health.tier_name.take();
             }
-            *previous = report;
+            *previous = report.clone();
+            drop(reports);
+            {
+                let mut env_reports = this.agents.env_reports.write().unwrap();
+                let env_slot = env_reports.entry((kind, env.clone())).or_default();
+                if !env_slot.probing {
+                    *env_slot = report;
+                }
+            }
             let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
         });
     }
 
-    /// Probes an agent inside an arbitrary `ExecutionEnv` (e.g. Local or a WSL distro in Settings)
-    /// without requiring a project to be created in that environment first.
+    /// Runs a lightweight CLI availability & version check for Settings inside an arbitrary
+    /// `ExecutionEnv` (Local or WSL), reusing any cached workspace probe in the same environment
+    /// and avoiding slow remote quota / `/tmp` MCP probing.
     pub fn refresh_agent_for_env(
         self: &Arc<Self>,
         kind: AgentKind,
@@ -373,6 +422,9 @@ impl WorkbenchService {
             return;
         };
         let scope = (kind, env.clone());
+        let cached_from_project = (!force)
+            .then(|| self.cached_project_report_for_env(kind, &env))
+            .flatten();
         {
             let mut reports = self.agents.env_reports.write().unwrap();
             let report = reports.entry(scope.clone()).or_default();
@@ -381,13 +433,12 @@ impl WorkbenchService {
             {
                 return;
             }
+            if let Some(cached) = cached_from_project {
+                *report = cached;
+                return;
+            }
             report.probing = true;
         }
-        let cwd = if env.is_wsl() {
-            "/tmp".to_string()
-        } else {
-            ".".to_string()
-        };
         let this = self.clone();
         self.runtime.spawn(async move {
             let mut report = AgentReport::default();
@@ -398,21 +449,12 @@ impl WorkbenchService {
                 ensure!(version.success(), "{} --version 失败", kind.name());
                 report.health.installed = true;
                 report.health.version = version.stdout.split_whitespace().last().map(str::to_owned);
-                this.provider(kind)
-                    .probe(
-                        Target {
-                            env: &env,
-                            binary: &binary,
-                            cwd: &cwd,
-                        },
-                        &mut report,
-                    )
-                    .await
+                Ok::<(), anyhow::Error>(())
             };
-            match tokio::time::timeout(Duration::from_secs(30), probe).await {
+            match tokio::time::timeout(Duration::from_secs(10), probe).await {
                 Ok(Ok(())) => (),
                 Ok(Err(err)) => report.health.error = Some(err.to_string()),
-                Err(_) => report.health.error = Some("探测超时，请重试".into()),
+                Err(_) => report.health.error = Some("检测超时，请重试".into()),
             }
             let settings = this.agents.settings.read().unwrap();
             let active = &settings.agents[&kind];
@@ -423,11 +465,26 @@ impl WorkbenchService {
             let Some(previous) = reports.get_mut(&scope) else {
                 return;
             };
-            if report.health.signed_in == Some(true) && report.health.tier_name.is_none() {
+            if report.health.installed && previous.health.binary_path == report.health.binary_path {
+                report.health.signed_in = previous.health.signed_in;
                 report.health.tier_name = previous.health.tier_name.take();
             }
             *previous = report;
             let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_report_for_test(
+        &self,
+        kind: AgentKind,
+        project_id: Option<String>,
+        report: AgentReport,
+    ) {
+        self.agents
+            .reports
+            .write()
+            .unwrap()
+            .insert((kind, project_id), report);
     }
 }

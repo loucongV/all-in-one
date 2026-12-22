@@ -1,12 +1,11 @@
 mod cli_picker;
 
-use aio_agent::{AgentKind, AgentReport, SelectOption};
+use aio_agent::{AgentKind, SelectOption};
 use aio_platform::ExecutionEnv;
 use aio_workbench::{AgentConfig, AgentSettings};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
-    relative,
 };
 use gpui_component::{
     Disableable, Sizable,
@@ -95,7 +94,8 @@ impl AioApp {
         let env = self.current_project_env();
         self.editor.env = env.clone();
         for enabled in self.service.agent_settings().enabled() {
-            self.service.refresh_agent_for_env(enabled, env.clone(), true);
+            self.service
+                .refresh_agent_for_env(enabled, env.clone(), false);
         }
         self.edit_agent(kind, window, cx);
     }
@@ -111,7 +111,8 @@ impl AioApp {
         }
         self.editor.env = env.clone();
         for enabled in self.service.agent_settings().enabled() {
-            self.service.refresh_agent_for_env(enabled, env.clone(), true);
+            self.service
+                .refresh_agent_for_env(enabled, env.clone(), false);
         }
         let kind = self.editor.kind;
         self.edit_agent(kind, window, cx);
@@ -129,7 +130,21 @@ impl AioApp {
         self.editor.model.update(cx, |input, cx| {
             input.set_value(config.model.clone().unwrap_or_default(), window, cx)
         });
-        self.detect_cli(cx);
+        // Reuse cached CLI binary path from the current environment report when available so
+        // switching cards or re-entering Settings does not spawn redundant path lookups.
+        let cached_binary = self
+            .service
+            .agent_report_for_env(kind, &env)
+            .health
+            .binary_path;
+        if self.editor.path.is_none()
+            && let Some(path) = cached_binary
+        {
+            self.editor.detection_id += 1;
+            self.editor.detected = Some(Ok(path));
+        } else {
+            self.detect_cli(cx);
+        }
         cx.notify();
     }
 
@@ -402,7 +417,6 @@ impl AioApp {
         let kind = self.editor.kind;
         let env = self.editor.env();
         let config = &settings.agents[&kind];
-        let project = self.current_scope().1;
         let report = self.service.agent_report_for_env(kind, &env);
         let protocol = self.service.provider(kind).protocol();
         let version = report
@@ -440,15 +454,25 @@ impl AioApp {
                 let enabled = settings.agents[&agent].enabled;
                 let rpt = self.service.agent_report_for_env(agent, &env);
                 let selected = kind == agent;
-                let status = if enabled { rpt.state() } else { "已停用" };
-                let dot_col = if !enabled {
-                    TEXT_MUTED
+                let (status, dot_col) = if !enabled {
+                    ("已停用", TEXT_MUTED)
                 } else if rpt.probing {
-                    ACCENT_BLUE
-                } else if rpt.ready() {
-                    ACCENT_GREEN
+                    ("检测中", ACCENT_BLUE)
+                } else if rpt.health.error.is_some() {
+                    (
+                        if rpt.health.installed {
+                            "连接异常"
+                        } else {
+                            "未安装或路径无效"
+                        },
+                        ACCENT_RED,
+                    )
+                } else if rpt.health.signed_in == Some(false) {
+                    ("未登录", ACCENT_AMBER)
+                } else if rpt.health.installed {
+                    ("已就绪", ACCENT_GREEN)
                 } else {
-                    ACCENT_AMBER
+                    ("未检测", TEXT_MUTED)
                 };
                 div()
                     .id(SharedString::from(format!("provider-card-{}", agent.id())))
@@ -538,12 +562,12 @@ impl AioApp {
         };
 
         let refresh = (config.enabled && problem.is_none()).then(|| {
-            Button::new("refresh-native")
+            Button::new("refresh-cli-status")
                 .xsmall()
                 .ghost()
                 .icon(IconName::RefreshCw)
-                .accessibility_label("刷新环境与用量")
-                .tooltip("刷新环境与用量")
+                .accessibility_label("重新检测 CLI 状态")
+                .tooltip("重新检测 CLI 状态")
                 .loading(report.probing)
                 .disabled(report.probing)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh_settings_agent(cx)))
@@ -596,6 +620,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2p5()
+                    .when_some(refresh, |d, button| d.child(button))
                     .when(is_default, |d| {
                         d.child(
                             div()
@@ -784,7 +809,45 @@ impl AioApp {
                     .child(provider_header)
                     .child(self.general_settings(config, path_changed, cx)),
             )
-            .child(self.native_details(config.enabled, project.as_deref(), report, refresh));
+            .child(
+                div()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(crate::theme::fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("配额与 MCP 随当前项目实时生效，支持对话中 /usage、/mcp 快速查看"),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("settings-open-usage")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("查看配额")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_usage_modal(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-open-mcp")
+                                    .xsmall()
+                                    .ghost()
+                                    .label("查看 MCP")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_mcp_modal(cx);
+                                    })),
+                            ),
+                    ),
+            );
 
         div()
             .flex_1()
@@ -1226,137 +1289,6 @@ impl AioApp {
                 )
             })
     }
-
-    fn native_details(
-        &self,
-        enabled: bool,
-        project: Option<&str>,
-        report: AgentReport,
-        refresh: Option<Button>,
-    ) -> impl IntoElement + use<> {
-        let mut commands = self.service.agent_commands(self.editor.kind, project);
-        commands.extend(report.commands);
-        commands.extend(crate::app_view::default_meta_commands());
-        commands.extend(super::commands::agent_actions(
-            self.service.provider(self.editor.kind).commands(),
-            false,
-        ));
-        commands.sort_by(|a, b| a.name.cmp(&b.name));
-        commands.dedup_by(|a, b| a.name == b.name);
-        let groups = report.quota.map(|q| q.groups).unwrap_or_default();
-        let empty = if report.probing {
-            "正在探测…"
-        } else if !enabled {
-            "启用后可探测"
-        } else {
-            "暂无可用数据"
-        };
-        let health = &report.health;
-        let state = if !enabled {
-            "已停用"
-        } else if health.signed_in == Some(true) {
-            "已登录"
-        } else if health.signed_in == Some(false) {
-            "未登录"
-        } else {
-            empty
-        };
-        let environment_header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child("原生环境与配额")
-            .when_some(refresh, |d, button| d.child(button));
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .children(
-                report
-                    .warnings
-                    .into_iter()
-                    .map(|warning| div().text_color(c(ACCENT_AMBER)).child(warning)),
-            )
-            .child(
-                section(environment_header)
-                    .child(hint(format!(
-                        "配置目录  {}",
-                        report.config_dir.as_deref().unwrap_or("—")
-                    )))
-                    .child(hint(format!(
-                        "账户  {}",
-                        health.tier_name.as_deref().unwrap_or(state)
-                    )))
-                    .when(groups.is_empty(), |d| {
-                        d.child(hint(format!("配额  {empty}")))
-                    })
-                    .children(groups.into_iter().map(|group| {
-                        div().flex().flex_col().gap_2().child(group.name).children(
-                            group.buckets.into_iter().map(|bucket| {
-                                let remaining = bucket.remaining_fraction.clamp(0., 1.) as f32;
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(hint(format!(
-                                        "{} · 剩余 {:.0}%",
-                                        bucket.name,
-                                        remaining * 100.
-                                    )))
-                                    .child(div().h(px(4.)).rounded_full().bg(c(BG_ACTIVE)).child(
-                                        div().h_full().w(relative(remaining)).rounded_full().bg(c(
-                                            if remaining < 0.15 {
-                                                ACCENT_AMBER
-                                            } else {
-                                                ACCENT_GREEN
-                                            },
-                                        )),
-                                    ))
-                            }),
-                        )
-                    })),
-            )
-            .child(
-                section(format!("MCP 服务器 · {}", report.servers.len()))
-                    .when(report.servers.is_empty(), |d| d.child(hint(empty)))
-                    .children(report.servers.into_iter().map(|server| {
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(server.name)
-                            .child(hint(format!(
-                                "{} · {} · {}",
-                                server.transport, server.source, server.target
-                            )))
-                    })),
-            )
-            .child(
-                section(format!("Skills 与斜杠命令 · {}", commands.len()))
-                    .when(commands.is_empty(), |d| {
-                        d.child(hint(if enabled && !report.probing {
-                            "暂无命令，部分命令需要先连接会话。"
-                        } else {
-                            empty
-                        }))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(commands.into_iter().map(|command| {
-                                let name = crate::app_view::command_text(&command.name);
-                                div()
-                                    .rounded_md()
-                                    .px_2()
-                                    .py_1()
-                                    .bg(c(BG_ACTIVE))
-                                    .child(name)
-                            })),
-                    ),
-            )
-    }
 }
 
 fn path_tooltip(path: String) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
@@ -1400,25 +1332,6 @@ fn setting_row(
 
 fn row_divider() -> gpui::Div {
     div().mx_4().h_px().bg(c(BORDER_SUBTLE))
-}
-
-fn section(title: impl IntoElement) -> gpui::Div {
-    div()
-        .w_full()
-        .p_4()
-        .bg(c(BG_PANEL))
-        .rounded_xl()
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .flex()
-        .flex_col()
-        .gap_2p5()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(title),
-        )
 }
 
 fn hint(text: impl Into<String>) -> gpui::Div {
