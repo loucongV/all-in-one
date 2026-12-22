@@ -110,19 +110,6 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.5))
 }
 
-/// Secondary Carbon button (`28px` height, subtle `BG_CARD` fill + hairline border).
-pub fn secondary_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .small()
-        .secondary()
-        .h(px(28.))
-        .px_3()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .text_size(fs(12.5))
-}
-
 /// Compact toolbar ghost button (`26px` height, matches `compact_button` baseline).
 pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)

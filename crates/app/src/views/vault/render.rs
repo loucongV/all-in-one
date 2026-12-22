@@ -25,8 +25,8 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED,
     ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, compact_danger_button, field_input, fs, icon, icon_button, primary_button,
-    search_input, secondary_button,
+    action_button, c, compact_button, compact_danger_button, compact_ghost_button,
+    compact_primary_button, field_input, fs, icon, icon_button, search_input,
 };
 use crate::views::modals::modal_shadow;
 use crate::views::modals::vault_picker::VaultPickerContext;
@@ -141,7 +141,7 @@ impl VaultView {
                             .items_center()
                             .gap_2()
                             .child(
-                                secondary_button("secrets-modal-new")
+                                compact_button("secrets-modal-new")
                                     .icon(IconName::Plus)
                                     .label("新建")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -167,7 +167,7 @@ impl VaultView {
                     .flex()
                     .overflow_hidden()
                     .child(self.render_modal_left_list(cx))
-                    .child(self.render_modal_right_pane(ctx, cx)),
+                    .child(self.render_modal_right_pane(cx)),
             )
             .child(
                 // Whisper-quiet footer spanning full modal width
@@ -457,16 +457,12 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_modal_right_pane(
-        &self,
-        ctx: VaultPickerContext,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_modal_right_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.editing {
             return self.render_modal_secret_form(cx);
         }
         if let Some(entry) = self.selected_secret() {
-            return self.render_modal_secret_detail(&entry, ctx, cx);
+            return self.render_modal_secret_detail(&entry, cx);
         }
         self.render_modal_empty_pane(cx)
     }
@@ -519,7 +515,7 @@ impl VaultView {
                     )
                     .child(
                         div().pt_1().child(
-                            primary_button("secrets-empty-new")
+                            compact_primary_button("secrets-empty-new")
                                 .icon(IconName::Plus)
                                 .label("新建")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -534,7 +530,6 @@ impl VaultView {
     fn render_modal_secret_detail(
         &self,
         entry: &VaultEntry,
-        ctx: VaultPickerContext,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_encrypted = entry.kind == VaultEntryKind::Secret;
@@ -549,12 +544,9 @@ impl VaultView {
         let id_pin = entry.id.clone();
         let id_del = entry.id.clone();
         let id_del_confirm = entry.id.clone();
-        let id_fill = entry.id.clone();
         let id_reveal = entry.id.clone();
         let entry_edit = entry.clone();
-        let entry_agent = entry.clone();
         let entry_copy = entry.clone();
-        let entry_copy_card = entry.clone();
         let title_for_ref = entry.title.clone();
 
         let env_badge = entry.env.map(|env| {
@@ -566,73 +558,6 @@ impl VaultView {
             entry.has_secret
         } else {
             !entry.content.is_empty()
-        };
-
-        let copy_btn = if ctx == VaultPickerContext::General {
-            primary_button("sec-quick-copy")
-        } else {
-            secondary_button("sec-quick-copy")
-        }
-        .icon(IconName::Copy)
-        .label(if is_encrypted { "复制密码" } else { "复制内容" })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.copy_entry_value(&entry_copy, cx);
-        }));
-
-        let fill_btn = if ctx == VaultPickerContext::Terminal {
-            primary_button("sec-fill-tty")
-        } else {
-            secondary_button("sec-fill-tty")
-        }
-        .icon(IconName::Terminal)
-        .label("填入终端")
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(VaultEvent::FillSecretToTerminal {
-                entry_id: id_fill.clone(),
-                submit_enter: is_encrypted,
-            });
-        }));
-
-        let ai_btn = if ctx == VaultPickerContext::Agent {
-            primary_button("sec-attach-ai")
-        } else {
-            secondary_button("sec-attach-ai")
-        }
-        .icon(IconName::Sparkles)
-        .label("引用给 AI")
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(VaultEvent::AttachEntryToAgent {
-                entry: Box::new(entry_agent.clone()),
-            });
-        }));
-
-        let action_buttons: Vec<AnyElement> = match ctx {
-            VaultPickerContext::Agent => {
-                let mut btns = vec![ai_btn.into_any_element()];
-                if has_value {
-                    btns.push(copy_btn.into_any_element());
-                    btns.push(fill_btn.into_any_element());
-                }
-                btns
-            }
-            VaultPickerContext::Terminal => {
-                let mut btns = Vec::new();
-                if has_value {
-                    btns.push(fill_btn.into_any_element());
-                    btns.push(copy_btn.into_any_element());
-                }
-                btns.push(ai_btn.into_any_element());
-                btns
-            }
-            VaultPickerContext::General => {
-                let mut btns = Vec::new();
-                if has_value {
-                    btns.push(copy_btn.into_any_element());
-                    btns.push(fill_btn.into_any_element());
-                }
-                btns.push(ai_btn.into_any_element());
-                btns
-            }
         };
 
         // Optional legacy supplementary fields (preserved only if previously saved)
@@ -711,171 +636,149 @@ impl VaultView {
             .flex_col()
             .overflow_hidden()
             .child(
-                // Hero header
+                // Compact single-row hero header
                 div()
                     .px_6()
-                    .pt_5()
-                    .pb_4()
+                    .py_4()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex_shrink_0()
                     .flex()
-                    .flex_col()
-                    .gap_4()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_start()
-                            .justify_between()
+                            .items_center()
                             .gap_3()
+                            .child(
+                                div()
+                                    .size(px(36.0))
+                                    .flex_shrink_0()
+                                    .rounded_lg()
+                                    .bg(c(BG_PANEL))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if is_encrypted {
+                                        icon(IconName::Lock, 15.5).text_color(c(ACCENT_AMBER))
+                                    } else {
+                                        icon(IconName::Terminal, 15.5).text_color(c(ACCENT_BLUE))
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .size(px(40.0))
-                                            .flex_shrink_0()
-                                            .rounded_xl()
-                                            .bg(c(BG_PANEL))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(if is_encrypted {
-                                                icon(IconName::Lock, 17.0)
-                                                    .text_color(c(ACCENT_AMBER))
-                                            } else {
-                                                icon(IconName::Terminal, 17.0)
-                                                    .text_color(c(ACCENT_BLUE))
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_size(fs(16.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child(entry.title.clone()),
-                                                    )
-                                                    .when_some(
-                                                        env_badge,
-                                                        |row, (lbl, bg, border, fg)| {
-                                                            row.child(
-                                                                div()
-                                                                    .px_2()
-                                                                    .py(px(1.0))
-                                                                    .rounded_full()
-                                                                    .bg(c(bg))
-                                                                    .border_1()
-                                                                    .border_color(c(border))
-                                                                    .text_size(fs(10.0))
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(c(fg))
-                                                                    .child(lbl),
-                                                            )
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(if is_encrypted {
-                                                        div()
-                                                            .px_1p5()
-                                                            .py(px(1.0))
-                                                            .rounded_md()
-                                                            .bg(c(ACCENT_AMBER_BG))
-                                                            .border_1()
-                                                            .border_color(c(0x4A3A18))
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap_1()
-                                                            .text_size(fs(10.5))
-                                                            .text_color(c(ACCENT_AMBER))
-                                                            .child(icon(IconName::Lock, 10.0))
-                                                            .child("系统加密保管")
-                                                            .into_any_element()
-                                                    } else {
-                                                        div()
-                                                            .text_size(fs(11.5))
-                                                            .text_color(c(TEXT_MUTED))
-                                                            .child("明文片段")
-                                                            .into_any_element()
-                                                    }),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
+                                    .flex_col()
                                     .gap_0p5()
                                     .child(
-                                        icon_button("sec-pin")
-                                            .icon(IconName::Pin)
-                                            .tooltip(if entry.pinned { "取消置顶" } else { "置顶" })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_pin(&id_pin, cx);
-                                            })),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(fs(15.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(entry.title.clone()),
+                                            )
+                                            .when_some(env_badge, |row, (lbl, bg, border, fg)| {
+                                                row.child(
+                                                    div()
+                                                        .px_2()
+                                                        .py(px(1.0))
+                                                        .rounded_full()
+                                                        .bg(c(bg))
+                                                        .border_1()
+                                                        .border_color(c(border))
+                                                        .text_size(fs(10.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(c(fg))
+                                                        .child(lbl),
+                                                )
+                                            }),
                                     )
-                                    .child(
-                                        icon_button("sec-edit")
-                                            .icon(IconName::Pencil)
-                                            .tooltip("编辑")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.start_edit_entry(&entry_edit, window, cx);
-                                            })),
-                                    )
-                                    .when(!confirming_delete, |row| {
-                                        row.child(
-                                            icon_button("sec-del")
-                                                .icon(IconName::Trash)
-                                                .tooltip("删除")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.confirm_delete_id = Some(id_del.clone());
-                                                    cx.notify();
-                                                })),
-                                        )
-                                    })
-                                    .when(confirming_delete, |row| {
-                                        row.child(
-                                            compact_danger_button("sec-del-ok")
-                                                .label("确认删除")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.delete_entry(&id_del_confirm, cx);
-                                                })),
-                                        )
+                                    .child(if is_encrypted {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(fs(11.0))
+                                            .text_color(c(ACCENT_AMBER))
+                                            .child(icon(IconName::Lock, 10.0))
+                                            .child("系统加密保管")
+                                            .into_any_element()
+                                    } else {
+                                        div()
+                                            .text_size(fs(11.0))
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("明文片段")
+                                            .into_any_element()
                                     }),
                             ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .children(action_buttons),
+                            .gap_1()
+                            .when(has_value, |row| {
+                                row.child(
+                                    compact_primary_button("sec-quick-copy")
+                                        .icon(IconName::Copy)
+                                        .label("复制")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_entry_value(&entry_copy, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                icon_button("sec-pin")
+                                    .icon(IconName::Pin)
+                                    .tooltip(if entry.pinned { "取消置顶" } else { "置顶" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_pin(&id_pin, cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("sec-edit")
+                                    .icon(IconName::Pencil)
+                                    .tooltip("编辑")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_edit_entry(&entry_edit, window, cx);
+                                    })),
+                            )
+                            .when(!confirming_delete, |row| {
+                                row.child(
+                                    icon_button("sec-del")
+                                        .icon(IconName::Trash)
+                                        .tooltip("删除")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_delete_id = Some(id_del.clone());
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(confirming_delete, |row| {
+                                row.child(
+                                    compact_danger_button("sec-del-ok")
+                                        .label("确认删除")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.delete_entry(&id_del_confirm, cx);
+                                        })),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -947,21 +850,6 @@ impl VaultView {
                                                             move |this, _, _, cx| {
                                                                 this.copy_secret_ref(
                                                                     &title_copy, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                            })
-                                            .when(!is_encrypted && has_value, |hdr| {
-                                                hdr.child(
-                                                    icon_button("sec-copy-body")
-                                                        .icon(IconName::Copy)
-                                                        .tooltip("复制内容")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.copy_entry_value(
-                                                                    &entry_copy_card,
-                                                                    cx,
                                                                 );
                                                             },
                                                         )),
@@ -1365,14 +1253,14 @@ impl VaultView {
                     .justify_end()
                     .gap_2()
                     .child(
-                        secondary_button("ve-cancel")
+                        compact_ghost_button("ve-cancel")
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_secret_editing(cx);
                             })),
                     )
                     .child(
-                        primary_button("ve-save")
+                        compact_primary_button("ve-save")
                             .label(if is_edit { "保存修改" } else { "保存" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_form(window, cx);
