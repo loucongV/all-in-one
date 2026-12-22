@@ -718,6 +718,7 @@ impl AioApp {
                 let mut saw_any = false;
                 let mut vault_changed = false;
                 let mut updated_sessions: HashSet<String> = HashSet::new();
+                let mut auto_switched: Vec<(String, AgentKind, usize, bool)> = Vec::new();
                 let mut closed = false;
                 loop {
                     match rx.try_recv() {
@@ -726,6 +727,15 @@ impl AioApp {
                             match ev {
                                 WorkbenchEvent::SessionUpdated { session_id } => {
                                     updated_sessions.insert(session_id);
+                                }
+                                WorkbenchEvent::AgentAutoSwitched {
+                                    session_id,
+                                    to,
+                                    inherited_turns,
+                                    fallback,
+                                } => {
+                                    updated_sessions.insert(session_id.clone());
+                                    auto_switched.push((session_id, to, inherited_turns, fallback));
                                 }
                                 WorkbenchEvent::VaultChanged => {
                                     vault_changed = true;
@@ -747,6 +757,24 @@ impl AioApp {
                     let _ = this.update_in(cx, |app, window, cx| {
                         if vault_changed {
                             app.vault.update(cx, |v, cx| v.reload(cx));
+                        }
+                        for (sid, to, inherited, fallback) in auto_switched {
+                            app.connect_session(sid.clone(), cx);
+                            if app.selected_session_id.as_deref() == Some(sid.as_str()) {
+                                app.refresh_current_agent(false);
+                                let msg = if fallback {
+                                    format!(
+                                        "交接摘要未完成，已自动降级切换至 {}（继承 {inherited} 轮）",
+                                        to.name()
+                                    )
+                                } else {
+                                    format!(
+                                        "交接摘要已完成，已自动切换至 {}（继承 {inherited} 轮）",
+                                        to.name()
+                                    )
+                                };
+                                app.show_toast(msg, cx);
+                            }
                         }
                         let active_updated = app
                             .selected_session_id
@@ -1913,14 +1941,14 @@ impl AioApp {
         let Some(sid) = self.selected_session_id.clone() else {
             return;
         };
-        match self.service.switch_session_agent(&sid, target) {
-            Ok(inherited) => {
+        match self.service.request_switch_session_agent(&sid, target) {
+            Ok(aio_workbench::SwitchAgentOutcome::Switched { inherited_turns }) => {
                 self.refresh_current_agent(false);
                 self.connect_session(sid, cx);
                 self.focus_composer(window, cx);
-                let msg = if inherited > 0 {
+                let msg = if inherited_turns > 0 {
                     format!(
-                        "已切换至 {}（下条消息自动继承前序 {inherited} 轮上下文）",
+                        "已切换至 {}（下条消息自动继承前序 {inherited_turns} 轮上下文）",
                         target.name()
                     )
                 } else {
@@ -1929,28 +1957,18 @@ impl AioApp {
                 self.show_toast(msg, cx);
                 cx.notify();
             }
+            Ok(aio_workbench::SwitchAgentOutcome::SummarizingBeforeSwitch { from, to, .. }) => {
+                self.scroll_timeline_to_bottom(cx);
+                self.show_toast(
+                    format!("正在由 {} 自动生成交接摘要，完成后切换至 {}…", from.name(), to.name()),
+                    cx,
+                );
+                cx.notify();
+            }
             Err(err) => {
                 self.show_toast(format!("切换 Agent 失败：{err}"), cx);
             }
         }
-    }
-
-    pub fn request_handoff_summary(&mut self, next_agent: AgentKind, cx: &mut Context<Self>) {
-        let Some(sid) = self.selected_session_id.clone() else {
-            return;
-        };
-        let wire = aio_workbench::build_handoff_summary_prompt(next_agent);
-        let display = format!("生成交接总结（准备交接给 {}）", next_agent.name());
-        let outcome = self.service.spawn_send_prompt_masked(
-            sid,
-            display,
-            wire,
-            Vec::new(),
-            Vec::new(),
-            PromptDelivery::QueueIfBusy,
-        );
-        self.notify_prompt_dispatch_outcome(outcome, cx);
-        self.scroll_timeline_to_bottom(cx);
     }
 
     pub fn promote_worktree_repo(

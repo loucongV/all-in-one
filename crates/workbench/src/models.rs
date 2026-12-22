@@ -207,7 +207,15 @@ pub enum PreviewContent {
 pub enum WorkbenchEvent {
     ProjectsChanged,
     SessionsChanged,
-    SessionUpdated { session_id: String },
+    SessionUpdated {
+        session_id: String,
+    },
+    AgentAutoSwitched {
+        session_id: String,
+        to: AgentKind,
+        inherited_turns: usize,
+        fallback: bool,
+    },
     CliHealthUpdated,
     VaultChanged,
 }

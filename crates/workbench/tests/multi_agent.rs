@@ -499,3 +499,113 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
     assert_eq!(user_texts_codex, vec!["你是一个小猪吗？", "你是小狗吗？"]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> Result<()> {
+    use aio_workbench::{HandoffMode, SwitchAgentOutcome};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let binary = dir.path().join("cli");
+    std::fs::write(&binary, include_str!("fake_cli.py"))?;
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))?;
+    let db = Database::open_in_memory()?;
+    let svc = service(db.clone())?;
+    let project = svc.add_project(
+        "auto-handoff".into(),
+        dir.path().to_string_lossy().into_owned(),
+        ExecutionEnv::Local,
+    )?;
+    let mut settings = svc.agent_settings();
+    for config in settings.agents.values_mut() {
+        config.local_path = Some(binary.to_string_lossy().into_owned());
+        config.enabled = true;
+    }
+    settings.handoff_mode = HandoffMode::AlwaysSummarize;
+    svc.save_agent_settings(settings)?;
+
+    let session = svc
+        .create_session(&project.id, Agy, Some("自动交接".into()), false, None, vec![])
+        .await?;
+    let sid = session.id.clone();
+
+    let repo = aio_workbench::repo::WorkbenchRepo::new(db.clone());
+    repo.replace_timeline(
+        &sid,
+        &[
+            TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "设计数据库结构".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            },
+            TimelineItem::AssistantMessage {
+                id: "a1".into(),
+                text: "已给出表结构".into(),
+                agent_kind: Some(Agy),
+            },
+        ],
+    )?;
+    let svc = service(db.clone())?;
+
+    // Happy path: AlwaysSummarize triggers automatic summary on AGY then auto-switches to Codex
+    let outcome = svc.request_switch_session_agent(&sid, Codex)?;
+    assert_eq!(
+        outcome,
+        SwitchAgentOutcome::SummarizingBeforeSwitch {
+            from: Agy,
+            to: Codex,
+            unsynced_turns: 1,
+        }
+    );
+    wait_until(|| svc.session_snapshot(&sid).unwrap().record.agent_kind == Codex).await;
+    let snap = svc.session_snapshot(&sid).unwrap();
+    assert!(snap.timeline.iter().any(|item| matches!(
+        item,
+        TimelineItem::AssistantMessage { text, agent_kind: Some(Agy), .. } if text.contains("交接摘要")
+    )));
+    assert!(matches!(
+        snap.timeline.last(),
+        Some(TimelineItem::AgentSwitched {
+            from: Agy,
+            to: Codex,
+            ..
+        })
+    ));
+
+    // FastLocal switches immediately without summarizing
+    svc.set_handoff_mode(HandoffMode::FastLocal)?;
+    let fast = svc.request_switch_session_agent(&sid, Agy)?;
+    assert!(matches!(fast, SwitchAgentOutcome::Switched { .. }));
+    assert_eq!(svc.session_snapshot(&sid).unwrap().record.agent_kind, Agy);
+
+    // Fallback path: if outgoing binary is broken during AlwaysSummarize, auto-falls back to local switch
+    let mut bad_settings = svc.agent_settings();
+    bad_settings.handoff_mode = HandoffMode::AlwaysSummarize;
+    bad_settings.agents.get_mut(&Agy).unwrap().local_path =
+        Some(dir.path().join("missing-cli").to_string_lossy().into_owned());
+    svc.save_agent_settings(bad_settings)?;
+
+    // Add 1 unsynced turn on AGY so AlwaysSummarize triggers
+    let mut tl = svc.session_snapshot(&sid).unwrap().timeline;
+    tl.push(TimelineItem::UserMessage {
+        id: "u2".into(),
+        text: "补充约束".into(),
+        image_paths: Vec::new(),
+        vault_refs: Vec::new(),
+    });
+    repo.replace_timeline(&sid, &tl)?;
+    let svc = service(db)?;
+    let fallback_out = svc.request_switch_session_agent(&sid, Codex)?;
+    assert!(matches!(
+        fallback_out,
+        SwitchAgentOutcome::SummarizingBeforeSwitch { .. }
+    ));
+    wait_until(|| svc.session_snapshot(&sid).unwrap().record.agent_kind == Codex).await;
+    let final_snap = svc.session_snapshot(&sid).unwrap();
+    assert!(final_snap.timeline.iter().any(|item| matches!(
+        item,
+        TimelineItem::SystemNotice { message, .. } if message.contains("已自动降级")
+    )));
+    Ok(())
+}

@@ -82,6 +82,22 @@ for line in sys.stdin:
             },
         })
         reply = {"sessionId": sid}
+    elif method == "session/prompt":
+        assert is_acp
+        sid = params["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "handoff-memo-1",
+                    "content": {"type": "text", "text": "## 交接摘要\n- 已完成核心分析，交由 Codex 实现"},
+                },
+            },
+        })
+        reply = {"stopReason": "end_turn"}
     elif method in ("thread/start", "thread/resume"):
         assert not is_acp
         if params.get("threadId") == "missing":

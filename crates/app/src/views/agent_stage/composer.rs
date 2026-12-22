@@ -105,7 +105,6 @@ impl AioApp {
         let weak_model = cx.entity().downgrade();
         let weak_thought = cx.entity().downgrade();
         let cur_agent = snap.record.agent_kind;
-        let has_history_for_summary = !snap.timeline.is_empty();
         let agent_settings = self.service.agent_settings();
         let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
             .into_iter()
@@ -114,10 +113,6 @@ impl AioApp {
                 (k, enabled)
             })
             .collect();
-        let other_enabled_agent = agent_choices
-            .iter()
-            .find(|(k, en)| *en && *k != cur_agent)
-            .map(|(k, _)| *k);
         let cur_mode_val = mode_raw.clone();
         let cur_model_val = model_raw.clone().unwrap_or_default();
         let cur_thought_val = thought_raw.clone();
@@ -1486,8 +1481,6 @@ impl AioApp {
                                                         let pop = cx.entity();
                                                         let app = weak_agent.clone();
                                                         let choices = agent_choices.clone();
-                                                        let pop_sum = pop.clone();
-                                                        let app_sum = app.clone();
                                                         menu_panel()
                                                             .w(px(284.0))
                                                             .child(
@@ -1650,78 +1643,6 @@ impl AioApp {
                                                                         })
                                                                 },
                                                             ))
-                                                            .when_some(
-                                                                has_history_for_summary
-                                                                    .then_some(other_enabled_agent)
-                                                                    .flatten(),
-                                                                |col, next_kind| {
-                                                                    col.child(
-                                                                        div()
-                                                                            .h(px(1.0))
-                                                                            .mx_1()
-                                                                            .bg(c(BORDER_SUBTLE)),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .id("composer-agent-handoff-memo")
-                                                                            .px_3()
-                                                                            .py_2()
-                                                                            .rounded_lg()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(c(BG_HOVER))
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2()
-                                                                            .on_click(
-                                                                                move |_,
-                                                                                      window,
-                                                                                      cx| {
-                                                                                    pop_sum.update(
-                                                                                        cx,
-                                                                                        |st, cx| {
-                                                                                            st.dismiss(
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                    let _ = app_sum
-                                                                                        .update(
-                                                                                            cx,
-                                                                                            |a, cx| {
-                                                                                                a.request_handoff_summary(
-                                                                                                    next_kind,
-                                                                                                    cx,
-                                                                                                );
-                                                                                            },
-                                                                                        );
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                icon(
-                                                                                    IconName::FileText,
-                                                                                    13.0,
-                                                                                )
-                                                                                .text_color(c(
-                                                                                    ACCENT_BLUE,
-                                                                                )),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .text_xs()
-                                                                                    .text_color(c(
-                                                                                        TEXT_SECONDARY,
-                                                                                    ))
-                                                                                    .child(format!(
-                                                                                        "先让 {} 写交接总结",
-                                                                                        cur_agent.name()
-                                                                                    )),
-                                                                            ),
-                                                                    )
-                                                                },
-                                                            )
                                                     }),
                                             )
                                             .child(

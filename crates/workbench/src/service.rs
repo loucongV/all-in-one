@@ -56,6 +56,20 @@ struct LiveSession {
     native_session_id: String,
 }
 
+/// Outcome returned by [`WorkbenchService::request_switch_session_agent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchAgentOutcome {
+    /// Switched immediately using local context handoff.
+    Switched { inherited_turns: usize },
+    /// Outgoing Agent is generating a structured handoff summary and will switch automatically
+    /// when the turn finishes (or fall back to local handoff on failure/cancellation).
+    SummarizingBeforeSwitch {
+        from: AgentKind,
+        to: AgentKind,
+        unsynced_turns: usize,
+    },
+}
+
 /// Core orchestrator for projects, agent sessions, worktrees, quota, and file/image preview.
 /// Thread-safe and UI-agnostic so GPUI views stay purely reactive and non-blocking.
 pub struct WorkbenchService {
@@ -71,6 +85,7 @@ pub struct WorkbenchService {
     vault_secrets: OsSecretStore,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
+    pending_handoff_switches: std::sync::Mutex<HashMap<String, AgentKind>>,
 }
 
 impl WorkbenchService {
@@ -149,6 +164,7 @@ impl WorkbenchService {
             vault_secrets,
             connecting: Default::default(),
             in_flight_turns: Default::default(),
+            pending_handoff_switches: Default::default(),
         }))
     }
 
@@ -902,6 +918,165 @@ impl WorkbenchService {
             .count()
     }
 
+    pub fn set_handoff_mode(&self, mode: crate::HandoffMode) -> Result<()> {
+        let mut settings = self.agent_settings();
+        if settings.handoff_mode == mode {
+            return Ok(());
+        }
+        settings.handoff_mode = mode;
+        self.save_agent_settings(settings)
+    }
+
+    /// Initiates an in-place Agent switch honoring the configured [`crate::HandoffMode`].
+    /// Either switches immediately or asks the outgoing Agent for an automatic handoff summary
+    /// first and switches as soon as that summary turn completes (with automatic fallback on error).
+    pub fn request_switch_session_agent(
+        self: &Arc<Self>,
+        session_id: &str,
+        target: AgentKind,
+    ) -> Result<SwitchAgentOutcome> {
+        let _ = self.require_enabled(target)?;
+        let (from_kind, pre_timeline) = {
+            let guard = self.sessions.read().expect("sessions lock");
+            let snap = guard
+                .get(session_id)
+                .ok_or_else(|| anyhow!("session not found: {session_id}"))?;
+            if matches!(
+                snap.record.status,
+                SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
+            ) {
+                bail!("请等待当前执行轮次结束或中断后再切换 Agent");
+            }
+            if snap.record.agent_kind == target {
+                return Ok(SwitchAgentOutcome::Switched { inherited_turns: 0 });
+            }
+            (snap.record.agent_kind, snap.timeline.clone())
+        };
+
+        let synced_len = self
+            .agent_threads
+            .read()
+            .expect("agent_threads lock")
+            .get(session_id)
+            .and_then(|m| m.get(&target))
+            .map(|st| st.synced_timeline_len)
+            .unwrap_or(0);
+        let unsynced_turns = crate::handoff::count_handoff_turns(&pre_timeline, synced_len);
+        let mode = self.agent_settings().handoff_mode;
+
+        if !mode.should_auto_summarize(unsynced_turns) {
+            let inherited_turns = self.switch_session_agent(session_id, target)?;
+            return Ok(SwitchAgentOutcome::Switched { inherited_turns });
+        }
+
+        // Automatically ask the outgoing Agent to author a structured handoff summary,
+        // then switch to `target` as soon as the turn finishes (or fall back on error/cancel).
+        {
+            self.pending_handoff_switches
+                .lock()
+                .unwrap()
+                .insert(session_id.to_owned(), target);
+            self.in_flight_turns
+                .lock()
+                .unwrap()
+                .insert(session_id.to_owned(), 1);
+        }
+        self.mutate_session(session_id, |s| {
+            s.record.status = SessionStatus::Running;
+            s.record.last_error = None;
+            s.timeline.push(TimelineItem::SystemNotice {
+                level: NoticeLevel::Info,
+                message: format!(
+                    "正在由 {} 自动生成交接摘要，完成后切换至 {}…",
+                    from_kind.name(),
+                    target.name()
+                ),
+            });
+        });
+        self.persist_session(session_id);
+
+        let this = Arc::clone(self);
+        let sid = session_id.to_owned();
+        let prompt_text = crate::handoff::build_handoff_summary_prompt(target);
+        self.runtime.spawn(async move {
+            let send_res: Result<()> = async {
+                this.ensure_connected(&sid).await?;
+                this.mutate_session(&sid, |s| {
+                    s.record.status = SessionStatus::Running;
+                    s.record.last_error = None;
+                });
+                let (client, native_id) = {
+                    let guard = this.live.read().expect("live lock");
+                    let live = guard
+                        .get(&sid)
+                        .ok_or_else(|| anyhow!("session disconnected"))?;
+                    (Arc::clone(&live.client), live.native_session_id.clone())
+                };
+                client
+                    .prompt(
+                        &native_id,
+                        PromptInput {
+                            text: prompt_text,
+                            images: Vec::new(),
+                        },
+                    )
+                    .await?;
+                Ok(())
+            }
+            .await;
+
+            if let Err(err) = send_res {
+                tracing::warn!(%err, session_id = %sid, "auto handoff summary failed; falling back to local switch");
+                this.complete_pending_handoff_switch(&sid, true);
+            }
+        });
+
+        Ok(SwitchAgentOutcome::SummarizingBeforeSwitch {
+            from: from_kind,
+            to: target,
+            unsynced_turns,
+        })
+    }
+
+    fn complete_pending_handoff_switch(&self, session_id: &str, fallback: bool) -> bool {
+        let Some(target) = self
+            .pending_handoff_switches
+            .lock()
+            .unwrap()
+            .remove(session_id)
+        else {
+            return false;
+        };
+        self.in_flight_turns.lock().unwrap().remove(session_id);
+        self.mutate_session(session_id, |s| {
+            s.record.status = SessionStatus::Idle;
+            if fallback {
+                s.timeline.push(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "交接摘要未完成，已自动降级为本地上下文切换至 {}",
+                        target.name()
+                    ),
+                });
+            }
+        });
+        match self.switch_session_agent(session_id, target) {
+            Ok(inherited_turns) => {
+                let _ = self.events_tx.send(WorkbenchEvent::AgentAutoSwitched {
+                    session_id: session_id.to_owned(),
+                    to: target,
+                    inherited_turns,
+                    fallback,
+                });
+            }
+            Err(err) => {
+                tracing::warn!(%err, session_id = %session_id, "auto handoff final switch failed");
+                self.record_session_error(session_id, format!("自动切换 Agent 失败：{err}"));
+            }
+        }
+        true
+    }
+
     /// Switches the active Agent inside an existing session (in-place handoff).
     /// Preserves the outgoing Agent's backend thread ID and synced timeline watermark, restores
     /// the incoming Agent's prior thread (if any), and records how many unsynced turns will be
@@ -1433,7 +1608,12 @@ impl WorkbenchService {
                     } => {
                         this.in_flight_turns.lock().unwrap().remove(&sid);
                         this.sync_active_agent_thread_progress(&sid);
-                        if stop_reason != "cancelled" && stop_reason != "compacted" && !*empty_reply
+                        let fallback = stop_reason == "cancelled" || *empty_reply;
+                        if this.complete_pending_handoff_switch(&sid, fallback) {
+                            None
+                        } else if stop_reason != "cancelled"
+                            && stop_reason != "compacted"
+                            && !*empty_reply
                         {
                             this.pop_next_queued_prompt(&sid)
                         } else {
@@ -1442,6 +1622,7 @@ impl WorkbenchService {
                     }
                     AgentEvent::ProcessExited { .. } => {
                         this.in_flight_turns.lock().unwrap().remove(&sid);
+                        this.complete_pending_handoff_switch(&sid, true);
                         None
                     }
                     _ => None,
@@ -2006,6 +2187,10 @@ impl WorkbenchService {
         self.sessions
             .write()
             .expect("sessions lock")
+            .remove(session_id);
+        self.pending_handoff_switches
+            .lock()
+            .unwrap()
             .remove(session_id);
         self.agent_threads
             .write()

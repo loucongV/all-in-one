@@ -2,7 +2,7 @@ mod cli_picker;
 
 use aio_agent::{AgentKind, SelectOption};
 use aio_platform::ExecutionEnv;
-use aio_workbench::{AgentConfig, AgentSettings};
+use aio_workbench::{AgentConfig, AgentSettings, HandoffMode};
 use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
@@ -809,6 +809,7 @@ impl AioApp {
                     .child(provider_header)
                     .child(self.general_settings(config, path_changed, cx)),
             )
+            .child(self.handoff_settings_card(settings.handoff_mode, cx))
             .child(
                 div()
                     .px_1()
@@ -878,6 +879,80 @@ impl AioApp {
                         SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
                     }),
             )
+    }
+
+    fn handoff_settings_card(
+        &self,
+        current: HandoffMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let switcher = div()
+            .p_0p5()
+            .rounded_lg()
+            .bg(c(BG_CANVAS))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .children(HandoffMode::ALL.into_iter().map(|mode| {
+                let selected = mode == current;
+                div()
+                    .id(SharedString::from(format!(
+                        "settings-handoff-mode-{mode:?}"
+                    )))
+                    .h(px(26.))
+                    .px_2p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CANVAS) })
+                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(fs(12.))
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(c(if selected {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        match this.service.set_handoff_mode(mode) {
+                            Ok(()) => {
+                                this.show_toast(
+                                    format!("已更新跨 Agent 交接策略：{}", mode.short_label_zh()),
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                this.show_toast(format!("保存交接策略失败：{err}"), cx);
+                            }
+                        }
+                    }))
+                    .child(mode.short_label_zh())
+            }));
+
+        div()
+            .w_full()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .overflow_hidden()
+            .child(setting_row(
+                "跨 Agent 上下文交接",
+                div()
+                    .text_size(fs(11.5))
+                    .text_color(c(TEXT_MUTED))
+                    .child(current.description_zh()),
+                switcher,
+            ))
     }
 
     fn render_appearance_settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

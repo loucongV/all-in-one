@@ -12,10 +12,57 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::TimelineItem;
 
+pub const AUTO_SUMMARIZE_TURN_THRESHOLD: usize = 8;
+
 const FULL_RECENT_TURNS: usize = 5;
+const MAX_EARLY_HEAD_TURNS: usize = 2;
+const MAX_EARLY_TAIL_TURNS: usize = 12;
 const MAX_FULL_MSG_CHARS: usize = 3000;
 const MAX_SUMMARY_CHARS: usize = 240;
 const MAX_CHANGED_FILES: usize = 30;
+const MAX_HANDOFF_TOTAL_CHARS: usize = 20_000;
+
+/// User-configured policy controlling how cross-agent context handoff runs on in-place switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffMode {
+    /// Instant local handoff for <= `AUTO_SUMMARIZE_TURN_THRESHOLD` unsynced turns; automatically
+    /// asks the outgoing Agent for a structured summary before switching when above threshold.
+    #[default]
+    Auto,
+    /// Always switch immediately using bounded local context handoff without an extra AI turn.
+    FastLocal,
+    /// Always ask the outgoing Agent to summarize unsynced turns before switching.
+    AlwaysSummarize,
+}
+
+impl HandoffMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::FastLocal, Self::AlwaysSummarize];
+
+    pub const fn short_label_zh(self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::FastLocal => "快速秒切",
+            Self::AlwaysSummarize => "始终总结",
+        }
+    }
+
+    pub const fn description_zh(self) -> &'static str {
+        match self {
+            Self::Auto => "未同步超过 8 轮时自动先由当前 Agent 生成交接摘要再切换，8 轮以内快速秒切",
+            Self::FastLocal => "无论对话长短均直接秒切，按总字数预算自动拼接近期对话与代码现场",
+            Self::AlwaysSummarize => "只要存在未同步对话，切换前均自动由当前 Agent 先输出结构化交接摘要",
+        }
+    }
+
+    pub const fn should_auto_summarize(self, unsynced_turns: usize) -> bool {
+        match self {
+            Self::Auto => unsynced_turns > AUTO_SUMMARIZE_TURN_THRESHOLD,
+            Self::FastLocal => false,
+            Self::AlwaysSummarize => unsynced_turns > 0,
+        }
+    }
+}
 
 /// Per-Agent backend thread progress tracked for each AIO session.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,20 +201,35 @@ pub fn build_handoff_context(
 
     if recent_start > 0 {
         out.push_str("## 早期轮次摘要\n");
-        for (idx, turn) in turns[..recent_start].iter().enumerate() {
+        let early = &turns[..recent_start];
+        let write_summary = |buf: &mut String, idx: usize, turn: &LogicalTurn| {
             let n = idx + 1;
-            let author = turn
-                .assistant_author
-                .map(|k| k.name())
-                .unwrap_or("AI");
+            let author = turn.assistant_author.map(|k| k.name()).unwrap_or("AI");
             let u = single_line_truncate(&turn.user_text, MAX_SUMMARY_CHARS);
             let a = single_line_truncate(&turn.assistant_text, MAX_SUMMARY_CHARS);
-            out.push_str(&format!("- 第 {n} 轮 | 用户: {u}\n"));
+            buf.push_str(&format!("- 第 {n} 轮 | 用户: {u}\n"));
             if !a.is_empty() {
-                out.push_str(&format!("  {author} 结论: {a}\n"));
+                buf.push_str(&format!("  {author} 结论: {a}\n"));
             }
             if !turn.tool_summaries.is_empty() {
-                out.push_str(&format!("  涉及操作: {}\n", turn.tool_summaries.join("；")));
+                buf.push_str(&format!("  涉及操作: {}\n", turn.tool_summaries.join("；")));
+            }
+        };
+        if early.len() > MAX_EARLY_HEAD_TURNS + MAX_EARLY_TAIL_TURNS {
+            let tail_start = early.len() - MAX_EARLY_TAIL_TURNS;
+            let omitted = tail_start - MAX_EARLY_HEAD_TURNS;
+            for (idx, turn) in early[..MAX_EARLY_HEAD_TURNS].iter().enumerate() {
+                write_summary(&mut out, idx, turn);
+            }
+            out.push_str(&format!(
+                "- …（中间省略 {omitted} 轮较早对话，请以最近轮次结论与下方代码现场为准）…\n"
+            ));
+            for (offset, turn) in early[tail_start..].iter().enumerate() {
+                write_summary(&mut out, tail_start + offset, turn);
+            }
+        } else {
+            for (idx, turn) in early.iter().enumerate() {
+                write_summary(&mut out, idx, turn);
             }
         }
         out.push('\n');
@@ -221,6 +283,10 @@ pub fn build_handoff_context(
         }
     }
 
+    if out.chars().count() > MAX_HANDOFF_TOTAL_CHARS {
+        let trimmed = truncate_chars(&out, MAX_HANDOFF_TOTAL_CHARS);
+        out = format!("{trimmed}\n");
+    }
     out.push_str("</handoff_context>");
     Some(out)
 }
@@ -328,5 +394,34 @@ mod tests {
         assert!(
             build_handoff_context(&timeline, timeline.len(), AgentKind::Agy, None, &[]).is_none()
         );
+    }
+
+    #[test]
+    fn bounds_very_long_handoff_and_evaluates_handoff_mode_thresholds() {
+        assert!(!HandoffMode::Auto.should_auto_summarize(0));
+        assert!(!HandoffMode::Auto.should_auto_summarize(8));
+        assert!(HandoffMode::Auto.should_auto_summarize(9));
+        assert!(!HandoffMode::FastLocal.should_auto_summarize(50));
+        assert!(!HandoffMode::AlwaysSummarize.should_auto_summarize(0));
+        assert!(HandoffMode::AlwaysSummarize.should_auto_summarize(1));
+
+        let mut timeline = Vec::new();
+        for i in 1..=40 {
+            timeline.push(user_msg(&format!("u{i}"), &format!("长任务步骤 {i}")));
+            timeline.push(asst_msg(
+                &format!("a{i}"),
+                &format!("步骤 {i} 完成结论"),
+                AgentKind::Agy,
+            ));
+        }
+        let handoff =
+            build_handoff_context(&timeline, 0, AgentKind::Codex, Some("feat/long"), &[])
+                .expect("long handoff");
+        assert!(handoff.contains("第 1 轮"));
+        assert!(handoff.contains("第 2 轮"));
+        assert!(handoff.contains("中间省略 21 轮"));
+        assert!(handoff.contains("第 35 轮"));
+        assert!(handoff.contains("### 第 40 轮"));
+        assert!(handoff.chars().count() <= MAX_HANDOFF_TOTAL_CHARS + 64);
     }
 }

@@ -85,6 +85,8 @@ impl AgentConfig {
 pub struct AgentSettings {
     pub default: AgentKind,
     pub agents: HashMap<AgentKind, AgentConfig>,
+    #[serde(default)]
+    pub handoff_mode: crate::HandoffMode,
 }
 
 impl Default for AgentSettings {
@@ -104,6 +106,7 @@ impl Default for AgentSettings {
                     )
                 })
                 .collect(),
+            handoff_mode: crate::HandoffMode::default(),
         }
     }
 }
