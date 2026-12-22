@@ -18,7 +18,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, fs, icon, matched_dropdown_menu, tip,
+    action_button, c, fs, icon, icon_button, matched_dropdown_menu, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -524,7 +524,7 @@ impl VaultView {
                         }),
                     ))
                     .child(
-                        action_button(SharedString::from(format!("vc-copy-{}", entry.id)))
+                        icon_button(SharedString::from(format!("vc-copy-{}", entry.id)))
                             .icon(IconName::Copy)
                             .tooltip("复制")
                             .on_click(cx.listener(move |this, _, _, cx| match entry_copy.kind {
@@ -558,7 +558,7 @@ impl VaultView {
                             })),
                     )
                     .child(
-                        action_button(SharedString::from(format!("vc-edit-{}", entry.id)))
+                        icon_button(SharedString::from(format!("vc-edit-{}", entry.id)))
                             .icon(IconName::Pencil)
                             .tooltip("编辑")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -694,7 +694,7 @@ impl VaultView {
                             .items_center()
                             .gap_0p5()
                             .child(
-                                action_button("vd-pin")
+                                icon_button("vd-pin")
                                     .icon(IconName::Pin)
                                     .tooltip(if entry.pinned { "取消置顶" } else { "置顶" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -702,7 +702,7 @@ impl VaultView {
                                     })),
                             )
                             .child(
-                                action_button("vd-edit")
+                                icon_button("vd-edit")
                                     .icon(IconName::Pencil)
                                     .tooltip("编辑")
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -711,7 +711,7 @@ impl VaultView {
                             )
                             .when(!confirming_delete, |d| {
                                 d.child(
-                                    action_button("vd-del")
+                                    icon_button("vd-del")
                                         .icon(IconName::Trash)
                                         .tooltip("删除")
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -732,7 +732,7 @@ impl VaultView {
                                 )
                             })
                             .child(
-                                action_button("vd-close")
+                                icon_button("vd-close")
                                     .icon(IconName::X)
                                     .tooltip("关闭详情")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -975,7 +975,7 @@ impl VaultView {
                     .child(value),
             )
             .child(
-                action_button(btn_id)
+                icon_button(btn_id)
                     .icon(IconName::Copy)
                     .tooltip("复制")
                     .on_click(cx.listener(move |this, _, _, cx| on_copy(this, cx))),
@@ -1185,7 +1185,7 @@ impl VaultView {
                             .items_center()
                             .gap_2()
                             .child(
-                                action_button("ve-back")
+                                icon_button("ve-back")
                                     .icon(IconName::ArrowLeft)
                                     .tooltip("返回列表 (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1678,7 +1678,7 @@ impl VaultView {
             .child(tags_row)
             .when(!known.is_empty(), |d| {
                 d.pr_1().child(
-                    action_button("ve-choose-tag")
+                    icon_button("ve-choose-tag")
                         .icon(IconName::ChevronDown)
                         .tooltip("选择已有标签")
                         .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {

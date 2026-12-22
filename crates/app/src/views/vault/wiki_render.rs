@@ -22,8 +22,8 @@ use super::{KnowledgePaneMode, VaultView, WikiAiRole, WikiResizeTarget};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, fs, icon, tip,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
+    icon_button, tip,
 };
 use crate::views::markdown_editor::{MarkdownEditorMode, render_markdown_toolbar_editor};
 
@@ -271,9 +271,7 @@ impl VaultView {
                     )
                     .child(
                         div().flex_shrink_0().child(
-                            action_button("wiki-new-page-btn")
-                                .w(px(28.0))
-                                .h(px(28.0))
+                            icon_button("wiki-new-page-btn")
                                 .icon(IconName::FilePlus)
                                 .tooltip("新建 Wiki 页面")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -288,9 +286,7 @@ impl VaultView {
                     )
                     .child(
                         div().flex_shrink_0().child(
-                            action_button("wiki-refresh-btn")
-                                .w(px(28.0))
-                                .h(px(28.0))
+                            icon_button("wiki-refresh-btn")
                                 .icon(IconName::RefreshCw)
                                 .tooltip("刷新目录与全文索引")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -955,7 +951,7 @@ impl VaultView {
                             .items_center()
                             .gap_2()
                             .child(
-                                action_button("diff-back-btn")
+                                icon_button("diff-back-btn")
                                     .icon(IconName::ArrowLeft)
                                     .tooltip("返回文档阅读")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1322,7 +1318,7 @@ impl VaultView {
                                     )
                                 } else {
                                     row.child(
-                                        action_button("wiki-del-doc-btn")
+                                        icon_button("wiki-del-doc-btn")
                                             .icon(IconName::Trash)
                                             .tooltip("删除此文档")
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1623,7 +1619,7 @@ impl VaultView {
                             .gap_1()
                             .when(!self.wiki_ai_messages.is_empty() && !running, |row| {
                                 row.child(
-                                    action_button("wiki-ai-clear")
+                                    icon_button("wiki-ai-clear")
                                         .icon(IconName::Trash)
                                         .tooltip("清空对话记录")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1633,7 +1629,7 @@ impl VaultView {
                                 )
                             })
                             .child(
-                                action_button("wiki-ai-close")
+                                icon_button("wiki-ai-close")
                                     .icon(IconName::X)
                                     .tooltip("收起 AI 面板")
                                     .on_click(cx.listener(|this, _, _, cx| {

@@ -22,7 +22,8 @@ use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
-    IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, tip,
+    IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon,
+    icon_button, tip,
 };
 use crate::views::vault::{env_badge_colors, kind_icon};
 
@@ -435,7 +436,7 @@ impl AioApp {
                                     })),
                             )
                             .child(
-                                action_button("vault-picker-close")
+                                icon_button("vault-picker-close")
                                     .icon(IconName::X)
                                     .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             ),

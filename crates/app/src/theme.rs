@@ -80,12 +80,26 @@ pub fn apply_input_theme(theme: &mut Theme) {
     theme.colors.muted_foreground = c(0x5C6370);
 }
 
+/// Labeled ghost action button (`28px` height with horizontal text padding).
+/// For icon-only buttons, use [`icon_button`] instead so horizontal padding does not clip the icon.
 pub fn action_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
         .ghost()
         .h(px(28.))
         .px_2p5()
+        .rounded(px(6.))
+}
+
+/// Square ghost icon-only button (`28x28`, zero horizontal padding) so the icon is centered
+/// and never clipped by `Button`'s inner `overflow_hidden`.
+pub fn icon_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .w(px(28.))
+        .h(px(28.))
+        .px_0()
         .rounded(px(6.))
 }
 
