@@ -1,17 +1,18 @@
 use aio_platform::worktree::RepoKind;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::ButtonVariants as _;
 use gpui_component::Disableable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::popover::Popover;
 
 use super::{field_label, form_input, inline_error, modal_shadow};
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, c, icon,
+    BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
 };
 
 impl AioApp {
@@ -277,8 +278,9 @@ impl AioApp {
                             .value()
                             .trim()
                             .to_string();
-                        let base_ref_chips: Vec<String> =
-                            self.worktree_base_refs.iter().take(8).cloned().collect();
+                        let all_base_refs = self.worktree_base_refs.clone();
+                        let base_ref_input = self.worktree_base_ref_input.clone();
+                        let weak_base = cx.entity().downgrade();
                         let is_wsl_proj = proj.as_ref().is_some_and(|p| p.env.is_wsl());
                         let fetch_on = self.worktree_fetch_remote;
                         d.child(
@@ -446,117 +448,312 @@ impl AioApp {
                                                         .gap_1p5()
                                                         .child(field_label(
                                                             "基准分支",
-                                                            Some("留空用当前 HEAD"),
+                                                            Some("默认当前 HEAD"),
                                                             false,
                                                         ))
-                                                        .child(form_input(
-                                                            &self.worktree_base_ref_input,
-                                                            false,
-                                                        )),
+                                                        .child({
+                                                            let trigger_text = if cur_base.is_empty()
+                                                            {
+                                                                "当前 HEAD（默认）".to_owned()
+                                                            } else {
+                                                                cur_base.clone()
+                                                            };
+                                                            let trigger_is_default =
+                                                                cur_base.is_empty();
+                                                            Popover::new("wt-base-ref-popover")
+                                                                .anchor(Anchor::TopRight)
+                                                                .appearance(false)
+                                                                .trigger_style(
+                                                                    gpui::StyleRefinement::default()
+                                                                        .w_full(),
+                                                                )
+                                                                .trigger(
+                                                                    Button::new(
+                                                                        "wt-base-ref-trigger",
+                                                                    )
+                                                                    .ghost()
+                                                                    .compact()
+                                                                    .w_full()
+                                                                    .h(px(34.0))
+                                                                    .px_3()
+                                                                    .rounded(px(6.0))
+                                                                    .bg(c(BG_INPUT))
+                                                                    .border_1()
+                                                                    .border_color(c(BORDER_SUBTLE))
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .min_w_0()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_2()
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap_1p5()
+                                                                                    .child(
+                                                                                        icon(
+                                                                                            IconName::GitBranch,
+                                                                                            12.5,
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            if trigger_is_default {
+                                                                                                c(TEXT_MUTED)
+                                                                                            } else {
+                                                                                                c(ACCENT_BLUE)
+                                                                                            },
+                                                                                        ),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_1()
+                                                                                            .min_w_0()
+                                                                                            .truncate()
+                                                                                            .text_size(
+                                                                                                crate::theme::fs(
+                                                                                                    12.5,
+                                                                                                ),
+                                                                                            )
+                                                                                            .text_color(
+                                                                                                if trigger_is_default {
+                                                                                                    c(TEXT_MUTED)
+                                                                                                } else {
+                                                                                                    c(TEXT_PRIMARY)
+                                                                                                },
+                                                                                            )
+                                                                                            .child(
+                                                                                                trigger_text,
+                                                                                            ),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::ChevronDown,
+                                                                                    12.5,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                )),
+                                                                            ),
+                                                                    ),
+                                                                )
+                                                                .content(move |_, _, cx| {
+                                                                    let pop = cx.entity();
+                                                                    let weak = weak_base.clone();
+                                                                    let cur = base_ref_input
+                                                                        .read(cx)
+                                                                        .value()
+                                                                        .trim()
+                                                                        .to_string();
+                                                                    let q = cur.to_lowercase();
+                                                                    let exact_hit = all_base_refs
+                                                                        .iter()
+                                                                        .any(|r| r == &cur);
+                                                                    let filtered: Vec<String> = if q
+                                                                        .is_empty()
+                                                                        || exact_hit
+                                                                    {
+                                                                        all_base_refs.clone()
+                                                                    } else {
+                                                                        all_base_refs
+                                                                            .iter()
+                                                                            .filter(|r| {
+                                                                                r.to_lowercase()
+                                                                                    .contains(&q)
+                                                                            })
+                                                                            .cloned()
+                                                                            .collect()
+                                                                    };
+                                                                    let pop_head = pop.clone();
+                                                                    let weak_head = weak.clone();
+                                                                    let pop_custom = pop.clone();
+                                                                    let show_custom = !cur
+                                                                        .is_empty()
+                                                                        && !exact_hit;
+                                                                    let custom_val = cur.clone();
+                                                                    div()
+                                                                        .w(px(336.0))
+                                                                        .p_2()
+                                                                        .rounded_xl()
+                                                                        .bg(c(BG_CARD))
+                                                                        .border_1()
+                                                                        .border_color(c(
+                                                                            BORDER_STRONG,
+                                                                        ))
+                                                                        .shadow(modal_shadow())
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .gap_1p5()
+                                                                        .child(form_input(
+                                                                            &base_ref_input,
+                                                                            false,
+                                                                        ))
+                                                                        .child(
+                                                                            div()
+                                                                                .id("wt-base-ref-list")
+                                                                                .max_h(px(232.0))
+                                                                                .overflow_y_scroll()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .gap_0p5()
+                                                                                .when(show_custom, |list| {
+                                                                                    list.child(
+                                                                                        div()
+                                                                                            .id("wt-base-opt-custom")
+                                                                                            .px_2p5()
+                                                                                            .py_1p5()
+                                                                                            .rounded_lg()
+                                                                                            .cursor_pointer()
+                                                                                            .bg(c(ACCENT_BLUE_BG))
+                                                                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                            .flex()
+                                                                                            .items_center()
+                                                                                            .justify_between()
+                                                                                            .gap_2()
+                                                                                            .on_click(move |_, window, cx| {
+                                                                                                pop_custom.update(cx, |st, cx| {
+                                                                                                    st.dismiss(window, cx);
+                                                                                                });
+                                                                                            })
+                                                                                            .child(
+                                                                                                div()
+                                                                                                    .min_w_0()
+                                                                                                    .truncate()
+                                                                                                    .text_xs()
+                                                                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                                    .text_color(c(0x97C4FF))
+                                                                                                    .child(format!("使用自定义基准：{custom_val}")),
+                                                                                            )
+                                                                                            .child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE))),
+                                                                                    )
+                                                                                })
+                                                                                .child(
+                                                                                    div()
+                                                                                        .id("wt-base-opt-head")
+                                                                                        .px_2p5()
+                                                                                        .py_1p5()
+                                                                                        .rounded_lg()
+                                                                                        .cursor_pointer()
+                                                                                        .bg(if cur.is_empty() {
+                                                                                            c(BG_ACTIVE)
+                                                                                        } else {
+                                                                                            c(BG_CARD)
+                                                                                        })
+                                                                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                        .flex()
+                                                                                        .items_center()
+                                                                                        .justify_between()
+                                                                                        .gap_2()
+                                                                                        .on_click(move |_, window, cx| {
+                                                                                            pop_head.update(cx, |st, cx| {
+                                                                                                st.dismiss(window, cx);
+                                                                                            });
+                                                                                            let _ = weak_head.update(cx, |app, cx| {
+                                                                                                app.worktree_base_ref_input.update(cx, |st, cx| {
+                                                                                                    st.set_value("", window, cx);
+                                                                                                });
+                                                                                                cx.notify();
+                                                                                            });
+                                                                                        })
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .flex()
+                                                                                                .items_center()
+                                                                                                .gap_2()
+                                                                                                .child(
+                                                                                                    div()
+                                                                                                        .text_xs()
+                                                                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                                        .text_color(c(TEXT_PRIMARY))
+                                                                                                        .child("当前 HEAD"),
+                                                                                                )
+                                                                                                .child(
+                                                                                                    div()
+                                                                                                        .text_size(crate::theme::fs(10.5))
+                                                                                                        .text_color(c(TEXT_MUTED))
+                                                                                                        .child("各仓库当前分支"),
+                                                                                                ),
+                                                                                        )
+                                                                                        .when(cur.is_empty(), |row| {
+                                                                                            row.child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE)))
+                                                                                        }),
+                                                                                )
+                                                                                .children(filtered.into_iter().enumerate().map(|(i, r)| {
+                                                                                    let is_sel = cur == r;
+                                                                                    let is_remote = r.starts_with("origin/");
+                                                                                    let r_val = r.clone();
+                                                                                    let pop_i = pop.clone();
+                                                                                    let weak_i = weak.clone();
+                                                                                    div()
+                                                                                        .id(("wt-base-opt", i))
+                                                                                        .px_2p5()
+                                                                                        .py_1p5()
+                                                                                        .rounded_lg()
+                                                                                        .cursor_pointer()
+                                                                                        .bg(if is_sel {
+                                                                                            c(BG_ACTIVE)
+                                                                                        } else {
+                                                                                            c(BG_CARD)
+                                                                                        })
+                                                                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                                                                        .flex()
+                                                                                        .items_center()
+                                                                                        .justify_between()
+                                                                                        .gap_2()
+                                                                                        .on_click(move |_, window, cx| {
+                                                                                            let val = r_val.clone();
+                                                                                            pop_i.update(cx, |st, cx| {
+                                                                                                st.dismiss(window, cx);
+                                                                                            });
+                                                                                            let _ = weak_i.update(cx, |app, cx| {
+                                                                                                if val.starts_with("origin/") {
+                                                                                                    app.worktree_fetch_remote = true;
+                                                                                                }
+                                                                                                app.worktree_base_ref_input.update(cx, |st, cx| {
+                                                                                                    st.set_value(val, window, cx);
+                                                                                                });
+                                                                                                cx.notify();
+                                                                                            });
+                                                                                        })
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .flex_1()
+                                                                                                .min_w_0()
+                                                                                                .truncate()
+                                                                                                .text_xs()
+                                                                                                .text_color(c(TEXT_PRIMARY))
+                                                                                                .child(r),
+                                                                                        )
+                                                                                        .child(
+                                                                                            div()
+                                                                                                .flex_shrink_0()
+                                                                                                .flex()
+                                                                                                .items_center()
+                                                                                                .gap_1p5()
+                                                                                                .child(
+                                                                                                    div()
+                                                                                                        .px_1p5()
+                                                                                                        .py(px(1.0))
+                                                                                                        .rounded_sm()
+                                                                                                        .bg(c(BG_PANEL))
+                                                                                                        .text_size(crate::theme::fs(9.5))
+                                                                                                        .text_color(c(TEXT_MUTED))
+                                                                                                        .child(if is_remote { "远端" } else { "本地" }),
+                                                                                                )
+                                                                                                .when(is_sel, |d| {
+                                                                                                    d.child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE)))
+                                                                                                }),
+                                                                                        )
+                                                                                })),
+                                                                        )
+                                                                })
+                                                        }),
                                                 ),
                                         )
-                                        .when(!base_ref_chips.is_empty(), |col| {
-                                            col.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .child(
-                                                        div()
-                                                            .id("wt-base-head")
-                                                            .px_2()
-                                                            .py(px(2.0))
-                                                            .rounded_full()
-                                                            .cursor_pointer()
-                                                            .bg(if cur_base.is_empty() {
-                                                                c(ACCENT_BLUE_BG)
-                                                            } else {
-                                                                c(BG_PANEL)
-                                                            })
-                                                            .border_1()
-                                                            .border_color(if cur_base.is_empty() {
-                                                                c(0x264470)
-                                                            } else {
-                                                                c(BORDER_SUBTLE)
-                                                            })
-                                                            .text_size(crate::theme::fs(10.5))
-                                                            .text_color(if cur_base.is_empty() {
-                                                                c(0x97C4FF)
-                                                            } else {
-                                                                c(TEXT_SECONDARY)
-                                                            })
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.worktree_base_ref_input
-                                                                        .update(cx, |st, cx| {
-                                                                            st.set_value(
-                                                                                "", window, cx,
-                                                                            )
-                                                                        });
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                            .child("当前 HEAD"),
-                                                    )
-                                                    .children(
-                                                        base_ref_chips.into_iter().enumerate().map(
-                                                            |(i, r)| {
-                                                                let active = cur_base == r;
-                                                                let r_click = r.clone();
-                                                                div()
-                                                                    .id(("wt-base-chip", i))
-                                                                    .px_2()
-                                                                    .py(px(2.0))
-                                                                    .rounded_full()
-                                                                    .cursor_pointer()
-                                                                    .bg(if active {
-                                                                        c(ACCENT_BLUE_BG)
-                                                                    } else {
-                                                                        c(BG_PANEL)
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(if active {
-                                                                        c(0x264470)
-                                                                    } else {
-                                                                        c(BORDER_SUBTLE)
-                                                                    })
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .text_size(crate::theme::fs(
-                                                                        10.5,
-                                                                    ))
-                                                                    .text_color(if active {
-                                                                        c(0x97C4FF)
-                                                                    } else {
-                                                                        c(TEXT_SECONDARY)
-                                                                    })
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, window, cx| {
-                                                                            let val =
-                                                                                r_click.clone();
-                                                                            if val.contains('/') {
-                                                                                this.worktree_fetch_remote = true;
-                                                                            }
-                                                                            this.worktree_base_ref_input
-                                                                                .update(
-                                                                                    cx,
-                                                                                    |st, cx| {
-                                                                                        st.set_value(
-                                                                                            val,
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            cx.notify();
-                                                                        },
-                                                                    ))
-                                                                    .child(r)
-                                                            },
-                                                        ),
-                                                    ),
-                                            )
-                                        })
                                         .child(
                                             div()
                                                 .id("wt-fetch-remote-toggle")

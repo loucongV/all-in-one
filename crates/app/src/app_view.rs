@@ -575,7 +575,7 @@ impl AioApp {
             InputState::new(window, cx).placeholder("feat/auth-refactor")
         });
         let worktree_base_ref_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("留空从当前 HEAD 切出，或填 origin/main")
+            InputState::new(window, cx).placeholder("搜索或输入自定义分支 / Tag...")
         });
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索会话或快速操作...")
@@ -623,6 +623,15 @@ impl AioApp {
             |this, _state, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.modal_error = None;
+                    cx.notify();
+                }
+            },
+        );
+        let sub_worktree_base_ref = cx.subscribe_in(
+            &worktree_base_ref_input,
+            window,
+            |_this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
             },
@@ -865,6 +874,7 @@ impl AioApp {
                 sub_composer,
                 sub_project_path,
                 sub_project_name,
+                sub_worktree_base_ref,
                 sub_search,
                 sub_shortcuts_search,
                 sub_rename,
