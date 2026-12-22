@@ -258,14 +258,34 @@ impl VaultView {
         );
         let sub_wiki_root =
             cx.subscribe_in(&wiki_root_input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && this.wiki_root_editing {
-                    this.confirm_wiki_root_change(window, cx);
+                if !this.wiki_root_editing {
+                    return;
+                }
+                match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.confirm_wiki_root_change(window, cx);
+                    }
+                    InputEvent::Blur => {
+                        this.wiki_root_editing = false;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             });
         let sub_new_page =
             cx.subscribe_in(&new_page_name_input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && this.new_page_open {
-                    this.confirm_new_wiki_page(window, cx);
+                if !this.new_page_open {
+                    return;
+                }
+                match event {
+                    InputEvent::PressEnter { .. } => {
+                        this.confirm_new_wiki_page(window, cx);
+                    }
+                    InputEvent::Blur => {
+                        this.new_page_open = false;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             });
         let sub_wiki_ai =
