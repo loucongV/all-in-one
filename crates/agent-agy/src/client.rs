@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
+use aio_agent::stdio_rpc::StdioProcess;
 use aio_platform::ExecutionEnv;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::protocol::{
@@ -45,14 +45,11 @@ type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<Value>>>>>;
 
 /// Asynchronous client for `agy acp --stdio` running inside any `ExecutionEnv` (Local or WSL).
 pub struct AgyAcpClient {
-    stdin_tx: mpsc::UnboundedSender<String>,
-    close_stdin: Arc<tokio::sync::Notify>,
+    process: Arc<StdioProcess>,
     pending: PendingMap,
     next_id: AtomicI64,
-    shutdown_requested: Arc<AtomicBool>,
     turn_saw_output: Arc<AtomicBool>,
     active_prompts: Arc<AtomicUsize>,
-    child_handle: Mutex<Option<tokio::process::Child>>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
 }
 
@@ -62,84 +59,20 @@ impl AgyAcpClient {
         agy_bin: &str,
         cwd: &str,
     ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
-        let mut handle = env.spawn_stdio(agy_bin, &["acp", "--stdio"], cwd)?;
-        let stdin = handle
-            .child
-            .stdin
-            .take()
-            .context("acp child missing stdin")?;
-        let stdout = handle
-            .child
-            .stdout
-            .take()
-            .context("acp child missing stdout")?;
-        let stderr = handle
-            .child
-            .stderr
-            .take()
-            .context("acp child missing stderr")?;
-
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+        let (process, mut lines) = StdioProcess::spawn(env, agy_bin, &["acp", "--stdio"], cwd)?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AgentEvent>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-        let shutdown_requested = Arc::new(AtomicBool::new(false));
         let turn_saw_output = Arc::new(AtomicBool::new(false));
-
-        let close_stdin = Arc::new(tokio::sync::Notify::new());
-        let close_writer = close_stdin.clone();
-        // Writer loop
-        tokio::spawn(async move {
-            let mut stdin = stdin;
-            loop {
-                let line = tokio::select! {
-                    line = stdin_rx.recv() => match line { Some(line) => line, None => break },
-                    _ = close_writer.notified() => break,
-                };
-                if stdin.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-                if stdin.write_all(b"\n").await.is_err() {
-                    break;
-                }
-                if stdin.flush().await.is_err() {
-                    break;
-                }
-            }
-            let _ = stdin.shutdown().await;
-        });
-
-        // Stderr collector (keeps last ~4KB for diagnostics on unexpected exit)
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
-        let stderr_buf_writer = Arc::clone(&stderr_buf);
-        tokio::spawn(async move {
-            let mut stderr = stderr;
-            let mut chunk = [0u8; 2048];
-            while let Ok(n) = stderr.read(&mut chunk).await {
-                if n == 0 {
-                    break;
-                }
-                let text = String::from_utf8_lossy(&chunk[..n]);
-                let mut guard = stderr_buf_writer.lock().await;
-                guard.push_str(&text);
-                if guard.len() > 4096 {
-                    let keep_from = guard.len() - 4096;
-                    let safe_from = guard.ceil_char_boundary(keep_from);
-                    guard.drain(..safe_from);
-                }
-            }
-        });
 
         // Reader & dispatcher loop
         let reader_pending = Arc::clone(&pending);
         let reader_events = event_tx.clone();
-        let reader_stdin = stdin_tx.clone();
+        let reader_stdin = process.stdin_sender();
         let reader_env = env.clone();
-        let reader_shutdown = Arc::clone(&shutdown_requested);
+        let reader_process = Arc::clone(&process);
         let reader_saw_output = Arc::clone(&turn_saw_output);
-        let reader_stderr = Arc::clone(&stderr_buf);
 
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -203,8 +136,8 @@ impl AgyAcpClient {
             }
 
             // Stream ended: fail any awaiting callers and emit ProcessExited.
-            let stderr_tail = reader_stderr.lock().await.clone();
-            let unexpected = !reader_shutdown.load(Ordering::SeqCst);
+            let stderr_tail = reader_process.stderr_tail().await;
+            let unexpected = !reader_process.was_shutdown_requested();
             let mut waiters = reader_pending.lock().await;
             for (_, tx) in waiters.drain() {
                 let _ = tx.send(Err(anyhow!("agy acp process closed unexpectedly")));
@@ -217,14 +150,11 @@ impl AgyAcpClient {
         });
 
         let client = Arc::new(Self {
-            stdin_tx,
-            close_stdin,
+            process,
             pending,
             next_id: AtomicI64::new(1),
-            shutdown_requested,
             turn_saw_output,
             active_prompts: Arc::new(AtomicUsize::new(0)),
-            child_handle: Mutex::new(Some(handle.child)),
             event_tx,
         });
 
@@ -469,8 +399,8 @@ impl AgyAcpClient {
             error: None,
         };
         let line = serde_json::to_string(&resp)?;
-        self.stdin_tx
-            .send(line)
+        self.process
+            .send_line(line)
             .map_err(|_| anyhow!("ACP stdin closed"))?;
         let _ = self.event_tx.send(AgentEvent::PermissionResolved {
             request_id,
@@ -480,16 +410,7 @@ impl AgyAcpClient {
     }
 
     pub async fn shutdown(&self) {
-        self.shutdown_requested.store(true, Ordering::SeqCst);
-        if let Some(mut child) = self.child_handle.lock().await.take() {
-            self.close_stdin.notify_one();
-            let wait_res =
-                tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
-            if wait_res.is_err() {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-        }
+        self.process.shutdown().await;
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -519,7 +440,7 @@ impl AgyAcpClient {
             params,
         };
         let line = serde_json::to_string(&req)?;
-        if self.stdin_tx.send(line).is_err() {
+        if self.process.send_line(line).is_err() {
             self.pending.lock().await.remove(&id);
             bail!("ACP process stdin is closed");
         }
@@ -542,8 +463,8 @@ impl AgyAcpClient {
             params,
         };
         let line = serde_json::to_string(&notif)?;
-        self.stdin_tx
-            .send(line)
+        self.process
+            .send_line(line)
             .map_err(|_| anyhow!("ACP process stdin is closed"))
     }
 }

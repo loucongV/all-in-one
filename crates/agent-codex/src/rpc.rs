@@ -5,22 +5,18 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use aio_agent::stdio_rpc::StdioProcess;
 use aio_agent::{AgentEvent, Target};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::{mpsc, oneshot},
-};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::events::Stream;
 
 type Reply = oneshot::Sender<Result<Value>>;
 
 pub struct Rpc {
-    child: tokio::sync::Mutex<Option<tokio::process::Child>>,
-    writer: mpsc::UnboundedSender<String>,
-    close_stdin: Arc<tokio::sync::Notify>,
+    process: Arc<StdioProcess>,
     pending: Mutex<HashMap<i64, Reply>>,
     next_id: AtomicI64,
     pub stream: Mutex<Stream>,
@@ -31,41 +27,17 @@ impl Rpc {
     pub async fn open(
         target: &Target<'_>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AgentEvent>)> {
-        let mut child = target
-            .env
-            .spawn_stdio(target.binary, &["app-server", "--stdio"], target.cwd)?
-            .child;
-        let mut stdin = child.stdin.take().context("missing stdin")?;
-        let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?).lines();
-        let mut stderr = child.stderr.take().context("missing stderr")?;
-        let (writer, mut requests) = mpsc::unbounded_channel::<String>();
+        let (process, mut lines) =
+            StdioProcess::spawn(target.env, target.binary, &["app-server", "--stdio"], target.cwd)?;
         let (events, receiver) = mpsc::unbounded_channel();
-        let close_stdin = Arc::new(tokio::sync::Notify::new());
         let rpc = Arc::new(Self {
-            close_stdin: close_stdin.clone(),
-            child: tokio::sync::Mutex::new(Some(child)),
-            writer,
+            process,
             pending: Mutex::default(),
             next_id: AtomicI64::new(1),
             stream: Mutex::default(),
             events,
         });
 
-        // Keep the child owned only by the caller so a cancelled handshake kills it too.
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        });
-        tokio::spawn(async move {
-            loop {
-                let line = tokio::select! {
-                    line = requests.recv() => match line { Some(line) => line, None => break },
-                    _ = close_stdin.notified() => break,
-                };
-                if stdin.write_all(line.as_bytes()).await.is_err() {
-                    break;
-                }
-            }
-        });
         let weak = Arc::downgrade(&rpc);
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
@@ -100,10 +72,11 @@ impl Rpc {
             }
             if let Some(rpc) = weak.upgrade() {
                 rpc.pending.lock().unwrap().clear();
-                let unexpected = rpc.child.lock().await.is_some();
+                let unexpected = !rpc.process.was_shutdown_requested();
+                let stderr_tail = rpc.process.stderr_tail().await;
                 let _ = rpc.events.send(AgentEvent::ProcessExited {
                     code: None,
-                    stderr_tail: String::new(),
+                    stderr_tail,
                     unexpected,
                 });
             }
@@ -114,8 +87,8 @@ impl Rpc {
     }
 
     pub fn send(&self, message: Value) -> Result<()> {
-        self.writer
-            .send(format!("{message}\n"))
+        self.process
+            .send_line(message.to_string())
             .map_err(|_| anyhow!("Codex stdin 已关闭"))
     }
 
@@ -162,14 +135,6 @@ impl Rpc {
     }
 
     pub async fn shutdown(&self) {
-        if let Some(mut child) = self.child.lock().await.take() {
-            self.close_stdin.notify_one();
-            if tokio::time::timeout(Duration::from_secs(2), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-            }
-        }
+        self.process.shutdown().await;
     }
 }

@@ -1,6 +1,7 @@
 //! Protocol-independent contract shared by the workbench and CLI adapters.
 mod commands;
 pub use commands::{AgentCommand, FastModeChange};
+pub mod stdio_rpc;
 pub mod types;
 pub use types::*;
 
