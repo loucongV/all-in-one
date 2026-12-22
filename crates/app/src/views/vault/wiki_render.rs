@@ -95,8 +95,7 @@ impl VaultView {
             .panel()
             .overflow_hidden()
             .child(
-                // Quick capture & new page action bar — primary button fills flex_1 while icon
-                // buttons stay fixed 28x28 so icons are never squished.
+                // Quick capture & refresh action bar
                 div()
                     .px_3()
                     .pt_3()
@@ -117,21 +116,6 @@ impl VaultView {
                     )
                     .child(
                         div().flex_shrink_0().child(
-                            icon_button("wiki-new-page-btn")
-                                .icon(IconName::FilePlus)
-                                .tooltip("新建 Wiki 页面")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.new_page_open = !this.new_page_open;
-                                    if this.new_page_open {
-                                        this.new_page_name_input
-                                            .update(cx, |s, cx| s.focus(window, cx));
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
-                        div().flex_shrink_0().child(
                             icon_button("wiki-refresh-btn")
                                 .icon(IconName::RefreshCw)
                                 .tooltip("刷新目录与全文索引")
@@ -141,28 +125,6 @@ impl VaultView {
                         ),
                     ),
             )
-            .when(self.new_page_open, |col| {
-                col.child(
-                    div()
-                        .mx_3()
-                        .mb_2()
-                        .p_2()
-                        .rounded_lg()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_STRONG))
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_size(fs(11.0))
-                                .text_color(c(TEXT_SECONDARY))
-                                .child("新建 Wiki 页面（回车创建）"),
-                        )
-                        .child(field_input(&self.new_page_name_input).h(px(28.0))),
-                )
-            })
             .child(
                 // Full-text FTS5 search input
                 div()

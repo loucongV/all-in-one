@@ -84,10 +84,6 @@ pub struct VaultView {
     pub(super) capture_editor_mode: MarkdownEditorMode,
     pub(super) capture_error: Option<String>,
 
-    // New Wiki page inline state
-    pub(super) new_page_open: bool,
-    pub(super) new_page_name_input: Entity<InputState>,
-
     // Right AI Knowledge Base Manager + Diff Proposal review queue
     pub(super) wiki_ai_open: bool,
     pub(super) wiki_ai_agent: AgentKind,
@@ -198,9 +194,6 @@ impl VaultView {
                 cx,
             )
         });
-        let new_page_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("页面名称，如：deploy/k8s-troubleshooting")
-        });
         let wiki_ai_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("向 AI 提问或下达整理指令...")
         });
@@ -267,22 +260,6 @@ impl VaultView {
                     }
                     InputEvent::Blur => {
                         this.wiki_root_editing = false;
-                        cx.notify();
-                    }
-                    _ => {}
-                }
-            });
-        let sub_new_page =
-            cx.subscribe_in(&new_page_name_input, window, |this, _, event: &InputEvent, window, cx| {
-                if !this.new_page_open {
-                    return;
-                }
-                match event {
-                    InputEvent::PressEnter { .. } => {
-                        this.confirm_new_wiki_page(window, cx);
-                    }
-                    InputEvent::Blur => {
-                        this.new_page_open = false;
                         cx.notify();
                     }
                     _ => {}
@@ -357,8 +334,6 @@ impl VaultView {
             capture_body_input,
             capture_editor_mode: MarkdownEditorMode::Edit,
             capture_error: None,
-            new_page_open: false,
-            new_page_name_input,
             wiki_ai_open: true,
             wiki_ai_agent,
             wiki_ai_model,
@@ -401,7 +376,6 @@ impl VaultView {
                 sub_doc_editor,
                 sub_capture_body,
                 sub_wiki_root,
-                sub_new_page,
                 sub_wiki_ai,
                 sub_search,
                 sub_secret,
@@ -425,11 +399,6 @@ impl VaultView {
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.wiki_root_editing {
             self.wiki_root_editing = false;
-            cx.notify();
-            return true;
-        }
-        if self.new_page_open {
-            self.new_page_open = false;
             cx.notify();
             return true;
         }
@@ -630,41 +599,6 @@ impl VaultView {
             Err(err) => {
                 self.capture_error = Some(format!("{err}"));
                 cx.notify();
-            }
-        }
-    }
-
-    pub(super) fn confirm_new_wiki_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw_name = self.new_page_name_input.read(cx).value().trim().to_owned();
-        if raw_name.is_empty() {
-            return;
-        }
-        let rel = if raw_name.starts_with("wiki/") || raw_name.starts_with("raw/") {
-            raw_name.clone()
-        } else {
-            format!("wiki/{raw_name}")
-        };
-        let title = std::path::Path::new(&raw_name)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or(raw_name);
-        let today = chrono::Local::now().format("%Y-%m-%d");
-        let template = format!(
-            "---\ntitle: \"{}\"\ntype: concept\ntags: []\nupdated: \"{today}\"\n---\n\n# {}\n\n",
-            title.replace('"', "'"),
-            title
-        );
-        match write_wiki_document(&self.wiki_root, &rel, &template, false) {
-            Ok(saved_path) => {
-                self.new_page_open = false;
-                self.new_page_name_input
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                self.reload_wiki(cx);
-                self.open_wiki_doc(saved_path, cx);
-                self.begin_edit_active_doc(window, cx);
-            }
-            Err(err) => {
-                cx.emit(VaultEvent::Toast(format!("新建页面失败：{err}")));
             }
         }
     }
