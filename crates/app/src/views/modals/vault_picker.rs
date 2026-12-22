@@ -24,9 +24,9 @@ pub enum VaultPickerContext {
 impl VaultPickerContext {
     pub fn hint_text(self) -> &'static str {
         match self {
-            Self::Terminal => "终端上下文：回车直接将密码写入 PTY（不进剪贴板）",
-            Self::Agent => "AI 上下文：回车将凭据脱敏引用给 AI（生产环境二次确认）",
-            Self::General => "本机系统加密 · 回车一键复制密码",
+            Self::Terminal => "回车直接写入当前终端 PTY（不经过剪贴板）",
+            Self::Agent => "回车脱敏引用给 AI · 输入框直接 @凭据 可免弹窗引用",
+            Self::General => "本机系统加密保管 · 回车一键复制密码",
         }
     }
 }

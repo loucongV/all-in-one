@@ -293,6 +293,31 @@ impl AioApp {
                                                     .then(|| db.endpoint.clone()),
                                                 Some(db.engine_label.clone()),
                                             ),
+                                            AtMentionSuggestion::Secret(entry) => {
+                                                let sub = [
+                                                    entry.username.trim(),
+                                                    entry.target.trim(),
+                                                ]
+                                                .into_iter()
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join(" · ");
+                                                let badge = entry
+                                                    .env
+                                                    .map(|e| format!("凭据·{}", e.label_zh()))
+                                                    .unwrap_or_else(|| "凭据".to_owned());
+                                                (
+                                                    IconName::Lock,
+                                                    ACCENT_AMBER,
+                                                    entry.title.clone(),
+                                                    if sub.is_empty() {
+                                                        Some("本机加密凭据".to_owned())
+                                                    } else {
+                                                        Some(sub)
+                                                    },
+                                                    Some(badge),
+                                                )
+                                            }
                                             AtMentionSuggestion::File(rel) => {
                                                 let (dir_part, file_part) = match rel.rsplit_once('/') {
                                                     Some((dir, f)) => {
@@ -1112,6 +1137,8 @@ impl AioApp {
                                                         let app_host = app.clone();
                                                         let pop_db = pop.clone();
                                                         let app_db = app.clone();
+                                                        let pop_secret = pop.clone();
+                                                        let app_secret = app.clone();
                                                         let pop_at = pop.clone();
                                                         let app_at = app.clone();
                                                         let pop_vault = pop.clone();
@@ -1303,6 +1330,50 @@ impl AioApp {
                                                             )
                                                             .child(
                                                                 div()
+                                                                    .id("plus-at-secret")
+                                                                    .px_3()
+                                                                    .py_2()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_between()
+                                                                    .gap_4()
+                                                                    .on_click(move |_, window, cx| {
+                                                                        pop_secret.update(cx, |st, cx| {
+                                                                            st.dismiss(window, cx);
+                                                                        });
+                                                                        let _ = app_secret.update(
+                                                                            cx,
+                                                                            |a, cx| {
+                                                                                a.insert_at_trigger("@凭据", window, cx);
+                                                                            },
+                                                                        );
+                                                                    })
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_2p5()
+                                                                            .text_xs()
+                                                                            .text_color(c(TEXT_PRIMARY))
+                                                                            .child(
+                                                                                icon(IconName::Lock, 13.5)
+                                                                                    .text_color(c(ACCENT_AMBER)),
+                                                                            )
+                                                                            .child("引用加密凭据"),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_shrink_0()
+                                                                            .text_size(crate::theme::fs(10.5))
+                                                                            .text_color(c(TEXT_MUTED))
+                                                                            .child("@凭据"),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
                                                                     .id("plus-at-file")
                                                                     .px_3()
                                                                     .py_2()
@@ -1376,10 +1447,10 @@ impl AioApp {
                                                                             .text_xs()
                                                                             .text_color(c(TEXT_PRIMARY))
                                                                             .child(
-                                                                                icon(IconName::Lock, 13.5)
-                                                                                    .text_color(c(ACCENT_AMBER)),
+                                                                                icon(IconName::KeyRound, 13.5)
+                                                                                    .text_color(c(TEXT_SECONDARY)),
                                                                             )
-                                                                            .child("引用加密凭据"),
+                                                                            .child("管理加密凭据"),
                                                                     )
                                                                     .child(
                                                                         div()

@@ -554,7 +554,7 @@ impl AioApp {
             TextareaState::new(window, cx)
                 .auto_grow(2, 7)
                 .submit_on_enter(true)
-                .placeholder("输入任务、/ 命令或 @ 引用主机/数据库/文件，Enter 发送 · Shift+Enter 换行")
+                .placeholder("输入任务、/ 命令或 @ 引用主机/数据库/凭据/文件，Enter 发送 · Shift+Enter 换行")
         });
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
@@ -2940,12 +2940,13 @@ impl AioApp {
         };
         let hosts = self.service.load_hosts().unwrap_or_default();
         let dbs = self.sql.read(cx).list_mention_targets();
+        let secrets = self.service.list_vault_entries();
         let files = self
             .at_file_cache
             .as_ref()
             .map(|(_, f)| f.as_slice())
             .unwrap_or(&[]);
-        build_at_mention_suggestions(&query, &hosts, &dbs, files)
+        build_at_mention_suggestions(&query, &hosts, &dbs, &secrets, files)
     }
 
     pub fn apply_at_mention(
@@ -3015,6 +3016,19 @@ impl AioApp {
                     format!("已挂载数据库「{}」（发送时提供连接信息与凭据，记录脱敏）", db.name),
                     cx,
                 );
+            }
+            AtMentionSuggestion::Secret(entry) => {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                    draft[..at_pos].to_string()
+                } else {
+                    draft
+                };
+                self.slash_selection.reset();
+                self.composer.update(cx, |st, cx| {
+                    st.set_value(replaced, window, cx);
+                    st.focus(window, cx);
+                });
+                self.attach_vault_entry_to_agent(entry.clone(), window, cx);
             }
         }
         cx.notify();

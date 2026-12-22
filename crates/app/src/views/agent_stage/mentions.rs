@@ -7,6 +7,7 @@
 
 use aio_platform::ExecutionEnv;
 use aio_platform::ssh::{Auth, Host};
+use aio_workbench::{VaultEntry, VaultEntryKind};
 use uuid::Uuid;
 
 /// Read-only snapshot of a configured SQL or Redis data source for `@数据库` completion & AI context.
@@ -38,6 +39,7 @@ pub struct DbMentionTarget {
 pub enum AtMentionSuggestion {
     Host(Host),
     Database(DbMentionTarget),
+    Secret(VaultEntry),
     File(String),
 }
 
@@ -89,6 +91,7 @@ impl PendingContextRef {
 enum MentionFilterScope<'a> {
     HostsOnly(&'a str),
     DatabasesOnly(&'a str),
+    SecretsOnly(&'a str),
     All(&'a str),
 }
 
@@ -104,6 +107,12 @@ fn parse_mention_scope(raw_query: &str) -> MentionFilterScope<'_> {
         if let Some(rest) = strip_prefix_case_insensitive(trimmed, prefix) {
             let sub = rest.trim_start_matches([':', '：', '/', '-']).trim();
             return MentionFilterScope::DatabasesOnly(sub);
+        }
+    }
+    for prefix in ["凭据", "凭证", "密钥", "密码", "secret", "vault", "token"] {
+        if let Some(rest) = strip_prefix_case_insensitive(trimmed, prefix) {
+            let sub = rest.trim_start_matches([':', '：', '/', '-']).trim();
+            return MentionFilterScope::SecretsOnly(sub);
         }
     }
     MentionFilterScope::All(trimmed)
@@ -167,11 +176,37 @@ fn score_database(db: &DbMentionTarget, q_lower: &str) -> Option<u8> {
     }
 }
 
-/// Builds ranked unified `@` completion items across SSH Hosts, Databases, and workspace files.
+fn score_secret(entry: &VaultEntry, q_lower: &str) -> Option<u8> {
+    if entry.kind != VaultEntryKind::Secret {
+        return None;
+    }
+    if q_lower.is_empty() {
+        return Some(if entry.pinned { 0 } else { 1 });
+    }
+    let title = entry.title.to_lowercase();
+    let user = entry.username.to_lowercase();
+    let target = entry.target.to_lowercase();
+    if title.starts_with(q_lower) {
+        Some(0)
+    } else if title.contains(q_lower) || user.contains(q_lower) || target.contains(q_lower) {
+        Some(1)
+    } else if entry.tags.iter().any(|t| t.to_lowercase().contains(q_lower))
+        || entry
+            .env
+            .is_some_and(|e| e.label_zh().to_lowercase().contains(q_lower))
+    {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Builds ranked unified `@` completion items across SSH Hosts, Databases, Secrets, and workspace files.
 pub fn build_at_mention_suggestions(
     query: &str,
     hosts: &[Host],
     dbs: &[DbMentionTarget],
+    secrets: &[VaultEntry],
     files: &[String],
 ) -> Vec<AtMentionSuggestion> {
     match parse_mention_scope(query) {
@@ -201,6 +236,19 @@ pub fn build_at_mention_suggestions(
                 .map(|(_, d)| AtMentionSuggestion::Database(d.clone()))
                 .collect()
         }
+        MentionFilterScope::SecretsOnly(sub) => {
+            let q = sub.to_lowercase();
+            let mut matched: Vec<(u8, &VaultEntry)> = secrets
+                .iter()
+                .filter_map(|e| score_secret(e, &q).map(|rank| (rank, e)))
+                .collect();
+            matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.title.cmp(&b.1.title)));
+            matched
+                .into_iter()
+                .take(30)
+                .map(|(_, e)| AtMentionSuggestion::Secret(e.clone()))
+                .collect()
+        }
         MentionFilterScope::All(sub) => {
             let q = sub.to_lowercase();
             let mut out = Vec::new();
@@ -223,6 +271,16 @@ pub fn build_at_mention_suggestions(
             let db_limit = if q.is_empty() { 5 } else { 10 };
             for (_, d) in matched_dbs.into_iter().take(db_limit) {
                 out.push(AtMentionSuggestion::Database(d.clone()));
+            }
+
+            let mut matched_secrets: Vec<(u8, &VaultEntry)> = secrets
+                .iter()
+                .filter_map(|e| score_secret(e, &q).map(|rank| (rank, e)))
+                .collect();
+            matched_secrets.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.title.cmp(&b.1.title)));
+            let secret_limit = if q.is_empty() { 5 } else { 10 };
+            for (_, e) in matched_secrets.into_iter().take(secret_limit) {
+                out.push(AtMentionSuggestion::Secret(e.clone()));
             }
 
             let mut matched_files: Vec<(u8, &String)> = files
@@ -412,26 +470,56 @@ mod tests {
     fn filters_hosts_and_databases_by_chinese_and_english_prefixes() {
         let hosts = vec![sample_host()];
         let dbs = vec![sample_db()];
+        let secrets = vec![VaultEntry {
+            id: "sec-1".into(),
+            kind: VaultEntryKind::Secret,
+            title: "服务器密码".into(),
+            env: None,
+            tags: vec!["sudo".into()],
+            pinned: false,
+            username: "root".into(),
+            target: "10.0.1.8".into(),
+            content: String::new(),
+            notes: String::new(),
+            terminal_binding: None,
+            has_secret: true,
+            extra_secret_labels: Vec::new(),
+            use_count: 0,
+            last_used_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }];
         let files = vec!["src/main.rs".into(), "README.md".into()];
 
-        let only_hosts = build_at_mention_suggestions("主机", &hosts, &dbs, &files);
+        let only_hosts = build_at_mention_suggestions("主机", &hosts, &dbs, &secrets, &files);
         assert_eq!(only_hosts.len(), 1);
         assert!(matches!(only_hosts[0], AtMentionSuggestion::Host(_)));
 
-        let filtered_host = build_at_mention_suggestions("host:10.0.1", &hosts, &dbs, &files);
+        let filtered_host =
+            build_at_mention_suggestions("host:10.0.1", &hosts, &dbs, &secrets, &files);
         assert_eq!(filtered_host.len(), 1);
         assert!(matches!(filtered_host[0], AtMentionSuggestion::Host(_)));
 
-        let only_dbs = build_at_mention_suggestions("数据库", &hosts, &dbs, &files);
+        let only_dbs = build_at_mention_suggestions("数据库", &hosts, &dbs, &secrets, &files);
         assert_eq!(only_dbs.len(), 1);
         assert!(matches!(only_dbs[0], AtMentionSuggestion::Database(_)));
 
-        let filtered_db = build_at_mention_suggestions("db:orders", &hosts, &dbs, &files);
+        let filtered_db =
+            build_at_mention_suggestions("db:orders", &hosts, &dbs, &secrets, &files);
         assert_eq!(filtered_db.len(), 1);
         assert!(matches!(filtered_db[0], AtMentionSuggestion::Database(_)));
 
-        let empty_all = build_at_mention_suggestions("", &hosts, &dbs, &files);
-        assert_eq!(empty_all.len(), 4);
+        let only_secrets = build_at_mention_suggestions("凭据", &hosts, &dbs, &secrets, &files);
+        assert_eq!(only_secrets.len(), 1);
+        assert!(matches!(only_secrets[0], AtMentionSuggestion::Secret(_)));
+
+        let filtered_secret =
+            build_at_mention_suggestions("secret:服务器", &hosts, &dbs, &secrets, &files);
+        assert_eq!(filtered_secret.len(), 1);
+        assert!(matches!(filtered_secret[0], AtMentionSuggestion::Secret(_)));
+
+        let empty_all = build_at_mention_suggestions("", &hosts, &dbs, &secrets, &files);
+        assert_eq!(empty_all.len(), 5);
     }
 
     #[test]
