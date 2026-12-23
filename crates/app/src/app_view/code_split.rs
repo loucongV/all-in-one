@@ -294,6 +294,25 @@ impl AioApp {
         }
     }
 
+    /// Jumps from an Agent session's top-right `Diff` action directly into the Code Workbench's
+    /// Git Commit panel, opening the first changed file's IDEA side-by-side Diff when available.
+    pub fn open_session_changes_in_code(
+        &mut self,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebars.code_open = true;
+        if let Some(first_file) = self.changed_files.first().map(|f| f.path.clone()) {
+            self.open_session_diff_in_code(session_id, first_file, None, window, cx);
+        } else {
+            self.open_session_in_code(session_id, None, window, cx);
+        }
+        self.code.update(cx, |view, cx| {
+            view.switch_side_tool(crate::views::code::git::CodeSideTool::Commit, cx);
+        });
+    }
+
     /// Jumps from a registered project workspace in the sidebar directly into the Code Workbench.
     pub fn open_project_in_code(
         &mut self,

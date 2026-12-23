@@ -479,6 +479,8 @@ impl AioApp {
         let short_cwd = shorten_path(&snap.record.cwd);
         let full_cwd = snap.record.cwd.clone();
         let sid_open_code = snap.record.id.clone();
+        let sid_open_diff = snap.record.id.clone();
+        let changed_count = self.changed_files.len();
         let wt_branch_label = snap.record.worktree_branch.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
         let subbar_status = snap.record.status;
@@ -1042,7 +1044,40 @@ impl AioApp {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap_1()
+                                .child(self.terminal_toggle(cx))
+                                .child(
+                                    crate::ui::ghost_pill_trigger("subbar-open-diff", false)
+                                        .h(px(26.0))
+                                        .px_2p5()
+                                        .text_size(crate::theme::text_caption())
+                                        .tooltip(tip("在代码工作区查看当前变更 Diff"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_session_changes_in_code(
+                                                &sid_open_diff,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            icon(IconName::FileDiff, 14.0)
+                                                .flex_shrink_0()
+                                                .text_color(c(TEXT_SECONDARY)),
+                                        )
+                                        .child("Diff")
+                                        .when(changed_count > 0, |p| {
+                                            p.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .rounded_full()
+                                                    .bg(c(crate::theme::BG_ACTIVE))
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(crate::theme::text_micro())
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(changed_count.to_string()),
+                                            )
+                                        }),
+                                )
                                 .child(
                                     crate::ui::ghost_pill_trigger("subbar-open-in-code", false)
                                         .h(px(26.0))

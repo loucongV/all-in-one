@@ -169,19 +169,19 @@ impl AioApp {
 
     pub fn terminal_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.dock_open;
-        crate::ui::ghost_pill_trigger("status-terminal", active)
-            .h(px(22.))
-            .px_2()
-            .gap_1()
+        crate::ui::ghost_pill_trigger("subbar-terminal-toggle", active)
+            .h(px(26.))
+            .px_2p5()
+            .text_size(crate::theme::text_caption())
             .when(active, |d| {
                 d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
             })
-            .tooltip(tip("切换项目终端"))
-            .child(icon(IconName::Terminal, 12.0).text_color(c(if active {
-                ACCENT_BLUE
-            } else {
-                TEXT_SECONDARY
-            })))
+            .tooltip(tip("展开 / 收起项目内嵌终端"))
+            .child(
+                icon(IconName::Terminal, 14.0)
+                    .flex_shrink_0()
+                    .text_color(c(if active { ACCENT_BLUE } else { TEXT_SECONDARY })),
+            )
             .child("终端")
             .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal_dock(w, cx)))
             .into_any_element()

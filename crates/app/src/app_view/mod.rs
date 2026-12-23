@@ -2509,19 +2509,6 @@ impl AioApp {
         .detach();
     }
 
-    pub fn toggle_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
-        if self.inspector_open && self.inspector_tab == tab {
-            self.inspector_open = false;
-        } else {
-            self.inspector_open = true;
-            self.inspector_tab = tab;
-            if tab == InspectorTab::Changes {
-                self.refresh_changed_files(cx);
-            }
-        }
-        cx.notify();
-    }
-
     pub fn open_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
         self.inspector_open = true;
         self.inspector_tab = tab;
@@ -2621,7 +2608,7 @@ impl Render for AioApp {
                 match target {
                     ResizeTarget::Terminal => {
                         let height = f32::from(window.viewport_size().height);
-                        this.dock_height = (height - f32::from(ev.position.y) - crate::theme::STATUSBAR_HEIGHT)
+                        this.dock_height = (height - f32::from(ev.position.y) - 8.0)
                             .clamp(162., (height - 290.).max(162.));
                     }
                     ResizeTarget::Sidebar => {
@@ -2771,6 +2758,7 @@ impl Render for AioApp {
                                             .flex_1()
                                             .min_w_0()
                                             .h_full()
+                                            .pb_2()
                                             .flex()
                                             .when_some(sidebar, |d, layout| {
                                                 d.child(self.render_sidebar(layout, cx))
@@ -2843,9 +2831,14 @@ impl Render for AioApp {
                                                 .into_any_element()
                                             })
                                         }
-                                        DomainTab::Settings => {
-                                            self.render_settings_view(sidebar, cx).into_any_element()
-                                        }
+                                        DomainTab::Settings => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pb_2()
+                                            .flex()
+                                            .child(self.render_settings_view(sidebar, cx))
+                                            .into_any_element(),
                                     }),
                             )
                             .when(self.can_toggle_sidebar(cx), |d| {
@@ -2980,7 +2973,32 @@ impl Render for AioApp {
                                 d.child(self.render_bot_dock(bot_dock_w, cx))
                             })
                     })
-            .when(self.domain.has_status_bar(), |d| d.child(self.render_status_bar(window, cx)))
+            .when_some(self.toast_message.clone(), |d, msg| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(18.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(460.0))
+                                .px_3()
+                                .py_1p5()
+                                .rounded(px(crate::theme::RADIUS_LG))
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .shadow(crate::ui::popover_shadow())
+                                .text_size(crate::theme::text_caption())
+                                .text_color(c(TEXT_PRIMARY))
+                                .truncate()
+                                .child(msg),
+                        ),
+                )
+            })
             .when_some(self.sidebar_context_menu.clone(), |d, menu| {
                 d.child(self.render_sidebar_context_menu(menu, cx))
             })

@@ -523,6 +523,7 @@ impl AioApp {
             .w(px(width))
             .h_full()
             .pr_2()
+            .pb_2()
             .flex_shrink_0()
             .child(
                 div()

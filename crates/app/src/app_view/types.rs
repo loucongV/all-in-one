@@ -77,11 +77,6 @@ impl DomainTab {
             || (self == Self::Code && code_split_open)
             || (self == Self::Vault && wiki_ai_open && composer_focused)
     }
-
-    /// Whether the global bottom status bar is shown in this domain.
-    pub fn has_status_bar(self) -> bool {
-        matches!(self, Self::Agent | Self::Settings)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
