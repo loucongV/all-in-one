@@ -146,6 +146,11 @@ pub trait AgentProvider: Send + Sync {
         false
     }
     async fn probe(&self, target: Target<'_>, report: &mut AgentReport) -> Result<()>;
+    /// Lightweight quota-only fetch used by the unified periodic poller and manual refresh
+    /// buttons so refreshing quota does not re-probe MCP servers, skills, or CLI health.
+    async fn fetch_quota(&self, _target: Target<'_>) -> Result<Option<QuotaSnapshot>> {
+        Ok(None)
+    }
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>>;
     async fn connect(&self, target: Target<'_>) -> Result<Connection>;
 }

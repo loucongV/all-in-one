@@ -115,7 +115,9 @@ pub enum ActiveModal {
     ImportNative { project_id: String },
     CommandPalette,
     Shortcuts,
-    Usage,
+    Usage {
+        slot: crate::views::agent_stage::TimelineSlot,
+    },
     Mcp,
     AttachImage,
     ImagePreview {

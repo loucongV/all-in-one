@@ -40,7 +40,7 @@ impl AioApp {
                 self.render_command_palette_modal(cx).into_any_element()
             }
             ActiveModal::Shortcuts => self.render_shortcuts_modal(cx).into_any_element(),
-            ActiveModal::Usage => self.render_usage_modal(cx).into_any_element(),
+            ActiveModal::Usage { slot } => self.render_usage_modal(slot, cx).into_any_element(),
             ActiveModal::Mcp => self.render_mcp_modal(cx).into_any_element(),
             ActiveModal::AttachImage => self.render_attach_image_modal(cx).into_any_element(),
             ActiveModal::ImagePreview {

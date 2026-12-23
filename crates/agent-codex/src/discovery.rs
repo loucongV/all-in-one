@@ -96,6 +96,27 @@ pub async fn probe(target: Target<'_>, report: &mut AgentReport) -> Result<()> {
     Ok(())
 }
 
+/// Lightweight quota-only query for Codex ChatGPT accounts (skips MCP servers & skills scans).
+pub async fn fetch_quota(target: Target<'_>) -> Result<Option<QuotaSnapshot>> {
+    let (rpc, _) = Rpc::open(&target).await?;
+    let result = async {
+        let auth = rpc
+            .call("account/read", json!({"refreshToken":false}))
+            .await?;
+        let Some(account) = auth.get("account") else {
+            return Ok(None);
+        };
+        if account["type"] != "chatgpt" {
+            return Ok(None);
+        }
+        let response = rpc.call("account/rateLimits/read", json!({})).await?;
+        Ok(Some(parse_quota(&response)))
+    }
+    .await;
+    rpc.shutdown().await;
+    result
+}
+
 pub fn timestamp(value: &Value) -> Option<String> {
     Some(chrono::DateTime::from_timestamp(value.as_i64()?, 0)?.to_rfc3339())
 }

@@ -1289,9 +1289,19 @@ impl AioApp {
     }
 
     pub fn open_usage_modal(&mut self, cx: &mut Context<Self>) {
-        self.refresh_current_agent(true);
+        self.open_usage_modal_for(crate::views::agent_stage::TimelineSlot::Main, cx);
+    }
+
+    pub(crate) fn open_usage_modal_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let (kind, project_id) = self.scope_for(slot);
+        self.service
+            .refresh_quota_for_scope(kind, project_id.as_deref(), false);
         self.modal_error = None;
-        self.active_modal = Some(ActiveModal::Usage);
+        self.active_modal = Some(ActiveModal::Usage { slot });
         cx.notify();
     }
 

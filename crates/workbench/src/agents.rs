@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aio_agent::{AgentKind, AgentProvider, AgentReport, SessionConfigState, Target};
+use aio_agent::{AgentKind, AgentProvider, AgentReport, QuotaSnapshot, SessionConfigState, Target};
 use aio_platform::ExecutionEnv;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -194,11 +194,38 @@ impl AgentRegistry {
 type Scope = (AgentKind, Option<String>);
 type EnvScope = (AgentKind, ExecutionEnv);
 
+/// Automatic background quota polling cadence (seconds).
+pub const QUOTA_POLL_INTERVAL_SECS: u64 = 180;
+/// Minimum interval between non-forced quota refreshes for the same `(AgentKind, ExecutionEnv)`.
+const QUOTA_SOFT_COOLDOWN: Duration = Duration::from_secs(30);
+/// Minimum age before a completed Agent turn triggers a quiet post-turn quota refresh.
+const QUOTA_POST_TURN_MIN_AGE: Duration = Duration::from_secs(60);
+
+/// Public read snapshot of an account's unified quota state per `(AgentKind, ExecutionEnv)`.
+#[derive(Debug, Clone, Default)]
+pub struct QuotaState {
+    pub snapshot: Option<QuotaSnapshot>,
+    pub probing: bool,
+    pub error: Option<String>,
+    pub poll_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct QuotaSlot {
+    snapshot: Option<QuotaSnapshot>,
+    probing: bool,
+    last_fetched_at: Option<Instant>,
+    error: Option<String>,
+}
+
 pub(crate) struct Agents {
     pub registry: AgentRegistry,
     settings: RwLock<AgentSettings>,
     reports: RwLock<HashMap<Scope, AgentReport>>,
     env_reports: RwLock<HashMap<EnvScope, AgentReport>>,
+    /// Single source of truth for account quota, keyed strictly by `(AgentKind, ExecutionEnv)`
+    /// so all workspaces, Worktrees, Wiki, Bot, and the Usage modal share one live cache.
+    quotas: RwLock<HashMap<EnvScope, QuotaSlot>>,
 }
 
 impl Agents {
@@ -209,6 +236,7 @@ impl Agents {
             settings: RwLock::new(settings),
             reports: RwLock::default(),
             env_reports: RwLock::default(),
+            quotas: RwLock::default(),
         })
     }
 }
@@ -222,14 +250,67 @@ impl WorkbenchService {
         self.agents.registry.get(kind)
     }
 
+    pub fn resolve_env_for_project(&self, project_id: Option<&str>) -> ExecutionEnv {
+        project_id
+            .and_then(|id| self.get_project(id))
+            .map(|p| p.env)
+            .unwrap_or(ExecutionEnv::Local)
+    }
+
+    /// Reads the unified account quota state for `(kind, env)`.
+    pub fn quota_state(&self, kind: AgentKind, env: &ExecutionEnv) -> QuotaState {
+        let slot = self
+            .agents
+            .quotas
+            .read()
+            .unwrap()
+            .get(&(kind, env.clone()))
+            .cloned()
+            .unwrap_or_default();
+        QuotaState {
+            snapshot: slot.snapshot,
+            probing: slot.probing,
+            error: slot.error,
+            poll_interval_secs: QUOTA_POLL_INTERVAL_SECS,
+        }
+    }
+
+    /// Reads the unified account quota state by resolving `project_id` to its `ExecutionEnv`.
+    pub fn quota_state_for_scope(&self, kind: AgentKind, project_id: Option<&str>) -> QuotaState {
+        let env = self.resolve_env_for_project(project_id);
+        self.quota_state(kind, &env)
+    }
+
+    pub(crate) fn record_quota_snapshot(
+        &self,
+        kind: AgentKind,
+        env: &ExecutionEnv,
+        snapshot: QuotaSnapshot,
+    ) {
+        let mut quotas = self.agents.quotas.write().unwrap();
+        let slot = quotas.entry((kind, env.clone())).or_default();
+        slot.snapshot = Some(snapshot);
+        slot.probing = false;
+        slot.last_fetched_at = Some(Instant::now());
+        slot.error = None;
+    }
+
     pub fn agent_report(&self, kind: AgentKind, project_id: Option<&str>) -> AgentReport {
-        self.agents
+        let mut report = self
+            .agents
             .reports
             .read()
             .unwrap()
             .get(&(kind, project_id.map(str::to_owned)))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let env = self.resolve_env_for_project(project_id);
+        if let Some(slot) = self.agents.quotas.read().unwrap().get(&(kind, env))
+            && slot.snapshot.is_some()
+        {
+            report.quota = slot.snapshot.clone();
+        }
+        report
     }
 
     fn cached_project_report_for_env(
@@ -289,9 +370,30 @@ impl WorkbenchService {
                     report.health.tier_name = proj.health.tier_name;
                 }
             }
+            if let Some(slot) = self
+                .agents
+                .quotas
+                .read()
+                .unwrap()
+                .get(&(kind, env.clone()))
+                && slot.snapshot.is_some()
+            {
+                report.quota = slot.snapshot.clone();
+            }
             return report;
         }
-        project_cached.unwrap_or_default()
+        let mut out = project_cached.unwrap_or_default();
+        if let Some(slot) = self
+            .agents
+            .quotas
+            .read()
+            .unwrap()
+            .get(&(kind, env.clone()))
+            && slot.snapshot.is_some()
+        {
+            out.quota = slot.snapshot.clone();
+        }
+        out
     }
 
     /// Caches a verified environment-level installation and login result (e.g. from Onboarding)
@@ -363,6 +465,15 @@ impl WorkbenchService {
             .retain(|(kind, project), _| !affected(kind, project.as_deref()));
         self.agents
             .env_reports
+            .write()
+            .unwrap()
+            .retain(|(kind, env), _| {
+                let old = &current.agents[kind];
+                let new = &settings.agents[kind];
+                !(old.enabled != new.enabled || old.path(env) != new.path(env))
+            });
+        self.agents
+            .quotas
             .write()
             .unwrap()
             .retain(|(kind, env), _| {
@@ -474,6 +585,9 @@ impl WorkbenchService {
             if report.health.signed_in == Some(true) && report.health.tier_name.is_none() {
                 report.health.tier_name = previous.health.tier_name.take();
             }
+            if let Some(quota) = report.quota.clone() {
+                this.record_quota_snapshot(kind, &env, quota);
+            }
             *previous = report.clone();
             drop(reports);
             {
@@ -484,6 +598,166 @@ impl WorkbenchService {
                 }
             }
             let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+        });
+    }
+
+    /// Lightweight quota-only refresh for `(kind, env)` that updates the unified quota store
+    /// shared by Main Agent composer, Bot composer, Usage modal, and all projects in `env`.
+    pub fn refresh_quota(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        env: ExecutionEnv,
+        force: bool,
+    ) {
+        let Ok(config) = self.require_enabled(kind) else {
+            return;
+        };
+        let scope = (kind, env.clone());
+        {
+            let mut quotas = self.agents.quotas.write().unwrap();
+            let slot = quotas.entry(scope.clone()).or_default();
+            if slot.probing {
+                return;
+            }
+            if !force
+                && let Some(ts) = slot.last_fetched_at
+                && ts.elapsed() < QUOTA_SOFT_COOLDOWN
+            {
+                return;
+            }
+            slot.probing = true;
+            slot.error = None;
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+
+        let this = self.clone();
+        self.runtime.spawn(async move {
+            let fetch = async {
+                let binary = this.binary(kind, &env).await?;
+                this.provider(kind)
+                    .fetch_quota(Target::new(&env, &binary, "."))
+                    .await
+            };
+            let result = tokio::time::timeout(Duration::from_secs(20), fetch).await;
+            let settings = this.agents.settings.read().unwrap();
+            let active = &settings.agents[&kind];
+            if !active.enabled || active.path(&env) != config.path(&env) {
+                if let Some(slot) = this.agents.quotas.write().unwrap().get_mut(&scope) {
+                    slot.probing = false;
+                }
+                return;
+            }
+            drop(settings);
+
+            let mut quotas = this.agents.quotas.write().unwrap();
+            let slot = quotas.entry(scope).or_default();
+            slot.probing = false;
+            match result {
+                Ok(Ok(Some(snapshot))) => {
+                    slot.snapshot = Some(snapshot);
+                    slot.last_fetched_at = Some(Instant::now());
+                    slot.error = None;
+                }
+                Ok(Ok(None)) => {
+                    slot.last_fetched_at = Some(Instant::now());
+                    slot.error = None;
+                }
+                Ok(Err(err)) => {
+                    slot.error = Some(err.to_string());
+                }
+                Err(_) => {
+                    slot.error = Some("配额刷新超时".to_owned());
+                }
+            }
+            drop(quotas);
+            let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
+        });
+    }
+
+    pub fn refresh_quota_for_scope(
+        self: &Arc<Self>,
+        kind: AgentKind,
+        project_id: Option<&str>,
+        force: bool,
+    ) {
+        let env = self.resolve_env_for_project(project_id);
+        self.refresh_quota(kind, env, force);
+    }
+
+    /// Refreshes quota across all enabled agents and unique active environments (Local / WSL)
+    /// currently represented by registered projects or sessions.
+    pub fn refresh_all_active_quotas(self: &Arc<Self>, force: bool) {
+        let settings = self.agent_settings();
+        let enabled_kinds: Vec<AgentKind> = AgentKind::ALL
+            .into_iter()
+            .filter(|k| settings.is_enabled(*k))
+            .collect();
+        if enabled_kinds.is_empty() {
+            return;
+        }
+
+        let mut envs: HashSet<ExecutionEnv> = self
+            .list_projects()
+            .into_iter()
+            .map(|p| p.env)
+            .collect();
+        if envs.is_empty() {
+            envs.insert(ExecutionEnv::Local);
+        }
+
+        for kind in enabled_kinds {
+            for env in &envs {
+                self.refresh_quota(kind, env.clone(), force);
+            }
+        }
+    }
+
+    /// Quietly refreshes quota after an Agent turn finishes if the unified cache for that
+    /// session's `(AgentKind, ExecutionEnv)` is older than `QUOTA_POST_TURN_MIN_AGE`.
+    pub(crate) fn maybe_refresh_quota_after_turn(self: &Arc<Self>, session_id: &str) {
+        let Some((kind, project_id)) = self.session_agent(session_id) else {
+            return;
+        };
+        let env = self.resolve_env_for_project(Some(&project_id));
+        let should_refresh = {
+            let quotas = self.agents.quotas.read().unwrap();
+            match quotas.get(&(kind, env.clone())) {
+                Some(slot) if slot.probing => false,
+                Some(slot) => slot
+                    .last_fetched_at
+                    .is_none_or(|ts| ts.elapsed() >= QUOTA_POST_TURN_MIN_AGE),
+                None => true,
+            }
+        };
+        if should_refresh {
+            self.refresh_quota(kind, env, false);
+        }
+    }
+
+    /// Starts the background periodic quota poller (every `QUOTA_POLL_INTERVAL_SECS` seconds).
+    /// Holds only a `Weak<Self>` so the task terminates cleanly as soon as the service drops.
+    pub(crate) fn start_quota_poller(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            // Short warmup so startup probes settle first; any missing `(kind, env)` gets populated.
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            svc.refresh_all_active_quotas(false);
+            drop(svc);
+
+            let mut ticker = tokio::time::interval(Duration::from_secs(QUOTA_POLL_INTERVAL_SECS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Consume immediate first tick.
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let Some(svc) = weak.upgrade() else {
+                    break;
+                };
+                svc.refresh_all_active_quotas(false);
+            }
         });
     }
 

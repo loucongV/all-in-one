@@ -73,6 +73,10 @@ impl AgentProvider for Codex {
         discovery::probe(target, report).await
     }
 
+    async fn fetch_quota(&self, target: Target<'_>) -> Result<Option<QuotaSnapshot>> {
+        discovery::fetch_quota(target).await
+    }
+
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>> {
         let (rpc, _) = Rpc::open(&target).await?;
         let threads = rpc

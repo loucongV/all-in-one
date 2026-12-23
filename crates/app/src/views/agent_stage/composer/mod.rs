@@ -593,6 +593,7 @@ impl AioApp {
                     }),
             )
             .child(self.render_quota_pill_group(
+                slot,
                 cur_kind,
                 cur_project.as_deref(),
                 active_model,
@@ -601,19 +602,23 @@ impl AioApp {
             ))
     }
 
-    /// Reusable concise account-quota pill + refresh button shared by both the main Agent
-    /// composer and the global Bot panel.
+    /// Reusable concise account-quota pill + refresh button backed by the unified
+    /// `(AgentKind, ExecutionEnv)` Quota store shared by Main Agent, Bot, and Usage modal.
     pub(crate) fn render_quota_pill_group(
         &self,
+        slot: TimelineSlot,
         kind: AgentKind,
         project_id: Option<&str>,
         active_model: &str,
         id_prefix: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let report = self.service.agent_report(kind, project_id);
-        let (quota_group_label, quota_buckets, quota_tooltip) =
-            summarize_active_quota(report.quota.as_ref(), active_model);
+        let quota_state = self.service.quota_state_for_scope(kind, project_id);
+        let (quota_group_label, quota_buckets, quota_tooltip) = summarize_active_quota(
+            quota_state.snapshot.as_ref(),
+            active_model,
+            quota_state.poll_interval_secs,
+        );
         let has_quota = !quota_buckets.is_empty();
         let refresh_project = project_id.map(str::to_owned);
 
@@ -642,8 +647,8 @@ impl AioApp {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_usage_modal(cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_usage_modal_for(slot, cx);
                         }))
                         .when_some(quota_group_label, |d, grp| {
                             d.child(
@@ -689,7 +694,7 @@ impl AioApp {
                         )),
                 )
             })
-            .when(!has_quota && report.probing, |row| {
+            .when(!has_quota && quota_state.probing, |row| {
                 row.child(
                     div()
                         .h(px(22.0))
@@ -716,16 +721,26 @@ impl AioApp {
                     .border_1()
                     .border_color(c(BORDER_SUBTLE))
                     .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                    .tooltip(tip("刷新账号配额"))
+                    .tooltip(tip(if quota_state.probing {
+                        "正在刷新账号配额…"
+                    } else {
+                        "立即刷新账号配额（全局同步 · 每 3 分钟自动轮询）"
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.service
-                            .refresh_agent(kind, refresh_project.clone(), true);
+                            .refresh_quota_for_scope(kind, refresh_project.as_deref(), true);
                         cx.notify();
                     }))
-                    .child(icon(IconName::RefreshCw, 10.5).text_color(c(TEXT_MUTED))),
+                    .child(
+                        icon(IconName::RefreshCw, 10.5).text_color(c(if quota_state.probing {
+                            ACCENT_BLUE
+                        } else {
+                            TEXT_MUTED
+                        })),
+                    ),
             )
     }
 }
@@ -765,6 +780,7 @@ fn short_quota_window_name(raw: &str) -> (u8, String) {
 fn summarize_active_quota(
     quota: Option<&aio_agent::QuotaSnapshot>,
     active_model: &str,
+    poll_interval_secs: u64,
 ) -> (Option<String>, Vec<(String, f64)>, SharedString) {
     let Some(q) = quota else {
         return (None, Vec::new(), SharedString::from("点击查看完整配额"));
@@ -832,13 +848,25 @@ fn summarize_active_quota(
             tip_lines.push(format!("{}：{summary}", short_quota_group_name(&g.name)));
         }
     }
-    tip_lines.push("点击查看完整配额详情".to_owned());
+    let mins = (poll_interval_secs / 60).max(1);
+    let updated = format_quota_time(&q.fetched_at);
+    tip_lines.push(format!("更新于 {updated} · 每 {mins} 分钟自动轮询 · 点击查看详情"));
 
     (
         group_label,
         display_buckets,
         SharedString::from(tip_lines.join("\n")),
     )
+}
+
+pub(crate) fn format_quota_time(raw: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return dt
+            .with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string();
+    }
+    raw.to_owned()
 }
 
 pub(crate) fn localized_options(

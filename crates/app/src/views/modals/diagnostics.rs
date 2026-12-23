@@ -10,13 +10,29 @@ use crate::theme::{
     BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
     action_button, c, format_pct, format_pct_int, format_tokens, icon,
 };
+use crate::views::agent_stage::TimelineSlot;
+use crate::views::agent_stage::composer::format_quota_time;
 
 impl AioApp {
-    pub(super) fn render_usage_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let snap = self.current_snapshot();
-        let report = self.current_report();
+    pub(super) fn render_usage_modal(
+        &self,
+        slot: TimelineSlot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let snap = match slot {
+            TimelineSlot::Main => self.current_snapshot(),
+            TimelineSlot::Bot => self.active_bot_session_snapshot(),
+        };
+        let (kind, project_id) = self.scope_for(slot);
+        let report = self.service.agent_report(kind, project_id.as_deref());
+        let quota_state = self
+            .service
+            .quota_state_for_scope(kind, project_id.as_deref());
         let health = report.health;
-        let quota = report.quota;
+        let quota = quota_state.snapshot;
+        let probing_quota = quota_state.probing;
+        let poll_mins = (quota_state.poll_interval_secs / 60).max(1);
+        let refresh_project = project_id.clone();
 
         let (ctx_used, ctx_size, in_tok, out_tok, thought_tok, cached_tok, sess_title) = match &snap
         {
@@ -47,22 +63,35 @@ impl AioApp {
         let tier_label = health
             .tier_name
             .clone()
-            .unwrap_or_else(|| "本机账户".to_string());
+            .unwrap_or_else(|| kind.name().to_string());
         let subtitle = match sess_title {
             Some(title) => Some(format!("{title}  ·  {tier_label}")),
             None => Some(tier_label),
         };
-        let fetched_hint = quota
-            .as_ref()
-            .map(|q| format!("更新于 {}", q.fetched_at))
-            .unwrap_or_else(|| {
-                if report.probing {
-                    "正在获取最新配额…"
-                } else {
-                    "暂无可用配额"
-                }
-                .to_string()
-            });
+        let fetched_hint = if let Some(q) = quota.as_ref() {
+            let status_tail = if probing_quota {
+                "正在刷新…"
+            } else {
+                ""
+            };
+            if status_tail.is_empty() {
+                format!(
+                    "更新于 {} · 每 {poll_mins} 分钟自动轮询",
+                    format_quota_time(&q.fetched_at)
+                )
+            } else {
+                format!(
+                    "更新于 {} · {status_tail}",
+                    format_quota_time(&q.fetched_at)
+                )
+            }
+        } else if probing_quota {
+            "正在获取最新配额…".to_string()
+        } else if let Some(err) = quota_state.error.as_deref() {
+            format!("配额刷新失败：{err}")
+        } else {
+            format!("暂无可用配额 · 每 {poll_mins} 分钟自动轮询")
+        };
 
         let stat_cell = |label: &'static str, value: String| {
             div()
@@ -215,18 +244,22 @@ impl AioApp {
                                             .gap_1()
                                             .text_size(crate::theme::fs(11.0))
                                             .text_color(c(TEXT_SECONDARY))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh_current_agent(true);
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.service.refresh_quota_for_scope(
+                                                    kind,
+                                                    refresh_project.as_deref(),
+                                                    true,
+                                                );
                                                 cx.notify();
                                             }))
                                             .child(
                                                 icon(IconName::RefreshCw, 11.0)
                                                     .text_color(c(TEXT_SECONDARY)),
                                             )
-                                            .child("刷新"),
+                                            .child(if probing_quota { "刷新中…" } else { "刷新" }),
                                     ),
                             )
-                            .when(quota.is_none() && report.probing, |d| {
+                            .when(quota.is_none() && probing_quota, |d| {
                                 d.children((0..2).map(|_| {
                                     div()
                                         .p_3()

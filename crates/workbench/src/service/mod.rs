@@ -106,7 +106,8 @@ impl WorkbenchService {
         runtime: tokio::runtime::Handle,
         registry: AgentRegistry,
     ) -> Result<Arc<Self>> {
-        let (vault_secrets, remote_secrets) = if db.path() == Path::new(":memory:") {
+        let is_in_memory = db.path() == Path::new(":memory:");
+        let (vault_secrets, remote_secrets) = if is_in_memory {
             (OsSecretStore::in_memory(), OsSecretStore::in_memory())
         } else {
             let dir = db
@@ -192,6 +193,9 @@ impl WorkbenchService {
             in_flight_turns: Default::default(),
             pending_handoff_switches: Default::default(),
         });
+        if !is_in_memory {
+            service.start_quota_poller();
+        }
         if service.remote.should_auto_start() {
             service.ensure_weixin_remote_started();
         }
@@ -1008,6 +1012,7 @@ impl WorkbenchService {
                     } => {
                         this.in_flight_turns.lock().unwrap().remove(&sid);
                         this.sync_active_agent_thread_progress(&sid);
+                        this.maybe_refresh_quota_after_turn(&sid);
                         let fallback = stop_reason == "cancelled" || *empty_reply;
                         if this.complete_pending_handoff_switch(&sid, fallback) {
                             None
@@ -2485,5 +2490,81 @@ mod tests {
         let after = svc.agent_report_for_env(AgentKind::Agy, &ExecutionEnv::Local);
         assert!(!after.probing);
         assert_eq!(after.health.version.as_deref(), Some("1.2.3"));
+    }
+
+    #[tokio::test]
+    async fn unified_quota_store_shares_across_projects_and_respects_cooldown() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).unwrap();
+        let proj_a = svc
+            .add_project(
+                "proj-a".into(),
+                dir_a.path().to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .unwrap();
+        let proj_b = svc
+            .add_project(
+                "proj-b".into(),
+                dir_b.path().to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .unwrap();
+        let proj_wsl = svc
+            .add_project(
+                "proj-wsl".into(),
+                "/home/dev/repo".into(),
+                ExecutionEnv::Wsl {
+                    distro: "Ubuntu-24.04".into(),
+                },
+            )
+            .unwrap();
+
+        let snap = aio_agent::QuotaSnapshot {
+            fetched_at: "2026-12-23T11:35:00Z".into(),
+            groups: vec![aio_agent::QuotaGroup {
+                name: "Gemini Models".into(),
+                description: None,
+                buckets: vec![aio_agent::QuotaBucket {
+                    id: "5h".into(),
+                    name: "5h".into(),
+                    window: "5h".into(),
+                    description: None,
+                    remaining_fraction: 0.72,
+                    reset_time: None,
+                }],
+            }],
+        };
+        svc.record_quota_snapshot(AgentKind::Agy, &ExecutionEnv::Local, snap);
+
+        // Both Local projects and default scope share the exact same live quota snapshot.
+        let qa = svc.quota_state_for_scope(AgentKind::Agy, Some(&proj_a.id));
+        let qb = svc.quota_state_for_scope(AgentKind::Agy, Some(&proj_b.id));
+        let q_bot = svc.quota_state_for_scope(AgentKind::Agy, Some(crate::BOT_PROJECT_ID));
+        assert_eq!(qa.snapshot.as_ref().unwrap().groups[0].buckets[0].remaining_fraction, 0.72);
+        assert_eq!(qb.snapshot.as_ref().unwrap().groups[0].buckets[0].remaining_fraction, 0.72);
+        assert_eq!(q_bot.snapshot.as_ref().unwrap().groups[0].buckets[0].remaining_fraction, 0.72);
+        assert_eq!(
+            svc.agent_report(AgentKind::Agy, Some(&proj_b.id))
+                .quota
+                .unwrap()
+                .groups[0]
+                .buckets[0]
+                .remaining_fraction,
+            0.72
+        );
+
+        // Distinct ExecutionEnv (WSL) stays isolated from Local quota.
+        assert!(
+            svc.quota_state_for_scope(AgentKind::Agy, Some(&proj_wsl.id))
+                .snapshot
+                .is_none()
+        );
+
+        // Non-forced refresh within cooldown must not start a redundant probe.
+        svc.refresh_quota_for_scope(AgentKind::Agy, Some(&proj_a.id), false);
+        assert!(!svc.quota_state(AgentKind::Agy, &ExecutionEnv::Local).probing);
     }
 }

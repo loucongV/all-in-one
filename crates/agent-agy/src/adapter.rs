@@ -134,6 +134,12 @@ impl AgentProvider for Agy {
         Ok(Connection { client, events })
     }
 
+    async fn fetch_quota(&self, target: Target<'_>) -> Result<Option<QuotaSnapshot>> {
+        crate::discovery::fetch_quota(target.env, target.binary)
+            .await
+            .map(Some)
+    }
+
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>> {
         let (client, _, _) = AgyAcpClient::connect(target.env, target.binary, target.cwd).await?;
         let sessions = client.list_sessions(target.cwd).await;
