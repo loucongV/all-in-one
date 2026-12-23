@@ -170,6 +170,15 @@ pub fn ghost_pill_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<Di
         .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
 }
 
+/// Compact square icon-only Flat-to-Surface trigger (`28x28px`, `RADIUS_MD`) for subbar
+/// and toolbar action clusters (always pair with a descriptive tooltip and `16px` integer icon).
+pub fn icon_action_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    ghost_pill_trigger(id, active)
+        .w(px(28.0))
+        .h(px(28.0))
+        .justify_center()
+}
+
 /// Precision pure-icon Activity Rail button (`34x34px`, `8px` radius, IntelliJ New UI / Zed craft).
 /// Active state elevates to a floating white tactile keycap in Pure Light or graphite pill in Dark.
 pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {

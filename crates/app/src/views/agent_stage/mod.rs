@@ -1046,12 +1046,22 @@ impl AioApp {
                                 .items_center()
                                 .gap_1()
                                 .child(self.terminal_toggle(cx))
-                                .child(
+                                .child({
+                                    let diff_tip = if changed_count > 0 {
+                                        format!("查看工作区变更 Diff（{changed_count} 个文件）")
+                                    } else {
+                                        "查看工作区变更 Diff".to_owned()
+                                    };
                                     crate::ui::ghost_pill_trigger("subbar-open-diff", false)
-                                        .h(px(26.0))
-                                        .px_2p5()
-                                        .text_size(crate::theme::text_caption())
-                                        .tooltip(tip("在代码工作区查看当前变更 Diff"))
+                                        .h(px(28.0))
+                                        .when(changed_count == 0, |d| {
+                                            d.w(px(28.0)).justify_center()
+                                        })
+                                        .when(changed_count > 0, |d| d.px_1p5().gap_1())
+                                        .tooltip(move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(diff_tip.clone())
+                                                .build(window, cx)
+                                        })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_session_changes_in_code(
                                                 &sid_open_diff,
@@ -1060,29 +1070,22 @@ impl AioApp {
                                             );
                                         }))
                                         .child(
-                                            icon(IconName::FileDiff, 14.0)
+                                            icon(IconName::FileDiff, 16.0)
                                                 .flex_shrink_0()
                                                 .text_color(c(TEXT_SECONDARY)),
                                         )
-                                        .child("Diff")
                                         .when(changed_count > 0, |p| {
                                             p.child(
                                                 div()
-                                                    .px_1p5()
-                                                    .rounded_full()
-                                                    .bg(c(crate::theme::BG_ACTIVE))
                                                     .font_family("JetBrains Mono")
                                                     .text_size(crate::theme::text_micro())
-                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .text_color(c(TEXT_SECONDARY))
                                                     .child(changed_count.to_string()),
                                             )
-                                        }),
-                                )
+                                        })
+                                })
                                 .child(
-                                    crate::ui::ghost_pill_trigger("subbar-open-in-code", false)
-                                        .h(px(26.0))
-                                        .px_2p5()
-                                        .text_size(crate::theme::text_caption())
+                                    crate::ui::icon_action_trigger("subbar-open-in-code", false)
                                         .tooltip({
                                             let open_tip = if let Some(br) = wt_branch_label {
                                                 format!("在工作区中打开当前 Worktree（{br}）")
@@ -1105,11 +1108,10 @@ impl AioApp {
                                             );
                                         }))
                                         .child(
-                                            icon(IconName::FolderOpen, 14.0)
+                                            icon(IconName::FolderOpen, 16.0)
                                                 .flex_shrink_0()
                                                 .text_color(c(TEXT_SECONDARY)),
-                                        )
-                                        .child("打开工作区"),
+                                        ),
                                 )
                                 .when(needs_reconnect, |d| {
                                     d.child(
