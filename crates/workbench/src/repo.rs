@@ -13,6 +13,7 @@ const SSH_GROUPS_KEY: &str = "workbench.ssh_groups";
 const SSH_HOSTS_KEY: &str = "workbench.ssh_hosts";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 const VAULT_ENTRIES_KEY: &str = "workbench.vault_entries";
+const REMOTE_WEIXIN_CONFIG_KEY: &str = "workbench.remote_weixin";
 
 pub struct WorkbenchRepo {
     db: Database,
@@ -392,6 +393,21 @@ impl WorkbenchRepo {
     pub fn save_ui_prefs(&self, prefs: &UiPrefs) -> Result<()> {
         let json = serde_json::to_string(prefs)?;
         self.db.set_kv(UI_PREFS_KEY, &json)
+    }
+
+    pub fn load_weixin_remote_config(&self) -> crate::remote::WeixinRemoteConfig {
+        match self.db.get_kv(REMOTE_WEIXIN_CONFIG_KEY) {
+            Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
+            _ => crate::remote::WeixinRemoteConfig::default(),
+        }
+    }
+
+    pub fn save_weixin_remote_config(
+        &self,
+        cfg: &crate::remote::WeixinRemoteConfig,
+    ) -> Result<()> {
+        let json = serde_json::to_string(cfg)?;
+        self.db.set_kv(REMOTE_WEIXIN_CONFIG_KEY, &json)
     }
 
     pub fn load_session_agent_threads(

@@ -398,6 +398,12 @@ impl AioApp {
                         SettingsSection::Agent,
                     ))
                     .child(nav_item(
+                        "settings-nav-remote",
+                        IconName::MessagesSquare,
+                        "远程控制",
+                        SettingsSection::Remote,
+                    ))
+                    .child(nav_item(
                         "settings-nav-terminal",
                         IconName::Terminal,
                         "终端",
@@ -1037,6 +1043,7 @@ impl AioApp {
                     .overflow_y_scroll()
                     .child(match self.settings_section {
                         SettingsSection::Agent => detail.into_any_element(),
+                        SettingsSection::Remote => self.render_remote_settings_page(cx),
                         SettingsSection::Terminal => self.terminal_options(cx),
                         SettingsSection::Appearance => self.render_appearance_settings_page(cx),
                         SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),

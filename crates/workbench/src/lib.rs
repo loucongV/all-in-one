@@ -3,6 +3,7 @@ pub use agents::{AgentConfig, AgentRegistry, AgentSettings};
 pub mod handoff;
 pub mod installer;
 pub mod models;
+pub mod remote;
 pub mod repo;
 pub mod service;
 pub mod terminal;
@@ -24,6 +25,10 @@ pub use handoff::{
     count_handoff_turns,
 };
 pub use models::*;
+pub use remote::{
+    DEFAULT_ILINK_BASE_URL, QrMatrix, RemoteActivityEntry, RemoteConnectionState, RemoteDirection,
+    WeixinRemoteConfig, WeixinRemoteSnapshot,
+};
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, SessionCommand,
     SwitchAgentOutcome, WorkbenchService, is_image_path, list_workspace_files,

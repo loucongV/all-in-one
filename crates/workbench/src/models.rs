@@ -233,6 +233,7 @@ pub enum WorkbenchEvent {
     },
     CliHealthUpdated,
     VaultChanged,
+    RemoteStatusChanged,
 }
 
 /// Applies an incoming `AgentEvent` onto the in-memory `SessionViewSnapshot`.

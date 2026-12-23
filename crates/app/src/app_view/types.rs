@@ -87,6 +87,7 @@ impl DomainTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Agent,
+    Remote,
     Terminal,
     Appearance,
     Shortcuts,

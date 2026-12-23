@@ -722,6 +722,44 @@ impl AioApp {
                             ))
                             .child(format!("Diff · {}", self.changed_files.len())),
                     )
+                    .when_some(
+                        {
+                            let snap = self.service.weixin_remote_snapshot();
+                            match snap.state {
+                                aio_workbench::RemoteConnectionState::Connected => {
+                                    Some(("微信在线", ACCENT_GREEN))
+                                }
+                                aio_workbench::RemoteConnectionState::SessionExpired { .. }
+                                | aio_workbench::RemoteConnectionState::Error { .. }
+                                    if snap.bound =>
+                                {
+                                    Some(("微信异常", ACCENT_AMBER))
+                                }
+                                _ => None,
+                            }
+                        },
+                        |row, (label, dot_col)| {
+                            row.child(
+                                div()
+                                    .id("status-pill-weixin-remote")
+                                    .px_2()
+                                    .h(px(19.0))
+                                    .rounded_sm()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("微信远程控制设置"))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_remote_settings(cx);
+                                    }))
+                                    .child(div().size(px(6.0)).rounded_full().bg(c(dot_col)))
+                                    .child(label),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id("status-pill-telemetry")

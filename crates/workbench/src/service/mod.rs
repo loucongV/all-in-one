@@ -91,6 +91,7 @@ pub struct WorkbenchService {
     pub(crate) agents: Agents,
     vault_entries: RwLock<Vec<VaultEntry>>,
     vault_secrets: OsSecretStore,
+    pub(crate) remote: crate::remote::RemoteBridge,
     hosts_cache: RwLock<Option<Vec<aio_platform::ssh::Host>>>,
     persisted_timeline_revisions: std::sync::Mutex<HashMap<String, u64>>,
     pending_timeline_persists: std::sync::Mutex<HashSet<String>>,
@@ -105,8 +106,8 @@ impl WorkbenchService {
         runtime: tokio::runtime::Handle,
         registry: AgentRegistry,
     ) -> Result<Arc<Self>> {
-        let vault_secrets = if db.path() == Path::new(":memory:") {
-            OsSecretStore::in_memory()
+        let (vault_secrets, remote_secrets) = if db.path() == Path::new(":memory:") {
+            (OsSecretStore::in_memory(), OsSecretStore::in_memory())
         } else {
             let dir = db
                 .path()
@@ -114,9 +115,14 @@ impl WorkbenchService {
                 .filter(|p| !p.as_os_str().is_empty())
                 .map(Path::to_path_buf)
                 .unwrap_or_else(aio_platform::profile::app_data_dir);
-            OsSecretStore::new("vault", &dir)
+            (
+                OsSecretStore::new("vault", &dir),
+                OsSecretStore::new("remote-weixin", &dir),
+            )
         };
         let repo = WorkbenchRepo::new(db);
+        let remote_cfg = repo.load_weixin_remote_config();
+        let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg);
         let recovered = repo.recover_stale_running_sessions()?;
         if recovered > 0 {
             tracing::info!(
@@ -166,7 +172,7 @@ impl WorkbenchService {
         let initial_revisions: HashMap<String, u64> =
             sessions_map.keys().map(|id| (id.clone(), 0)).collect();
 
-        Ok(Arc::new(Self {
+        let service = Arc::new(Self {
             repo,
             runtime,
             events_tx,
@@ -178,13 +184,18 @@ impl WorkbenchService {
             agents,
             vault_entries: RwLock::new(vault_entries),
             vault_secrets,
+            remote,
             hosts_cache: RwLock::new(None),
             persisted_timeline_revisions: std::sync::Mutex::new(initial_revisions),
             pending_timeline_persists: Default::default(),
             connecting: Default::default(),
             in_flight_turns: Default::default(),
             pending_handoff_switches: Default::default(),
-        }))
+        });
+        if service.remote.should_auto_start() {
+            service.ensure_weixin_remote_started();
+        }
+        Ok(service)
     }
 
     pub fn runtime(&self) -> &tokio::runtime::Handle {
@@ -1587,6 +1598,7 @@ impl WorkbenchService {
     }
 
     pub fn shutdown_all(&self) {
+        self.remote.shutdown();
         self.in_flight_turns.lock().unwrap().clear();
         let all: Vec<LiveSession> = self
             .live
