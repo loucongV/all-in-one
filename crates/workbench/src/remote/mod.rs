@@ -11,13 +11,14 @@ pub mod orchestrator;
 pub mod router;
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use aio_agent::{
-    AgentEvent, AgentKind, ConfigKey, Connection, PromptInput, RpcId, SelectOption,
-    SessionConfigState, Target,
+    AgentClient, AgentEvent, AgentKind, ConfigKey, Connection, PermissionRequest, PromptInput,
+    RpcId, SelectOption, SessionConfigState, Target,
 };
 use aio_platform::{ExecutionEnv, OsSecretStore};
 use anyhow::{Context, Result, anyhow};
@@ -46,6 +47,35 @@ const MAX_ACTIVITY_ENTRIES: usize = 24;
 const MAX_BOT_CHAT_MESSAGES: usize = 80;
 const PICKER_TTL: Duration = Duration::from_secs(120);
 const VOICE_CONFIRM_TTL: Duration = Duration::from_secs(60);
+
+const DEFAULT_BOT_MEMORY_MD: &str = r#"# Bot 长期记忆
+
+> 总助默认空间中的长期记忆文件，用于记录你的工作偏好、常用约定与跨项目背景信息。
+> 严禁写入明文密码、Token 或私钥。
+"#;
+
+const DEFAULT_BOT_NOTES_MD: &str = r#"# 随手记与待办
+
+> 记录日常备忘、会议纪要、待办清单与临时整理内容。
+"#;
+
+/// Ensures the default Bot workspace directory and starter Markdown files exist without
+/// overwriting any existing user or Bot content.
+pub fn ensure_bot_workspace_layout(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root.join("scratch"))
+        .with_context(|| format!("创建 Bot 默认空间失败：{}", root.display()))?;
+    for (file_name, content) in [
+        ("MEMORY.md", DEFAULT_BOT_MEMORY_MD),
+        ("NOTES.md", DEFAULT_BOT_NOTES_MD),
+    ] {
+        let path = root.join(file_name);
+        if !path.exists() {
+            std::fs::write(&path, content)
+                .with_context(|| format!("初始化 Bot 默认文件失败：{}", path.display()))?;
+        }
+    }
+    Ok(())
+}
 
 /// Origin channel of a message inside the shared Desktop ↔ WeChat Orchestrator Bot timeline.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,6 +125,8 @@ pub struct WeixinRemoteConfig {
     pub active_session_id: Option<String>,
     /// Preferred CLI used by the global Orchestrator Bot (defaults to global default agent).
     pub bot_agent_kind: Option<AgentKind>,
+    /// Preferred execution/permission mode for the global Orchestrator Bot.
+    pub bot_mode_id: Option<String>,
     /// Preferred model ID for the global Orchestrator Bot.
     pub bot_model_id: Option<String>,
     /// Preferred reasoning / thought level for the global Orchestrator Bot.
@@ -154,11 +186,15 @@ pub struct WeixinRemoteSnapshot {
     pub busy: bool,
     pub has_full_reply: bool,
     pub bot_agent_kind: AgentKind,
+    pub bot_mode_id: Option<String>,
     pub bot_model_id: Option<String>,
     pub bot_thought_level: Option<String>,
+    pub bot_available_modes: Vec<SelectOption>,
     pub bot_available_models: Vec<SelectOption>,
     pub bot_available_thought_levels: Vec<SelectOption>,
     pub bot_config_loading: bool,
+    pub bot_workspace_dir: String,
+    pub bot_pending_permission: Option<PermissionRequest>,
     pub user_id_masked: Option<String>,
     pub bot_id: Option<String>,
     pub active_project_id: Option<String>,
@@ -212,6 +248,7 @@ pub(crate) struct RemoteBridge {
     busy: AtomicBool,
     bot_config: RwLock<(Option<AgentKind>, SessionConfigState)>,
     bot_config_loading: AtomicBool,
+    bot_pending_permission: Mutex<Option<(PermissionRequest, Arc<dyn AgentClient>)>>,
     watched: Mutex<HashMap<String, WatchedSession>>,
     pending_picker: Mutex<Option<PendingPicker>>,
     pending_confirm: Mutex<Option<PendingVoiceConfirmation>>,
@@ -256,6 +293,7 @@ impl RemoteBridge {
             busy: AtomicBool::new(false),
             bot_config: RwLock::new((None, SessionConfigState::default())),
             bot_config_loading: AtomicBool::new(false),
+            bot_pending_permission: Mutex::new(None),
             watched: Mutex::new(HashMap::new()),
             pending_picker: Mutex::new(None),
             pending_confirm: Mutex::new(None),
@@ -276,6 +314,7 @@ impl RemoteBridge {
         &self,
         resolved_agent: AgentKind,
         fallback_config: Option<SessionConfigState>,
+        bot_workspace_dir: String,
     ) -> WeixinRemoteSnapshot {
         let cfg = self.config.read().unwrap().clone();
         let state = self.state.read().unwrap().clone();
@@ -291,6 +330,10 @@ impl RemoteBridge {
         };
         let bound = cfg.is_bound();
         let user_id_masked = bound.then(|| mask_user_id(&cfg.ilink_user_id));
+        let bot_mode_id = cfg
+            .bot_mode_id
+            .filter(|v| !v.trim().is_empty())
+            .or(cached_cfg.mode);
         let bot_model_id = cfg
             .bot_model_id
             .filter(|v| !v.trim().is_empty())
@@ -307,11 +350,20 @@ impl RemoteBridge {
             busy: self.busy.load(Ordering::Relaxed),
             has_full_reply: self.last_full_reply.lock().unwrap().is_some(),
             bot_agent_kind: resolved_agent,
+            bot_mode_id,
             bot_model_id,
             bot_thought_level,
+            bot_available_modes: cached_cfg.available_modes,
             bot_available_models: cached_cfg.available_models,
             bot_available_thought_levels: cached_cfg.available_thought_levels,
             bot_config_loading: self.bot_config_loading.load(Ordering::Relaxed),
+            bot_workspace_dir,
+            bot_pending_permission: self
+                .bot_pending_permission
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(req, _)| req.clone()),
             user_id_masked,
             bot_id: (!cfg.ilink_bot_id.trim().is_empty()).then_some(cfg.ilink_bot_id),
             active_project_id: cfg.active_project_id,
@@ -401,11 +453,45 @@ impl WorkbenchService {
             .map(|s| s.config.clone())
     }
 
+    /// Returns the host filesystem path of the dedicated default Bot workspace (`bot-workspace`).
+    pub fn bot_workspace_host_dir(&self) -> PathBuf {
+        aio_platform::profile::app_data_dir().join("bot-workspace")
+    }
+
+    /// Ensures the default Bot workspace exists on disk (creating `MEMORY.md`, `NOTES.md`,
+    /// and `scratch/` on first use) and returns its host path.
+    pub fn ensure_bot_workspace(&self) -> Result<PathBuf> {
+        let dir = self.bot_workspace_host_dir();
+        ensure_bot_workspace_layout(&dir)?;
+        Ok(dir)
+    }
+
+    /// Responds to an in-flight tool permission requested by the Bot inside its default workspace.
+    pub fn respond_bot_permission(&self, request_id: RpcId, option_id: &str) -> Result<()> {
+        let pending = {
+            let mut guard = self.remote.bot_pending_permission.lock().unwrap();
+            match guard.as_ref() {
+                Some((req, _)) if req.request_id == request_id => guard.take(),
+                _ => None,
+            }
+        };
+        let Some((_, client)) = pending else {
+            return Err(anyhow!("该 Bot 审批请求已过期或已处理"));
+        };
+        let res = client.respond_permission(request_id, option_id);
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        res
+    }
+
     /// Returns the current WeChat iLink remote control state, Bot CLI/model catalog, and history.
     pub fn weixin_remote_snapshot(&self) -> WeixinRemoteSnapshot {
         let kind = self.resolved_bot_agent_kind();
         let fallback = self.cached_session_config_for_agent(kind);
-        self.remote.snapshot(kind, fallback)
+        let ws_dir = self
+            .bot_workspace_host_dir()
+            .to_string_lossy()
+            .into_owned();
+        self.remote.snapshot(kind, fallback, ws_dir)
     }
 
     /// Switches the CLI (`Agy` / `Codex`) backing the global Orchestrator Bot and refreshes its
@@ -416,6 +502,7 @@ impl WorkbenchService {
         let changed = cfg.bot_agent_kind != Some(kind);
         cfg.bot_agent_kind = Some(kind);
         if changed {
+            cfg.bot_mode_id = None;
             cfg.bot_model_id = None;
             cfg.bot_thought_level = None;
         }
@@ -432,13 +519,13 @@ impl WorkbenchService {
         Ok(())
     }
 
-    /// Persists the preferred model or reasoning effort for the global Orchestrator Bot.
+    /// Persists the preferred mode, model, or reasoning effort for the global Orchestrator Bot.
     pub fn set_bot_config_option(&self, key: ConfigKey, value: String) -> Result<()> {
         let mut cfg = self.remote.config.read().unwrap().clone();
         match key {
+            ConfigKey::Mode => cfg.bot_mode_id = Some(value),
             ConfigKey::Model => cfg.bot_model_id = Some(value),
             ConfigKey::ThoughtLevel => cfg.bot_thought_level = Some(value),
-            ConfigKey::Mode => {}
         }
         self.repo.save_weixin_remote_config(&cfg)?;
         *self.remote.config.write().unwrap() = cfg;
@@ -826,6 +913,7 @@ impl WorkbenchService {
             active_project_id: existing_project,
             active_session_id: existing_session,
             bot_agent_kind: prev.bot_agent_kind,
+            bot_mode_id: prev.bot_mode_id,
             bot_model_id: prev.bot_model_id,
             bot_thought_level: prev.bot_thought_level,
         };
@@ -1933,12 +2021,23 @@ impl WorkbenchService {
             focus_session.as_deref(),
         );
         let memory = self.remote.bot_memory.lock().unwrap().clone();
-        let prompt =
-            orchestrator::build_orchestrator_prompt(&l0_index, &memory, &user_text, is_voice);
+        let ws_host = self.ensure_bot_workspace().ok();
+        let preferred_kind = self.resolved_bot_agent_kind();
+        let ws_cwd_hint = ws_host.as_deref().map(|host| {
+            let env = self.preferred_bot_env_for_agent(preferred_kind);
+            env.to_env_path(host)
+        });
+        let prompt = orchestrator::build_orchestrator_prompt(
+            &l0_index,
+            &memory,
+            &user_text,
+            is_voice,
+            ws_cwd_hint.as_deref(),
+        );
 
         self.push_bot_memory(true, &user_text);
 
-        let raw_plan = match self.run_ephemeral_bot_prompt(prompt, 45).await {
+        let raw_plan = match self.run_ephemeral_bot_prompt(prompt, 120, true).await {
             Ok(out) => out,
             Err(err) => {
                 tracing::warn!(%err, "orchestrator bot turn failed, falling back to direct dispatch");
@@ -2018,7 +2117,7 @@ impl WorkbenchService {
                 }
                 if let Some(q) = question.filter(|s| !s.trim().is_empty()) {
                     let qa_prompt = orchestrator::build_session_qa_prompt(&content, &q);
-                    if let Ok(answer) = self.run_ephemeral_bot_prompt(qa_prompt, 30).await
+                    if let Ok(answer) = self.run_ephemeral_bot_prompt(qa_prompt, 30, false).await
                         && !answer.trim().is_empty()
                     {
                         return Some(format!("【{proj_name} · {}】\n{}", snap.record.title, answer.trim()));
@@ -2291,7 +2390,7 @@ impl WorkbenchService {
     ) -> String {
         let prompt =
             orchestrator::build_mobile_summary_prompt(project_name, session_title, raw_reply);
-        match self.run_ephemeral_bot_prompt(prompt, 25).await {
+        match self.run_ephemeral_bot_prompt(prompt, 25, false).await {
             Ok(summary) if !summary.trim().is_empty() => summary.trim().to_owned(),
             _ => {
                 let mut chars = raw_reply.trim().chars();
@@ -2305,36 +2404,62 @@ impl WorkbenchService {
         }
     }
 
-    /// Runs a fast, strictly read-only ephemeral prompt through an already-configured local/WSL
-    /// Agent CLI (auto-rejecting any tool permissions) for Orchestrator planning or summarization.
+    fn preferred_bot_env_for_agent(&self, kind: AgentKind) -> ExecutionEnv {
+        let settings = self.agent_settings();
+        if let Some(cfg) = settings.agents.get(&kind) {
+            if cfg.local_path.is_some() {
+                return ExecutionEnv::Local;
+            }
+            if let Some(distro) = cfg.wsl_paths.keys().next() {
+                return ExecutionEnv::Wsl {
+                    distro: distro.clone(),
+                };
+            }
+        }
+        if let Some(pid) = self.resolve_remote_project_id()
+            && let Some(p) = self.get_project(&pid)
+        {
+            return p.env;
+        }
+        for p in self.remote_non_wiki_projects() {
+            if matches!(p.env, ExecutionEnv::Wsl { .. }) {
+                return p.env;
+            }
+        }
+        ExecutionEnv::Local
+    }
+
+    /// Runs an Orchestrator Bot prompt inside the dedicated default Bot workspace (`bot-workspace`).
+    /// When `allow_workspace_tools` is true, tool permissions follow the user's configured
+    /// `bot_mode_id` (auto / accept-edits / default interactive approval / plan).
     async fn run_ephemeral_bot_prompt(
         self: &Arc<Self>,
         prompt_text: String,
         timeout_secs: u64,
+        allow_workspace_tools: bool,
     ) -> Result<String> {
         let settings = self.agent_settings();
-        let mut candidate_envs: Vec<(ExecutionEnv, String)> = Vec::new();
-        if let Some(pid) = self.resolve_remote_project_id()
-            && let Some(p) = self.get_project(&pid)
-        {
-            candidate_envs.push((p.env, p.root_path));
+        let bot_ws_host = self.ensure_bot_workspace()?;
+        let preferred_kind = self.resolved_bot_agent_kind();
+
+        let mut candidate_envs: Vec<ExecutionEnv> =
+            vec![self.preferred_bot_env_for_agent(preferred_kind)];
+        if !candidate_envs.contains(&ExecutionEnv::Local) {
+            candidate_envs.push(ExecutionEnv::Local);
         }
         for p in self.remote_non_wiki_projects() {
-            if !candidate_envs.iter().any(|(e, _)| e == &p.env) {
-                candidate_envs.push((p.env, p.root_path));
+            if !candidate_envs.contains(&p.env) {
+                candidate_envs.push(p.env);
             }
         }
-        if candidate_envs.is_empty() {
-            let home = dirs::home_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| ".".to_owned());
-            candidate_envs.push((ExecutionEnv::Local, home));
-        }
 
-        let preferred_kind = self.resolved_bot_agent_kind();
-        let (preferred_model, preferred_thought) = {
+        let (preferred_mode, preferred_model, preferred_thought) = {
             let cfg = self.remote.config.read().unwrap();
-            (cfg.bot_model_id.clone(), cfg.bot_thought_level.clone())
+            (
+                cfg.bot_mode_id.clone(),
+                cfg.bot_model_id.clone(),
+                cfg.bot_thought_level.clone(),
+            )
         };
         let mut agent_order = vec![preferred_kind];
         if !agent_order.contains(&settings.default) {
@@ -2347,10 +2472,11 @@ impl WorkbenchService {
         }
 
         let mut chosen: Option<(AgentKind, ExecutionEnv, String, String)> = None;
-        for (env, cwd) in &candidate_envs {
+        for env in &candidate_envs {
             for &kind in &agent_order {
                 if let Ok(binary) = self.binary(kind, env).await {
-                    chosen = Some((kind, env.clone(), cwd.clone(), binary));
+                    let cwd = env.to_env_path(&bot_ws_host);
+                    chosen = Some((kind, env.clone(), cwd, binary));
                     break;
                 }
             }
@@ -2361,6 +2487,7 @@ impl WorkbenchService {
         let (kind, env, cwd, binary) =
             chosen.ok_or_else(|| anyhow!("未检测到已启用的可用智能体 CLI"))?;
 
+        let provider_full_access = self.provider(kind).full_access_mode().map(str::to_owned);
         let Connection { client, mut events } = self
             .provider(kind)
             .connect(Target {
@@ -2369,6 +2496,17 @@ impl WorkbenchService {
                 cwd: &cwd,
             })
             .await?;
+
+        let this_for_events = Arc::clone(self);
+        let effective_mode = if kind == preferred_kind {
+            preferred_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
 
         let run_result: Result<String> = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
@@ -2385,6 +2523,18 @@ impl WorkbenchService {
                     }
                 }
                 let native_id = native_id.context("总控临时会话未返回会话 ID")?;
+
+                // Apply the user's chosen Bot permission mode when matching the selected CLI.
+                let active_mode = effective_mode
+                    .clone()
+                    .or_else(|| started_config.mode.clone());
+                if let Some(mode_val) = effective_mode.as_deref()
+                    && started_config.mode.as_deref() != Some(mode_val)
+                {
+                    let _ = client
+                        .configure(&native_id, ConfigKey::Mode, mode_val)
+                        .await;
+                }
 
                 // Apply the user's chosen Bot model (when matching the selected CLI), and
                 // defensively pick the first valid model if the CLI returned an unset/empty model.
@@ -2445,10 +2595,46 @@ impl WorkbenchService {
                         match ev {
                             AgentEvent::MessageDelta { text, .. } => buf.push_str(&text),
                             AgentEvent::PermissionRequested { request } => {
-                                // Strictly read-only: orchestrator turns must never execute tools.
-                                if let Some(reject) = request.select_reject_option_id() {
-                                    let _ = client_for_events
-                                        .respond_permission(request.request_id, &reject);
+                                if !allow_workspace_tools
+                                    || active_mode.as_deref() == Some("plan")
+                                {
+                                    if let Some(reject) = request.select_reject_option_id() {
+                                        let _ = client_for_events
+                                            .respond_permission(request.request_id, &reject);
+                                    }
+                                } else if active_mode.as_deref() == provider_full_access.as_deref()
+                                    || (active_mode.as_deref() == Some("accept-edits")
+                                        && is_bot_file_tool_request(&request))
+                                {
+                                    if let Some(allow) = request.select_allow_option_id() {
+                                        let _ = client_for_events
+                                            .respond_permission(request.request_id, &allow);
+                                    }
+                                } else {
+                                    *this_for_events
+                                        .remote
+                                        .bot_pending_permission
+                                        .lock()
+                                        .unwrap() = Some((request, Arc::clone(&client_for_events)));
+                                    let _ = this_for_events
+                                        .events_tx
+                                        .send(WorkbenchEvent::RemoteStatusChanged);
+                                }
+                            }
+                            AgentEvent::PermissionResolved { request_id, .. } => {
+                                let mut guard = this_for_events
+                                    .remote
+                                    .bot_pending_permission
+                                    .lock()
+                                    .unwrap();
+                                if guard
+                                    .as_ref()
+                                    .is_some_and(|(req, _)| req.request_id == request_id)
+                                {
+                                    *guard = None;
+                                    let _ = this_for_events
+                                        .events_tx
+                                        .send(WorkbenchEvent::RemoteStatusChanged);
                                 }
                             }
                             AgentEvent::TurnFinished { .. } | AgentEvent::ProcessExited { .. } => {
@@ -2476,6 +2662,9 @@ impl WorkbenchService {
         .context("总控管家响应超时")
         .and_then(|res| res);
 
+        if self.remote.bot_pending_permission.lock().unwrap().take().is_some() {
+            let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        }
         let _ = tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await;
         run_result
     }
@@ -2560,6 +2749,32 @@ impl WorkbenchService {
     }
 }
 
+fn is_bot_file_tool_request(request: &PermissionRequest) -> bool {
+    let kind = request
+        .tool_call
+        .kind
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = request.tool_call.name.to_ascii_lowercase();
+    let is_shell = kind.contains("exec")
+        || kind.contains("command")
+        || kind.contains("shell")
+        || kind.contains("terminal")
+        || name.contains("command")
+        || name.contains("shell")
+        || name.contains("bash");
+    !is_shell
+        && (kind.contains("edit")
+            || kind.contains("write")
+            || kind.contains("read")
+            || kind.contains("file")
+            || name.contains("file")
+            || name.contains("edit")
+            || name.contains("write")
+            || name.contains("read"))
+}
+
 fn extract_turn_reply(
     timeline: &[TimelineItem],
     baseline_len: usize,
@@ -2593,5 +2808,32 @@ fn extract_turn_reply(
         Some("本轮执行发生异常，请在电脑端 AIO 查看详情。".to_owned())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod bot_workspace_tests {
+    use super::*;
+
+    #[test]
+    fn ensure_bot_workspace_layout_creates_starters_without_overwriting_existing_notes() {
+        let dir = std::env::temp_dir().join(format!(
+            "aio-bot-ws-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        ensure_bot_workspace_layout(&dir).expect("initial layout should succeed");
+        assert!(dir.join("MEMORY.md").is_file());
+        assert!(dir.join("NOTES.md").is_file());
+        assert!(dir.join("scratch").is_dir());
+
+        let custom = "# 自定义记录\n- 保留我的笔记\n";
+        std::fs::write(dir.join("NOTES.md"), custom).expect("write custom notes");
+        ensure_bot_workspace_layout(&dir).expect("idempotent layout should succeed");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("NOTES.md")).expect("read notes"),
+            custom
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

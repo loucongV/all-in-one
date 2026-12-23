@@ -54,6 +54,8 @@ impl AioApp {
         if self.bot_dock_open {
             self.service.ensure_bot_model_catalog();
             let snap = self.service.weixin_remote_snapshot();
+            self.service
+                .refresh_agent(snap.bot_agent_kind, snap.active_project_id.clone(), false);
             self.bot_dock_seen_count = snap.messages.len();
             self.bot_dock_scroll.scroll_to_bottom();
             self.bot_dock_input.update(cx, |st, cx| {
@@ -66,6 +68,9 @@ impl AioApp {
     pub fn set_bot_agent_kind(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
         if let Err(err) = self.service.set_bot_agent_kind(kind) {
             self.show_toast(format!("切换 Bot CLI 失败：{err}"), cx);
+        } else {
+            let pid = self.service.weixin_remote_snapshot().active_project_id;
+            self.service.refresh_agent(kind, pid, false);
         }
         cx.notify();
     }
@@ -116,6 +121,30 @@ impl AioApp {
         self.select_session(sid, cx);
     }
 
+    pub fn open_bot_workspace_in_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = match self.service.ensure_bot_workspace() {
+            Ok(p) => p,
+            Err(err) => {
+                self.show_toast(format!("无法初始化 Bot 默认空间：{err}"), cx);
+                return;
+            }
+        };
+        let open_result = self.code.update(cx, |view, cx| {
+            view.open_or_select_workspace_path(dir, Some("Bot 空间".to_owned()), window, cx)
+        });
+        match open_result {
+            Ok(_) => {
+                if self.domain != DomainTab::Code {
+                    self.select_domain(DomainTab::Code, window, cx);
+                }
+                self.show_toast("已打开 Bot 默认空间", cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("打开 Bot 默认空间失败：{err}"), cx);
+            }
+        }
+    }
+
     /// Renders the full-height right-side docked Orchestrator Bot workspace panel with a
     /// razor-sharp 1px left seam and overlaid resize grab strip (zero gap between subbars).
     pub fn render_bot_dock(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -132,17 +161,22 @@ impl AioApp {
         };
 
         let projects = self.service.list_projects();
-        let mut project_count = 0usize;
-        let mut session_count = 0usize;
-        let mut focus_label = "未指定会话".to_owned();
         let mut session_chips = Vec::new();
-        let mut pending_approvals = Vec::new();
+        let mut pending_approvals: Vec<(String, Option<String>, String, aio_agent::PermissionRequest)> =
+            Vec::new();
+        if let Some(bot_perm) = snap.bot_pending_permission.clone() {
+            pending_approvals.push((
+                "Bot 空间".to_owned(),
+                None,
+                "默认工作空间".to_owned(),
+                bot_perm,
+            ));
+        }
 
         for proj in &projects {
             if proj.id == WIKI_PROJECT_ID {
                 continue;
             }
-            project_count += 1;
             let sessions: Vec<_> = self
                 .service
                 .list_sessions(Some(&proj.id))
@@ -150,18 +184,14 @@ impl AioApp {
                 .filter(|s| !s.archived)
                 .collect();
             for sess in sessions {
-                session_count += 1;
                 let is_focused = snap.active_session_id.as_deref() == Some(sess.id.as_str())
                     || (snap.active_session_id.is_none()
                         && snap.active_project_id.as_deref() == Some(proj.id.as_str()));
-                if is_focused && focus_label == "未指定会话" {
-                    focus_label = format!("{} · {}", proj.name, sess.title);
-                }
                 if let Some(ss) = self.service.session_snapshot(&sess.id) {
                     for perm in ss.pending_permissions {
                         pending_approvals.push((
                             proj.name.clone(),
-                            sess.id.clone(),
+                            Some(sess.id.clone()),
                             sess.title.clone(),
                             perm,
                         ));
@@ -323,6 +353,16 @@ impl AioApp {
                                 })),
                         )
                     })
+                    .child(
+                        Button::new("bot-dock-workspace")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("打开 Bot 默认空间（MEMORY.md / NOTES.md / scratch）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_bot_workspace_in_code(window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("bot-dock-settings")
                             .xsmall()
@@ -542,11 +582,18 @@ impl AioApp {
                                             )))
                                             .label("允许")
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                match this.service.respond_permission(
-                                                    &sid_allow,
-                                                    req_allow.clone(),
-                                                    &opt_id,
-                                                ) {
+                                                let outcome = match &sid_allow {
+                                                    Some(sid) => this.service.respond_permission(
+                                                        sid,
+                                                        req_allow.clone(),
+                                                        &opt_id,
+                                                    ),
+                                                    None => this.service.respond_bot_permission(
+                                                        req_allow.clone(),
+                                                        &opt_id,
+                                                    ),
+                                                };
+                                                match outcome {
                                                     Ok(()) => {
                                                         this.show_toast("已放行审批".to_owned(), cx);
                                                     }
@@ -568,11 +615,18 @@ impl AioApp {
                                             )))
                                             .label("拒绝")
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                match this.service.respond_permission(
-                                                    &sid_reject,
-                                                    req_reject.clone(),
-                                                    &opt_id,
-                                                ) {
+                                                let outcome = match &sid_reject {
+                                                    Some(sid) => this.service.respond_permission(
+                                                        sid,
+                                                        req_reject.clone(),
+                                                        &opt_id,
+                                                    ),
+                                                    None => this.service.respond_bot_permission(
+                                                        req_reject.clone(),
+                                                        &opt_id,
+                                                    ),
+                                                };
+                                                match outcome {
                                                     Ok(()) => {
                                                         this.show_toast("已拒绝审批".to_owned(), cx);
                                                     }
@@ -706,15 +760,27 @@ impl AioApp {
                 )
             });
 
-        // Unified Carbon multi-line composer card sharing CLI switcher, model picker, and
-        // thought-level picker primitives with AIO's main Agent composer.
+        // Unified Carbon multi-line composer card matching the main Agent composer:
+        // top strip = quick chips + active CLI/model quota pill;
+        // bottom bar = [CLI ▾][权限模式 ▾] on left, [模型 ▾][思考深度][↑] on right.
         let cur_bot_agent = snap.bot_agent_kind;
+        let bot_provider = self.service.provider(cur_bot_agent);
+        let bot_full_access = bot_provider.full_access_mode();
+        let bot_provider_defaults = bot_provider.options();
         let agent_settings = self.service.agent_settings();
         let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
             .into_iter()
             .map(|k| (k, agent_settings.is_enabled(k)))
             .collect();
-        let bot_provider_defaults = self.service.provider(cur_bot_agent).options();
+
+        let bot_mode_options = localized_options(
+            &snap.bot_available_modes,
+            bot_provider_defaults.available_modes,
+        );
+        let bot_mode_raw = snap.bot_mode_id.clone().unwrap_or_default();
+        let bot_mode_label = option_label(&bot_mode_options, &bot_mode_raw, "原生策略");
+        let bot_mode_is_full_access = Some(bot_mode_raw.as_str()) == bot_full_access;
+
         let bot_model_options = snap.bot_available_models.clone();
         let bot_model_raw = snap.bot_model_id.clone().unwrap_or_default();
         let bot_model_label = if !bot_model_raw.is_empty() {
@@ -735,6 +801,10 @@ impl AioApp {
             .clone()
             .unwrap_or_else(|| "low".to_owned());
         let bot_thought_label = option_label(&bot_thought_options, &bot_thought_raw, "低");
+        let quota_project_id = snap
+            .active_project_id
+            .clone()
+            .or_else(|| self.selected_project_id.clone());
         let weak_app = cx.entity().downgrade();
 
         let mut quick_actions: Vec<(&'static str, &'static str)> = vec![
@@ -750,20 +820,22 @@ impl AioApp {
             .pb_3()
             .pt_2()
             .flex_shrink_0()
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
-            .bg(c(BG_PANEL))
+            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
             .gap_2()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .px_1()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .flex_wrap()
@@ -773,16 +845,18 @@ impl AioApp {
                                     let cmd_s = cmd.to_owned();
                                     div()
                                         .id(SharedString::from(format!("bot-quick-chip-{i}")))
+                                        .h(px(22.0))
                                         .px_2()
-                                        .py(px(2.5))
                                         .rounded_md()
                                         .cursor_pointer()
-                                        .bg(c(BG_CARD))
+                                        .bg(c(BG_PANEL))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
                                         .hover(|s| {
                                             s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
                                         })
+                                        .flex()
+                                        .items_center()
                                         .text_size(fs(11.0))
                                         .text_color(c(TEXT_SECONDARY))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -792,26 +866,20 @@ impl AioApp {
                                 },
                             )),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(fs(10.5))
-                            .text_color(c(TEXT_MUTED))
-                            .truncate()
-                            .child(if is_orchestrator {
-                                format!("{project_count} 项目 / {session_count} 会话")
-                            } else {
-                                format!("直连 · {focus_label}")
-                            }),
-                    ),
+                    .child(self.render_quota_pill_group(
+                        cur_bot_agent,
+                        quota_project_id.as_deref(),
+                        &bot_model_label,
+                        "bot",
+                        cx,
+                    )),
             )
             .child(
                 composer_card_shell()
-                    .bg(c(BG_INPUT))
                     .child(
                         div()
                             .w_full()
-                            .min_h(px(40.0))
+                            .min_h(px(44.0))
                             .child(Textarea::new(&self.bot_dock_input).appearance(false)),
                     )
                     .child(
@@ -819,14 +887,13 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
+                                // Left controls: CLI switcher + Permission Mode (matches Agent composer)
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .child(render_agent_switcher_menu(
                                         AgentSwitcherSpec {
                                             popover_id: "bot-composer-agent-popover",
@@ -844,18 +911,52 @@ impl AioApp {
                                     ))
                                     .child(render_option_picker_popover(
                                         OptionPickerSpec {
+                                            popover_id: "bot-composer-mode-popover",
+                                            trigger_id: "bot-composer-mode-trigger",
+                                            option_id_prefix: "bot-mode-opt",
+                                            anchor: Anchor::BottomLeft,
+                                            tooltip: "选择执行权限模式",
+                                            header: "执行权限模式",
+                                            current_value: bot_mode_raw,
+                                            trigger_label: bot_mode_label,
+                                            trigger_color: if bot_mode_is_full_access {
+                                                ACCENT_AMBER
+                                            } else {
+                                                TEXT_SECONDARY
+                                            },
+                                            trigger_max_width: None,
+                                            show_chevron: true,
+                                            panel_width: 296.0,
+                                            scrollable_id: None,
+                                            empty_placeholder: None,
+                                            danger_value: bot_full_access,
+                                            fallback_value_as_desc: false,
+                                            options: bot_mode_options,
+                                        },
+                                        weak_app.clone(),
+                                        |app, val, cx| app.set_bot_config(ConfigKey::Mode, val, cx),
+                                    )),
+                            )
+                            .child(
+                                // Right controls: Model + Thought Level + Send (matches Agent composer)
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(render_option_picker_popover(
+                                        OptionPickerSpec {
                                             popover_id: "bot-composer-model-popover",
                                             trigger_id: "bot-composer-model-trigger",
                                             option_id_prefix: "bot-model-opt",
-                                            anchor: Anchor::BottomLeft,
-                                            tooltip: "选择总助模型",
-                                            header: "选择总助模型",
+                                            anchor: Anchor::BottomRight,
+                                            tooltip: "选择模型",
+                                            header: "选择模型",
                                             current_value: bot_model_raw,
                                             trigger_label: bot_model_label,
                                             trigger_color: TEXT_PRIMARY,
                                             trigger_max_width: Some(180.0),
                                             show_chevron: true,
-                                            panel_width: 280.0,
+                                            panel_width: 284.0,
                                             scrollable_id: Some("bot-model-popover-scroll"),
                                             empty_placeholder: Some(if snap.bot_config_loading {
                                                 "正在获取可用模型..."
@@ -875,14 +976,14 @@ impl AioApp {
                                             trigger_id: "bot-composer-thought-trigger",
                                             option_id_prefix: "bot-thought-opt",
                                             anchor: Anchor::BottomRight,
-                                            tooltip: "选择总助思考深度",
+                                            tooltip: "选择思考深度",
                                             header: "思考深度",
                                             current_value: bot_thought_raw,
                                             trigger_label: bot_thought_label,
                                             trigger_color: TEXT_MUTED,
                                             trigger_max_width: None,
                                             show_chevron: false,
-                                            panel_width: 204.0,
+                                            panel_width: 212.0,
                                             scrollable_id: None,
                                             empty_placeholder: None,
                                             danger_value: None,
@@ -893,21 +994,21 @@ impl AioApp {
                                         |app, val, cx| {
                                             app.set_bot_config(ConfigKey::ThoughtLevel, val, cx)
                                         },
-                                    )),
-                            )
-                            .child(
-                                Button::new("bot-dock-send")
-                                    .small()
-                                    .primary()
-                                    .flex_shrink_0()
-                                    .size(px(30.0))
-                                    .rounded(px(15.0))
-                                    .icon(IconName::ArrowUp)
-                                    .disabled(snap.busy || input_empty)
-                                    .tooltip("发送 (Enter · Shift+Enter 换行)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_bot_dock_input(window, cx);
-                                    })),
+                                    ))
+                                    .child(
+                                        Button::new("bot-dock-send")
+                                            .small()
+                                            .primary()
+                                            .ml_1()
+                                            .size(px(30.0))
+                                            .rounded(px(15.0))
+                                            .icon(IconName::ArrowUp)
+                                            .disabled(snap.busy || input_empty)
+                                            .tooltip("发送消息 (Enter · Shift+Enter 换行)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.submit_bot_dock_input(window, cx);
+                                            })),
+                                    ),
                             ),
                     ),
             );
@@ -923,7 +1024,7 @@ impl AioApp {
             .child(
                 div()
                     .size_full()
-                    .bg(c(BG_PANEL))
+                    .bg(c(BG_CANVAS))
                     .border_l_1()
                     .border_color(if resizing_this {
                         c(ACCENT_BLUE)

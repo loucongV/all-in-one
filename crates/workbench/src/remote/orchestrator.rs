@@ -357,21 +357,38 @@ fn collect_clean_turns(
     picked
 }
 
-/// Builds the system + context prompt sent to the Orchestrator model for a single WeChat turn.
+/// Builds the system + context prompt sent to the Orchestrator model for a single turn.
 pub fn build_orchestrator_prompt(
     l0_index: &str,
     memory: &[BotMemoryTurn],
     user_message: &str,
     is_voice: bool,
+    bot_workspace_cwd: Option<&str>,
 ) -> String {
     let mut out = String::new();
     out.push_str(concat!(
-        "你是 All-in-One (AIO) 的微信总控管家 Bot。你负责听懂用户在手机微信发来的语音或文字意图，",
-        "并调度底下的多个项目与 AI 会话。\n",
-        "规则：\n",
-        "1. 绝不要自己调用任何本地文件/命令工具；你只能输出严格合法的 JSON 对象，由 AIO 客户端代为执行。\n",
-        "2. JSON 格式：{\"reply\": \"可选简短中文说明\", \"actions\": [ ... ]}\n",
-        "3. 可用 action 类型：\n",
+        "你是 All-in-One (AIO) 的全局总助 Bot。你负责理解用户在桌面端或手机微信发来的语音/文字意图，",
+        "既可以维护自己的个人记录空间，也可以调度底下的多个项目与 AI 会话。\n",
+    ));
+    if let Some(ws) = bot_workspace_cwd.filter(|s| !s.trim().is_empty()) {
+        out.push_str(&format!(
+            concat!(
+                "\n## 你的默认专属空间\n",
+                "- 当前工作目录：`{ws}`\n",
+                "- 预置文件：`MEMORY.md`（长期记忆/偏好）、`NOTES.md`（随手记/待办/纪要）、`scratch/`（草稿与整理文档）。\n",
+                "- 当用户让你「记一下 / 写备忘 / 建待办 / 写文档 / 整理记录 / 查之前记了什么」时，",
+                "你可以直接调用文件读写工具维护该空间内的 Markdown 文件（严禁写入明文密码、Token 或私钥），",
+                "完成后在回复中简洁告知写入或读取的文件与要点。\n",
+                "- 切勿直接用工具修改下方其他代码项目的源码；需要操作代码项目时，请通过 JSON action 调度对应项目会话。\n",
+            ),
+            ws = ws
+        ));
+    }
+    out.push_str(concat!(
+        "\n## 跨项目调度规则\n",
+        "1. 当需要查询代码项目会话详情、派发任务、新建会话、看 Git 改动或处理审批时，输出严格合法的 JSON 对象，由 AIO 客户端代为执行：\n",
+        "   JSON 格式：{\"reply\": \"可选简短中文说明\", \"actions\": [ ... ]}\n",
+        "2. 可用 action 类型：\n",
         "   - {\"action\":\"reply\",\"message\":\"直接回复用户（例如从索引中回答进度汇总、或反问澄清）\"}\n",
         "   - {\"action\":\"inspect_session\",\"session_id\":\"完整ID\",\"detail_level\":\"summary|raw_recent|full_last_reply\",\"question\":\"用户想了解的问题\"}\n",
         "   - {\"action\":\"check_diff\",\"project_id\":\"可选\",\"session_id\":\"可选\"}\n",
@@ -381,9 +398,10 @@ pub fn build_orchestrator_prompt(
         "   - {\"action\":\"resolve_permission\",\"session_id\":\"完整ID\",\"decision\":\"allow|deny|数字\"}\n",
         "   - {\"action\":\"stop_session\",\"session_id\":\"完整ID\"}\n",
         "   - {\"action\":\"set_mode\",\"mode\":\"orchestrator|direct_session\",\"session_id\":\"可选\"}\n",
-        "4. 若用户问「现在跑着啥/有没有待审批」，直接基于下方索引回复 reply，不要多余 action。\n",
-        "5. 若用户用「它/刚才那个/这个会话」指代，默认对应 [当前焦点会话]；若项目或会话指代模糊，先用 reply 简短确认，不要猜错。\n",
-        "6. 所有面向微信的文字回复保持精炼口语化、适合手机阅读，不要输出 JSON 以外的多余前缀。\n\n"
+        "3. 若用户问「现在跑着啥/有没有待审批」，直接基于下方索引回复即可，不要多余 action。\n",
+        "4. 若仅在你的专属空间里读写笔记/备忘，完成读写后直接用中文简洁回复结果（或输出 {\"reply\":\"...\",\"actions\":[]}）。\n",
+        "5. 若用户用「它/刚才那个/这个会话」指代代码会话，默认对应 [当前焦点会话]；若指代模糊，先简短确认，不要猜错。\n",
+        "6. 回复保持精炼清晰、适合桌面与手机阅读。\n\n"
     ));
 
     out.push_str(l0_index);
@@ -397,11 +415,11 @@ pub fn build_orchestrator_prompt(
     }
 
     let source_tag = if is_voice {
-        "用户最新微信语音转文字（注意可能存在同音错别字，请结合项目名语义理解）"
+        "用户最新语音转文字（注意可能存在同音错别字，请结合项目名语义理解）"
     } else {
-        "用户最新微信文字消息"
+        "用户最新消息"
     };
-    out.push_str(&format!("\n## {source_tag}\n{user_message}\n\n请直接输出 JSON："));
+    out.push_str(&format!("\n## {source_tag}\n{user_message}\n"));
     out
 }
 

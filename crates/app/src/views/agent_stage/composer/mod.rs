@@ -424,7 +424,6 @@ impl AioApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let report = self.current_report();
         let ctx_used = snap.record.context_used;
         let ctx_size = snap.record.context_size;
         let in_tok = snap.record.total_input_tokens;
@@ -479,9 +478,7 @@ impl AioApp {
             }
         };
 
-        let (quota_group_label, quota_buckets, quota_tooltip) =
-            summarize_active_quota(report.quota.as_ref(), active_model);
-        let has_quota = !quota_buckets.is_empty();
+        let (cur_kind, cur_project) = self.current_scope();
 
         div()
             .w_full()
@@ -548,126 +545,140 @@ impl AioApp {
                         )
                     }),
             )
+            .child(self.render_quota_pill_group(
+                cur_kind,
+                cur_project.as_deref(),
+                active_model,
+                "composer",
+                cx,
+            ))
+    }
+
+    /// Reusable concise account-quota pill + refresh button shared by both the main Agent
+    /// composer and the global Bot panel.
+    pub(crate) fn render_quota_pill_group(
+        &self,
+        kind: AgentKind,
+        project_id: Option<&str>,
+        active_model: &str,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let report = self.service.agent_report(kind, project_id);
+        let (quota_group_label, quota_buckets, quota_tooltip) =
+            summarize_active_quota(report.quota.as_ref(), active_model);
+        let has_quota = !quota_buckets.is_empty();
+        let refresh_project = project_id.map(str::to_owned);
+
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(fs(11.0))
+            .when(has_quota, |row| {
+                let tip_str = quota_tooltip.clone();
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-telemetry-quota")))
+                        .h(px(22.0))
+                        .px_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_usage_modal(cx);
+                        }))
+                        .when_some(quota_group_label, |d, grp| {
+                            d.child(
+                                div()
+                                    .text_color(c(TEXT_MUTED))
+                                    .whitespace_nowrap()
+                                    .child(grp),
+                            )
+                        })
+                        .children(quota_buckets.into_iter().enumerate().map(
+                            |(i, (window_lbl, rem))| {
+                                let alert_col = if rem < 0.15 {
+                                    Some(ACCENT_RED)
+                                } else if rem < 0.35 {
+                                    Some(ACCENT_AMBER)
+                                } else {
+                                    None
+                                };
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-quota-pill-{i}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .whitespace_nowrap()
+                                    .when(i > 0, |d| {
+                                        d.child(div().text_color(c(BORDER_STRONG)).child("·"))
+                                    })
+                                    .when_some(alert_col, |d, col| {
+                                        d.child(div().size(px(5.0)).rounded_full().bg(c(col)))
+                                    })
+                                    .child(div().text_color(c(TEXT_MUTED)).child(window_lbl))
+                                    .child(
+                                        div()
+                                            .font_weight(if alert_col.is_some() {
+                                                gpui::FontWeight::SEMIBOLD
+                                            } else {
+                                                gpui::FontWeight::MEDIUM
+                                            })
+                                            .text_color(c(alert_col.unwrap_or(TEXT_PRIMARY)))
+                                            .child(format_pct_int(rem)),
+                                    )
+                            },
+                        )),
+                )
+            })
+            .when(!has_quota && report.probing, |row| {
+                row.child(
+                    div()
+                        .h(px(22.0))
+                        .px_2()
+                        .rounded_md()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .text_color(c(TEXT_MUTED))
+                        .whitespace_nowrap()
+                        .child("配额探测中…"),
+                )
+            })
             .child(
-                // Right pill: active model's concise quota + refresh
                 div()
-                    .flex_shrink_0()
+                    .id(SharedString::from(format!("{id_prefix}-telemetry-refresh")))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                    .tooltip(tip("刷新账号配额"))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .when(has_quota, |row| {
-                        let tip_str = quota_tooltip.clone();
-                        row.child(
-                            div()
-                                .id("composer-telemetry-quota")
-                                .h(px(22.0))
-                                .px_2()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(c(BG_PANEL))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                                .tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(tip_str.clone())
-                                        .build(window, cx)
-                                })
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_usage_modal(cx);
-                                }))
-                                .when_some(quota_group_label, |d, grp| {
-                                    d.child(
-                                        div()
-                                            .text_color(c(TEXT_MUTED))
-                                            .whitespace_nowrap()
-                                            .child(grp),
-                                    )
-                                })
-                                .children(quota_buckets.into_iter().enumerate().map(
-                                    |(i, (window_lbl, rem))| {
-                                        let alert_col = if rem < 0.15 {
-                                            Some(ACCENT_RED)
-                                        } else if rem < 0.35 {
-                                            Some(ACCENT_AMBER)
-                                        } else {
-                                            None
-                                        };
-                                        div()
-                                            .id(SharedString::from(format!("quota-pill-{i}")))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .whitespace_nowrap()
-                                            .when(i > 0, |d| {
-                                                d.child(div().text_color(c(BORDER_STRONG)).child("·"))
-                                            })
-                                            .when_some(alert_col, |d, col| {
-                                                d.child(
-                                                    div()
-                                                        .size(px(5.0))
-                                                        .rounded_full()
-                                                        .bg(c(col)),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(window_lbl),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_weight(if alert_col.is_some() {
-                                                        gpui::FontWeight::SEMIBOLD
-                                                    } else {
-                                                        gpui::FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(c(alert_col.unwrap_or(TEXT_PRIMARY)))
-                                                    .child(format_pct_int(rem)),
-                                            )
-                                    },
-                                )),
-                        )
-                    })
-                    .when(!has_quota && report.probing, |row| {
-                        row.child(
-                            div()
-                                .h(px(22.0))
-                                .px_2()
-                                .rounded_md()
-                                .bg(c(BG_PANEL))
-                                .border_1()
-                                .border_color(c(BORDER_SUBTLE))
-                                .flex()
-                                .items_center()
-                                .text_color(c(TEXT_MUTED))
-                                .whitespace_nowrap()
-                                .child("配额探测中…"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("composer-telemetry-refresh")
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(c(BG_PANEL))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                            .tooltip(tip("刷新账号配额"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_current_agent(true);
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::RefreshCw, 10.5).text_color(c(TEXT_MUTED))),
-                    ),
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.service
+                            .refresh_agent(kind, refresh_project.clone(), true);
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::RefreshCw, 10.5).text_color(c(TEXT_MUTED))),
             )
     }
 }
