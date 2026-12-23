@@ -7,6 +7,15 @@ use aio_agent::{AgentKind, PermissionRequest};
 /// Default per-message character budget for WeChat replies to avoid platform truncation.
 pub const WECHAT_MAX_REPLY_CHARS: usize = 1600;
 
+/// Tracks an interactive numbered list previously sent to WeChat so the user can reply
+/// with a bare number (`1`, `2`, ...) instead of typing `/use 2` or `/session 3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPickerKind {
+    Project,
+    Session,
+    Model,
+}
+
 /// Parsed remote user command from an incoming IM message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteCommand {
@@ -17,6 +26,10 @@ pub enum RemoteCommand {
     UseSession(String),
     NewSession(Option<String>),
     SwitchAgent(AgentKind),
+    ListModels,
+    SetModel(String),
+    ShowDiff,
+    ShowLastReply,
     Status,
     Stop,
     /// User chose a 1-based option index while an approval prompt is pending.
@@ -25,14 +38,29 @@ pub enum RemoteCommand {
     ApproveAllow,
     /// User replied "拒绝" / "no" to pick the deny option.
     ApproveDeny,
+    /// User replied a bare number right after viewing a numbered project/session/model list.
+    PickIndex(usize),
+    /// One-shot cross-project dispatch: `@项目名 任务内容` or `#项目名 任务内容`.
+    QuickProjectPrompt {
+        project_query: String,
+        prompt: String,
+    },
     /// Normal natural-language instruction forwarded to the bound Agent session.
     Prompt(String),
 }
 
 /// Parses an incoming remote message into a typed [`RemoteCommand`].
-/// Approval shortcuts (`1`..`9`, `允许`, `拒绝`) only activate when `has_pending_permission` is
-/// `true` so normal numeric prompts are never misrouted.
-pub fn parse_remote_command(raw: &str, has_pending_permission: bool) -> RemoteCommand {
+/// Priority order:
+/// 1. Active permission approval (`1`..`9`, `允许`, `拒绝`)
+/// 2. Active numbered list picker (`1`..`20` right after `项目` / `会话` / `模型`)
+/// 3. Mobile-friendly Chinese shortcuts & slash commands (`/p`, `/s`, `改动`, `最近`, etc.)
+/// 4. One-shot cross-project prompt (`@项目名 任务` / `#项目名 任务`)
+/// 5. Regular prompt sent to the bound session.
+pub fn parse_remote_command(
+    raw: &str,
+    has_pending_permission: bool,
+    has_pending_picker: bool,
+) -> RemoteCommand {
     let text = raw.trim();
     if text.is_empty() {
         return RemoteCommand::Help;
@@ -57,8 +85,56 @@ pub fn parse_remote_command(raw: &str, has_pending_permission: bool) -> RemoteCo
         }
     }
 
-    if text == "帮助" {
-        return RemoteCommand::Help;
+    if has_pending_picker
+        && let Ok(num) = text.parse::<usize>()
+        && (1..=20).contains(&num)
+    {
+        return RemoteCommand::PickIndex(num - 1);
+    }
+
+    // Mobile-friendly Chinese bare shortcuts (no `/` or English keyboard needed)
+    match text {
+        "帮助" | "?" | "？" => return RemoteCommand::Help,
+        "项目" | "项目列表" | "切项目" => return RemoteCommand::ListProjects,
+        "会话" | "会话列表" | "切会话" => return RemoteCommand::ListSessions,
+        "新建" | "新会话" => return RemoteCommand::NewSession(None),
+        "模型" | "模型列表" | "切模型" => return RemoteCommand::ListModels,
+        "改动" | "变更" | "diff" | "Diff" | "DIFF" => return RemoteCommand::ShowDiff,
+        "最近" | "上次" | "摘要" | "最新" => return RemoteCommand::ShowLastReply,
+        "状态" => return RemoteCommand::Status,
+        "停止" | "中止" | "停" => return RemoteCommand::Stop,
+        _ => {}
+    }
+
+    if let Some(arg) = strip_zh_prefix(text, &["切项目", "项目"]) {
+        return RemoteCommand::UseProject(arg.to_owned());
+    }
+    if let Some(arg) = strip_zh_prefix(text, &["切会话", "会话"]) {
+        return RemoteCommand::UseSession(arg.to_owned());
+    }
+    if let Some(arg) = strip_zh_prefix(text, &["新建会话", "新会话", "新建"]) {
+        return RemoteCommand::NewSession(Some(arg.to_owned()));
+    }
+    if let Some(arg) = strip_zh_prefix(text, &["切模型", "换模型", "用模型", "模型"]) {
+        return RemoteCommand::SetModel(arg.to_owned());
+    }
+    if let Some(arg) = strip_zh_prefix_compact(text, &["切智能体", "切换智能体", "切", "用"])
+        && let Some(kind) = parse_agent_kind(arg)
+    {
+        return RemoteCommand::SwitchAgent(kind);
+    }
+
+    // One-shot cross-project dispatch: `@finance 查下日志` or `#all-in-one 跑下测试`
+    if let Some(rest) = text.strip_prefix('@').or_else(|| text.strip_prefix('#')) {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let project_query = parts.next().map(str::trim).unwrap_or_default();
+        let prompt = parts.next().map(str::trim).unwrap_or_default();
+        if !project_query.is_empty() && !prompt.is_empty() {
+            return RemoteCommand::QuickProjectPrompt {
+                project_query: project_query.to_owned(),
+                prompt: prompt.to_owned(),
+            };
+        }
     }
 
     if let Some(rest) = text.strip_prefix('/') {
@@ -67,26 +143,77 @@ pub fn parse_remote_command(raw: &str, has_pending_permission: bool) -> RemoteCo
         let arg = parts.next().map(str::trim).unwrap_or_default();
         match cmd.as_str() {
             "help" | "h" => return RemoteCommand::Help,
-            "projects" | "p" => return RemoteCommand::ListProjects,
+            "projects" | "p" => {
+                return if arg.is_empty() {
+                    RemoteCommand::ListProjects
+                } else {
+                    RemoteCommand::UseProject(arg.to_owned())
+                };
+            }
             "use" if !arg.is_empty() => return RemoteCommand::UseProject(arg.to_owned()),
-            "sessions" | "s" => return RemoteCommand::ListSessions,
+            "sessions" | "s" => {
+                return if arg.is_empty() {
+                    RemoteCommand::ListSessions
+                } else {
+                    RemoteCommand::UseSession(arg.to_owned())
+                };
+            }
             "session" if !arg.is_empty() => return RemoteCommand::UseSession(arg.to_owned()),
-            "new" => {
+            "new" | "n" => {
                 let title = (!arg.is_empty()).then(|| arg.to_owned());
                 return RemoteCommand::NewSession(title);
             }
-            "agent" => {
+            "agent" | "a" => {
                 if let Some(kind) = parse_agent_kind(arg) {
                     return RemoteCommand::SwitchAgent(kind);
                 }
             }
-            "status" => return RemoteCommand::Status,
-            "stop" | "cancel" => return RemoteCommand::Stop,
+            "model" | "models" | "m" => {
+                return if arg.is_empty() {
+                    RemoteCommand::ListModels
+                } else {
+                    RemoteCommand::SetModel(arg.to_owned())
+                };
+            }
+            "diff" | "d" => return RemoteCommand::ShowDiff,
+            "last" | "l" => return RemoteCommand::ShowLastReply,
+            "status" | "st" => return RemoteCommand::Status,
+            "stop" | "cancel" | "x" => return RemoteCommand::Stop,
             _ => {}
         }
     }
 
     RemoteCommand::Prompt(text.to_owned())
+}
+
+/// Strips a Chinese command prefix requiring whitespace separation before the argument
+/// (prevents misclassifying regular sentences like `"项目怎么部署"` as `UseProject`).
+fn strip_zh_prefix<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    for prefix in prefixes {
+        if let Some(rest) = text.strip_prefix(prefix)
+            && rest.starts_with(char::is_whitespace)
+        {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Strips a short prefix allowing optional whitespace (used strictly with exact closed-set
+/// targets like `AgentKind`, e.g. `"切codex"`, `"切 agy"`, `"用agy"`).
+fn strip_zh_prefix_compact<'a>(text: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    for prefix in prefixes {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
 }
 
 fn parse_agent_kind(raw: &str) -> Option<AgentKind> {
@@ -131,20 +258,23 @@ pub fn format_permission_prompt(session_title: &str, req: &PermissionRequest) ->
     out.trim_end().to_owned()
 }
 
-/// Builds the concise help card returned for `/help`.
+/// Builds the concise mobile-first help card returned for `帮助` / `/help`.
 pub fn format_remote_help() -> String {
     concat!(
-        "AIO 微信远程控制指令：\n",
-        "• 直接发文字：向当前绑定会话发送任务\n",
-        "• /projects：查看工作区项目列表\n",
-        "• /use <编号或名称>：切换当前项目\n",
-        "• /sessions：查看当前项目会话列表\n",
-        "• /session <编号>：切换到指定会话\n",
-        "• /new [标题]：在当前项目新建会话\n",
-        "• /agent agy|codex：切换当前会话智能体\n",
-        "• /status：查看当前绑定状态\n",
-        "• /stop：中止当前正在执行的任务\n",
-        "• 遇到审批提示时，直接回复 1/2/3 或 允许/拒绝"
+        "AIO 微信快捷指令（支持直接发中文，无需敲 /）：\n\n",
+        "【切换与管理】\n",
+        "• 项目 / /p：列出项目，随后直接回数字切换\n",
+        "• 会话 / /s：列出会话，随后直接回数字切换\n",
+        "• 新建 [标题] / /n：在当前项目新建会话\n",
+        "• 切agy / 切codex：切换当前会话智能体\n",
+        "• 模型 / /m：查看模型列表，回数字直接切换\n",
+        "• @项目名 任务内容：跨项目一键派发任务\n\n",
+        "【查看与控制】\n",
+        "• 改动 / /d：查看当前工作区 Git 变更文件\n",
+        "• 最近 / /l：查看本会话最后一条 AI 回复\n",
+        "• 状态 / /st：查看当前绑定项目与会话\n",
+        "• 停止 / /x：中止当前正在执行的任务\n",
+        "• 审批时直接回 1/2/3 或 允许/拒绝"
     )
     .to_owned()
 }
@@ -210,32 +340,76 @@ mod tests {
 
     #[test]
     fn parses_slash_commands_and_approval_shortcuts_cleanly() {
-        assert_eq!(parse_remote_command("/projects", false), RemoteCommand::ListProjects);
         assert_eq!(
-            parse_remote_command("/use 2", false),
+            parse_remote_command("/projects", false, false),
+            RemoteCommand::ListProjects
+        );
+        assert_eq!(
+            parse_remote_command("/p 2", false, false),
             RemoteCommand::UseProject("2".into())
         );
         assert_eq!(
-            parse_remote_command("/new 修复登录", false),
+            parse_remote_command("/use 2", false, false),
+            RemoteCommand::UseProject("2".into())
+        );
+        assert_eq!(
+            parse_remote_command("/new 修复登录", false, false),
             RemoteCommand::NewSession(Some("修复登录".into()))
         );
         assert_eq!(
-            parse_remote_command("/agent codex", false),
+            parse_remote_command("/agent codex", false, false),
             RemoteCommand::SwitchAgent(AgentKind::Codex)
         );
-        assert_eq!(parse_remote_command("/stop", false), RemoteCommand::Stop);
+        assert_eq!(parse_remote_command("/stop", false, false), RemoteCommand::Stop);
 
-        // Numeric replies only trigger approval when a permission prompt is pending.
+        // Mobile-first Chinese shortcuts & one-shot cross-project dispatch
+        assert_eq!(parse_remote_command("项目", false, false), RemoteCommand::ListProjects);
+        assert_eq!(parse_remote_command("会话", false, false), RemoteCommand::ListSessions);
+        assert_eq!(parse_remote_command("改动", false, false), RemoteCommand::ShowDiff);
+        assert_eq!(parse_remote_command("最近", false, false), RemoteCommand::ShowLastReply);
+        assert_eq!(parse_remote_command("模型", false, false), RemoteCommand::ListModels);
         assert_eq!(
-            parse_remote_command("1", false),
+            parse_remote_command("切codex", false, false),
+            RemoteCommand::SwitchAgent(AgentKind::Codex)
+        );
+        assert_eq!(
+            parse_remote_command("用 agy", false, false),
+            RemoteCommand::SwitchAgent(AgentKind::Agy)
+        );
+        assert_eq!(
+            parse_remote_command("@finance 查下最近报错", false, false),
+            RemoteCommand::QuickProjectPrompt {
+                project_query: "finance".into(),
+                prompt: "查下最近报错".into(),
+            }
+        );
+        // Normal Chinese sentences starting with "项目" without space must stay regular prompts.
+        assert_eq!(
+            parse_remote_command("项目怎么部署", false, false),
+            RemoteCommand::Prompt("项目怎么部署".into())
+        );
+
+        // Priority: Approval > Picker > Regular Prompt
+        assert_eq!(
+            parse_remote_command("1", false, false),
             RemoteCommand::Prompt("1".into())
         );
         assert_eq!(
-            parse_remote_command("1", true),
+            parse_remote_command("2", false, true),
+            RemoteCommand::PickIndex(1)
+        );
+        assert_eq!(
+            parse_remote_command("1", true, true),
             RemoteCommand::ApproveIndex(0)
         );
-        assert_eq!(parse_remote_command("允许", true), RemoteCommand::ApproveAllow);
-        assert_eq!(parse_remote_command("拒绝", true), RemoteCommand::ApproveDeny);
+        assert_eq!(
+            parse_remote_command("允许", true, false),
+            RemoteCommand::ApproveAllow
+        );
+        assert_eq!(
+            parse_remote_command("拒绝", true, false),
+            RemoteCommand::ApproveDeny
+        );
     }
 
     #[test]

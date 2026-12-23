@@ -11,9 +11,9 @@ pub mod router;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use aio_agent::{AgentKind, RpcId};
+use aio_agent::{AgentKind, ConfigKey, RpcId};
 use aio_platform::OsSecretStore;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -28,12 +28,13 @@ pub use ilink::{
     WeixinBindingCredentials, encode_qr_matrix,
 };
 pub use router::{
-    RemoteCommand, WECHAT_MAX_REPLY_CHARS, format_permission_prompt, format_remote_help,
-    mask_user_id, parse_remote_command, split_wechat_chunks,
+    PendingPickerKind, RemoteCommand, WECHAT_MAX_REPLY_CHARS, format_permission_prompt,
+    format_remote_help, mask_user_id, parse_remote_command, split_wechat_chunks,
 };
 
 const WEIXIN_TOKEN_SECRET_KEY: &str = "weixin_ilink_bot_token";
 const MAX_ACTIVITY_ENTRIES: usize = 24;
+const PICKER_TTL: Duration = Duration::from_secs(120);
 
 /// Non-secret WeChat iLink binding metadata persisted in SQLite `app_kv`.
 /// The bearer `bot_token` is persisted separately in [`OsSecretStore`].
@@ -117,12 +118,21 @@ struct WatchedSession {
     saw_active: bool,
 }
 
+#[derive(Debug, Clone)]
+struct PendingPicker {
+    kind: PendingPickerKind,
+    /// Ordered `(id_or_value, display_label)` choices matching the 1-based numbers sent to WeChat.
+    items: Vec<(String, String)>,
+    expires_at: Instant,
+}
+
 pub(crate) struct RemoteBridge {
     secrets: OsSecretStore,
     config: RwLock<WeixinRemoteConfig>,
     state: RwLock<RemoteConnectionState>,
     activities: RwLock<Vec<RemoteActivityEntry>>,
     watched: Mutex<HashMap<String, WatchedSession>>,
+    pending_picker: Mutex<Option<PendingPicker>>,
     qr_task: Mutex<Option<JoinHandle<()>>>,
     worker_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -142,6 +152,7 @@ impl RemoteBridge {
             state: RwLock::new(initial_state),
             activities: RwLock::new(Vec::new()),
             watched: Mutex::new(HashMap::new()),
+            pending_picker: Mutex::new(None),
             qr_task: Mutex::new(None),
             worker_task: Mutex::new(None),
         }
@@ -635,7 +646,20 @@ impl WorkbenchService {
             .push_activity(RemoteDirection::Inbound, text, &self.events_tx);
 
         let pending_perm = self.active_remote_pending_permission();
-        let command = parse_remote_command(text, pending_perm.is_some());
+        let has_picker = self.has_live_remote_picker();
+        let command = parse_remote_command(text, pending_perm.is_some(), has_picker);
+
+        // Any non-picker command clears a stale interactive number list so future numbers
+        // aren't accidentally captured.
+        if !matches!(
+            command,
+            RemoteCommand::PickIndex(_)
+                | RemoteCommand::ListProjects
+                | RemoteCommand::ListSessions
+                | RemoteCommand::ListModels
+        ) {
+            self.clear_remote_picker();
+        }
 
         let reply: Option<String> = match command {
             RemoteCommand::Help => Some(format_remote_help()),
@@ -645,6 +669,10 @@ impl WorkbenchService {
             RemoteCommand::UseSession(query) => Some(self.remote_select_session(&query)),
             RemoteCommand::NewSession(title) => Some(self.remote_create_session(title).await),
             RemoteCommand::SwitchAgent(kind) => Some(self.remote_switch_agent(kind)),
+            RemoteCommand::ListModels => Some(self.format_remote_models_list()),
+            RemoteCommand::SetModel(query) => Some(self.remote_set_model(&query)),
+            RemoteCommand::ShowDiff => Some(self.remote_show_diff().await),
+            RemoteCommand::ShowLastReply => Some(self.remote_show_last_reply()),
             RemoteCommand::Status => Some(self.format_remote_status()),
             RemoteCommand::Stop => Some(self.remote_stop_active_turn()),
             RemoteCommand::ApproveIndex(idx) => {
@@ -652,6 +680,19 @@ impl WorkbenchService {
             }
             RemoteCommand::ApproveAllow => Some(self.remote_resolve_permission_by_kind(true)),
             RemoteCommand::ApproveDeny => Some(self.remote_resolve_permission_by_kind(false)),
+            RemoteCommand::PickIndex(idx) => Some(self.remote_apply_picker_index(idx)),
+            RemoteCommand::QuickProjectPrompt {
+                project_query,
+                prompt,
+            } => {
+                self.remote_quick_project_prompt(
+                    &project_query,
+                    prompt,
+                    from_user_id,
+                    context_token,
+                )
+                .await
+            }
             RemoteCommand::Prompt(prompt_text) => {
                 self.remote_dispatch_prompt(prompt_text, from_user_id, context_token)
                     .await
@@ -842,13 +883,72 @@ impl WorkbenchService {
         Some((sid, req))
     }
 
+    fn set_remote_picker(&self, kind: PendingPickerKind, items: Vec<(String, String)>) {
+        let mut guard = self.remote.pending_picker.lock().unwrap();
+        if items.is_empty() {
+            *guard = None;
+        } else {
+            *guard = Some(PendingPicker {
+                kind,
+                items,
+                expires_at: Instant::now() + PICKER_TTL,
+            });
+        }
+    }
+
+    fn clear_remote_picker(&self) {
+        *self.remote.pending_picker.lock().unwrap() = None;
+    }
+
+    fn has_live_remote_picker(&self) -> bool {
+        let mut guard = self.remote.pending_picker.lock().unwrap();
+        match guard.as_ref() {
+            Some(p) if Instant::now() <= p.expires_at => true,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn remote_apply_picker_index(self: &Arc<Self>, idx: usize) -> String {
+        let picked = {
+            let mut guard = self.remote.pending_picker.lock().unwrap();
+            let Some(picker) = guard.as_ref() else {
+                return "当前没有待选择的列表，可发送「项目」「会话」或「模型」。".to_owned();
+            };
+            if Instant::now() > picker.expires_at {
+                *guard = None;
+                return "刚才的列表已超时，请重新发送「项目」「会话」或「模型」。".to_owned();
+            }
+            let Some((id, _label)) = picker.items.get(idx).cloned() else {
+                return format!(
+                    "序号超出范围，请回复 1–{}。",
+                    picker.items.len()
+                );
+            };
+            let kind = picker.kind;
+            *guard = None;
+            (kind, id)
+        };
+
+        match picked.0 {
+            PendingPickerKind::Project => self.remote_select_project(&picked.1),
+            PendingPickerKind::Session => self.remote_select_session(&picked.1),
+            PendingPickerKind::Model => self.remote_set_model(&picked.1),
+        }
+    }
+
     fn format_remote_projects_list(&self) -> String {
         let projects = self.remote_non_wiki_projects();
         if projects.is_empty() {
+            self.clear_remote_picker();
             return "当前 AIO 中尚未添加任何项目，请先在桌面端添加一个工作区项目。".to_owned();
         }
         let active = self.resolve_remote_project_id();
-        let mut out = String::from("项目列表（回复 /use <编号> 切换）：\n");
+        let mut out = String::from("项目列表（直接回复数字切换）：\n");
+        let mut picker_items = Vec::with_capacity(projects.len());
         for (i, p) in projects.iter().enumerate() {
             let mark = if active.as_deref() == Some(p.id.as_str()) {
                 " [当前]"
@@ -856,7 +956,9 @@ impl WorkbenchService {
                 ""
             };
             out.push_str(&format!("{}. {} ({}){mark}\n", i + 1, p.name, p.env.label()));
+            picker_items.push((p.id.clone(), p.name.clone()));
         }
+        self.set_remote_picker(PendingPickerKind::Project, picker_items);
         out.trim_end().to_owned()
     }
 
@@ -903,7 +1005,8 @@ impl WorkbenchService {
 
     fn format_remote_sessions_list(&self) -> String {
         let Some(pid) = self.resolve_remote_project_id() else {
-            return "尚未选择项目，请先发送 /projects 查看并切换。".to_owned();
+            self.clear_remote_picker();
+            return "尚未选择项目，请先发送「项目」查看并切换。".to_owned();
         };
         let sessions: Vec<_> = self
             .list_sessions(Some(&pid))
@@ -912,10 +1015,12 @@ impl WorkbenchService {
             .take(12)
             .collect();
         if sessions.is_empty() {
-            return "当前项目暂无会话，可直接发消息或发送 /new [标题] 新建。".to_owned();
+            self.clear_remote_picker();
+            return "当前项目暂无会话，可直接发消息或发送「新建 标题」创建。".to_owned();
         }
         let active = self.resolve_remote_session_id();
-        let mut out = String::from("当前项目会话（回复 /session <编号> 切换）：\n");
+        let mut out = String::from("当前项目会话（直接回复数字切换）：\n");
+        let mut picker_items = Vec::with_capacity(sessions.len());
         for (i, s) in sessions.iter().enumerate() {
             let mark = if active.as_deref() == Some(s.id.as_str()) {
                 " [当前]"
@@ -928,7 +1033,9 @@ impl WorkbenchService {
                 s.title,
                 s.agent_kind.name()
             ));
+            picker_items.push((s.id.clone(), s.title.clone()));
         }
+        self.set_remote_picker(PendingPickerKind::Session, picker_items);
         out.trim_end().to_owned()
     }
 
@@ -1004,6 +1111,170 @@ impl WorkbenchService {
         }
     }
 
+    fn format_remote_models_list(&self) -> String {
+        let Some(sid) = self.resolve_remote_session_id() else {
+            self.clear_remote_picker();
+            return "当前没有活跃会话，请先发送「会话」选择或「新建」创建会话。".to_owned();
+        };
+        let Some(snap) = self.session_snapshot(&sid) else {
+            return "未找到当前会话。".to_owned();
+        };
+        let options = if !snap.config.available_models.is_empty() {
+            snap.config.available_models.clone()
+        } else {
+            self.provider(snap.record.agent_kind)
+                .options()
+                .available_models
+        };
+        if options.is_empty() {
+            let cur = snap
+                .config
+                .model
+                .or(snap.record.model_id)
+                .unwrap_or_else(|| "默认模型".to_owned());
+            return format!(
+                "当前模型：{cur}\n暂未拉取到可选模型列表（可直接发「模型 <模型ID>」指定）。"
+            );
+        }
+        let current = snap.config.model.as_deref().or(snap.record.model_id.as_deref());
+        let mut out = String::from("可选模型（直接回复数字切换）：\n");
+        let mut picker_items = Vec::with_capacity(options.len());
+        for (i, opt) in options.iter().enumerate() {
+            let mark = if current == Some(opt.value.as_str()) {
+                " [当前]"
+            } else {
+                ""
+            };
+            out.push_str(&format!("{}. {}{mark}\n", i + 1, opt.name));
+            picker_items.push((opt.value.clone(), opt.name.clone()));
+        }
+        self.set_remote_picker(PendingPickerKind::Model, picker_items);
+        out.trim_end().to_owned()
+    }
+
+    fn remote_set_model(self: &Arc<Self>, query: &str) -> String {
+        let Some(sid) = self.resolve_remote_session_id() else {
+            return "当前没有活跃会话，请先选择或新建会话。".to_owned();
+        };
+        let Some(snap) = self.session_snapshot(&sid) else {
+            return "未找到当前会话。".to_owned();
+        };
+        let options = if !snap.config.available_models.is_empty() {
+            snap.config.available_models
+        } else {
+            self.provider(snap.record.agent_kind)
+                .options()
+                .available_models
+        };
+        let (target_value, display_name) = if let Ok(idx) = query.parse::<usize>()
+            && idx >= 1
+            && idx <= options.len()
+        {
+            let opt = &options[idx - 1];
+            (opt.value.clone(), opt.name.clone())
+        } else if let Some(opt) = options.iter().find(|o| {
+            o.value.eq_ignore_ascii_case(query)
+                || o.name.to_lowercase().contains(&query.to_lowercase())
+        }) {
+            (opt.value.clone(), opt.name.clone())
+        } else {
+            (query.to_owned(), query.to_owned())
+        };
+        self.spawn_set_config_option(sid, ConfigKey::Model, target_value);
+        format!("已切换当前会话模型为：{display_name}")
+    }
+
+    async fn remote_show_diff(&self) -> String {
+        let Some(pid) = self.resolve_remote_project_id() else {
+            return "当前未选择项目。".to_owned();
+        };
+        let Some(project) = self.get_project(&pid) else {
+            return "未找到当前项目。".to_owned();
+        };
+        let cwd = self
+            .resolve_remote_session_id()
+            .and_then(|sid| self.session_snapshot(&sid))
+            .map(|s| s.record.cwd)
+            .unwrap_or_else(|| project.root_path.clone());
+        match aio_platform::worktree::changed_files(&project.env, &cwd).await {
+            Ok(files) if files.is_empty() => format!("工作区干净，暂无未提交改动（{}）。", project.name),
+            Ok(files) => {
+                let total = files.len();
+                let mut out = format!("工作区变更（{} · 共 {total} 个文件）：\n", project.name);
+                for f in files.iter().take(25) {
+                    out.push_str(&format!("[{}] {}\n", f.status, f.path));
+                }
+                if total > 25 {
+                    out.push_str(&format!("… 其余 {} 个文件请在桌面端查看", total - 25));
+                }
+                out.trim_end().to_owned()
+            }
+            Err(err) => format!("读取工作区改动失败：{err}"),
+        }
+    }
+
+    fn remote_show_last_reply(&self) -> String {
+        let Some(sid) = self.resolve_remote_session_id() else {
+            return "当前没有活跃会话。".to_owned();
+        };
+        let Some(snap) = self.session_snapshot(&sid) else {
+            return "未找到当前会话。".to_owned();
+        };
+        let last = snap.timeline.iter().rev().find_map(|item| match item {
+            TimelineItem::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                Some(text.trim().to_owned())
+            }
+            _ => None,
+        });
+        match last {
+            Some(reply) => format!("【{} · 最近回复】\n{reply}", snap.record.title),
+            None => format!("会话「{}」暂无 AI 回复。", snap.record.title),
+        }
+    }
+
+    async fn remote_quick_project_prompt(
+        self: &Arc<Self>,
+        project_query: &str,
+        prompt: String,
+        from_user_id: &str,
+        context_token: &str,
+    ) -> Option<String> {
+        let projects = self.remote_non_wiki_projects();
+        let q = project_query.to_lowercase();
+        let matched = if let Ok(idx) = project_query.parse::<usize>()
+            && idx >= 1
+            && idx <= projects.len()
+        {
+            Some(projects[idx - 1].clone())
+        } else {
+            projects
+                .into_iter()
+                .find(|p| p.name.to_lowercase() == q)
+                .or_else(|| {
+                    self.remote_non_wiki_projects()
+                        .into_iter()
+                        .find(|p| p.name.to_lowercase().contains(&q))
+                })
+        };
+        let Some(project) = matched else {
+            return Some(format!(
+                "未找到匹配「{project_query}」的项目，发送「项目」可查看全部项目。"
+            ));
+        };
+        let next_session = self
+            .list_sessions(Some(&project.id))
+            .into_iter()
+            .find(|s| !s.archived);
+        self.set_weixin_remote_target(
+            Some(project.id.clone()),
+            next_session.as_ref().map(|s| s.id.clone()),
+        );
+        let ack = self
+            .remote_dispatch_prompt(prompt, from_user_id, context_token)
+            .await;
+        ack.map(|msg| format!("[{}] {msg}", project.name))
+    }
+
     fn format_remote_status(&self) -> String {
         let project_name = self
             .resolve_remote_project_id()
@@ -1022,7 +1293,7 @@ impl WorkbenchService {
                 )
             })
             .unwrap_or_else(|| "暂无会话".to_owned());
-        format!("AIO 远程状态\n• 当前项目：{project_name}\n• 当前会话：{session_desc}\n发送 /help 查看全部指令")
+        format!("AIO 远程状态\n• 当前项目：{project_name}\n• 当前会话：{session_desc}\n发送「帮助」查看快捷指令")
     }
 
     fn remote_stop_active_turn(&self) -> String {
