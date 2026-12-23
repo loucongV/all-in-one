@@ -15,9 +15,9 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CHROME,
-    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, format_pct_int, format_tokens, fs, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
+    format_pct_int, format_tokens, fs, icon, status_color, tip,
 };
 use controls::{
     ConfigPopoverSpec, render_agent_switcher_popover, render_config_option_popover,
@@ -176,7 +176,7 @@ impl AioApp {
                 d.child(self.render_queued_prompts_bar(snap, is_running, supports_live_steer, cx))
             })
             .when(!is_wiki_domain, |d| {
-                d.child(self.render_composer_telemetry_bar(snap, compact, cx))
+                d.child(self.render_composer_telemetry_bar(snap, &model_label, compact, cx))
             })
             .child(
                 div()
@@ -432,11 +432,12 @@ impl AioApp {
     }
 
     /// Compact single-line telemetry bar rendered right above the Agent composer so context
-    /// window usage, cumulative tokens, and account quota are readable at a glance without
-    /// opening a dedicated telemetry side panel.
+    /// window usage and the active model's account quota are readable at a glance without
+    /// visual clutter. Cumulative token counts and secondary quota groups live in hover tooltips.
     fn render_composer_telemetry_bar(
         &self,
         snap: &SessionViewSnapshot,
+        active_model: &str,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -458,155 +459,158 @@ impl AioApp {
         } else {
             ACCENT_BLUE
         };
-        let ctx_text = if ctx_size > 0 {
-            let pct = (ctx_ratio * 100.0).round() as u32;
-            if compact {
-                format!("上下文 {pct}%")
-            } else {
-                format!(
-                    "上下文 {pct}% ({} / {})",
-                    format_tokens(ctx_used),
-                    format_tokens(ctx_size)
-                )
-            }
+        let ctx_pct_text = if ctx_size > 0 {
+            format!("{}%", (ctx_ratio * 100.0).round() as u32)
         } else {
-            "上下文 --".to_owned()
+            "--".to_owned()
         };
+        let ctx_detail_text = (!compact && ctx_size > 0).then(|| {
+            format!("{} / {}", format_tokens(ctx_used), format_tokens(ctx_size))
+        });
 
-        let token_text = if !compact && (in_tok > 0 || out_tok > 0) {
-            if cache_tok > 0 {
-                Some(format!(
-                    "入 {} · 出 {} · 缓存 {}",
-                    format_tokens(in_tok),
-                    format_tokens(out_tok),
-                    format_tokens(cache_tok)
-                ))
-            } else {
-                Some(format!(
-                    "入 {} · 出 {}",
+        let ctx_tooltip = {
+            let mut parts = Vec::new();
+            if ctx_size > 0 {
+                parts.push(format!(
+                    "上下文 {} / {} ({})",
+                    format_tokens(ctx_used),
+                    format_tokens(ctx_size),
+                    ctx_pct_text
+                ));
+            }
+            if in_tok > 0 || out_tok > 0 {
+                let mut tok = format!(
+                    "累计输入 {} · 输出 {}",
                     format_tokens(in_tok),
                     format_tokens(out_tok)
-                ))
+                );
+                if cache_tok > 0 {
+                    tok.push_str(&format!(" · 缓存 {}", format_tokens(cache_tok)));
+                }
+                parts.push(tok);
             }
-        } else {
-            None
+            if parts.is_empty() {
+                SharedString::from("当前会话上下文占用")
+            } else {
+                SharedString::from(parts.join("\n"))
+            }
         };
 
-        let quota_items: Vec<(String, f64)> = report
-            .quota
-            .as_ref()
-            .map(|q| {
-                q.groups
-                    .iter()
-                    .flat_map(|g| {
-                        g.buckets.iter().map(move |b| {
-                            let label = if q.groups.len() > 1 {
-                                format!("{} {}", g.name, b.window)
-                            } else {
-                                b.window.clone()
-                            };
-                            (label, b.remaining_fraction)
-                        })
-                    })
-                    .take(if compact { 1 } else { 3 })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let has_quota = !quota_items.is_empty();
+        let (quota_group_label, quota_buckets, quota_tooltip) =
+            summarize_active_quota(report.quota.as_ref(), active_model);
+        let has_quota = !quota_buckets.is_empty();
 
         div()
             .w_full()
             .min_w_0()
             .max_w(gpui::rems(56.0))
-            .px_2()
+            .px_1()
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap_2()
             .text_size(fs(11.0))
             .child(
-                // Left: context window bar + cumulative tokens
+                // Left pill: context window micro-bar + percentage (tokens in tooltip)
                 div()
+                    .id("composer-telemetry-ctx")
                     .min_w_0()
+                    .h(px(22.0))
+                    .px_2()
+                    .rounded_md()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(ctx_tooltip.clone()).build(window, cx)
+                    })
                     .child(
                         div()
+                            .w(px(30.0))
+                            .h(px(4.0))
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
+                            .rounded_full()
+                            .bg(c(BG_CHROME))
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .w(px(36.0))
-                                    .h(px(4.0))
+                                    .h_full()
+                                    .w(relative(ctx_ratio as f32))
                                     .rounded_full()
-                                    .bg(c(BG_CHROME))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(ctx_ratio as f32))
-                                            .rounded_full()
-                                            .bg(c(ctx_color)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_color(if ctx_ratio > 0.7 {
-                                        c(ctx_color)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .whitespace_nowrap()
-                                    .child(ctx_text),
+                                    .bg(c(ctx_color)),
                             ),
                     )
-                    .when_some(token_text, |d, tok| {
-                        d.child(div().text_color(c(BORDER_STRONG)).child("·"))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(tok),
-                            )
+                    .child(div().text_color(c(TEXT_MUTED)).whitespace_nowrap().child("上下文"))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if ctx_ratio > 0.7 {
+                                c(ctx_color)
+                            } else {
+                                c(TEXT_PRIMARY)
+                            })
+                            .whitespace_nowrap()
+                            .child(ctx_pct_text),
+                    )
+                    .when_some(ctx_detail_text, |d, detail| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(c(TEXT_MUTED))
+                                .child(detail),
+                        )
                     }),
             )
             .child(
-                // Right: quota remaining pills (click to view full quota) + refresh
+                // Right pill: active model's concise quota + refresh
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_1()
                     .when(has_quota, |row| {
+                        let tip_str = quota_tooltip.clone();
                         row.child(
                             div()
                                 .id("composer-telemetry-quota")
-                                .px_1p5()
-                                .py(px(1.0))
-                                .rounded_sm()
+                                .h(px(22.0))
+                                .px_2()
+                                .rounded_md()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .tooltip(tip("查看完整配额详情"))
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip_str.clone())
+                                        .build(window, cx)
+                                })
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_usage_modal(cx);
                                 }))
-                                .children(quota_items.into_iter().enumerate().map(
+                                .when_some(quota_group_label, |d, grp| {
+                                    d.child(
+                                        div()
+                                            .text_color(c(TEXT_MUTED))
+                                            .whitespace_nowrap()
+                                            .child(grp),
+                                    )
+                                })
+                                .children(quota_buckets.into_iter().enumerate().map(
                                     |(i, (window_lbl, rem))| {
-                                        let col = if rem < 0.15 {
-                                            ACCENT_RED
+                                        let alert_col = if rem < 0.15 {
+                                            Some(ACCENT_RED)
                                         } else if rem < 0.35 {
-                                            ACCENT_AMBER
+                                            Some(ACCENT_AMBER)
                                         } else {
-                                            ACCENT_GREEN
+                                            None
                                         };
                                         div()
                                             .id(SharedString::from(format!("quota-pill-{i}")))
@@ -614,12 +618,17 @@ impl AioApp {
                                             .items_center()
                                             .gap_1()
                                             .whitespace_nowrap()
-                                            .child(
-                                                div()
-                                                    .size(px(5.0))
-                                                    .rounded_full()
-                                                    .bg(c(col)),
-                                            )
+                                            .when(i > 0, |d| {
+                                                d.child(div().text_color(c(BORDER_STRONG)).child("·"))
+                                            })
+                                            .when_some(alert_col, |d, col| {
+                                                d.child(
+                                                    div()
+                                                        .size(px(5.0))
+                                                        .rounded_full()
+                                                        .bg(c(col)),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .text_color(c(TEXT_MUTED))
@@ -627,11 +636,12 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_color(if rem < 0.35 {
-                                                        c(col)
+                                                    .font_weight(if alert_col.is_some() {
+                                                        gpui::FontWeight::SEMIBOLD
                                                     } else {
-                                                        c(TEXT_SECONDARY)
+                                                        gpui::FontWeight::MEDIUM
                                                     })
+                                                    .text_color(c(alert_col.unwrap_or(TEXT_PRIMARY)))
                                                     .child(format_pct_int(rem)),
                                             )
                                     },
@@ -641,6 +651,14 @@ impl AioApp {
                     .when(!has_quota && report.probing, |row| {
                         row.child(
                             div()
+                                .h(px(22.0))
+                                .px_2()
+                                .rounded_md()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
                                 .text_color(c(TEXT_MUTED))
                                 .whitespace_nowrap()
                                 .child("配额探测中…"),
@@ -649,11 +667,14 @@ impl AioApp {
                     .child(
                         div()
                             .id("composer-telemetry-refresh")
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded_sm()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded_md()
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .bg(c(BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                             .tooltip(tip("刷新账号配额"))
                             .flex()
                             .items_center()
@@ -666,6 +687,117 @@ impl AioApp {
                     ),
             )
     }
+}
+
+fn short_quota_group_name(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("gemini") {
+        "Gemini".to_owned()
+    } else if lower.contains("claude") && lower.contains("gpt") {
+        "Claude/GPT".to_owned()
+    } else if lower.contains("claude") {
+        "Claude".to_owned()
+    } else if lower.contains("gpt") {
+        "GPT".to_owned()
+    } else if lower.contains("codex") {
+        "Codex".to_owned()
+    } else {
+        raw.trim().to_owned()
+    }
+}
+
+fn short_quota_window_name(raw: &str) -> (u8, String) {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("5h") || lower.contains("5-hour") || lower.contains("5 hour") {
+        (0, "5h".to_owned())
+    } else if lower.contains("day") || lower == "1d" || lower.contains("daily") {
+        (1, "日".to_owned())
+    } else if lower.contains("week") || lower == "7d" || lower.contains("7-day") {
+        (2, "周".to_owned())
+    } else if lower.contains("month") || lower == "30d" {
+        (3, "月".to_owned())
+    } else {
+        (4, raw.trim().to_owned())
+    }
+}
+
+fn summarize_active_quota(
+    quota: Option<&aio_agent::QuotaSnapshot>,
+    active_model: &str,
+) -> (Option<String>, Vec<(String, f64)>, SharedString) {
+    let Some(q) = quota else {
+        return (None, Vec::new(), SharedString::from("点击查看完整配额"));
+    };
+    if q.groups.is_empty() {
+        return (None, Vec::new(), SharedString::from("点击查看完整配额"));
+    }
+
+    let model_lower = active_model.to_ascii_lowercase();
+    let wants_claude_or_gpt = model_lower.contains("claude")
+        || model_lower.contains("gpt")
+        || model_lower.contains("o1")
+        || model_lower.contains("o3")
+        || model_lower.contains("o4");
+    let wants_gemini = model_lower.contains("gemini")
+        || model_lower.contains("neon")
+        || model_lower.contains("carbon")
+        || model_lower.contains("helium")
+        || model_lower.contains("hydrogen");
+
+    let selected = q
+        .groups
+        .iter()
+        .find(|g| {
+            let gl = g.name.to_ascii_lowercase();
+            (wants_claude_or_gpt && (gl.contains("claude") || gl.contains("gpt")))
+                || (wants_gemini && gl.contains("gemini"))
+        })
+        .unwrap_or(&q.groups[0]);
+
+    let group_label = (q.groups.len() > 1).then(|| short_quota_group_name(&selected.name));
+
+    let mut buckets: Vec<(u8, String, f64)> = selected
+        .buckets
+        .iter()
+        .map(|b| {
+            let (order, lbl) = short_quota_window_name(&b.window);
+            (order, lbl, b.remaining_fraction)
+        })
+        .collect();
+    buckets.sort_by_key(|(order, _, _)| *order);
+    let display_buckets: Vec<(String, f64)> = buckets
+        .into_iter()
+        .take(2)
+        .map(|(_, lbl, rem)| (lbl, rem))
+        .collect();
+
+    let mut tip_lines = Vec::new();
+    for g in &q.groups {
+        let mut g_buckets: Vec<(u8, String, f64)> = g
+            .buckets
+            .iter()
+            .map(|b| {
+                let (order, lbl) = short_quota_window_name(&b.window);
+                (order, lbl, b.remaining_fraction)
+            })
+            .collect();
+        g_buckets.sort_by_key(|(order, _, _)| *order);
+        let summary = g_buckets
+            .into_iter()
+            .map(|(_, lbl, rem)| format!("{lbl} {}", format_pct_int(rem)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !summary.is_empty() {
+            tip_lines.push(format!("{}：{summary}", short_quota_group_name(&g.name)));
+        }
+    }
+    tip_lines.push("点击查看完整配额详情".to_owned());
+
+    (
+        group_label,
+        display_buckets,
+        SharedString::from(tip_lines.join("\n")),
+    )
 }
 
 fn localized_options(available: &[SelectOption], labels: Vec<SelectOption>) -> Vec<SelectOption> {
