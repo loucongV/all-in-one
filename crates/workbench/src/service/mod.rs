@@ -86,7 +86,7 @@ pub struct WorkbenchService {
     projects: RwLock<Vec<ProjectRecord>>,
     pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
     agent_threads: RwLock<HashMap<String, HashMap<AgentKind, crate::AgentThreadState>>>,
-    session_ref_summaries: RwLock<HashMap<String, crate::CachedSessionSummary>>,
+    pub(crate) session_ref_summaries: RwLock<HashMap<String, crate::CachedSessionSummary>>,
     live: RwLock<HashMap<String, LiveSession>>,
     pub(crate) agents: Agents,
     vault_entries: RwLock<Vec<VaultEntry>>,

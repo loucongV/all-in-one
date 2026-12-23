@@ -2,7 +2,7 @@
 //! single-user whitelist status, session target sync, and live remote activity log.
 
 use aio_workbench::{
-    QrMatrix, RemoteConnectionState, RemoteDirection, WeixinRemoteSnapshot,
+    QrMatrix, RemoteConnectionState, RemoteControlMode, RemoteDirection, WeixinRemoteSnapshot,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -459,9 +459,70 @@ impl AioApp {
                     .unwrap_or_else(|| "自动匹配或新建会话".to_owned());
                 let desktop_has_target = self.selected_project_id.is_some();
 
+                let mode_switcher = div()
+                    .p(px(2.0))
+                    .rounded_lg()
+                    .bg(c(BG_CANVAS))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .children(
+                        [
+                            (RemoteControlMode::Orchestrator, "总控 Bot"),
+                            (RemoteControlMode::DirectSession, "直通会话"),
+                        ]
+                        .into_iter()
+                        .map(|(m, label)| {
+                            let active = snap.mode == m;
+                            div()
+                                .id(SharedString::from(format!("weixin-mode-{m:?}")))
+                                .px_2p5()
+                                .py(px(3.5))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(if active { c(BG_CARD) } else { c(BG_CANVAS) })
+                                .when(!active, |s| s.hover(|h| h.bg(c(BG_HOVER))))
+                                .text_size(fs(11.5))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(c(if active {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Err(err) = this.service.set_weixin_remote_mode(m) {
+                                        this.show_toast(format!("切换模式失败：{err}"), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(label)
+                        }),
+                    )
+                    .into_any_element();
+
                 div()
                     .flex()
                     .flex_col()
+                    .child(remote_meta_row(
+                        "交互模式",
+                        match snap.mode {
+                            RemoteControlMode::Orchestrator => {
+                                "总控管家 Bot（支持语音跨项目调度与长回复摘要）".to_owned()
+                            }
+                            RemoteControlMode::DirectSession => {
+                                "直通当前会话（零中转延迟，直接发给焦点会话）".to_owned()
+                            }
+                        },
+                        Some("微信内也可随时发「专注模式」或「回总控」切换".to_owned()),
+                        mode_switcher,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
                     .child(remote_meta_row(
                         "已绑定微信账号",
                         snap.user_id_masked
@@ -511,16 +572,16 @@ impl AioApp {
 
     fn render_remote_commands_card(&self, mono_font: SharedString) -> impl IntoElement {
         let commands = [
-            ("项目 / /p", "列出项目，随后直接回数字切换"),
-            ("会话 / /s", "列出会话，随后直接回数字切换"),
-            ("@项目名 任务", "跨项目一键切过去并派发任务"),
-            ("新建 [标题]", "在当前项目新建会话并切换"),
-            ("切agy / 切codex", "切换当前会话使用的智能体"),
-            ("模型 / /m", "列出可用模型，回数字直接切换"),
-            ("改动 / /d", "查看当前工作区 Git 变更清单"),
-            ("最近 / /l", "回看本会话最后一条 AI 回复"),
-            ("状态 / 停止", "查看当前状态或中止运行中任务"),
-            ("1 / 允许 / 拒绝", "收到审批推送时快捷放行或拒绝"),
+            ("🎙️ 直接说语音", "「看下几个项目都在跑啥 / 有没待审批」"),
+            ("🎙️ 语音跨项目派活", "「给 finance 用 Codex 开会话查报错」"),
+            ("🎙️ 语音追问进度", "「刚才那个改了啥文件，总结给我」"),
+            ("看全文 / 最近", "长回复自动提炼摘要，发「看全文」看原文"),
+            ("项目 / 会话 / 模型", "发列表后直接回数字秒切（无需敲 /）"),
+            ("@项目名 任务", "文字版跨项目一键派活"),
+            ("专注模式 / 回总控", "切换直通单会话或总控 Bot 调度"),
+            ("改动 / 状态 / 停止", "查看 Git 变更、状态或中止运行中任务"),
+            ("1 / 允许 / 拒绝", "审批回复（语音放行/中止自动二次确认）"),
+            ("帮助 / ?", "在微信内随时查看完整指令卡片"),
         ];
 
         div()

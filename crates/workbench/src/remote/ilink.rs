@@ -66,6 +66,10 @@ pub struct IlinkIncomingMessage {
     pub context_token: String,
     pub text: String,
     pub message_type: i32,
+    /// `true` when the message came from WeChat voice speech-to-text (`type == 3`).
+    pub is_voice: bool,
+    /// `true` when a voice item arrived without any transcribed text.
+    pub voice_without_text: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -437,13 +441,15 @@ pub(crate) fn parse_updates_response(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let text = extract_message_text(msg);
-            if !from_user_id.is_empty() && !text.trim().is_empty() {
+            let (text, is_voice, voice_without_text) = extract_message_content(msg);
+            if !from_user_id.is_empty() && (!text.trim().is_empty() || voice_without_text) {
                 msgs.push(IlinkIncomingMessage {
                     from_user_id,
                     context_token,
                     text,
                     message_type,
+                    is_voice,
+                    voice_without_text,
                 });
             }
         }
@@ -458,30 +464,70 @@ pub(crate) fn parse_updates_response(
     })
 }
 
-fn extract_message_text(msg: &Value) -> String {
+/// Extracts plain text from either `type=1` (`text_item.text`) or `type=3` voice
+/// speech-to-text (`voice_item.text`). Returns `(text, is_voice, voice_without_text)`.
+fn extract_message_content(msg: &Value) -> (String, bool, bool) {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut saw_voice = false;
+
     if let Some(items) = msg.get("item_list").and_then(Value::as_array) {
-        let parts: Vec<&str> = items
-            .iter()
-            .filter_map(|item| {
-                let item_type = item.get("type").and_then(Value::as_i64).unwrap_or(1);
-                if item_type != 1 {
-                    return None;
+        for item in items {
+            let item_type = item.get("type").and_then(Value::as_i64).unwrap_or(1);
+            match item_type {
+                1 => {
+                    if let Some(t) = item
+                        .get("text_item")
+                        .and_then(|ti| ti.get("text"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        parts.push(t);
+                    }
                 }
-                item.get("text_item")
-                    .and_then(|ti| ti.get("text"))
-                    .and_then(Value::as_str)
-            })
-            .filter(|s| !s.trim().is_empty())
-            .collect();
+                3 => {
+                    saw_voice = true;
+                    if let Some(t) = item
+                        .get("voice_item")
+                        .and_then(|vi| vi.get("text"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        parts.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
         if !parts.is_empty() {
-            return parts.join("\n");
+            return (parts.join("\n"), saw_voice, false);
+        }
+        if saw_voice {
+            return (String::new(), true, true);
         }
     }
-    msg.get("text_item")
+
+    if let Some(t) = msg
+        .get("text_item")
         .and_then(|ti| ti.get("text"))
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
+        .filter(|s| !s.trim().is_empty())
+    {
+        return (t.to_owned(), false, false);
+    }
+    if let Some(voice) = msg.get("voice_item") {
+        let t = voice
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        return if t.is_empty() {
+            (String::new(), true, true)
+        } else {
+            (t.to_owned(), true, false)
+        };
+    }
+
+    (String::new(), false, false)
 }
 
 fn check_api_error_body(body: &str) -> std::result::Result<(), IlinkError> {
@@ -582,6 +628,35 @@ mod tests {
 
         let expired = parse_updates_response(r#"{"ret":-14,"errmsg":"session expired"}"#);
         assert!(matches!(expired, Err(IlinkError::SessionExpired(_))));
+
+        // Voice item with speech-to-text transcription and voice item without text
+        let voice = parse_updates_response(
+            r#"{
+                "ret": 0,
+                "get_updates_buf": "cursor_43",
+                "msgs": [
+                    {
+                        "from_user_id": "u1@im.wechat",
+                        "context_token": "ctx_10",
+                        "message_type": 1,
+                        "item_list": [{"type": 3, "voice_item": {"text": "帮我看下金融项目跑完了没"}}]
+                    },
+                    {
+                        "from_user_id": "u1@im.wechat",
+                        "context_token": "ctx_11",
+                        "message_type": 1,
+                        "item_list": [{"type": 3, "voice_item": {}}]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(voice.msgs.len(), 2);
+        assert!(voice.msgs[0].is_voice);
+        assert!(!voice.msgs[0].voice_without_text);
+        assert_eq!(voice.msgs[0].text, "帮我看下金融项目跑完了没");
+        assert!(voice.msgs[1].is_voice);
+        assert!(voice.msgs[1].voice_without_text);
     }
 
     #[test]

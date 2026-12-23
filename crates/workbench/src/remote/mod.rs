@@ -7,14 +7,15 @@
 //! - Sensitive agent operations keep interactive approval semantics (routed to WeChat for 1-digit reply).
 
 pub mod ilink;
+pub mod orchestrator;
 pub mod router;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use aio_agent::{AgentKind, ConfigKey, RpcId};
-use aio_platform::OsSecretStore;
+use aio_agent::{AgentEvent, AgentKind, ConfigKey, Connection, PromptInput, RpcId, Target};
+use aio_platform::{ExecutionEnv, OsSecretStore};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
@@ -27,6 +28,10 @@ pub use ilink::{
     DEFAULT_ILINK_BASE_URL, IlinkClient, IlinkError, QrCodeTicket, QrMatrix, QrPollStatus,
     WeixinBindingCredentials, encode_qr_matrix,
 };
+pub use orchestrator::{
+    BotAction, BotMemoryTurn, InspectDetailLevel, MAX_BOT_MEMORY_TURNS, OrchestratorPlan,
+    RemoteControlMode, WECHAT_DIRECT_REPLY_THRESHOLD,
+};
 pub use router::{
     PendingPickerKind, RemoteCommand, WECHAT_MAX_REPLY_CHARS, format_permission_prompt,
     format_remote_help, mask_user_id, parse_remote_command, split_wechat_chunks,
@@ -35,6 +40,7 @@ pub use router::{
 const WEIXIN_TOKEN_SECRET_KEY: &str = "weixin_ilink_bot_token";
 const MAX_ACTIVITY_ENTRIES: usize = 24;
 const PICKER_TTL: Duration = Duration::from_secs(120);
+const VOICE_CONFIRM_TTL: Duration = Duration::from_secs(60);
 
 /// Non-secret WeChat iLink binding metadata persisted in SQLite `app_kv`.
 /// The bearer `bot_token` is persisted separately in [`OsSecretStore`].
@@ -42,6 +48,7 @@ const PICKER_TTL: Duration = Duration::from_secs(120);
 #[serde(default)]
 pub struct WeixinRemoteConfig {
     pub enabled: bool,
+    pub mode: RemoteControlMode,
     pub base_url: String,
     pub ilink_bot_id: String,
     pub ilink_user_id: String,
@@ -100,6 +107,7 @@ pub struct WeixinRemoteSnapshot {
     pub state: RemoteConnectionState,
     pub bound: bool,
     pub enabled: bool,
+    pub mode: RemoteControlMode,
     pub user_id_masked: Option<String>,
     pub bot_id: Option<String>,
     pub active_project_id: Option<String>,
@@ -126,6 +134,23 @@ struct PendingPicker {
     expires_at: Instant,
 }
 
+#[derive(Debug, Clone)]
+enum ConfirmedSideEffect {
+    ResolvePermission {
+        session_id: String,
+        decision: String,
+    },
+    StopSession {
+        session_id: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct PendingVoiceConfirmation {
+    effect: ConfirmedSideEffect,
+    expires_at: Instant,
+}
+
 pub(crate) struct RemoteBridge {
     secrets: OsSecretStore,
     config: RwLock<WeixinRemoteConfig>,
@@ -133,6 +158,9 @@ pub(crate) struct RemoteBridge {
     activities: RwLock<Vec<RemoteActivityEntry>>,
     watched: Mutex<HashMap<String, WatchedSession>>,
     pending_picker: Mutex<Option<PendingPicker>>,
+    pending_confirm: Mutex<Option<PendingVoiceConfirmation>>,
+    bot_memory: Mutex<Vec<BotMemoryTurn>>,
+    last_full_reply: Mutex<Option<(String, String)>>,
     qr_task: Mutex<Option<JoinHandle<()>>>,
     worker_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -153,6 +181,9 @@ impl RemoteBridge {
             activities: RwLock::new(Vec::new()),
             watched: Mutex::new(HashMap::new()),
             pending_picker: Mutex::new(None),
+            pending_confirm: Mutex::new(None),
+            bot_memory: Mutex::new(Vec::new()),
+            last_full_reply: Mutex::new(None),
             qr_task: Mutex::new(None),
             worker_task: Mutex::new(None),
         }
@@ -171,6 +202,7 @@ impl RemoteBridge {
             state,
             bound: cfg.is_bound(),
             enabled: cfg.enabled,
+            mode: cfg.mode,
             user_id_masked: cfg
                 .is_bound()
                 .then(|| mask_user_id(&cfg.ilink_user_id)),
@@ -402,6 +434,23 @@ impl WorkbenchService {
         Ok(())
     }
 
+    /// Switches between Orchestrator Bot mode and Direct Session mode.
+    pub fn set_weixin_remote_mode(&self, mode: RemoteControlMode) -> Result<()> {
+        let mut cfg = self.remote.config.read().unwrap().clone();
+        if !cfg.is_bound() {
+            return Err(anyhow!("尚未绑定微信账号"));
+        }
+        cfg.mode = mode;
+        self.repo.save_weixin_remote_config(&cfg)?;
+        *self.remote.config.write().unwrap() = cfg;
+        self.remote.push_activity(
+            RemoteDirection::System,
+            format!("已切换为「{}」模式", mode.label_zh()),
+            &self.events_tx,
+        );
+        Ok(())
+    }
+
     /// Updates the default project/session target routed from WeChat messages.
     pub fn set_weixin_remote_target(
         &self,
@@ -453,6 +502,7 @@ impl WorkbenchService {
 
         let cfg = WeixinRemoteConfig {
             enabled: true,
+            mode: RemoteControlMode::Orchestrator,
             base_url: creds.base_url,
             ilink_bot_id: creds.ilink_bot_id,
             ilink_user_id: creds.ilink_user_id.clone(),
@@ -597,9 +647,7 @@ impl WorkbenchService {
                             &client,
                             &base_url,
                             &token,
-                            &msg.from_user_id,
-                            &msg.context_token,
-                            &msg.text,
+                            &msg,
                         )
                         .await;
                     }
@@ -638,12 +686,50 @@ impl WorkbenchService {
         client: &IlinkClient,
         base_url: &str,
         token: &str,
-        from_user_id: &str,
-        context_token: &str,
-        text: &str,
+        msg: &ilink::IlinkIncomingMessage,
     ) {
+        let from_user_id = msg.from_user_id.as_str();
+        let context_token = msg.context_token.as_str();
+        if msg.voice_without_text {
+            self.remote.push_activity(
+                RemoteDirection::Inbound,
+                "🎙️ [语音消息未附带转文字]",
+                &self.events_tx,
+            );
+            self.send_weixin_reply_chunked(
+                client,
+                base_url,
+                token,
+                from_user_id,
+                context_token,
+                "收到你的语音，但微信未附带转文字内容，请稍等微信语音转文字生效或改发文字。",
+            )
+            .await;
+            return;
+        }
+
+        let text = msg.text.as_str();
+        let log_label = if msg.is_voice {
+            format!("🎙️ {text}")
+        } else {
+            text.to_owned()
+        };
         self.remote
-            .push_activity(RemoteDirection::Inbound, text, &self.events_tx);
+            .push_activity(RemoteDirection::Inbound, log_label, &self.events_tx);
+
+        // Priority 1: Voice safety confirmation for high-risk side effects (permission allow / stop).
+        if let Some(reply) = self.try_handle_voice_confirmation(text) {
+            self.send_weixin_reply_chunked(
+                client,
+                base_url,
+                token,
+                from_user_id,
+                context_token,
+                &reply,
+            )
+            .await;
+            return;
+        }
 
         let pending_perm = self.active_remote_pending_permission();
         let has_picker = self.has_live_remote_picker();
@@ -661,6 +747,8 @@ impl WorkbenchService {
             self.clear_remote_picker();
         }
 
+        let current_mode = self.remote.config.read().unwrap().mode;
+
         let reply: Option<String> = match command {
             RemoteCommand::Help => Some(format_remote_help()),
             RemoteCommand::ListProjects => Some(self.format_remote_projects_list()),
@@ -673,6 +761,8 @@ impl WorkbenchService {
             RemoteCommand::SetModel(query) => Some(self.remote_set_model(&query)),
             RemoteCommand::ShowDiff => Some(self.remote_show_diff().await),
             RemoteCommand::ShowLastReply => Some(self.remote_show_last_reply()),
+            RemoteCommand::ShowFullLastReply => Some(self.remote_show_full_last_reply()),
+            RemoteCommand::SetMode(mode) => Some(self.remote_set_mode_command(mode)),
             RemoteCommand::Status => Some(self.format_remote_status()),
             RemoteCommand::Stop => Some(self.remote_stop_active_turn()),
             RemoteCommand::ApproveIndex(idx) => {
@@ -693,10 +783,21 @@ impl WorkbenchService {
                 )
                 .await
             }
-            RemoteCommand::Prompt(prompt_text) => {
-                self.remote_dispatch_prompt(prompt_text, from_user_id, context_token)
+            RemoteCommand::Prompt(prompt_text) => match current_mode {
+                RemoteControlMode::Orchestrator => {
+                    self.remote_orchestrate_message(
+                        prompt_text,
+                        msg.is_voice,
+                        from_user_id,
+                        context_token,
+                    )
                     .await
-            }
+                }
+                RemoteControlMode::DirectSession => {
+                    self.remote_dispatch_prompt(prompt_text, from_user_id, context_token)
+                        .await
+                }
+            },
         };
 
         if let Some(reply_text) = reply {
@@ -826,10 +927,50 @@ impl WorkbenchService {
                     }
 
                     if !outbound.is_empty() {
-                        let base_url = self.remote.config.read().unwrap().base_url.clone();
+                        let (base_url, mode) = {
+                            let cfg = self.remote.config.read().unwrap();
+                            (cfg.base_url.clone(), cfg.mode)
+                        };
+                        let project_name = self
+                            .get_project(&snap.record.project_id)
+                            .map(|p| p.name)
+                            .unwrap_or_else(|| "工作区".to_owned());
+                        let header = format!("【{project_name} · {}】", snap.record.title);
+                        let settled_session = matches!(
+                            snap.record.status,
+                            SessionStatus::Idle | SessionStatus::Error
+                        );
+                        if settled_session {
+                            // Keep focus anchored on the session that just replied so immediate
+                            // voice follow-ups ("让它继续改") target the right session.
+                            self.set_weixin_remote_target(
+                                Some(snap.record.project_id.clone()),
+                                Some(session_id.clone()),
+                            );
+                        }
                         for (to_user, ctx_token, msg) in outbound {
+                            let final_msg = if settled_session && !msg.starts_with("⚠️") {
+                                *self.remote.last_full_reply.lock().unwrap() =
+                                    Some((header.clone(), msg.clone()));
+                                if mode == RemoteControlMode::Orchestrator
+                                    && msg.chars().count() > WECHAT_DIRECT_REPLY_THRESHOLD
+                                {
+                                    let summary = self
+                                        .summarize_reply_for_mobile(
+                                            &project_name,
+                                            &snap.record.title,
+                                            &msg,
+                                        )
+                                        .await;
+                                    format!("{header}\n{summary}\n\n（回复「看全文」查看完整输出）")
+                                } else {
+                                    format!("{header}\n{msg}")
+                                }
+                            } else {
+                                msg
+                            };
                             self.send_weixin_reply_chunked(
-                                &client, &base_url, &token, &to_user, &ctx_token, &msg,
+                                &client, &base_url, &token, &to_user, &ctx_token, &final_msg,
                             )
                             .await;
                         }
@@ -1347,6 +1488,642 @@ impl WorkbenchService {
         }
     }
 
+    fn remote_show_full_last_reply(&self) -> String {
+        if let Some((header, full)) = self.remote.last_full_reply.lock().unwrap().clone() {
+            return format!("{header}\n{full}");
+        }
+        self.remote_show_last_reply()
+    }
+
+    fn remote_set_mode_command(&self, mode: RemoteControlMode) -> String {
+        match self.set_weixin_remote_mode(mode) {
+            Ok(()) => match mode {
+                RemoteControlMode::Orchestrator => {
+                    "已切回「总控 Bot」模式：可直接发语音/自然语言跨项目调度、查进度与汇总。".to_owned()
+                }
+                RemoteControlMode::DirectSession => {
+                    let focus = self
+                        .resolve_remote_session_id()
+                        .and_then(|sid| self.session_snapshot(&sid))
+                        .map(|s| s.record.title)
+                        .unwrap_or_else(|| "当前会话".to_owned());
+                    format!(
+                        "已切换至「直通会话」模式（焦点：{focus}）：后续消息直接透传该会话，零中转延迟。发送「回总控」可随时切回总控 Bot。"
+                    )
+                }
+            },
+            Err(err) => format!("切换模式失败：{err}"),
+        }
+    }
+
+    fn push_bot_memory(&self, is_user: bool, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut guard = self.remote.bot_memory.lock().unwrap();
+        guard.push(BotMemoryTurn {
+            is_user,
+            text: orchestrator::compact_excerpt(trimmed, 240),
+        });
+        if guard.len() > MAX_BOT_MEMORY_TURNS {
+            let excess = guard.len() - MAX_BOT_MEMORY_TURNS;
+            guard.drain(0..excess);
+        }
+    }
+
+    fn try_handle_voice_confirmation(self: &Arc<Self>, raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let is_confirm = matches!(
+            trimmed,
+            "确认" | "确定" | "是的" | "对" | "好" | "好的" | "允许" | "放行" | "1"
+        ) || matches!(lower.as_str(), "y" | "yes" | "ok" | "confirm");
+        let is_cancel = matches!(trimmed, "取消" | "算了" | "不" | "否" | "不要" | "拒绝")
+            || matches!(lower.as_str(), "n" | "no" | "cancel");
+
+        let pending = {
+            let mut guard = self.remote.pending_confirm.lock().unwrap();
+            let item = guard.as_ref()?;
+            if Instant::now() > item.expires_at {
+                *guard = None;
+                return None;
+            }
+            if is_confirm || is_cancel {
+                guard.take()
+            } else {
+                // User moved on to a different request; clear stale confirmation.
+                *guard = None;
+                return None;
+            }
+        }?;
+
+        if is_cancel {
+            return Some("已取消刚才的语音操作。".to_owned());
+        }
+
+        match pending.effect {
+            ConfirmedSideEffect::ResolvePermission {
+                session_id,
+                decision,
+            } => Some(self.execute_resolve_permission_on_session(&session_id, &decision)),
+            ConfirmedSideEffect::StopSession { session_id } => {
+                match self.cancel_turn(&session_id) {
+                    Ok(()) => Some("已确认并中止该会话当前任务。".to_owned()),
+                    Err(err) => Some(format!("中止失败：{err}")),
+                }
+            }
+        }
+    }
+
+    async fn remote_orchestrate_message(
+        self: &Arc<Self>,
+        user_text: String,
+        is_voice: bool,
+        from_user_id: &str,
+        context_token: &str,
+    ) -> Option<String> {
+        let projects = self.remote_non_wiki_projects();
+        let sessions: Vec<_> = self
+            .sessions
+            .read()
+            .expect("sessions lock")
+            .values()
+            .cloned()
+            .collect();
+        let focus_project = self.resolve_remote_project_id();
+        let focus_session = self.resolve_remote_session_id();
+        let l0_index = orchestrator::build_l0_workspace_index(
+            &projects,
+            &sessions,
+            focus_project.as_deref(),
+            focus_session.as_deref(),
+        );
+        let memory = self.remote.bot_memory.lock().unwrap().clone();
+        let prompt =
+            orchestrator::build_orchestrator_prompt(&l0_index, &memory, &user_text, is_voice);
+
+        self.push_bot_memory(true, &user_text);
+
+        let raw_plan = match self.run_ephemeral_bot_prompt(prompt, 45).await {
+            Ok(out) => out,
+            Err(err) => {
+                tracing::warn!(%err, "orchestrator bot turn failed, falling back to direct dispatch");
+                // If no CLI is ready for orchestrator, fall back gracefully to direct session or clear notice.
+                return Some(format!(
+                    "总控管家暂时无法调用本机 Agent（{err}）。\n可发送「状态」「项目」「会话」或「专注模式」直接操作。"
+                ));
+            }
+        };
+
+        let plan = orchestrator::parse_orchestrator_plan(&raw_plan);
+        let mut responses: Vec<String> = Vec::new();
+        if let Some(top_reply) = plan.reply.filter(|r| !r.trim().is_empty()) {
+            responses.push(top_reply.trim().to_owned());
+        }
+
+        for action in plan.actions {
+            if let Some(part) = self
+                .execute_bot_action(action, is_voice, from_user_id, context_token)
+                .await
+            {
+                let trimmed = part.trim();
+                if !trimmed.is_empty() && !responses.iter().any(|r| r == trimmed) {
+                    responses.push(trimmed.to_owned());
+                }
+            }
+        }
+
+        let final_reply = if responses.is_empty() {
+            "已处理。".to_owned()
+        } else {
+            responses.join("\n\n")
+        };
+        self.push_bot_memory(false, &final_reply);
+        Some(final_reply)
+    }
+
+    async fn execute_bot_action(
+        self: &Arc<Self>,
+        action: BotAction,
+        is_voice: bool,
+        from_user_id: &str,
+        context_token: &str,
+    ) -> Option<String> {
+        match action {
+            BotAction::Reply { message } => Some(message),
+            BotAction::InspectSession {
+                session_id,
+                detail_level,
+                question,
+            } => {
+                let Some(sid) = self.resolve_session_id_fuzzy(&session_id) else {
+                    return Some(format!("未找到对应会话（{session_id}）。"));
+                };
+                let Some(snap) = self.session_snapshot(&sid) else {
+                    return Some("该会话已不存在。".to_owned());
+                };
+                self.set_weixin_remote_target(Some(snap.record.project_id.clone()), Some(sid.clone()));
+                let proj_name = self
+                    .get_project(&snap.record.project_id)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "工作区".to_owned());
+                let cached = self
+                    .session_ref_summaries
+                    .read()
+                    .expect("session_ref_summaries lock")
+                    .get(&sid)
+                    .cloned();
+                let content = orchestrator::extract_session_content_for_bot(
+                    &snap,
+                    &proj_name,
+                    detail_level,
+                    cached.as_ref(),
+                );
+                if detail_level == InspectDetailLevel::FullLastReply {
+                    return Some(content);
+                }
+                if let Some(q) = question.filter(|s| !s.trim().is_empty()) {
+                    let qa_prompt = orchestrator::build_session_qa_prompt(&content, &q);
+                    if let Ok(answer) = self.run_ephemeral_bot_prompt(qa_prompt, 30).await
+                        && !answer.trim().is_empty()
+                    {
+                        return Some(format!("【{proj_name} · {}】\n{}", snap.record.title, answer.trim()));
+                    }
+                }
+                Some(content)
+            }
+            BotAction::CheckDiff {
+                project_id,
+                session_id,
+            } => {
+                if let Some(sid) = session_id
+                    .as_deref()
+                    .and_then(|s| self.resolve_session_id_fuzzy(s))
+                    && let Some(snap) = self.session_snapshot(&sid)
+                {
+                    self.set_weixin_remote_target(Some(snap.record.project_id), Some(sid));
+                } else if let Some(pid) = project_id
+                    .as_deref()
+                    .and_then(|p| self.resolve_project_id_fuzzy(p))
+                {
+                    let next_sess = self
+                        .list_sessions(Some(&pid))
+                        .into_iter()
+                        .find(|s| !s.archived)
+                        .map(|s| s.id);
+                    self.set_weixin_remote_target(Some(pid), next_sess);
+                }
+                Some(self.remote_show_diff().await)
+            }
+            BotAction::DispatchPrompt {
+                session_id,
+                prompt,
+                ack,
+            } => {
+                let Some(sid) = self.resolve_session_id_fuzzy(&session_id) else {
+                    return Some(format!("未找到要派发任务的会话（{session_id}）。"));
+                };
+                let Some(snap) = self.session_snapshot(&sid) else {
+                    return Some("目标会话不存在。".to_owned());
+                };
+                let proj_name = self
+                    .get_project(&snap.record.project_id)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "工作区".to_owned());
+                self.set_weixin_remote_target(Some(snap.record.project_id), Some(sid.clone()));
+                let outcome = self
+                    .dispatch_to_specific_session(sid, prompt, from_user_id, context_token);
+                let default_ack = match outcome {
+                    PromptDispatchOutcome::Sent => {
+                        format!("已转交【{proj_name} · {}】开始执行…", snap.record.title)
+                    }
+                    PromptDispatchOutcome::Steered => {
+                        format!("已插入【{proj_name} · {}】当前轮次执行…", snap.record.title)
+                    }
+                    PromptDispatchOutcome::Queued | PromptDispatchOutcome::PrioritizedInQueue => {
+                        format!("【{proj_name} · {}】正忙，已加入排队队列。", snap.record.title)
+                    }
+                };
+                Some(ack.filter(|s| !s.trim().is_empty()).unwrap_or(default_ack))
+            }
+            BotAction::CreateSession {
+                project_id,
+                agent,
+                title,
+                prompt,
+                ack,
+            } => {
+                let Some(pid) = self.resolve_project_id_fuzzy(&project_id) else {
+                    return Some(format!("未找到匹配的项目（{project_id}），发「项目」可查看列表。"));
+                };
+                let proj_name = self
+                    .get_project(&pid)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| pid.clone());
+                let kind = agent
+                    .as_deref()
+                    .and_then(orchestrator::parse_agent_id)
+                    .unwrap_or_else(|| self.agent_settings().default);
+                match self
+                    .create_session(&pid, kind, title, false, None, Vec::new())
+                    .await
+                {
+                    Ok(rec) => {
+                        self.set_weixin_remote_target(Some(pid), Some(rec.id.clone()));
+                        if let Some(p) = prompt.filter(|s| !s.trim().is_empty()) {
+                            let _ = self.dispatch_to_specific_session(
+                                rec.id,
+                                p,
+                                from_user_id,
+                                context_token,
+                            );
+                            Some(ack.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+                                format!(
+                                    "已在【{proj_name}】新建 {} 会话「{}」并开始执行…",
+                                    rec.agent_kind.name(),
+                                    rec.title
+                                )
+                            }))
+                        } else {
+                            Some(format!(
+                                "已在【{proj_name}】新建 {} 会话「{}」。",
+                                rec.agent_kind.name(),
+                                rec.title
+                            ))
+                        }
+                    }
+                    Err(err) => Some(format!("在【{proj_name}】新建会话失败：{err}")),
+                }
+            }
+            BotAction::SwitchAgent { session_id, agent } => {
+                let Some(sid) = self.resolve_session_id_fuzzy(&session_id) else {
+                    return Some(format!("未找到对应会话（{session_id}）。"));
+                };
+                let Some(kind) = orchestrator::parse_agent_id(&agent) else {
+                    return Some(format!("不支持的智能体：{agent}（可选 agy / codex）。"));
+                };
+                if let Some(snap) = self.session_snapshot(&sid) {
+                    self.set_weixin_remote_target(Some(snap.record.project_id), Some(sid.clone()));
+                }
+                Some(self.remote_switch_agent(kind))
+            }
+            BotAction::ResolvePermission {
+                session_id,
+                decision,
+            } => {
+                let Some(sid) = self.resolve_session_id_fuzzy(&session_id) else {
+                    return Some("未找到对应的待审批会话。".to_owned());
+                };
+                let Some(snap) = self.session_snapshot(&sid) else {
+                    return Some("目标会话不存在。".to_owned());
+                };
+                let Some(req) = snap.pending_permissions.first() else {
+                    return Some(format!("会话「{}」当前没有待处理审批。", snap.record.title));
+                };
+                let is_deny = matches!(
+                    decision.trim().to_ascii_lowercase().as_str(),
+                    "deny" | "reject" | "no" | "拒绝"
+                );
+                // Voice safety guard: require explicit 1-step confirmation before approving via voice.
+                if is_voice && !is_deny {
+                    let tool_title = req
+                        .tool_call
+                        .title
+                        .as_deref()
+                        .unwrap_or(req.tool_call.name.as_str());
+                    *self.remote.pending_confirm.lock().unwrap() = Some(PendingVoiceConfirmation {
+                        effect: ConfirmedSideEffect::ResolvePermission {
+                            session_id: sid,
+                            decision,
+                        },
+                        expires_at: Instant::now() + VOICE_CONFIRM_TTL,
+                    });
+                    return Some(format!(
+                        "🎙️ 语音防误触确认：即将放行「{}」的审批（{}）。\n请回复「确认」或 1 执行，回复「取消」放弃。",
+                        snap.record.title, tool_title
+                    ));
+                }
+                Some(self.execute_resolve_permission_on_session(&sid, &decision))
+            }
+            BotAction::StopSession { session_id } => {
+                let Some(sid) = self.resolve_session_id_fuzzy(&session_id) else {
+                    return Some("未找到要中止的会话。".to_owned());
+                };
+                let title = self
+                    .session_snapshot(&sid)
+                    .map(|s| s.record.title)
+                    .unwrap_or_else(|| sid.clone());
+                if is_voice {
+                    *self.remote.pending_confirm.lock().unwrap() = Some(PendingVoiceConfirmation {
+                        effect: ConfirmedSideEffect::StopSession { session_id: sid },
+                        expires_at: Instant::now() + VOICE_CONFIRM_TTL,
+                    });
+                    return Some(format!(
+                        "🎙️ 语音防误触确认：即将中止会话「{title}」的当前任务。\n请回复「确认」执行，回复「取消」放弃。"
+                    ));
+                }
+                match self.cancel_turn(&sid) {
+                    Ok(()) => Some(format!("已发送中止信号给会话「{title}」。")),
+                    Err(err) => Some(format!("中止失败：{err}")),
+                }
+            }
+            BotAction::SetMode { mode, session_id } => {
+                if let Some(sid) = session_id
+                    .as_deref()
+                    .and_then(|s| self.resolve_session_id_fuzzy(s))
+                    && let Some(snap) = self.session_snapshot(&sid)
+                {
+                    self.set_weixin_remote_target(Some(snap.record.project_id), Some(sid));
+                }
+                Some(self.remote_set_mode_command(mode))
+            }
+        }
+    }
+
+    fn resolve_project_id_fuzzy(&self, query: &str) -> Option<String> {
+        let projects = self.remote_non_wiki_projects();
+        let trimmed = query.trim();
+        if let Some(exact) = projects.iter().find(|p| p.id == trimmed) {
+            return Some(exact.id.clone());
+        }
+        let lower = trimmed.to_lowercase();
+        projects
+            .iter()
+            .find(|p| p.name.to_lowercase() == lower)
+            .or_else(|| {
+                projects
+                    .iter()
+                    .find(|p| p.name.to_lowercase().contains(&lower) || p.id.starts_with(trimmed))
+            })
+            .map(|p| p.id.clone())
+    }
+
+    fn resolve_session_id_fuzzy(&self, query: &str) -> Option<String> {
+        let trimmed = query.trim();
+        if self.session_snapshot(trimmed).is_some() {
+            return Some(trimmed.to_owned());
+        }
+        let lower = trimmed.to_lowercase();
+        let sessions = self.sessions.read().expect("sessions lock");
+        sessions
+            .values()
+            .find(|s| {
+                !s.record.archived
+                    && (s.record.id.starts_with(trimmed)
+                        || s.record.title.to_lowercase().contains(&lower))
+            })
+            .map(|s| s.record.id.clone())
+    }
+
+    fn execute_resolve_permission_on_session(&self, sid: &str, decision: &str) -> String {
+        let Some(snap) = self.session_snapshot(sid) else {
+            return "目标会话不存在。".to_owned();
+        };
+        let Some(req) = snap.pending_permissions.first().cloned() else {
+            return format!("会话「{}」当前没有待处理审批。", snap.record.title);
+        };
+        let trimmed = decision.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let chosen_id = if let Ok(num) = trimmed.parse::<usize>()
+            && num >= 1
+            && num <= req.options.len()
+        {
+            Some(req.options[num - 1].option_id.clone())
+        } else if matches!(lower.as_str(), "deny" | "reject" | "no" | "拒绝") {
+            req.select_reject_option_id()
+        } else {
+            req.select_allow_option_id()
+        };
+        let Some(opt_id) = chosen_id else {
+            return "未能匹配对应审批选项，请直接回复选项数字。".to_owned();
+        };
+        let opt_name = req
+            .options
+            .iter()
+            .find(|o| o.option_id == opt_id)
+            .map(|o| o.name.clone())
+            .unwrap_or_else(|| opt_id.clone());
+        match self.respond_permission(sid, req.request_id, &opt_id) {
+            Ok(()) => format!("已审批【{}】：{opt_name}", snap.record.title),
+            Err(err) => format!("提交审批失败：{err}"),
+        }
+    }
+
+    async fn summarize_reply_for_mobile(
+        self: &Arc<Self>,
+        project_name: &str,
+        session_title: &str,
+        raw_reply: &str,
+    ) -> String {
+        let prompt =
+            orchestrator::build_mobile_summary_prompt(project_name, session_title, raw_reply);
+        match self.run_ephemeral_bot_prompt(prompt, 25).await {
+            Ok(summary) if !summary.trim().is_empty() => summary.trim().to_owned(),
+            _ => {
+                let mut chars = raw_reply.trim().chars();
+                let preview: String = chars.by_ref().take(520).collect();
+                if chars.next().is_some() {
+                    format!("{preview}…")
+                } else {
+                    preview
+                }
+            }
+        }
+    }
+
+    /// Runs a fast, strictly read-only ephemeral prompt through an already-configured local/WSL
+    /// Agent CLI (auto-rejecting any tool permissions) for Orchestrator planning or summarization.
+    async fn run_ephemeral_bot_prompt(
+        self: &Arc<Self>,
+        prompt_text: String,
+        timeout_secs: u64,
+    ) -> Result<String> {
+        let settings = self.agent_settings();
+        let mut candidate_envs: Vec<(ExecutionEnv, String)> = Vec::new();
+        if let Some(pid) = self.resolve_remote_project_id()
+            && let Some(p) = self.get_project(&pid)
+        {
+            candidate_envs.push((p.env, p.root_path));
+        }
+        for p in self.remote_non_wiki_projects() {
+            if !candidate_envs.iter().any(|(e, _)| e == &p.env) {
+                candidate_envs.push((p.env, p.root_path));
+            }
+        }
+        if candidate_envs.is_empty() {
+            let home = dirs::home_dir()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".".to_owned());
+            candidate_envs.push((ExecutionEnv::Local, home));
+        }
+
+        let mut agent_order = vec![settings.default];
+        for kind in settings.enabled() {
+            if !agent_order.contains(&kind) {
+                agent_order.push(kind);
+            }
+        }
+
+        let mut chosen: Option<(AgentKind, ExecutionEnv, String, String)> = None;
+        for (env, cwd) in &candidate_envs {
+            for &kind in &agent_order {
+                if let Ok(binary) = self.binary(kind, env).await {
+                    chosen = Some((kind, env.clone(), cwd.clone(), binary));
+                    break;
+                }
+            }
+            if chosen.is_some() {
+                break;
+            }
+        }
+        let (kind, env, cwd, binary) =
+            chosen.ok_or_else(|| anyhow!("未检测到已启用的可用智能体 CLI"))?;
+
+        let Connection { client, mut events } = self
+            .provider(kind)
+            .connect(Target {
+                env: &env,
+                binary: &binary,
+                cwd: &cwd,
+            })
+            .await?;
+
+        let run_result: Result<String> = tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            async {
+                let _ = client.start(&cwd, None).await?;
+                let mut native_id = None;
+                while let Ok(ev) = events.try_recv() {
+                    if let AgentEvent::SessionInitialized { session_id, .. } = ev {
+                        native_id = Some(session_id);
+                    }
+                }
+                let native_id = native_id.context("总控临时会话未返回会话 ID")?;
+                // Prefer lowest reasoning effort for snappy mobile orchestration responses.
+                let _ = client
+                    .configure(&native_id, ConfigKey::ThoughtLevel, "low")
+                    .await;
+
+                let client_for_events = Arc::clone(&client);
+                let collector = tokio::spawn(async move {
+                    let mut buf = String::new();
+                    while let Some(ev) = events.recv().await {
+                        match ev {
+                            AgentEvent::MessageDelta { text, .. } => buf.push_str(&text),
+                            AgentEvent::PermissionRequested { request } => {
+                                // Strictly read-only: orchestrator turns must never execute tools.
+                                if let Some(reject) = request.select_reject_option_id() {
+                                    let _ = client_for_events
+                                        .respond_permission(request.request_id, &reject);
+                                }
+                            }
+                            AgentEvent::TurnFinished { .. } | AgentEvent::ProcessExited { .. } => {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    buf
+                });
+                client
+                    .prompt(
+                        &native_id,
+                        PromptInput {
+                            text: prompt_text,
+                            images: Vec::new(),
+                        },
+                    )
+                    .await?;
+                let collected = collector.await.unwrap_or_default();
+                Ok(collected.trim().to_owned())
+            },
+        )
+        .await
+        .context("总控管家响应超时")
+        .and_then(|res| res);
+
+        let _ = tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await;
+        run_result
+    }
+
+    fn dispatch_to_specific_session(
+        self: &Arc<Self>,
+        sid: String,
+        prompt_text: String,
+        from_user_id: &str,
+        context_token: &str,
+    ) -> PromptDispatchOutcome {
+        let baseline_len = self
+            .session_snapshot(&sid)
+            .map(|s| s.timeline.len())
+            .unwrap_or(0);
+
+        {
+            let mut guard = self.remote.watched.lock().unwrap();
+            guard.insert(
+                sid.clone(),
+                WatchedSession {
+                    baseline_timeline_len: baseline_len,
+                    sent_permission_ids: HashSet::new(),
+                    context_token: context_token.to_owned(),
+                    to_user_id: from_user_id.to_owned(),
+                    saw_active: false,
+                },
+            );
+        }
+
+        self.spawn_send_prompt_with_sessions(
+            sid,
+            prompt_text.clone(),
+            prompt_text,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            PromptDelivery::QueueIfBusy,
+        )
+    }
+
     async fn remote_dispatch_prompt(
         self: &Arc<Self>,
         prompt_text: String,
@@ -1376,34 +2153,8 @@ impl WorkbenchService {
             }
         };
 
-        let baseline_len = self
-            .session_snapshot(&sid)
-            .map(|s| s.timeline.len())
-            .unwrap_or(0);
-
-        {
-            let mut guard = self.remote.watched.lock().unwrap();
-            guard.insert(
-                sid.clone(),
-                WatchedSession {
-                    baseline_timeline_len: baseline_len,
-                    sent_permission_ids: HashSet::new(),
-                    context_token: context_token.to_owned(),
-                    to_user_id: from_user_id.to_owned(),
-                    saw_active: false,
-                },
-            );
-        }
-
-        let outcome = self.spawn_send_prompt_with_sessions(
-            sid,
-            prompt_text.clone(),
-            prompt_text,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            PromptDelivery::QueueIfBusy,
-        );
+        let outcome =
+            self.dispatch_to_specific_session(sid, prompt_text, from_user_id, context_token);
 
         match outcome {
             PromptDispatchOutcome::Sent => Some("已收到，正在执行…".to_owned()),

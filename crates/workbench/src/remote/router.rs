@@ -4,6 +4,8 @@
 
 use aio_agent::{AgentKind, PermissionRequest};
 
+use super::orchestrator::RemoteControlMode;
+
 /// Default per-message character budget for WeChat replies to avoid platform truncation.
 pub const WECHAT_MAX_REPLY_CHARS: usize = 1600;
 
@@ -30,6 +32,8 @@ pub enum RemoteCommand {
     SetModel(String),
     ShowDiff,
     ShowLastReply,
+    ShowFullLastReply,
+    SetMode(RemoteControlMode),
     Status,
     Stop,
     /// User chose a 1-based option index while an approval prompt is pending.
@@ -101,6 +105,13 @@ pub fn parse_remote_command(
         "模型" | "模型列表" | "切模型" => return RemoteCommand::ListModels,
         "改动" | "变更" | "diff" | "Diff" | "DIFF" => return RemoteCommand::ShowDiff,
         "最近" | "上次" | "摘要" | "最新" => return RemoteCommand::ShowLastReply,
+        "看全文" | "全文" | "完整回复" => return RemoteCommand::ShowFullLastReply,
+        "回总控" | "总控模式" | "总控" | "管家模式" => {
+            return RemoteCommand::SetMode(RemoteControlMode::Orchestrator);
+        }
+        "专注模式" | "直通模式" | "直通会话" => {
+            return RemoteCommand::SetMode(RemoteControlMode::DirectSession);
+        }
         "状态" => return RemoteCommand::Status,
         "停止" | "中止" | "停" => return RemoteCommand::Stop,
         _ => {}
@@ -177,6 +188,9 @@ pub fn parse_remote_command(
             }
             "diff" | "d" => return RemoteCommand::ShowDiff,
             "last" | "l" => return RemoteCommand::ShowLastReply,
+            "full" => return RemoteCommand::ShowFullLastReply,
+            "bot" => return RemoteCommand::SetMode(RemoteControlMode::Orchestrator),
+            "direct" => return RemoteCommand::SetMode(RemoteControlMode::DirectSession),
             "status" | "st" => return RemoteCommand::Status,
             "stop" | "cancel" | "x" => return RemoteCommand::Stop,
             _ => {}
@@ -261,20 +275,17 @@ pub fn format_permission_prompt(session_title: &str, req: &PermissionRequest) ->
 /// Builds the concise mobile-first help card returned for `帮助` / `/help`.
 pub fn format_remote_help() -> String {
     concat!(
-        "AIO 微信快捷指令（支持直接发中文，无需敲 /）：\n\n",
-        "【切换与管理】\n",
-        "• 项目 / /p：列出项目，随后直接回数字切换\n",
-        "• 会话 / /s：列出会话，随后直接回数字切换\n",
-        "• 新建 [标题] / /n：在当前项目新建会话\n",
-        "• 切agy / 切codex：切换当前会话智能体\n",
-        "• 模型 / /m：查看模型列表，回数字直接切换\n",
-        "• @项目名 任务内容：跨项目一键派发任务\n\n",
-        "【查看与控制】\n",
-        "• 改动 / /d：查看当前工作区 Git 变更文件\n",
-        "• 最近 / /l：查看本会话最后一条 AI 回复\n",
-        "• 状态 / /st：查看当前绑定项目与会话\n",
-        "• 停止 / /x：中止当前正在执行的任务\n",
-        "• 审批时直接回 1/2/3 或 允许/拒绝"
+        "AIO 微信总控管家 Bot 使用指南：\n\n",
+        "【直接说话 / 发语音】\n",
+        "• 「帮我看下几个项目都在跑啥」\n",
+        "• 「给 finance 用 Codex 新开会话查下报错」\n",
+        "• 「刚才那个会话改了啥文件，总结给我」\n\n",
+        "【免打字快捷词】\n",
+        "• 项目 / 会话 / 模型：发列表后直接回数字秒切\n",
+        "• @项目名 任务：跨项目一键派活\n",
+        "• 改动 / 最近 / 看全文 / 状态 / 停止\n",
+        "• 专注模式 / 回总控：切换直通单会话或总控 Bot\n",
+        "• 审批时回复 1/2/3 或 允许/拒绝（语音高危操作自动二次确认）"
     )
     .to_owned()
 }
