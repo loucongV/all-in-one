@@ -1209,48 +1209,25 @@ impl AioApp {
             (Some(18), "大号"),
         ];
 
-        let preset_switcher = div()
-            .p_0p5()
-            .rounded_lg()
-            .bg(c(BG_CANVAS))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .gap_0p5()
-            .children(presets.iter().enumerate().map(|(i, (target, label))| {
+        let preset_switcher = crate::ui::segmented_track().children(
+            presets.iter().enumerate().map(|(i, (target, label))| {
                 let selected = match target {
                     None => is_auto,
                     Some(v) => !is_auto && *v == effective,
                 };
                 let value = *target;
-                div()
-                    .id(SharedString::from(format!("ui-font-preset-{i}")))
-                    .h(px(26.))
-                    .px_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CANVAS) })
-                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(fs(12.))
-                    .font_weight(if selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(c(if selected {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_ui_font_size(value, cx);
-                    }))
-                    .child(*label)
-            }));
+                crate::ui::segmented_item(
+                    SharedString::from(format!("ui-font-preset-{i}")),
+                    selected,
+                )
+                .h(px(26.))
+                .px_3()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_ui_font_size(value, cx);
+                }))
+                .child(*label)
+            }),
+        );
 
         let stepper = div()
             .flex()
@@ -1268,15 +1245,7 @@ impl AioApp {
                 )
             })
             .child(
-                div()
-                    .p_0p5()
-                    .rounded_lg()
-                    .bg(c(BG_CANVAS))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
+                crate::ui::segmented_track()
                     .child(
                         Button::new("ui-font-dec")
                             .xsmall()
@@ -1292,10 +1261,17 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .min_w(px(74.))
-                            .px_1p5()
-                            .text_center()
-                            .text_size(fs(12.))
+                            .min_w(px(78.))
+                            .px_2()
+                            .h(px(24.))
+                            .rounded(px(crate::theme::RADIUS_SM + 1.0))
+                            .bg(c(BG_CARD))
+                            .shadow(crate::ui::tactile_shadow())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family("JetBrains Mono")
+                            .text_size(crate::theme::text_caption())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("{effective}px · {pct}%")),
@@ -1556,15 +1532,8 @@ impl AioApp {
                     ),
             )
             .child(
-                div()
-                    .w_full()
-                    .rounded_xl()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                crate::ui::surface_card()
                     .p_4()
-                    .flex()
-                    .flex_col()
                     .gap_3()
                     .child(
                         div()
@@ -1634,15 +1603,7 @@ impl AioApp {
                     ),
             )
             .child(
-                div()
-                    .w_full()
-                    .rounded_xl()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
+                crate::ui::surface_card()
                     .child(setting_row(
                         "字号预设",
                         div()

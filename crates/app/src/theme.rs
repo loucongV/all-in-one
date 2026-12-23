@@ -497,7 +497,7 @@ pub fn apply_button_colors(theme: &mut Theme) {
 pub fn apply_input_theme(theme: &mut Theme) {
     let light = is_light_theme();
     theme.focus_ring = false;
-    theme.radius = px(6.0);
+    theme.radius = px(RADIUS_MD);
     theme.colors.background = c(BG_CANVAS);
     theme.colors.foreground = c(TEXT_PRIMARY);
     theme.colors.secondary = c(BG_CARD);
@@ -563,60 +563,56 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .primary()
         .h(px(30.))
         .px_3()
-        .rounded(px(6.))
+        .rounded(px(RADIUS_MD))
         .text_size(text_ui())
 }
 
-/// Compact toolbar ghost button (`26px` height).
+/// Compact toolbar ghost button (`28px` height, borderless Flat-to-Surface).
 pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
         .ghost()
-        .h(px(26.))
-        .px_2()
-        .rounded(px(6.))
+        .h(px(28.))
+        .px_2p5()
+        .rounded(px(RADIUS_MD))
         .text_size(text_caption())
         .text_color(c(TEXT_SECONDARY))
 }
 
-/// Compact toolbar secondary button (`26px` height).
+/// Compact toolbar secondary button (`28px` height).
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
         .secondary()
-        .h(px(26.))
+        .h(px(28.))
         .px_2p5()
-        .rounded(px(6.))
+        .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(c(BORDER_SUBTLE))
         .text_size(text_caption())
 }
 
-/// Compact toolbar primary button (`26px` height, restrained tint + hairline border).
+/// Compact toolbar primary button (`28px` height, restrained tint).
 pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
         .ghost()
-        .h(px(26.))
+        .h(px(28.))
         .px_2p5()
-        .rounded(px(6.))
+        .rounded(px(RADIUS_MD))
         .bg(c(ACCENT_BLUE_BG))
-        .border_1()
-        .border_color(c(ACCENT_BLUE_BORDER))
         .text_size(text_caption())
         .text_color(c(ACCENT_BLUE_TEXT))
 }
 
-/// Compact inline danger button (`26px` height, restrained crimson tint + hairline border).
+/// Compact inline danger button (`28px` height, restrained crimson tint).
 pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
         .danger()
-        .h(px(26.))
+        .h(px(28.))
         .px_2p5()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(c(ACCENT_RED_BORDER))
+        .rounded(px(RADIUS_MD))
         .text_size(text_caption())
 }
 
@@ -626,8 +622,8 @@ pub fn action_button(id: impl Into<ElementId>) -> Button {
         .small()
         .ghost()
         .h(px(30.))
-        .px_2p5()
-        .rounded(px(6.))
+        .px_3()
+        .rounded(px(RADIUS_MD))
         .text_size(text_ui())
 }
 
@@ -639,21 +635,21 @@ pub fn icon_button(id: impl Into<ElementId>) -> Button {
         .w(px(28.))
         .h(px(28.))
         .px_0()
-        .rounded(px(6.))
+        .rounded(px(RADIUS_MD))
 }
 
-/// Unified recessed search input (`32px` height, subtle hairline border, clear button).
+/// Unified recessed search input (`34px` height, subtle hairline border, clear button).
 pub fn search_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
         .small()
-        .h(px(32.))
-        .px_2p5()
-        .rounded(px(6.))
+        .h(px(34.))
+        .px_3()
+        .rounded(px(RADIUS_MD))
         .bg(c(BG_INPUT))
         .border_color(c(BORDER_SUBTLE))
         .text_size(text_ui())
         .cleanable(true)
-        .prefix(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED)))
+        .prefix(icon(IconName::Search, 13.5).text_color(c(TEXT_MUTED)))
 }
 
 /// Unified form text input (`34px` height, recessed `BG_INPUT` fill + hairline border).
@@ -661,12 +657,18 @@ pub fn field_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
         .small()
         .h(px(34.))
-        .px_2p5()
-        .rounded(px(6.))
+        .px_3()
+        .rounded(px(RADIUS_MD))
         .bg(c(BG_INPUT))
         .border_color(c(BORDER_SUBTLE))
         .text_size(text_ui())
 }
+
+// Concentric Border-Radius Scale (Single Source of Truth — zero ad-hoc 2px sharp corners)
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_MD: f32 = 8.0;
+pub const RADIUS_LG: f32 = 12.0;
+pub const RADIUS_XL: f32 = 18.0;
 
 // Layout Metrics
 pub const TITLEBAR_HEIGHT: f32 = 40.0;

@@ -15,9 +15,9 @@ use gpui_component::{Disableable as _, Sizable as _};
 use super::timeline::TimelineSlot;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
-    format_pct_int, format_tokens, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_HOVER, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct_int,
+    format_tokens, icon, status_color, tip,
 };
 use controls::{
     ConfigPopoverSpec, composer_card_shell, render_agent_switcher_popover,
@@ -539,26 +539,21 @@ impl AioApp {
             .gap_2()
             .text_size(crate::theme::text_caption())
             .child(
-                // Left pill: context window micro-bar + percentage (tokens in tooltip)
-                div()
-                    .id(SharedString::from(format!("{prefix}-telemetry-ctx")))
-                    .min_w_0()
-                    .h(px(24.0))
-                    .px_2()
-                    .rounded_md()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(ctx_tooltip.clone()).build(window, cx)
-                    })
-                    .child(
-                        div()
-                            .w(px(30.0))
-                            .h(px(4.0))
+                // Left pill: borderless Flat-to-Surface context telemetry strip
+                crate::ui::ghost_pill_trigger(
+                    SharedString::from(format!("{prefix}-telemetry-ctx")),
+                    false,
+                )
+                .min_w_0()
+                .h(px(24.0))
+                .px_2()
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(ctx_tooltip.clone()).build(window, cx)
+                })
+                .child(
+                    div()
+                        .w(px(30.0))
+                        .h(px(4.0))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(c(crate::theme::BG_ACTIVE))
@@ -636,25 +631,18 @@ impl AioApp {
             .when(has_quota, |row| {
                 let tip_str = quota_tooltip.clone();
                 row.child(
-                    div()
-                        .id(SharedString::from(format!("{id_prefix}-telemetry-quota")))
-                        .h(px(24.0))
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_usage_modal_for(slot, cx);
-                        }))
+                    crate::ui::ghost_pill_trigger(
+                        SharedString::from(format!("{id_prefix}-telemetry-quota")),
+                        false,
+                    )
+                    .h(px(24.0))
+                    .px_2()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_usage_modal_for(slot, cx);
+                    }))
                         .when_some(quota_group_label, |d, grp| {
                             d.child(
                                 div()
@@ -704,10 +692,6 @@ impl AioApp {
                     div()
                         .h(px(24.0))
                         .px_2()
-                        .rounded_md()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
                         .flex()
                         .items_center()
                         .text_color(c(TEXT_MUTED))

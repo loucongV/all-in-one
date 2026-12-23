@@ -892,15 +892,7 @@ impl CodeWorkbenchView {
                                 )
                             })
                             .child(
-                                div()
-                                    .rounded_md()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .p_0p5()
-                                    .flex()
-                                    .items_center()
-                                    .gap_0p5()
+                                crate::ui::segmented_track()
                                     .child(self.render_diff_mode_btn(
                                         "code-diff-mode-sbs",
                                         IconName::Columns2,
@@ -1204,27 +1196,14 @@ impl CodeWorkbenchView {
         mode: DiffViewMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .h(px(20.0))
+        crate::ui::segmented_item(id, active)
+            .h(px(22.0))
             .px_2()
-            .rounded_sm()
-            .cursor_pointer()
-            .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_size(fs(11.0))
-            .text_color(if active {
-                c(ACCENT_BLUE)
-            } else {
-                c(TEXT_SECONDARY)
-            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_diff_view_mode(mode, cx);
             }))
-            .child(icon(ic, 11.0).text_color(c(if active {
-                ACCENT_BLUE
+            .child(icon(ic, 12.0).text_color(c(if active {
+                TEXT_PRIMARY
             } else {
                 TEXT_SECONDARY
             })))

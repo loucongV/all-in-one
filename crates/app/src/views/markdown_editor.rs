@@ -13,8 +13,7 @@ use gpui_component::input::{Editor, EditorState};
 use gpui_component::text::TextView;
 
 use crate::theme::{
-    ACCENT_BLUE, BG_ACTIVE, BG_CANVAS, BG_CHROME, BG_HOVER, BORDER_SUBTLE, EDITOR_BG, IconName,
-    TEXT_MUTED, c, icon, tip,
+    BG_CANVAS, BORDER_SUBTLE, EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, c, icon, tip,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,37 +62,25 @@ pub fn render_markdown_mode_switcher<V: 'static>(
                     target: MarkdownEditorMode| {
         let active = mode == target;
         let handler = on_mode_change.clone();
-        div()
-            .id(SharedString::from(format!("{id_prefix}-{suffix}")))
-            .w(px(24.0))
-            .h(px(22.0))
-            .rounded_sm()
-            .cursor_pointer()
-            .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-            .hover(|s| s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) }))
-            .tooltip(tip(tooltip_text))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                handler(this, target, cx);
-            }))
-            .child(icon(ic, 12.5).text_color(if active {
-                c(ACCENT_BLUE)
-            } else {
-                c(TEXT_MUTED)
-            }))
+        crate::ui::segmented_item(
+            SharedString::from(format!("{id_prefix}-{suffix}")),
+            active,
+        )
+        .w(px(26.0))
+        .h(px(22.0))
+        .px_0()
+        .tooltip(tip(tooltip_text))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            handler(this, target, cx);
+        }))
+        .child(icon(ic, 13.0).text_color(if active {
+            c(TEXT_PRIMARY)
+        } else {
+            c(TEXT_MUTED)
+        }))
     };
 
-    div()
-        .p(px(2.0))
-        .rounded_md()
-        .bg(c(BG_CHROME))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .flex()
-        .items_center()
-        .gap(px(2.0))
+    crate::ui::segmented_track()
         .child(mode_btn(
             "mode-edit",
             IconName::Pencil,

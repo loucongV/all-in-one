@@ -50,3 +50,10 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 - **No box-in-box clutter**: Sidebar items sit directly on `BG_PANEL` without resting borders; only the active selection uses a borderless soft rounded pill (`BG_ACTIVE`).
 - **De-noised icons**: Navigation and tree icons default to muted neutral tones (`TEXT_MUTED` / `TEXT_SECONDARY`) and illuminate only on active/running semantic states.
 - **Tree hierarchy**: Parent → child collections (Projects → Sessions) use hairline tree guides rather than heavy nested cards.
+
+## 4. Component Primitives & Concentric Geometry (`ui.rs` + `theme.rs`)
+
+- **Concentric Radius Scale**: Never invent arbitrary `2px` sharp corners (`rounded_sm`). Use the 4-tier scale: `RADIUS_SM` (`6px` badges/inline chips), `RADIUS_MD` (`8px` buttons/inputs/menu rows/pills), `RADIUS_LG` (`12px` cards/popovers/modals), `RADIUS_XL` (`18px` elevated Composer).
+- **Flat-to-Surface Borderless Controls (`ghost_pill_trigger`)**: Titlebar actions, status-bar toggles, subbar actions, and composer telemetry pills are transparent and borderless at rest, surfacing a soft `BG_HOVER` / `BG_ACTIVE` pill on interaction.
+- **Segmented Controls (`segmented_track` + `segmented_item`)**: Recessed `BG_HOVER` track with a concentric floating `BG_CARD` active thumb and `tactile_shadow()` — shared across Settings presets, Diff modes, and Markdown editor modes.
+- **Recessed Search Capsule (`search_pill_trigger` + `kbd_hint`)**: Borderless soft-filled search bar with clean monospace shortcut hint.

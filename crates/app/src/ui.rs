@@ -17,8 +17,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, is_light_theme,
-    text_caption, text_micro, text_ui,
+    BORDER_SUBTLE, CTA_BG, CTA_FG, CTA_HOVER, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, is_light_theme, text_caption, text_micro,
+    text_ui,
 };
 
 /// Canonical elevated shadow for floating popovers, dropdown menus, and context menus
@@ -73,59 +74,219 @@ pub fn modal_shadow() -> Vec<BoxShadow> {
     }
 }
 
-/// Soft elevation shadow for primary floating cards such as the Agent/Bot Composer.
-pub fn card_shadow() -> Vec<BoxShadow> {
+/// Tactile micro-elevation shadow for active segmented thumbs, primary pills, and
+/// raised interactive controls (gives native macOS / Linear physical lift).
+pub fn tactile_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
         vec![
             BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.06),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(16.0),
+                color: hsla(0.0, 0.0, 0.0, 0.08),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.5),
                 spread_radius: px(0.0),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.03),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(2.0),
-                spread_radius: px(0.0),
+                color: hsla(0.0, 0.0, 0.0, 0.05),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(0.5),
+                spread_radius: px(0.5),
                 inset: false,
             },
         ]
     } else {
         vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.30),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
+            color: hsla(0.0, 0.0, 0.0, 0.36),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(3.0),
             spread_radius: px(0.0),
             inset: false,
         }]
     }
 }
 
-/// Standard floating menu / dropdown surface container (`p_2 rounded_xl BG_CARD BORDER_STRONG`).
-/// Callers should set `.min_w(px(...))` or `.w(px(...))` as needed and never hard-code narrow
-/// fixed widths that clip CJK labels.
+/// Soft elevation shadow for primary floating cards such as the Agent/Bot Composer.
+pub fn card_shadow() -> Vec<BoxShadow> {
+    if is_light_theme() {
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.07),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.04),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(3.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    } else {
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.36),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(22.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.22),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// Flat-to-Surface borderless interactive trigger used across titlebar, status bar,
+/// subbars, and composer telemetry. Invisible at rest; reveals a soft pill on hover/active.
+pub fn ghost_pill_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .rounded(px(RADIUS_MD))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .when(active, |d| d.bg(c(BG_ACTIVE)))
+        .hover(move |s| {
+            s.bg(if active { c(BG_ACTIVE) } else { c(BG_HOVER) })
+                .text_color(c(TEXT_PRIMARY))
+        })
+        .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+}
+
+/// Recessed borderless search capsule (Raycast / Linear style) for global titlebar search.
+pub fn search_pill_trigger(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(28.0))
+        .px_2p5()
+        .rounded(px(RADIUS_MD))
+        .bg(c(BG_HOVER))
+        .hover(|s| s.bg(c(BG_ACTIVE)))
+        .cursor_pointer()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+}
+
+/// High-contrast monochrome primary CTA pill (obsidian in Pure Light, light mist in Graphite Dark).
+pub fn primary_cta_pill(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(26.0))
+        .px_2p5()
+        .rounded(px(RADIUS_MD))
+        .bg(c(CTA_BG))
+        .shadow(tactile_shadow())
+        .cursor_pointer()
+        .hover(|s| s.bg(c(CTA_HOVER)))
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_size(text_caption())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(CTA_FG))
+}
+
+/// Recessed Segmented Control track (macOS / Linear / Vercel Geist style).
+/// Pair with [`segmented_item`] for concentric floating active thumbs.
+pub fn segmented_track() -> Div {
+    div()
+        .p(px(3.0))
+        .rounded(px(RADIUS_MD + 2.0))
+        .bg(c(BG_HOVER))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+}
+
+/// Individual option inside a [`segmented_track`]. Active option elevates to `BG_CARD`
+/// with a subtle [`tactile_shadow`]; inactive options stay borderless and transparent.
+pub fn segmented_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(24.0))
+        .px_2p5()
+        .rounded(px(RADIUS_SM + 1.0))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .text_size(text_caption())
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(c(if active {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        }))
+        .when(active, |d| d.bg(c(BG_CARD)).shadow(tactile_shadow()))
+        .when(!active, |d| d.hover(|s| s.text_color(c(TEXT_PRIMARY))))
+}
+
+/// Borderless monospace keyboard shortcut pill (`Ctrl K`, `Enter`, etc.).
+pub fn kbd_hint(keys: impl Into<SharedString>) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py(px(1.5))
+        .rounded(px(RADIUS_SM))
+        .bg(c(BG_PANEL))
+        .font_family("JetBrains Mono")
+        .text_size(text_micro())
+        .text_color(c(TEXT_MUTED))
+        .child(keys.into())
+}
+
+/// Standard settings / panel grouped surface card (`12px` radius, hairline border).
+pub fn surface_card() -> Div {
+    div()
+        .w_full()
+        .rounded(px(RADIUS_LG))
+        .bg(c(BG_PANEL))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+/// Standard floating menu / dropdown surface container (`p_1p5 rounded_xl BG_CARD BORDER_STRONG`).
+/// Concentric with `RADIUS_MD` (`8px`) menu rows inside `RADIUS_LG` (`12px`) shell.
 pub fn menu_panel() -> Div {
     div()
-        .p_2()
-        .rounded_xl()
+        .p_1p5()
+        .rounded(px(RADIUS_LG))
         .bg(c(BG_CARD))
         .border_1()
         .border_color(c(BORDER_STRONG))
         .shadow(popover_shadow())
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(2.0))
 }
 
-/// Standard interactive menu row (`px_3 py_2 rounded_lg gap_4`, `BG_HOVER` on hover).
+/// Standard interactive menu row (`px_2p5 py_1p5 rounded(8px) gap_4`, `BG_HOVER` on hover).
 pub fn menu_item_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .px_3()
-        .py_2()
-        .rounded_lg()
+        .px_2p5()
+        .py_1p5()
+        .rounded(px(RADIUS_MD))
         .cursor_pointer()
         .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
         .hover(|s| s.bg(c(BG_HOVER)))
@@ -142,9 +303,9 @@ pub fn menu_item_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> 
 pub fn menu_danger_row(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
-        .px_3()
-        .py_2()
-        .rounded_lg()
+        .px_2p5()
+        .py_1p5()
+        .rounded(px(RADIUS_MD))
         .cursor_pointer()
         .bg(c(BG_CARD))
         .hover(|s| s.bg(c(ACCENT_RED_BG)))
@@ -226,14 +387,14 @@ impl BadgeTone {
     }
 }
 
-/// Unified compact inline badge (`px_1p5 py(1px) rounded_sm 12px`).
+/// Unified compact inline badge (`px_1p5 py(1.5px) rounded(6px) 12px`).
 pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
     let (bg, fg) = tone.colors();
     div()
         .flex_shrink_0()
         .px_1p5()
-        .py(px(1.0))
-        .rounded_sm()
+        .py(px(1.5))
+        .rounded(px(RADIUS_SM))
         .bg(c(bg))
         .text_size(text_caption())
         .font_weight(FontWeight::MEDIUM)
@@ -241,7 +402,7 @@ pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
         .child(label.into())
 }
 
-/// Full-width form select trigger matching `form_input` (`34px` height, `BG_INPUT`, `6px` radius).
+/// Full-width form select trigger matching `form_input` (`34px` height, `BG_INPUT`, `8px` radius).
 /// Note: never chain `.hover(...)` on `gpui_component::Button`.
 pub fn select_trigger_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
@@ -250,7 +411,7 @@ pub fn select_trigger_button(id: impl Into<ElementId>) -> Button {
         .w_full()
         .h(px(34.0))
         .px_3()
-        .rounded(px(6.0))
+        .rounded(px(RADIUS_MD))
         .bg(c(BG_INPUT))
         .border_1()
         .border_color(c(BORDER_SUBTLE))

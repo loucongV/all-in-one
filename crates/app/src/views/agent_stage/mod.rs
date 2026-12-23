@@ -112,19 +112,7 @@ impl AioApp {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .font_family("JetBrains Mono")
-                        .text_size(crate::theme::text_micro())
-                        .text_color(c(TEXT_SECONDARY))
-                        .child(keys),
-                )
+                .child(crate::ui::kbd_hint(keys))
                 .child(
                     div()
                         .text_size(crate::theme::text_caption())
@@ -954,19 +942,11 @@ impl AioApp {
                                         .into_any_element()
                                 })
                                 .child(
-                                    div()
-                                        .id("subbar-cwd-copy")
+                                    crate::ui::ghost_pill_trigger("subbar-cwd-copy", false)
                                         .min_w_0()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(c(BG_CARD))
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .cursor_pointer()
+                                        .h(px(24.0))
+                                        .px_2()
                                         .tooltip(tip("点击复制当前工作目录路径"))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.copy_text_with_feedback(
                                                 "subbar-cwd",
@@ -979,7 +959,8 @@ impl AioApp {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(crate::theme::fs(11.0))
+                                                .font_family("JetBrains Mono")
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(short_cwd),
                                         )
@@ -990,7 +971,7 @@ impl AioApp {
                                                 } else {
                                                     IconName::Copy
                                                 },
-                                                11.0,
+                                                12.0,
                                             )
                                             .text_color(if cwd_copied {
                                                 c(ACCENT_GREEN)

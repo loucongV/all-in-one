@@ -18,6 +18,7 @@ use crate::theme::{
 };
 use crate::ui::{
     BadgeTone, badge, menu_danger_row, menu_divider, menu_item_row, menu_label, menu_panel,
+    primary_cta_pill,
 };
 
 type DismissFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
@@ -96,27 +97,12 @@ impl AioApp {
                             }),
                     )
                     .child(
-                        div()
-                            .id("open-add-project-modal")
-                            .h(px(26.0))
-                            .px_2p5()
-                            .rounded_md()
-                            .bg(c(crate::theme::CTA_BG))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(crate::theme::CTA_HOVER)))
+                        primary_cta_pill("open-add-project-modal")
                             .tooltip(tip("添加项目"))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(crate::theme::text_caption())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(crate::theme::CTA_FG))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
-                            .child(
-                                icon(IconName::Plus, 12.0).text_color(c(crate::theme::CTA_FG)),
-                            )
+                            .child(icon(IconName::Plus, 12.5).text_color(c(crate::theme::CTA_FG)))
                             .child("添加"),
                     ),
             )
@@ -191,8 +177,8 @@ impl AioApp {
                                     .id(SharedString::from(format!("tree-proj-{}", proj.id)))
                                     .group(proj_group.clone())
                                     .h(px(30.0))
-                                    .px_1p5()
-                                    .rounded_md()
+                                    .px_2()
+                                    .rounded(px(crate::theme::RADIUS_MD))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
@@ -481,8 +467,9 @@ impl AioApp {
                                                             d.child(
                                                                 div()
                                                                     .flex_shrink_0()
-                                                                    .px_1()
-                                                                    .rounded_sm()
+                                                                    .px_1p5()
+                                                                    .py(px(1.0))
+                                                                    .rounded(px(crate::theme::RADIUS_SM))
                                                                     .bg(c(BG_CARD))
                                                                     .text_size(
                                                                         crate::theme::text_micro(),
@@ -543,8 +530,8 @@ impl AioApp {
                                                                     .min_w_0()
                                                                     .max_w(px(160.0))
                                                                     .px_1p5()
-                                                                    .py(px(1.0))
-                                                                    .rounded_sm()
+                                                                    .py(px(1.5))
+                                                                    .rounded(px(crate::theme::RADIUS_SM))
                                                                     .bg(c(ACCENT_AMBER_BG))
                                                                     .flex()
                                                                     .items_center()
