@@ -536,10 +536,24 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
 
-        // Escape closes active Diff view when no modal overlay is open.
-        if !ctrl && !alt && !shift && key == "escape" && self.git.active_diff.is_some() {
-            self.close_diff_view(cx);
-            return CodeKeyOutcome::Handled;
+        // Active Diff view shortcuts: Escape closes, F7 / Alt+Down next diff, Shift+F7 / Alt+Up prev diff.
+        if self.git.active_diff.is_some() {
+            if !ctrl && !alt && !shift && key == "escape" {
+                self.close_diff_view(cx);
+                return CodeKeyOutcome::Handled;
+            }
+            if (!ctrl && !alt && !shift && key == "f7")
+                || (alt && !ctrl && !shift && key == "down")
+            {
+                self.diff_jump_hunk(1, cx);
+                return CodeKeyOutcome::Handled;
+            }
+            if (!ctrl && !alt && shift && key == "f7")
+                || (alt && !ctrl && !shift && key == "up")
+            {
+                self.diff_jump_hunk(-1, cx);
+                return CodeKeyOutcome::Handled;
+            }
         }
 
         // Ctrl+Enter submits Commit when the Commit message box has focus.

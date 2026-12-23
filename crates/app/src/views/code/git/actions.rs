@@ -1,13 +1,16 @@
 //! Async Git operations and state transitions on `CodeWorkbenchView`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aio_code::{
-    GitChangeEntry, GitFileKind, GitRepoInfo, ParsedDiff, discover_git_repos,
+    DiffOptions, GitChangeEntry, GitFileKind, GitRepoInfo, ParsedDiff, discover_git_repos,
 };
-use gpui::{Context, Window};
+use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
+use gpui_component::Theme;
 
+use super::diff_view::{build_rendered_diff, display_row_index_for_hunk, find_active_hunk};
 use super::{
     ActiveDiffView, CodeSideTool, CommitPanelTab, DiffSource, DiffViewMode, GitRemoteOp,
     GitStashOp,
@@ -93,14 +96,179 @@ impl CodeWorkbenchView {
     }
 
     pub fn set_diff_view_mode(&mut self, mode: DiffViewMode, cx: &mut Context<Self>) {
+        if self.git.diff_mode == mode {
+            return;
+        }
         self.git.diff_mode = mode;
-        cx.notify();
+        if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
+            self.diff_scroll_to_hunk(hunk_idx, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn close_diff_view(&mut self, cx: &mut Context<Self>) {
         if self.git.active_diff.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub fn toggle_diff_collapse_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.git.diff_collapse_unchanged = !self.git.diff_collapse_unchanged;
+        if let Some(ref mut active) = self.git.active_diff {
+            active.expanded_folds.clear();
+        }
+        if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
+            self.diff_scroll_to_hunk(hunk_idx, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_diff_ignore_whitespace(&mut self, cx: &mut Context<Self>) {
+        self.git.diff_ignore_whitespace = !self.git.diff_ignore_whitespace;
+        self.reload_active_diff(cx);
+    }
+
+    pub fn expand_diff_fold(&mut self, fold_id: usize, cx: &mut Context<Self>) {
+        if let Some(ref mut active) = self.git.active_diff {
+            active.expanded_folds.insert(fold_id);
+            cx.notify();
+        }
+    }
+
+    pub fn diff_jump_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(hunk_count) = self
+            .git
+            .active_diff
+            .as_ref()
+            .and_then(|d| d.rendered.as_ref())
+            .map(|r| r.hunks.len())
+            .filter(|&n| n > 0)
+        else {
+            return;
+        };
+        let cur = self.git.active_diff.as_ref().and_then(|d| d.active_hunk);
+        let next = match cur {
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    hunk_count - 1
+                }
+            }
+            Some(idx) => {
+                let n = hunk_count as isize;
+                ((idx as isize + delta).rem_euclid(n)) as usize
+            }
+        };
+        self.diff_scroll_to_hunk(next, cx);
+    }
+
+    pub fn diff_scroll_to_hunk(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
+        let mode = self.git.diff_mode;
+        let collapse = self.git.diff_collapse_unchanged;
+        if let Some(ref mut active) = self.git.active_diff
+            && let Some(ref rendered) = active.rendered
+            && hunk_idx < rendered.hunks.len()
+        {
+            active.active_hunk = Some(hunk_idx);
+            if let Some(disp_row) = display_row_index_for_hunk(
+                rendered,
+                mode,
+                collapse,
+                &active.expanded_folds,
+                hunk_idx,
+            ) {
+                match mode {
+                    DiffViewMode::SideBySide => {
+                        active
+                            .sbs_scroll
+                            .scroll_to_item(disp_row, ScrollStrategy::Center);
+                    }
+                    DiffViewMode::Unified => {
+                        active
+                            .uni_scroll
+                            .scroll_to_item(disp_row, ScrollStrategy::Center);
+                    }
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn reload_active_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.git.active_diff.clone() else {
+            return;
+        };
+        match active.source {
+            DiffSource::WorkingTree { kind } => {
+                self.open_working_diff(active.repo_root, active.rel_path, kind, cx);
+            }
+            DiffSource::Stash { stash_ref } => {
+                self.open_stash_diff(active.repo_root, stash_ref, active.rel_path, cx);
+            }
+            DiffSource::Commit { hash, short_hash } => {
+                self.open_commit_diff(active.repo_root, hash, short_hash, active.rel_path, cx);
+            }
+        }
+    }
+
+    /// Reverts a single diff hunk in the working tree (IDEA center-gutter `»` button),
+    /// refreshes any open buffer for that file, and reloads the active Diff view.
+    pub fn diff_revert_hunk(&mut self, hunk_id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.git.active_diff.clone() else {
+            return;
+        };
+        let DiffSource::WorkingTree { .. } = active.source else {
+            return;
+        };
+        let Some(hunk) = find_active_hunk(&active, hunk_id) else {
+            return;
+        };
+        let Some(repo) = self.git.repo_by_root(&active.repo_root).cloned() else {
+            return;
+        };
+        let rel_path = active.rel_path.clone();
+        let full_path = repo.host_file_path(&rel_path);
+        let runtime = self.runtime.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let rel_for_git = rel_path.clone();
+            let res = runtime
+                .spawn(async move { repo.revert_working_hunk(&rel_for_git, &hunk).await })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match res {
+                Ok(Ok(())) => {
+                    if this.buffers.contains_key(&full_path) {
+                        let ws_root = this
+                            .active_workspace()
+                            .map(|w| w.root())
+                            .unwrap_or_else(|| PathBuf::from("/"));
+                        if let Ok(loaded) = aio_code::load_file_text(&ws_root, &full_path)
+                            && let Some(buf) = this.buffers.get_mut(&full_path)
+                        {
+                            buf.saved_text = loaded.text.clone();
+                            buf.mtime_ms = loaded.mtime_ms;
+                            buf.dirty = false;
+                            buf.editor.update(cx, |st, cx| {
+                                st.set_value(loaded.text, window, cx);
+                            });
+                        }
+                    }
+                    this.set_transient_notice("已撤销该处差异块".to_owned(), 2, cx);
+                    this.refresh_git(cx);
+                    this.reload_active_diff(cx);
+                }
+                Ok(Err(err)) => {
+                    this.set_transient_notice(format!("撤销差异块失败：{err}"), 4, cx);
+                }
+                Err(err) => {
+                    this.set_transient_notice(format!("撤销差异块失败：{err}"), 4, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn select_active_git_repo(&mut self, repo_root: PathBuf, cx: &mut Context<Self>) {
@@ -237,6 +405,9 @@ impl CodeWorkbenchView {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
             return;
         };
+        let opts = DiffOptions {
+            ignore_whitespace: self.git.diff_ignore_whitespace,
+        };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
         self.git.active_diff = Some(ActiveDiffView {
@@ -245,29 +416,57 @@ impl CodeWorkbenchView {
             rel_path: rel_path.clone(),
             source: DiffSource::WorkingTree { kind },
             diff: ParsedDiff::empty(),
+            rendered: None,
+            active_hunk: None,
+            expanded_folds: HashSet::new(),
+            sbs_scroll: UniformListScrollHandle::new(),
+            uni_scroll: UniformListScrollHandle::new(),
             loading: true,
             error: None,
         });
         cx.notify();
 
         let runtime = self.runtime.clone();
+        let kernel = Arc::clone(&self.kernel);
+        let theme = Arc::clone(&Theme::global(cx).highlight_theme);
         cx.spawn(async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.diff_working_file(&rel_path, kind).await })
+                .spawn(async move {
+                    let diff = repo
+                        .diff_working_file_with_options(&rel_path, kind, opts)
+                        .await?;
+                    let rendered = if !diff.is_binary && !diff.is_empty() {
+                        Some(build_rendered_diff(&diff, &rel_path, &kernel, &theme))
+                    } else {
+                        None
+                    };
+                    anyhow::Ok((diff, rendered))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.git.diff_seq != seq {
                     return;
                 }
+                let mut jump_first = false;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
-                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Ok((diff, rendered))) => {
+                            jump_first = rendered
+                                .as_ref()
+                                .is_some_and(|r| !r.hunks.is_empty());
+                            view.diff = diff;
+                            view.rendered = rendered;
+                        }
                         Ok(Err(err)) => view.error = Some(err.to_string()),
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                cx.notify();
+                if jump_first {
+                    this.diff_scroll_to_hunk(0, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -283,6 +482,9 @@ impl CodeWorkbenchView {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
             return;
         };
+        let opts = DiffOptions {
+            ignore_whitespace: self.git.diff_ignore_whitespace,
+        };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
         self.git.active_diff = Some(ActiveDiffView {
@@ -293,29 +495,57 @@ impl CodeWorkbenchView {
                 stash_ref: stash_ref.clone(),
             },
             diff: ParsedDiff::empty(),
+            rendered: None,
+            active_hunk: None,
+            expanded_folds: HashSet::new(),
+            sbs_scroll: UniformListScrollHandle::new(),
+            uni_scroll: UniformListScrollHandle::new(),
             loading: true,
             error: None,
         });
         cx.notify();
 
         let runtime = self.runtime.clone();
+        let kernel = Arc::clone(&self.kernel);
+        let theme = Arc::clone(&Theme::global(cx).highlight_theme);
         cx.spawn(async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.diff_stash_file(&stash_ref, &rel_path).await })
+                .spawn(async move {
+                    let diff = repo
+                        .diff_stash_file_with_options(&stash_ref, &rel_path, opts)
+                        .await?;
+                    let rendered = if !diff.is_binary && !diff.is_empty() {
+                        Some(build_rendered_diff(&diff, &rel_path, &kernel, &theme))
+                    } else {
+                        None
+                    };
+                    anyhow::Ok((diff, rendered))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.git.diff_seq != seq {
                     return;
                 }
+                let mut jump_first = false;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
-                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Ok((diff, rendered))) => {
+                            jump_first = rendered
+                                .as_ref()
+                                .is_some_and(|r| !r.hunks.is_empty());
+                            view.diff = diff;
+                            view.rendered = rendered;
+                        }
                         Ok(Err(err)) => view.error = Some(err.to_string()),
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                cx.notify();
+                if jump_first {
+                    this.diff_scroll_to_hunk(0, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -332,6 +562,9 @@ impl CodeWorkbenchView {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
             return;
         };
+        let opts = DiffOptions {
+            ignore_whitespace: self.git.diff_ignore_whitespace,
+        };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
         self.git.active_diff = Some(ActiveDiffView {
@@ -343,29 +576,57 @@ impl CodeWorkbenchView {
                 short_hash,
             },
             diff: ParsedDiff::empty(),
+            rendered: None,
+            active_hunk: None,
+            expanded_folds: HashSet::new(),
+            sbs_scroll: UniformListScrollHandle::new(),
+            uni_scroll: UniformListScrollHandle::new(),
             loading: true,
             error: None,
         });
         cx.notify();
 
         let runtime = self.runtime.clone();
+        let kernel = Arc::clone(&self.kernel);
+        let theme = Arc::clone(&Theme::global(cx).highlight_theme);
         cx.spawn(async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.diff_commit_file(&hash, &rel_path).await })
+                .spawn(async move {
+                    let diff = repo
+                        .diff_commit_file_with_options(&hash, &rel_path, opts)
+                        .await?;
+                    let rendered = if !diff.is_binary && !diff.is_empty() {
+                        Some(build_rendered_diff(&diff, &rel_path, &kernel, &theme))
+                    } else {
+                        None
+                    };
+                    anyhow::Ok((diff, rendered))
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.git.diff_seq != seq {
                     return;
                 }
+                let mut jump_first = false;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
-                        Ok(Ok(diff)) => view.diff = diff,
+                        Ok(Ok((diff, rendered))) => {
+                            jump_first = rendered
+                                .as_ref()
+                                .is_some_and(|r| !r.hunks.is_empty());
+                            view.diff = diff;
+                            view.rendered = rendered;
+                        }
                         Ok(Err(err)) => view.error = Some(err.to_string()),
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                cx.notify();
+                if jump_first {
+                    this.diff_scroll_to_hunk(0, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();

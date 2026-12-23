@@ -133,27 +133,41 @@ impl GitRepoInfo {
     }
 
     pub async fn diff_stash_file(&self, stash_ref: &str, rel_path: &str) -> Result<ParsedDiff> {
-        // First try tracked diff between stash parent and stash commit.
-        let out = self
-            .run_git(&[
-                "diff",
-                "--no-color",
-                "-U3",
-                &format!("{stash_ref}^1"),
-                stash_ref,
-                "--",
-                rel_path,
-            ])
-            .await?;
+        self.diff_stash_file_with_options(stash_ref, rel_path, DiffOptions::default())
+            .await
+    }
+
+    pub async fn diff_stash_file_with_options(
+        &self,
+        stash_ref: &str,
+        rel_path: &str,
+        opts: DiffOptions,
+    ) -> Result<ParsedDiff> {
+        let mut args = vec!["diff", "--no-color", "-U1000000"];
+        if opts.ignore_whitespace {
+            args.push("-w");
+        }
+        let parent_ref = format!("{stash_ref}^1");
+        args.push(&parent_ref);
+        args.push(stash_ref);
+        args.push("--");
+        args.push(rel_path);
+        let out = self.run_git(&args).await?;
         if out.success() && !out.stdout.trim().is_empty() {
-            return Ok(parse_unified_diff(&out.stdout));
+            let mut parsed = parse_unified_diff(&out.stdout);
+            parsed.left_label = format!("{stash_ref} 基准");
+            parsed.right_label = stash_ref.to_owned();
+            return Ok(parsed);
         }
         // Fallback for untracked files saved in the 3rd stash parent (`stash@{n}^3`).
         let untracked = self
             .run_git(&["show", &format!("{stash_ref}^3:{rel_path}")])
             .await?;
         if untracked.success() {
-            return Ok(synthesize_added_file_diff(rel_path, &untracked.stdout));
+            let mut parsed = synthesize_added_file_diff(rel_path, &untracked.stdout);
+            parsed.left_label = "新文件".to_owned();
+            parsed.right_label = stash_ref.to_owned();
+            return Ok(parsed);
         }
         Ok(ParsedDiff::empty())
     }
@@ -162,6 +176,16 @@ impl GitRepoInfo {
         &self,
         rel_path: &str,
         kind: GitFileKind,
+    ) -> Result<ParsedDiff> {
+        self.diff_working_file_with_options(rel_path, kind, DiffOptions::default())
+            .await
+    }
+
+    pub async fn diff_working_file_with_options(
+        &self,
+        rel_path: &str,
+        kind: GitFileKind,
+        opts: DiffOptions,
     ) -> Result<ParsedDiff> {
         if kind == GitFileKind::Untracked {
             let full = self.host_file_path(rel_path);
@@ -176,38 +200,69 @@ impl GitRepoInfo {
                 return Ok(ParsedDiff::binary());
             }
             let text = String::from_utf8_lossy(&bytes);
-            return Ok(synthesize_added_file_diff(rel_path, &text));
+            let mut parsed = synthesize_added_file_diff(rel_path, &text);
+            parsed.left_label = "未跟踪文件".to_owned();
+            parsed.right_label = "当前工作区".to_owned();
+            return Ok(parsed);
         }
 
         // Diff against HEAD when repo has at least one commit; otherwise diff staged index.
-        let has_head = self
-            .run_git(&["rev-parse", "--verify", "HEAD"])
+        let head_short = self
+            .run_git(&["rev-parse", "--short", "HEAD"])
             .await
-            .is_ok_and(|o| o.success());
+            .ok()
+            .filter(|o| o.success())
+            .map(|o| o.stdout.trim().to_owned())
+            .filter(|s| !s.is_empty());
 
-        let out = if has_head {
-            self.run_git(&["diff", "--no-color", "-U3", "HEAD", "--", rel_path])
-                .await?
+        let mut args = vec!["diff", "--no-color", "-U1000000"];
+        if opts.ignore_whitespace {
+            args.push("-w");
+        }
+        if head_short.is_some() {
+            args.push("HEAD");
         } else {
-            self.run_git(&["diff", "--no-color", "-U3", "--cached", "--", rel_path])
-                .await?
-        };
+            args.push("--cached");
+        }
+        args.push("--");
+        args.push(rel_path);
+
+        let out = self.run_git(&args).await?;
         if !out.success() {
             bail!("获取 Diff 失败: {}", out.stderr.trim());
         }
+        let left_label = head_short
+            .map(|sha| format!("HEAD · {sha}"))
+            .unwrap_or_else(|| "暂存区基准".to_owned());
         if out.stdout.trim().is_empty() && kind == GitFileKind::Added {
             let full = self.host_file_path(rel_path);
             if let Ok(bytes) = std::fs::read(&full) {
                 if bytes.contains(&0) {
                     return Ok(ParsedDiff::binary());
                 }
-                return Ok(synthesize_added_file_diff(
-                    rel_path,
-                    &String::from_utf8_lossy(&bytes),
-                ));
+                let mut parsed =
+                    synthesize_added_file_diff(rel_path, &String::from_utf8_lossy(&bytes));
+                parsed.left_label = left_label;
+                parsed.right_label = "当前工作区".to_owned();
+                return Ok(parsed);
             }
         }
-        Ok(parse_unified_diff(&out.stdout))
+        let mut parsed = parse_unified_diff(&out.stdout);
+        parsed.left_label = left_label;
+        parsed.right_label = "当前工作区".to_owned();
+        Ok(parsed)
+    }
+
+    /// Reverts a single diff hunk in the working tree back to the left (HEAD) version,
+    /// matching IntelliJ IDEA's center-gutter `>>` hunk revert action.
+    pub async fn revert_working_hunk(&self, rel_path: &str, hunk: &DiffHunk) -> Result<()> {
+        let full = self.host_file_path(rel_path);
+        let current = std::fs::read_to_string(&full)
+            .with_context(|| format!("读取文件失败: {}", full.display()))?;
+        let updated = revert_hunk_in_text(&current, hunk)?;
+        std::fs::write(&full, updated)
+            .with_context(|| format!("写回文件失败: {}", full.display()))?;
+        Ok(())
     }
 
     pub async fn rollback_files(&self, entries: &[GitChangeEntry]) -> Result<()> {
@@ -572,18 +627,36 @@ impl GitRepoInfo {
     }
 
     pub async fn diff_commit_file(&self, hash: &str, rel_path: &str) -> Result<ParsedDiff> {
-        let out = self
-            .run_git_checked(&[
-                "show",
-                "--no-color",
-                "--format=",
-                "-U3",
-                hash,
-                "--",
-                rel_path,
-            ])
-            .await?;
-        Ok(parse_unified_diff(&out))
+        self.diff_commit_file_with_options(hash, rel_path, DiffOptions::default())
+            .await
+    }
+
+    pub async fn diff_commit_file_with_options(
+        &self,
+        hash: &str,
+        rel_path: &str,
+        opts: DiffOptions,
+    ) -> Result<ParsedDiff> {
+        let mut args = vec!["show", "--no-color", "--format=", "-U1000000"];
+        if opts.ignore_whitespace {
+            args.push("-w");
+        }
+        args.push(hash);
+        args.push("--");
+        args.push(rel_path);
+        let out = self.run_git_checked(&args).await?;
+        let short_cur = hash.get(..7).unwrap_or(hash);
+        let parent_short = self
+            .run_git(&["rev-parse", "--short", &format!("{hash}^1")])
+            .await
+            .ok()
+            .filter(|o| o.success())
+            .map(|o| o.stdout.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let mut parsed = parse_unified_diff(&out);
+        parsed.left_label = parent_short.unwrap_or_else(|| "初始提交前".to_owned());
+        parsed.right_label = short_cur.to_owned();
+        Ok(parsed)
     }
 }
 
@@ -807,12 +880,43 @@ pub struct GitRepoSnapshot {
     pub stashes: Vec<GitStashEntry>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiffOptions {
+    pub ignore_whitespace: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
     Context,
     Added,
     Deleted,
+    Modified,
     Header,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffHunkKind {
+    Modified,
+    Added,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffHunk {
+    pub id: usize,
+    pub kind: DiffHunkKind,
+    /// 1-based start line in the old (left) file (0 when inserted before line 1).
+    pub old_start_line: u32,
+    pub old_line_count: u32,
+    /// 1-based start line in the new (right) file (0 when deleted before line 1).
+    pub new_start_line: u32,
+    pub new_line_count: u32,
+    /// Original left-side lines used to revert this hunk in-place.
+    pub old_lines: Vec<String>,
+    /// Row range inside `ParsedDiff::side_by_side`.
+    pub sbs_row_range: std::ops::Range<usize>,
+    /// Row range inside `ParsedDiff::unified`.
+    pub uni_row_range: std::ops::Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -821,6 +925,8 @@ pub struct UnifiedDiffRow {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
+    pub inline_highlights: Vec<std::ops::Range<usize>>,
+    pub hunk_id: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -828,6 +934,7 @@ pub struct SideBySideCell {
     pub line_no: Option<u32>,
     pub kind: DiffLineKind,
     pub text: String,
+    pub inline_highlights: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -836,6 +943,7 @@ pub enum SideBySideRow {
     Pair {
         left: Option<SideBySideCell>,
         right: Option<SideBySideCell>,
+        hunk_id: Option<usize>,
     },
 }
 
@@ -843,6 +951,9 @@ pub enum SideBySideRow {
 pub struct ParsedDiff {
     pub unified: Vec<UnifiedDiffRow>,
     pub side_by_side: Vec<SideBySideRow>,
+    pub hunks: Vec<DiffHunk>,
+    pub left_label: String,
+    pub right_label: String,
     pub additions: usize,
     pub deletions: usize,
     pub is_binary: bool,
@@ -1193,9 +1304,14 @@ pub fn synthesize_added_file_diff(rel_path: &str, content: &str) -> ParsedDiff {
         old_line: None,
         new_line: None,
         text: header.clone(),
+        inline_highlights: Vec::new(),
+        hunk_id: None,
     });
     side_by_side.push(SideBySideRow::HunkHeader(header));
 
+    let sbs_start = side_by_side.len();
+    let uni_start = unified.len();
+    let hunk_id = (!lines.is_empty()).then_some(0);
     for (idx, line) in lines.iter().enumerate() {
         let line_no = (idx + 1) as u32;
         let text = (*line).to_owned();
@@ -1204,6 +1320,8 @@ pub fn synthesize_added_file_diff(rel_path: &str, content: &str) -> ParsedDiff {
             old_line: None,
             new_line: Some(line_no),
             text: text.clone(),
+            inline_highlights: Vec::new(),
+            hunk_id,
         });
         side_by_side.push(SideBySideRow::Pair {
             left: None,
@@ -1211,20 +1329,42 @@ pub fn synthesize_added_file_diff(rel_path: &str, content: &str) -> ParsedDiff {
                 line_no: Some(line_no),
                 kind: DiffLineKind::Added,
                 text,
+                inline_highlights: Vec::new(),
             }),
+            hunk_id,
         });
     }
+    let hunks = if lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![DiffHunk {
+            id: 0,
+            kind: DiffHunkKind::Added,
+            old_start_line: 0,
+            old_line_count: 0,
+            new_start_line: 1,
+            new_line_count: lines.len() as u32,
+            old_lines: Vec::new(),
+            sbs_row_range: sbs_start..side_by_side.len(),
+            uni_row_range: uni_start..unified.len(),
+        }]
+    };
 
     ParsedDiff {
         additions: lines.len(),
         deletions: 0,
         unified,
         side_by_side,
+        hunks,
+        left_label: String::new(),
+        right_label: String::new(),
         is_binary: false,
     }
 }
 
-/// Parses `git diff --no-color` output into synchronized Unified and Side-by-Side rows.
+/// Parses `git diff --no-color` output into synchronized Unified and Side-by-Side rows,
+/// classifying paired edits as `Modified` with word/token-level inline diff highlights and
+/// recording structured `DiffHunk`s for navigation, minimap markers, and single-hunk revert.
 pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
     if raw.contains("Binary files ") && raw.contains(" differ") {
         return ParsedDiff::binary();
@@ -1232,6 +1372,7 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
 
     let mut unified = Vec::new();
     let mut side_by_side = Vec::new();
+    let mut hunks = Vec::new();
     let mut additions = 0usize;
     let mut deletions = 0usize;
 
@@ -1239,26 +1380,128 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
     let mut new_line: u32 = 0;
     let mut in_hunk = false;
 
-    let mut pending_del: Vec<SideBySideCell> = Vec::new();
-    let mut pending_add: Vec<SideBySideCell> = Vec::new();
+    let mut pending_del: Vec<(u32, String)> = Vec::new();
+    let mut pending_add: Vec<(u32, String)> = Vec::new();
 
-    let flush_pending = |del: &mut Vec<SideBySideCell>,
-                         add: &mut Vec<SideBySideCell>,
-                         sbs: &mut Vec<SideBySideRow>| {
-        let count = del.len().max(add.len());
-        for idx in 0..count {
-            sbs.push(SideBySideRow::Pair {
-                left: del.get(idx).cloned(),
-                right: add.get(idx).cloned(),
+    let flush_pending = |del: &mut Vec<(u32, String)>,
+                         add: &mut Vec<(u32, String)>,
+                         uni: &mut Vec<UnifiedDiffRow>,
+                         sbs: &mut Vec<SideBySideRow>,
+                         hunks: &mut Vec<DiffHunk>,
+                         cur_old_line: u32,
+                         cur_new_line: u32| {
+        if del.is_empty() && add.is_empty() {
+            return;
+        }
+        let hunk_id = hunks.len();
+        let hunk_kind = match (del.is_empty(), add.is_empty()) {
+            (false, false) => DiffHunkKind::Modified,
+            (true, false) => DiffHunkKind::Added,
+            (false, true) => DiffHunkKind::Deleted,
+            (true, true) => unreachable!(),
+        };
+        let old_start_line = del
+            .first()
+            .map(|(ln, _)| *ln)
+            .unwrap_or_else(|| cur_old_line.saturating_sub(1));
+        let new_start_line = add
+            .first()
+            .map(|(ln, _)| *ln)
+            .unwrap_or_else(|| cur_new_line.saturating_sub(1));
+        let old_lines: Vec<String> = del.iter().map(|(_, t)| t.clone()).collect();
+        let paired_count = del.len().min(add.len());
+
+        // Precompute word-level inline diff highlights for every Modified (del, add) line pair.
+        let mut del_inline: Vec<Vec<std::ops::Range<usize>>> = vec![Vec::new(); del.len()];
+        let mut add_inline: Vec<Vec<std::ops::Range<usize>>> = vec![Vec::new(); add.len()];
+        for idx in 0..paired_count {
+            let (l_ranges, r_ranges) = compute_inline_diff_ranges(&del[idx].1, &add[idx].1);
+            del_inline[idx] = l_ranges;
+            add_inline[idx] = r_ranges;
+        }
+
+        let uni_start = uni.len();
+        for (idx, (ln, text)) in del.iter().enumerate() {
+            uni.push(UnifiedDiffRow {
+                kind: DiffLineKind::Deleted,
+                old_line: Some(*ln),
+                new_line: None,
+                text: text.clone(),
+                inline_highlights: del_inline[idx].clone(),
+                hunk_id: Some(hunk_id),
             });
         }
+        for (idx, (ln, text)) in add.iter().enumerate() {
+            uni.push(UnifiedDiffRow {
+                kind: DiffLineKind::Added,
+                old_line: None,
+                new_line: Some(*ln),
+                text: text.clone(),
+                inline_highlights: add_inline[idx].clone(),
+                hunk_id: Some(hunk_id),
+            });
+        }
+        let uni_end = uni.len();
+
+        let sbs_start = sbs.len();
+        let count = del.len().max(add.len());
+        for idx in 0..count {
+            let is_modified = idx < paired_count;
+            let left = del.get(idx).map(|(ln, text)| SideBySideCell {
+                line_no: Some(*ln),
+                kind: if is_modified {
+                    DiffLineKind::Modified
+                } else {
+                    DiffLineKind::Deleted
+                },
+                text: text.clone(),
+                inline_highlights: std::mem::take(&mut del_inline[idx]),
+            });
+            let right = add.get(idx).map(|(ln, text)| SideBySideCell {
+                line_no: Some(*ln),
+                kind: if is_modified {
+                    DiffLineKind::Modified
+                } else {
+                    DiffLineKind::Added
+                },
+                text: text.clone(),
+                inline_highlights: std::mem::take(&mut add_inline[idx]),
+            });
+            sbs.push(SideBySideRow::Pair {
+                left,
+                right,
+                hunk_id: Some(hunk_id),
+            });
+        }
+        let sbs_end = sbs.len();
+
+        hunks.push(DiffHunk {
+            id: hunk_id,
+            kind: hunk_kind,
+            old_start_line,
+            old_line_count: del.len() as u32,
+            new_start_line,
+            new_line_count: add.len() as u32,
+            old_lines,
+            sbs_row_range: sbs_start..sbs_end,
+            uni_row_range: uni_start..uni_end,
+        });
+
         del.clear();
         add.clear();
     };
 
     for line in raw.lines() {
         if line.starts_with("@@ ") {
-            flush_pending(&mut pending_del, &mut pending_add, &mut side_by_side);
+            flush_pending(
+                &mut pending_del,
+                &mut pending_add,
+                &mut unified,
+                &mut side_by_side,
+                &mut hunks,
+                old_line,
+                new_line,
+            );
             if let Some((o, n)) = parse_hunk_start(line) {
                 old_line = o;
                 new_line = n;
@@ -1269,6 +1512,8 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
                 old_line: None,
                 new_line: None,
                 text: line.to_owned(),
+                inline_highlights: Vec::new(),
+                hunk_id: None,
             });
             side_by_side.push(SideBySideRow::HunkHeader(line.to_owned()));
             continue;
@@ -1281,7 +1526,15 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
             || line.starts_with("--- ")
             || line.starts_with("+++ ")
         {
-            flush_pending(&mut pending_del, &mut pending_add, &mut side_by_side);
+            flush_pending(
+                &mut pending_del,
+                &mut pending_add,
+                &mut unified,
+                &mut side_by_side,
+                &mut hunks,
+                old_line,
+                new_line,
+            );
             in_hunk = false;
             continue;
         }
@@ -1294,36 +1547,22 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
             let ln = old_line;
             old_line += 1;
             deletions += 1;
-            let text = body.to_owned();
-            unified.push(UnifiedDiffRow {
-                kind: DiffLineKind::Deleted,
-                old_line: Some(ln),
-                new_line: None,
-                text: text.clone(),
-            });
-            pending_del.push(SideBySideCell {
-                line_no: Some(ln),
-                kind: DiffLineKind::Deleted,
-                text,
-            });
+            pending_del.push((ln, body.to_owned()));
         } else if let Some(body) = line.strip_prefix('+') {
             let ln = new_line;
             new_line += 1;
             additions += 1;
-            let text = body.to_owned();
-            unified.push(UnifiedDiffRow {
-                kind: DiffLineKind::Added,
-                old_line: None,
-                new_line: Some(ln),
-                text: text.clone(),
-            });
-            pending_add.push(SideBySideCell {
-                line_no: Some(ln),
-                kind: DiffLineKind::Added,
-                text,
-            });
+            pending_add.push((ln, body.to_owned()));
         } else {
-            flush_pending(&mut pending_del, &mut pending_add, &mut side_by_side);
+            flush_pending(
+                &mut pending_del,
+                &mut pending_add,
+                &mut unified,
+                &mut side_by_side,
+                &mut hunks,
+                old_line,
+                new_line,
+            );
             let body = line.strip_prefix(' ').unwrap_or(line).to_owned();
             let o = old_line;
             let n = new_line;
@@ -1334,31 +1573,223 @@ pub fn parse_unified_diff(raw: &str) -> ParsedDiff {
                 old_line: Some(o),
                 new_line: Some(n),
                 text: body.clone(),
+                inline_highlights: Vec::new(),
+                hunk_id: None,
             });
             side_by_side.push(SideBySideRow::Pair {
                 left: Some(SideBySideCell {
                     line_no: Some(o),
                     kind: DiffLineKind::Context,
                     text: body.clone(),
+                    inline_highlights: Vec::new(),
                 }),
                 right: Some(SideBySideCell {
                     line_no: Some(n),
                     kind: DiffLineKind::Context,
                     text: body,
+                    inline_highlights: Vec::new(),
                 }),
+                hunk_id: None,
             });
         }
     }
 
-    flush_pending(&mut pending_del, &mut pending_add, &mut side_by_side);
+    flush_pending(
+        &mut pending_del,
+        &mut pending_add,
+        &mut unified,
+        &mut side_by_side,
+        &mut hunks,
+        old_line,
+        new_line,
+    );
 
     ParsedDiff {
         unified,
         side_by_side,
+        hunks,
+        left_label: String::new(),
+        right_label: String::new(),
         additions,
         deletions,
         is_binary: false,
     }
+}
+
+/// Tokenizes a line into identifier runs, whitespace runs, and single punctuation characters
+/// so inline diff highlights match IntelliJ IDEA's clean whole-word highlighting.
+fn tokenize_for_inline_diff(s: &str) -> Vec<std::ops::Range<usize>> {
+    let mut tokens = Vec::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if ch.is_alphanumeric() || ch == '_' {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(idx, next_ch)) = chars.peek() {
+                if next_ch.is_alphanumeric() || next_ch == '_' {
+                    end = idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(start..end);
+        } else if ch.is_whitespace() {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(idx, next_ch)) = chars.peek() {
+                if next_ch.is_whitespace() {
+                    end = idx + next_ch.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(start..end);
+        } else {
+            tokens.push(start..start + ch.len_utf8());
+        }
+    }
+    tokens
+}
+
+/// Computes word/token-level inline diff byte ranges for a paired `(left, right)` modified line.
+pub fn compute_inline_diff_ranges(
+    left: &str,
+    right: &str,
+) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    if left == right {
+        return (Vec::new(), Vec::new());
+    }
+    let lt = tokenize_for_inline_diff(left);
+    let rt = tokenize_for_inline_diff(right);
+    if lt.is_empty() && rt.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    // Strip matching prefix and suffix tokens first for speed.
+    let mut prefix = 0usize;
+    while prefix < lt.len() && prefix < rt.len() && left[lt[prefix].clone()] == right[rt[prefix].clone()] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < lt.len() - prefix
+        && suffix < rt.len() - prefix
+        && left[lt[lt.len() - 1 - suffix].clone()] == right[rt[rt.len() - 1 - suffix].clone()]
+    {
+        suffix += 1;
+    }
+
+    let l_mid = &lt[prefix..lt.len() - suffix];
+    let r_mid = &rt[prefix..rt.len() - suffix];
+    if l_mid.is_empty() && r_mid.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    // Guard against quadratic memory on huge minified lines.
+    if l_mid.len().saturating_mul(r_mid.len()) > 40_000 {
+        let l_out = if l_mid.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(l_mid.first().unwrap().start..l_mid.last().unwrap().end).collect()
+        };
+        let r_out = if r_mid.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(r_mid.first().unwrap().start..r_mid.last().unwrap().end).collect()
+        };
+        return (l_out, r_out);
+    }
+
+    let m = l_mid.len();
+    let n = r_mid.len();
+    let stride = n + 1;
+    let mut dp = vec![0u32; (m + 1) * stride];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * stride + j] = if left[l_mid[i].clone()] == right[r_mid[j].clone()] {
+                dp[(i + 1) * stride + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+            };
+        }
+    }
+
+    let mut l_changed = vec![true; m];
+    let mut r_changed = vec![true; n];
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if left[l_mid[i].clone()] == right[r_mid[j].clone()] {
+            l_changed[i] = false;
+            r_changed[j] = false;
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    let merge_changed = |tokens: &[std::ops::Range<usize>], changed: &[bool]| {
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for (tok, &is_diff) in tokens.iter().zip(changed.iter()) {
+            if !is_diff {
+                continue;
+            }
+            if let Some(last) = ranges.last_mut()
+                && last.end == tok.start
+            {
+                last.end = tok.end;
+            } else {
+                ranges.push(tok.clone());
+            }
+        }
+        ranges
+    };
+
+    (merge_changed(l_mid, &l_changed), merge_changed(r_mid, &r_changed))
+}
+
+/// Applies an IDEA-style single-hunk revert on `current_text`, restoring `hunk.old_lines`
+/// in place of the hunk's new-side line range while preserving CRLF vs LF and trailing newline.
+pub fn revert_hunk_in_text(current_text: &str, hunk: &DiffHunk) -> Result<String> {
+    let eol = if current_text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let had_trailing_newline = current_text.ends_with('\n');
+    let mut lines: Vec<String> = current_text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+        .collect();
+    if had_trailing_newline && lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+
+    let start_idx = if hunk.new_line_count == 0 {
+        (hunk.new_start_line as usize).min(lines.len())
+    } else {
+        hunk.new_start_line.saturating_sub(1) as usize
+    };
+    let end_idx = start_idx.saturating_add(hunk.new_line_count as usize);
+    if end_idx > lines.len() {
+        bail!(
+            "文件已变更，无法安全撤销该差异块（行范围 {}..{} 超出当前 {} 行），请刷新后重试",
+            start_idx + 1,
+            end_idx,
+            lines.len()
+        );
+    }
+
+    lines.splice(start_idx..end_idx, hunk.old_lines.iter().cloned());
+    if lines.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = lines.join(eol);
+    if had_trailing_newline {
+        out.push_str(eol);
+    }
+    Ok(out)
 }
 
 fn parse_hunk_start(header: &str) -> Option<(u32, u32)> {
@@ -1419,10 +1850,13 @@ index 1111111..2222222 100644
             SideBySideRow::Pair {
                 left: Some(l),
                 right: Some(r),
+                hunk_id: Some(0),
             } => {
                 assert_eq!(l.line_no, Some(2));
+                assert_eq!(l.kind, DiffLineKind::Modified);
                 assert_eq!(l.text, "old_line2");
                 assert_eq!(r.line_no, Some(2));
+                assert_eq!(r.kind, DiffLineKind::Modified);
                 assert_eq!(r.text, "new_line2");
             }
             other => panic!("unexpected row: {other:?}"),
@@ -1431,12 +1865,42 @@ index 1111111..2222222 100644
             SideBySideRow::Pair {
                 left: None,
                 right: Some(r),
+                hunk_id: Some(0),
             } => {
                 assert_eq!(r.line_no, Some(4));
+                assert_eq!(r.kind, DiffLineKind::Added);
                 assert_eq!(r.text, "extra_line4");
             }
             other => panic!("unexpected row: {other:?}"),
         }
+    }
+
+    #[test]
+    fn computes_clean_word_level_inline_diff_and_reverts_single_hunk() {
+        let left = "setDefault(&c.GPU.HAMi.VNPUMode, AscendVNPUHamiCore)";
+        let right = "setDefault(&c.GPU.HAMi.VNPUMode, AscendVNPUTemplate)";
+        let (l_hl, r_hl) = compute_inline_diff_ranges(left, right);
+        assert_eq!(l_hl.len(), 1);
+        assert_eq!(r_hl.len(), 1);
+        assert_eq!(&left[l_hl[0].clone()], "AscendVNPUHamiCore");
+        assert_eq!(&right[r_hl[0].clone()], "AscendVNPUTemplate");
+
+        // Multi-hunk revert preserves CRLF and leaves other hunks untouched.
+        let raw = "\
+@@ -1,5 +1,5 @@
+ keep1
+-old2
++new2
+ keep3
+-old4
++new4
+ keep5
+";
+        let diff = parse_unified_diff(raw);
+        assert_eq!(diff.hunks.len(), 2);
+        let current = "keep1\r\nnew2\r\nkeep3\r\nnew4\r\nkeep5\r\n";
+        let reverted = revert_hunk_in_text(current, &diff.hunks[0]).unwrap();
+        assert_eq!(reverted, "keep1\r\nold2\r\nkeep3\r\nnew4\r\nkeep5\r\n");
     }
 
     #[tokio::test]

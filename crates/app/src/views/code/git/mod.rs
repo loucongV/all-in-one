@@ -15,13 +15,16 @@ pub mod stash_panel;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aio_code::{
     GitBranchItem, GitChangeEntry, GitCommitEntry, GitCommitFile, GitFileKind, GitRepoInfo,
     GitRepoSnapshot, ParsedDiff,
 };
-use gpui::{App, AppContext as _, Entity, Window};
+use gpui::{App, AppContext as _, Entity, UniformListScrollHandle, Window};
 use gpui_component::input::{InputState, TextareaState};
+
+use self::diff_view::RenderedDiffData;
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT,
@@ -113,13 +116,21 @@ pub enum DiffSource {
 }
 
 /// Active Diff view rendered over the editor area when inspecting a Git change.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ActiveDiffView {
     pub repo_root: PathBuf,
     pub repo_name: String,
     pub rel_path: String,
     pub source: DiffSource,
     pub diff: ParsedDiff,
+    /// Precomputed syntax + inline word-diff highlight rows built on the background thread.
+    pub rendered: Option<Arc<RenderedDiffData>>,
+    /// Currently focused difference hunk index (`0..hunks.len()`).
+    pub active_hunk: Option<usize>,
+    /// Fold block IDs manually expanded by the user when `diff_collapse_unchanged` is active.
+    pub expanded_folds: HashSet<usize>,
+    pub sbs_scroll: UniformListScrollHandle,
+    pub uni_scroll: UniformListScrollHandle,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -129,6 +140,10 @@ pub struct GitState {
     pub side_tool: CodeSideTool,
     pub commit_tab: CommitPanelTab,
     pub diff_mode: DiffViewMode,
+    /// Whether unchanged context blocks are collapsed into clickable fold bars (IDEA Collapse Unchanged).
+    pub diff_collapse_unchanged: bool,
+    /// Whether whitespace-only differences are ignored (`git diff -w`).
+    pub diff_ignore_whitespace: bool,
 
     pub repos: Vec<GitRepoInfo>,
     pub snapshots: Vec<GitRepoSnapshot>,
@@ -240,6 +255,8 @@ impl GitState {
             side_tool: CodeSideTool::Project,
             commit_tab: CommitPanelTab::Commit,
             diff_mode: DiffViewMode::SideBySide,
+            diff_collapse_unchanged: false,
+            diff_ignore_whitespace: false,
             repos: Vec::new(),
             snapshots: Vec::new(),
             active_repo_root: None,

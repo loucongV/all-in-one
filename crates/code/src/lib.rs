@@ -26,9 +26,10 @@ pub use build::{
 };
 pub use endpoints::{EndpointEntry, EndpointFramework, EndpointIndex, HttpMethod};
 pub use git::{
-    DiffLineKind, GitBranchItem, GitBranchSummary, GitChangeEntry, GitCommitEntry, GitCommitFile,
-    GitFileKind, GitRepoInfo, GitRepoSnapshot, GitStashEntry, ParsedDiff, SideBySideCell,
-    SideBySideRow, UnifiedDiffRow, discover_git_repos, parse_unified_diff,
+    DiffHunk, DiffHunkKind, DiffLineKind, DiffOptions, GitBranchItem, GitBranchSummary,
+    GitChangeEntry, GitCommitEntry, GitCommitFile, GitFileKind, GitRepoInfo, GitRepoSnapshot,
+    GitStashEntry, ParsedDiff, SideBySideCell, SideBySideRow, UnifiedDiffRow,
+    compute_inline_diff_ranges, discover_git_repos, parse_unified_diff, revert_hunk_in_text,
 };
 pub use implementations::{
     GutterNavDirection, GutterNavMarker, find_implementations_in_workspace,
