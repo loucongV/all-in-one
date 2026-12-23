@@ -413,15 +413,27 @@ impl AioApp {
         let settings_active = self.domain == DomainTab::Settings;
 
         div()
+            .relative()
             .w(px(RAIL_WIDTH))
             .flex_shrink_0()
             .h_full()
             .bg(c(BG_CHROME))
-            .py_2()
+            .pt(px(3.0))
+            .pb_2()
             .flex()
             .flex_col()
             .items_center()
             .justify_between()
+            .child(
+                // Subtle inset vertical hairline anchoring the 46px rail without harsh T-junctions
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .bottom(px(8.0))
+                    .right_0()
+                    .w_px()
+                    .bg(c(BORDER_SUBTLE)),
+            )
             .child(
                 div()
                     .flex()

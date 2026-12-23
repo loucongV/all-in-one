@@ -13,8 +13,8 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
+    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
 };
 use crate::ui::{
     BadgeTone, badge, ghost_pill_trigger, menu_danger_row, menu_divider, menu_item_row, menu_label,
@@ -63,10 +63,10 @@ impl AioApp {
             .panel()
             .overflow_hidden()
             .child(
-                // Sidebar header: crisp Chinese heading + subtle count + borderless '+' trigger
+                // Sidebar header: aligned with the 40px SUBBAR_HEIGHT baseline (center y=20px)
                 div()
                     .px_3()
-                    .h(px(34.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -110,11 +110,12 @@ impl AioApp {
                     .flex_1()
                     .id("workspace-tree-scroll")
                     .overflow_y_scroll()
-                    .px_2()
-                    .py_2()
+                    .px_2p5()
+                    .pt_0p5()
+                    .pb_2()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_2p5()
                     .when(projects.is_empty(), |d| {
                         d.child(
                             div()
@@ -352,15 +353,12 @@ impl AioApp {
                             )
                             .when(expanded, |d| {
                                 d.child(
-                                    // Indented Sessions under this Workspace
+                                    // Cleanly indented sessions under this workspace (no stiff guide line next to floating cards)
                                     div()
-                                        .ml_3()
                                         .pl_2p5()
-                                        .border_l_1()
-                                        .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .flex_col()
-                                        .gap_0p5()
+                                        .gap_1()
                                         .when(sessions.is_empty(), |inner| {
                                             inner.child(
                                                 div()

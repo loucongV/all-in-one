@@ -360,7 +360,7 @@ impl AioApp {
             .flex_col()
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .px_3()
                     .flex_shrink_0()
                     .flex()
