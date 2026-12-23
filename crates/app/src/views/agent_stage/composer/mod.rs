@@ -620,7 +620,6 @@ impl AioApp {
             quota_state.poll_interval_secs,
         );
         let has_quota = !quota_buckets.is_empty();
-        let refresh_project = project_id.map(str::to_owned);
 
         div()
             .flex_shrink_0()
@@ -710,38 +709,6 @@ impl AioApp {
                         .child("配额探测中…"),
                 )
             })
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id_prefix}-telemetry-refresh")))
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                    .tooltip(tip(if quota_state.probing {
-                        "正在刷新账号配额…"
-                    } else {
-                        "立即刷新账号配额（全局同步 · 每 3 分钟自动轮询）"
-                    }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.service
-                            .refresh_quota_for_scope(kind, refresh_project.as_deref(), true);
-                        cx.notify();
-                    }))
-                    .child(
-                        icon(IconName::RefreshCw, 10.5).text_color(c(if quota_state.probing {
-                            ACCENT_BLUE
-                        } else {
-                            TEXT_MUTED
-                        })),
-                    ),
-            )
     }
 }
 
