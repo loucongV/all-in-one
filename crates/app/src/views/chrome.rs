@@ -198,7 +198,7 @@ impl AioApp {
                                 .tooltip(tip(if is_light {
                                     "切换深色主题 · Graphite Dark"
                                 } else {
-                                    "切换亮色主题 · Warm Paper"
+                                    "切换亮色主题 · Pure Light"
                                 }))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, cx| {

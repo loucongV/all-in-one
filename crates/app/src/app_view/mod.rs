@@ -2378,7 +2378,7 @@ impl AioApp {
         });
         let label = match mode {
             aio_workbench::UiThemeMode::Dark => "深色主题 · Graphite Dark",
-            aio_workbench::UiThemeMode::Light => "亮色主题 · Warm Paper",
+            aio_workbench::UiThemeMode::Light => "亮色主题 · Pure Light",
         };
         self.show_toast(label, cx);
         cx.notify();

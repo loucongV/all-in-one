@@ -27,13 +27,13 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 - **High-Contrast CTA**: Light Mist `#E8EAF0` fill with `#131417` ink text
 - **Code & Diff**: Refined Islands Dark syntax + calm blue/green/rose IDEA diff bands
 
-### Warm Paper Light (Editorial Craft)
-- **Surfaces**: Warm Ivory Canvas `#FAF8F4` → Chrome `#F2EFE7` → Panel/Sidebar `#F5F2EA` → Input `#FFFFFF` → Elevated Card `#FFFFFF` → Hover `#EAE5DB` → Active Pill `#E2DCD0`
-- **Borders**: Hairline Warm Subtle `#D6D0C4` / Strong `#B8B0A2`
-- **Text**: Deep Ink `#141312` / Secondary `#3D3B36` (~10:1) / Muted `#605C55` (~6:1, WCAG AA+)
-- **Restrained Accents**: Editorial Blue `#1E56B8`, Forest Mint `#186E48`, Burnt Amber `#9A5804`, Crimson Ink `#B82E37`
-- **High-Contrast CTA**: Pure Charcoal `#1C1C1B` fill with `#FAF8F4` warm white text
-- **Code & Diff**: Islands Light syntax (`#FCFBF8` canvas) + crisp ice-blue/mint/blush IDEA light diff bands
+### Pure Light (Clean Neutral — ChatGPT Desktop Inspired)
+- **Surfaces**: Pure Airy White Canvas `#FFFFFF` → Chrome `#F7F7F8` → Panel/Sidebar `#F9F9FA` → Input `#FFFFFF` → Elevated Card `#FFFFFF` → Hover `#EFEFF1` → Active Pill `#E9E9EC`
+- **Borders**: Hairline Neutral Zinc Subtle `#E4E4E7` / Strong `#D1D1D6`
+- **Text**: Deep Obsidian `#0D0D0D` / Secondary `#4B4B52` (~8.6:1) / Muted `#6B6B76` (~5.3:1, WCAG AA+)
+- **Restrained Accents**: Modern Blue `#2563EB`, Clean Emerald `#10A37F`, Burnt Amber `#B45309`, Pure Red `#DC2626`
+- **High-Contrast CTA**: Pure Obsidian `#0D0D0D` fill with `#FFFFFF` text
+- **Code & Diff**: Pure White syntax (`#FFFFFF` canvas) + crisp blue/emerald/rose IDEA light diff bands
 
 ### Embedded Terminal Invariant
 - Interactive PTY surfaces (Terminal & SSH) remain deep charcoal (`#131417`) in both themes so standard ANSI escape colors remain legible and never wash out on light surfaces.

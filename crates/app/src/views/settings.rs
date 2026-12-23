@@ -1552,7 +1552,7 @@ impl AioApp {
                         div()
                             .text_size(fs(12.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("在冷石墨深色与暖纸张亮色之间自由切换，并微调全局界面文字缩放"),
+                            .child("在冷石墨深色与纯净中性亮色之间自由切换，并微调全局界面文字缩放"),
                     ),
             )
             .child(
@@ -1612,17 +1612,17 @@ impl AioApp {
                                 "theme-swatch-light",
                                 aio_workbench::UiThemeMode::Light,
                                 "亮色",
-                                "Warm Paper",
-                                "暖象牙纸张表面 · 炭黑强对比操作键，日间阅读更舒缓",
-                                0xFAF8F4,
-                                0xF5F2EA,
+                                "Pure Light",
+                                "纯白通透画布 · 中性灰侧栏与纯黑主按钮，零色偏更清爽",
                                 0xFFFFFF,
-                                0xD6D0C4,
-                                0x1C1C1B,
-                                0xFAF8F4,
-                                0x186E48,
-                                0x141312,
-                                0x605C55,
+                                0xF7F7F8,
+                                0xFFFFFF,
+                                0xE4E4E7,
+                                0x0D0D0D,
+                                0xFFFFFF,
+                                0x10A37F,
+                                0x0D0D0D,
+                                0x6B6B76,
                                 cx,
                             )),
                     )

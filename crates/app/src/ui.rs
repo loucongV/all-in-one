@@ -27,14 +27,14 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
         vec![
             BoxShadow {
-                color: hsla(0.08, 0.12, 0.12, 0.08),
+                color: hsla(0.0, 0.0, 0.0, 0.08),
                 offset: point(px(0.0), px(6.0)),
                 blur_radius: px(20.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(0.08, 0.12, 0.12, 0.05),
+                color: hsla(0.0, 0.0, 0.0, 0.04),
                 offset: point(px(0.0), px(1.0)),
                 blur_radius: px(3.0),
                 spread_radius: px(0.0),
@@ -56,7 +56,7 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
 pub fn modal_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
         vec![BoxShadow {
-            color: hsla(0.08, 0.12, 0.10, 0.16),
+            color: hsla(0.0, 0.0, 0.0, 0.14),
             offset: point(px(0.0), px(14.0)),
             blur_radius: px(36.0),
             spread_radius: px(0.0),
@@ -78,14 +78,14 @@ pub fn card_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
         vec![
             BoxShadow {
-                color: hsla(0.08, 0.14, 0.12, 0.06),
+                color: hsla(0.0, 0.0, 0.0, 0.06),
                 offset: point(px(0.0), px(4.0)),
                 blur_radius: px(16.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
             BoxShadow {
-                color: hsla(0.08, 0.12, 0.12, 0.03),
+                color: hsla(0.0, 0.0, 0.0, 0.03),
                 offset: point(px(0.0), px(1.0)),
                 blur_radius: px(2.0),
                 spread_radius: px(0.0),

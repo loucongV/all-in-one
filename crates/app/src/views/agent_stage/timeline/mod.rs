@@ -203,12 +203,16 @@ impl AioApp {
                         .py_2p5()
                         .rounded_2xl()
                         .bg(if crate::theme::is_light_theme() {
-                            c(crate::theme::BG_ACTIVE)
+                            c(BG_HOVER)
                         } else {
                             c(BG_CARD)
                         })
                         .border_1()
-                        .border_color(c(BORDER_SUBTLE))
+                        .border_color(if crate::theme::is_light_theme() {
+                            c(BG_HOVER)
+                        } else {
+                            c(BORDER_SUBTLE)
+                        })
                         .flex()
                         .flex_col()
                         .gap_2()

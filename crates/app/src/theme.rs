@@ -302,123 +302,124 @@ const DARK_PALETTE: [u32; TOKEN_COUNT] = [
     0x21242C, // DIFF_FOLD_ROW_BG
 ];
 
-/// Warm Paper Light — inspired by Editorial Craft (Quire / Claude) + JetBrains Islands Light.
-/// Tuned for crisp WCAG AA+ legibility across all 10px–16px UI surfaces and hairlines.
+/// Pure Light — inspired by ChatGPT Desktop & IntelliJ New UI Light.
+/// Pure airy white canvas (`#FFFFFF`) paired with crisp neutral zinc chrome (`#F7F7F8` / `#F9F9FA`),
+/// zero yellow/warm cast, obsidian CTA (`#0D0D0D`), and WCAG AA+ neutral ink contrast.
 const LIGHT_PALETTE: [u32; TOKEN_COUNT] = [
     // 0..7 Surfaces
-    0xFAF8F4, // BG_CANVAS (warm ivory paper)
-    0xF2EFE7, // BG_CHROME
-    0xF5F2EA, // BG_PANEL (sidebar)
-    0xFFFFFF, // BG_CARD (crisp paper card)
+    0xFFFFFF, // BG_CANVAS (pure airy white)
+    0xF7F7F8, // BG_CHROME (titlebar, left rail, status bar)
+    0xF9F9FA, // BG_PANEL (sidebar & secondary panels)
+    0xFFFFFF, // BG_CARD (composer, elevated cards, popovers)
     0xFFFFFF, // BG_INPUT
-    0xEAE5DB, // BG_HOVER
-    0xE2DCD0, // BG_ACTIVE (crisp warm stone pill)
-    // 7..10 Monochrome CTA (Quire signature charcoal)
-    0x1C1C1B, // CTA_BG
-    0x2E2E2C, // CTA_HOVER
-    0xFAF8F4, // CTA_FG
-    // 10..12 Borders (clearly legible architectural hairlines)
-    0xD6D0C4, // BORDER_SUBTLE
-    0xB8B0A2, // BORDER_STRONG
-    // 12..16 Typography (high-contrast editorial ink — all >= WCAG AA on warm paper)
-    0x141312, // TEXT_PRIMARY (deep ink, ~17:1)
-    0x3D3B36, // TEXT_SECONDARY (crisp charcoal-slate, ~10:1)
-    0x605C55, // TEXT_MUTED (readable warm slate, ~6:1)
-    0xFAF8F4, // TEXT_ON_PRIMARY
-    // 16..34 Accents (deepened for crisp legibility on warm paper)
-    0x1E56B8, // ACCENT_BLUE
-    0xE5EEFB, // ACCENT_BLUE_BG
-    0xAECAF4, // ACCENT_BLUE_BORDER
-    0x164392, // ACCENT_BLUE_TEXT
-    0x186E48, // ACCENT_GREEN
-    0xE3F3EB, // ACCENT_GREEN_BG
-    0xA4D6BD, // ACCENT_GREEN_BORDER
-    0x135939, // ACCENT_GREEN_TEXT
-    0x9A5804, // ACCENT_AMBER (rich burnt amber, >5.8:1)
-    0xFAF0D7, // ACCENT_AMBER_BG
-    0xDFBE78, // ACCENT_AMBER_BORDER
-    0xB82E37, // ACCENT_RED
-    0xFBE6E8, // ACCENT_RED_BG
-    0xE8AFB4, // ACCENT_RED_BORDER
-    0x992028, // ACCENT_RED_TEXT
-    0x5E38B8, // ACCENT_PURPLE
-    0xEFEAFD, // ACCENT_PURPLE_BG
-    0xCBBBF2, // ACCENT_PURPLE_BORDER
-    // 34..46 Editor Surfaces (Islands Light on warm ivory)
-    0xFCFBF8, // EDITOR_BG
-    0xF6F3EC, // EDITOR_GUTTER_BG
-    0xEFECE3, // EDITOR_ACTIVE_LINE
-    0x1F1E1B, // EDITOR_FG
-    0x141312, // EDITOR_FG_STRONG
-    0x1C1B19, // EDITOR_CARET
-    0x7D786E, // EDITOR_LINE_NUMBER
-    0x3D3B36, // EDITOR_ACTIVE_LINE_NUMBER
-    0xCFC9BD, // EDITOR_INVISIBLE
-    0xC4DCF9, // EDITOR_SELECTION
-    0x1A52B8, // EDITOR_LINK
-    0x143F91, // EDITOR_LINK_HOVER
+    0xEFEFF1, // BG_HOVER
+    0xE9E9EC, // BG_ACTIVE (clean neutral selection pill)
+    // 7..10 Monochrome CTA (ChatGPT signature obsidian)
+    0x0D0D0D, // CTA_BG
+    0x27272A, // CTA_HOVER
+    0xFFFFFF, // CTA_FG
+    // 10..12 Borders (crisp neutral zinc hairlines)
+    0xE4E4E7, // BORDER_SUBTLE
+    0xD1D1D6, // BORDER_STRONG
+    // 12..16 Typography (pure neutral ink — zero brown/yellow cast)
+    0x0D0D0D, // TEXT_PRIMARY (~19.5:1 on white)
+    0x4B4B52, // TEXT_SECONDARY (~8.6:1 on white)
+    0x6B6B76, // TEXT_MUTED (~5.3:1 on white, WCAG AA+)
+    0xFFFFFF, // TEXT_ON_PRIMARY
+    // 16..34 Accents (clean modern palette on pure white)
+    0x2563EB, // ACCENT_BLUE
+    0xEFF6FF, // ACCENT_BLUE_BG
+    0xBFDBFE, // ACCENT_BLUE_BORDER
+    0x1D4ED8, // ACCENT_BLUE_TEXT
+    0x10A37F, // ACCENT_GREEN (clean emerald)
+    0xECFDF5, // ACCENT_GREEN_BG
+    0xA7F3D0, // ACCENT_GREEN_BORDER
+    0x047857, // ACCENT_GREEN_TEXT
+    0xB45309, // ACCENT_AMBER
+    0xFEF3C7, // ACCENT_AMBER_BG
+    0xFDE68A, // ACCENT_AMBER_BORDER
+    0xDC2626, // ACCENT_RED
+    0xFEF2F2, // ACCENT_RED_BG
+    0xFECACA, // ACCENT_RED_BORDER
+    0xB91C1C, // ACCENT_RED_TEXT
+    0x7C3AED, // ACCENT_PURPLE
+    0xF5F3FF, // ACCENT_PURPLE_BG
+    0xDDD6FE, // ACCENT_PURPLE_BORDER
+    // 34..46 Editor Surfaces (Pure Light / GitHub + IntelliJ Light)
+    0xFFFFFF, // EDITOR_BG
+    0xFAFAFB, // EDITOR_GUTTER_BG
+    0xF4F6FA, // EDITOR_ACTIVE_LINE
+    0x1F2328, // EDITOR_FG
+    0x0D0D0D, // EDITOR_FG_STRONG
+    0x0D0D0D, // EDITOR_CARET
+    0x8C959F, // EDITOR_LINE_NUMBER
+    0x24292F, // EDITOR_ACTIVE_LINE_NUMBER
+    0xD8DEE4, // EDITOR_INVISIBLE
+    0xD0E4FF, // EDITOR_SELECTION
+    0x2563EB, // EDITOR_LINK
+    0x1D4ED8, // EDITOR_LINK_HOVER
     // 46..64 Syntax (JetBrains Light / Islands Light)
     0x0033B3, // SYN_KEYWORD
     0x067D17, // SYN_STRING
     0x0037A6, // SYN_ESCAPE
     0x264EFF, // SYN_REGEXP
     0x1750EB, // SYN_NUMBER
-    0x1C1B19, // SYN_TYPE
+    0x1F2328, // SYN_TYPE
     0x00627A, // SYN_FUNCTION
-    0x1C1B19, // SYN_FUNCTION_CALL
+    0x1F2328, // SYN_FUNCTION_CALL
     0x8C7300, // SYN_ANNOTATION
     0x871094, // SYN_PROPERTY
     0x871094, // SYN_CONSTANT
     0x5A3E99, // SYN_BUILTIN
     0x7A2E7A, // SYN_SELF
-    0x6F6C63, // SYN_COMMENT
-    0x566D56, // SYN_DOC_COMMENT
+    0x6E7781, // SYN_COMMENT
+    0x57755C, // SYN_DOC_COMMENT
     0x0033B3, // SYN_TAG
-    0x242320, // SYN_VARIABLE
-    0x3A3834, // SYN_PUNCT
+    0x1F2328, // SYN_VARIABLE
+    0x3B4048, // SYN_PUNCT
     // 64..90 Project Tree
-    0xE6EEF9, // TREE_ROW_SELECTED_BG
-    0xF5EFE2, // TREE_ROW_EXCLUDED_BG
-    0xEDE5D4, // TREE_ROW_EXCLUDED_HOVER_BG
+    0xE8F0FE, // TREE_ROW_SELECTED_BG
+    0xF6F1E6, // TREE_ROW_EXCLUDED_BG
+    0xEEE7D8, // TREE_ROW_EXCLUDED_HOVER_BG
     0x8C622B, // TREE_TEXT_EXCLUDED
-    0x8A6332, // TREE_TEXT_DOTFILE
-    0x1C1B19, // TREE_TEXT_MODULE
-    0x2E2C28, // TREE_TEXT_NORMAL
-    0x78736A, // TREE_DIR_NORMAL
-    0x5C5953, // TREE_DIR_MODULE
-    0x2563C8, // TREE_DIR_MODULE_BADGE
-    0x2563C8, // TREE_DIR_SOURCE_ROOT
-    0x257A54, // TREE_DIR_TEST_ROOT
-    0x78736A, // TREE_DIR_RESOURCES_ROOT
-    0xA87616, // TREE_DIR_RESOURCES_BADGE
+    0x6E7781, // TREE_TEXT_DOTFILE
+    0x0D0D0D, // TREE_TEXT_MODULE
+    0x24292F, // TREE_TEXT_NORMAL
+    0x6E7781, // TREE_DIR_NORMAL
+    0x4B5563, // TREE_DIR_MODULE
+    0x2563EB, // TREE_DIR_MODULE_BADGE
+    0x2563EB, // TREE_DIR_SOURCE_ROOT
+    0x10A37F, // TREE_DIR_TEST_ROOT
+    0x6E7781, // TREE_DIR_RESOURCES_ROOT
+    0xB45309, // TREE_DIR_RESOURCES_BADGE
     0x9C6B28, // TREE_DIR_EXCLUDED
-    0x2563C8, // TREE_FILE_MAVEN
-    0x257A54, // TREE_FILE_SPRING_CONFIG
-    0x2563C8, // TREE_FILE_JVM
-    0xB85C14, // TREE_FILE_MARKUP
-    0x157B96, // TREE_FILE_GO
-    0xB44C1E, // TREE_FILE_RUST
-    0x2563C8, // TREE_FILE_JS_TS
+    0x2563EB, // TREE_FILE_MAVEN
+    0x10A37F, // TREE_FILE_SPRING_CONFIG
+    0x2563EB, // TREE_FILE_JVM
+    0xC25E00, // TREE_FILE_MARKUP
+    0x0284C7, // TREE_FILE_GO
+    0xC2410C, // TREE_FILE_RUST
+    0x2563EB, // TREE_FILE_JS_TS
     0x1D65A6, // TREE_FILE_PYTHON
-    0x871094, // TREE_FILE_DATA
-    0x2563C8, // TREE_FILE_IMAGE
-    0x5C5953, // TREE_FILE_TEXT
-    // 90..105 IDEA Diff Light
-    0xE1ECF9, // DIFF_MOD_LINE_BG
-    0xB8D5F5, // DIFF_MOD_INLINE_BG
-    0xD4E4F7, // DIFF_MOD_GUTTER_BG
-    0x3B7DDD, // DIFF_MOD_ACCENT
-    0xE3F3E7, // DIFF_ADD_LINE_BG
-    0xBBE2C4, // DIFF_ADD_INLINE_BG
-    0xD3ECDA, // DIFF_ADD_GUTTER_BG
-    0x2E8F5B, // DIFF_ADD_ACCENT
-    0xF8E6E8, // DIFF_DEL_LINE_BG
-    0xECC2C7, // DIFF_DEL_INLINE_BG
-    0xF2D7DB, // DIFF_DEL_GUTTER_BG
-    0xC84B55, // DIFF_DEL_ACCENT
-    0xF2EFE9, // DIFF_EMPTY_SLOT_BG
-    0xEFECE5, // DIFF_SPINE_BG
-    0xEBE7DE, // DIFF_FOLD_ROW_BG
+    0x7C3AED, // TREE_FILE_DATA
+    0x2563EB, // TREE_FILE_IMAGE
+    0x4B5563, // TREE_FILE_TEXT
+    // 90..105 IDEA Diff Light (crisp neutral tones on pure white)
+    0xE6F0FC, // DIFF_MOD_LINE_BG
+    0xBED8F8, // DIFF_MOD_INLINE_BG
+    0xDAE8FA, // DIFF_MOD_GUTTER_BG
+    0x2563EB, // DIFF_MOD_ACCENT
+    0xE6F7ED, // DIFF_ADD_LINE_BG
+    0xBCEAD0, // DIFF_ADD_INLINE_BG
+    0xD7F2E2, // DIFF_ADD_GUTTER_BG
+    0x10A37F, // DIFF_ADD_ACCENT
+    0xFCEBEC, // DIFF_DEL_LINE_BG
+    0xF7C6CA, // DIFF_DEL_INLINE_BG
+    0xF9DCE0, // DIFF_DEL_GUTTER_BG
+    0xDC2626, // DIFF_DEL_ACCENT
+    0xF6F6F8, // DIFF_EMPTY_SLOT_BG
+    0xF3F4F6, // DIFF_SPINE_BG
+    0xEFF1F5, // DIFF_FOLD_ROW_BG
 ];
 
 #[inline]
@@ -514,8 +515,8 @@ pub fn apply_input_theme(theme: &mut Theme) {
     theme.colors.list_active_border = c(BORDER_STRONG);
     theme.colors.link = c(ACCENT_BLUE);
     theme.colors.link_hover = c(ACCENT_BLUE_TEXT);
-    theme.colors.scrollbar_thumb = if light { c(0xBEB7AA) } else { c(0x3A3E4A) };
-    theme.colors.scrollbar_thumb_hover = if light { c(0x9E9688) } else { c(0x525766) };
+    theme.colors.scrollbar_thumb = if light { c(0xD4D4D8) } else { c(0x3A3E4A) };
+    theme.colors.scrollbar_thumb_hover = if light { c(0xA1A1AA) } else { c(0x525766) };
 }
 
 /// Atomically switches the entire app (`theme.rs` tokens + `gpui_component::Theme` +
@@ -1004,9 +1005,9 @@ mod tests {
         set_active_theme_mode_raw(UiThemeMode::Dark);
 
         assert_eq!(dark_canvas, 0x111215);
-        assert_eq!(light_canvas, 0xFAF8F4);
+        assert_eq!(light_canvas, 0xFFFFFF);
         assert_ne!(dark_cta, light_cta);
-        assert_eq!(light_cta, 0x1C1C1B);
+        assert_eq!(light_cta, 0x0D0D0D);
     }
 
     #[test]
