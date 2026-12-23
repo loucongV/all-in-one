@@ -13,12 +13,12 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL, BORDER_SUBTLE,
-    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color, tip,
+    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
 };
 use crate::ui::{
-    BadgeTone, badge, menu_danger_row, menu_divider, menu_item_row, menu_label, menu_panel,
-    primary_cta_pill,
+    BadgeTone, badge, ghost_pill_trigger, menu_danger_row, menu_divider, menu_item_row, menu_label,
+    menu_panel, sidebar_selectable_row,
 };
 
 type DismissFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
@@ -51,7 +51,6 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let projects = self.service.list_projects();
-        let multiple = self.service.agent_settings().enabled().count() > 1;
         let archived_total = self
             .service
             .list_sessions(None)
@@ -64,7 +63,7 @@ impl AioApp {
             .panel()
             .overflow_hidden()
             .child(
-                // Sidebar header
+                // Sidebar header: crisp Chinese heading + subtle count + borderless '+' trigger
                 div()
                     .px_3()
                     .h(px(SUBBAR_HEIGHT))
@@ -77,14 +76,13 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
                                 div()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(crate::theme::text_micro())
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("WORKSPACES"),
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("工作区"),
                             )
                             .when(!projects.is_empty(), |d| {
                                 d.child(
@@ -97,13 +95,15 @@ impl AioApp {
                             }),
                     )
                     .child(
-                        primary_cta_pill("open-add-project-modal")
+                        ghost_pill_trigger("open-add-project-modal", false)
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .justify_center()
                             .tooltip(tip("添加项目"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
-                            .child(icon(IconName::Plus, 12.5).text_color(c(crate::theme::CTA_FG)))
-                            .child("添加"),
+                            .child(icon(IconName::Plus, 15.0).text_color(c(TEXT_SECONDARY))),
                     ),
             )
             .child(
@@ -246,89 +246,109 @@ impl AioApp {
                                                         c(TEXT_SECONDARY)
                                                     })
                                                     .child(proj.name),
-                                            )
+                                            ),
+                                    )
+                                    .child(
+                                        // Right slot: quiet right-aligned session count at rest;
+                                        // reveals '+' and '⋯' actions cleanly on hover.
+                                        div()
+                                            .relative()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
                                             .when(sess_count > 0, |d| {
                                                 d.child(
                                                     div()
+                                                        .pr_1()
                                                         .font_family("JetBrains Mono")
                                                         .text_size(crate::theme::text_micro())
                                                         .text_color(c(TEXT_MUTED))
+                                                        .group_hover(proj_group.clone(), |s| {
+                                                            s.opacity(0.0)
+                                                        })
                                                         .child(format!("{sess_count}")),
                                                 )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_0p5()
-                                            .opacity(0.0)
-                                            .group_hover(proj_group, |s| s.opacity(1.0))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
                                             })
                                             .child(
                                                 div()
-                                                    .id(SharedString::from(format!(
-                                                        "proj-new-{}",
-                                                        proj.id
-                                                    )))
-                                                    .w(px(22.0))
-                                                    .h(px(22.0))
-                                                    .rounded_sm()
+                                                    .absolute()
+                                                    .right_0()
                                                     .flex()
                                                     .items_center()
-                                                    .justify_center()
-                                                    .hover(|s| s.bg(c(BG_CARD)))
-                                                    .tooltip(tip("新建会话"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
+                                                    .gap_0p5()
+                                                    .opacity(0.0)
+                                                    .group_hover(proj_group, |s| s.opacity(1.0))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
                                                             cx.stop_propagation();
-                                                            this.open_new_session_modal(
-                                                                pid_new.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
                                                         },
-                                                    ))
-                                                    .child(
-                                                        icon(IconName::Plus, 12.0)
-                                                            .text_color(c(TEXT_SECONDARY)),
-                                                    ),
-                                            )
-                                            .child(
-                                                Popover::new(SharedString::from(format!(
-                                                    "proj-pop-{}",
-                                                    proj.id
-                                                )))
-                                                .anchor(Anchor::TopRight)
-                                                .appearance(false)
-                                                .trigger(
-                                                    Button::new(SharedString::from(format!(
-                                                        "proj-more-btn-{}",
-                                                        proj.id
-                                                    )))
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(IconName::Ellipsis)
-                                                    .tooltip("更多操作"),
-                                                )
-                                                .content(move |_, _, cx| {
-                                                    let pop = cx.entity();
-                                                    let dismiss: DismissFn =
-                                                        Rc::new(move |window, cx| {
-                                                            pop.update(cx, |st, cx| {
-                                                                st.dismiss(window, cx);
-                                                            });
-                                                        });
-                                                    build_project_menu_panel(
-                                                        "pop",
-                                                        pid_menu.clone(),
-                                                        proj_root_copy.clone(),
-                                                        app_for_menu.clone(),
-                                                        dismiss,
                                                     )
-                                                }),
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "proj-new-{}",
+                                                                proj.id
+                                                            )))
+                                                            .w(px(22.0))
+                                                            .h(px(22.0))
+                                                            .rounded(px(RADIUS_SM))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .hover(|s| s.bg(c(BG_CARD)))
+                                                            .tooltip(tip("新建会话"))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_new_session_modal(
+                                                                        pid_new.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                icon(IconName::Plus, 13.0)
+                                                                    .text_color(c(TEXT_SECONDARY)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        Popover::new(SharedString::from(format!(
+                                                            "proj-pop-{}",
+                                                            proj.id
+                                                        )))
+                                                        .anchor(Anchor::TopRight)
+                                                        .appearance(false)
+                                                        .trigger(
+                                                            Button::new(SharedString::from(
+                                                                format!(
+                                                                    "proj-more-btn-{}",
+                                                                    proj.id
+                                                                ),
+                                                            ))
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(IconName::Ellipsis)
+                                                            .tooltip("更多操作"),
+                                                        )
+                                                        .content(move |_, _, cx| {
+                                                            let pop = cx.entity();
+                                                            let dismiss: DismissFn =
+                                                                Rc::new(move |window, cx| {
+                                                                    pop.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx);
+                                                                    });
+                                                                });
+                                                            build_project_menu_panel(
+                                                                "pop",
+                                                                pid_menu.clone(),
+                                                                proj_root_copy.clone(),
+                                                                app_for_menu.clone(),
+                                                                dismiss,
+                                                            )
+                                                        }),
+                                                    ),
                                             ),
                                     ),
                             )
@@ -387,36 +407,29 @@ impl AioApp {
                                             let is_archived = sess.archived;
                                             let app_sess = app_for_sess.clone();
                                             let wt_branch = sess.worktree_branch.clone();
+                                            let show_live_dot = !matches!(
+                                                sess.status,
+                                                aio_workbench::SessionStatus::Idle
+                                            );
                                             let sess_group =
                                                 SharedString::from(format!("sess-row-{}", sess.id));
 
-                                            div()
-                                                .id(SharedString::from(format!(
+                                            sidebar_selectable_row(
+                                                SharedString::from(format!(
                                                     "tree-sess-{}",
                                                     sess.id
-                                                )))
+                                                )),
+                                                selected,
+                                            )
                                                 .group(sess_group.clone())
-                                                .h(px(32.0))
+                                                .min_h(px(34.0))
                                                 .pl_2()
                                                 .pr(px(5.0))
-                                                .rounded_lg()
-                                                .cursor_pointer()
-                                                .bg(if selected {
-                                                    c(crate::theme::BG_ACTIVE)
-                                                } else {
-                                                    c(BG_PANEL)
-                                                })
-                                                .hover(|s| {
-                                                    s.bg(if selected {
-                                                        c(crate::theme::BG_ACTIVE)
-                                                    } else {
-                                                        c(BG_HOVER)
-                                                    })
-                                                })
+                                                .py_1p5()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap_1()
+                                                .gap_1p5()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.selected_project_id =
                                                         Some(pid_sess.clone());
@@ -454,114 +467,160 @@ impl AioApp {
                                                         .min_w_0()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1p5()
+                                                        .gap_2()
                                                         .child(
+                                                            // Clean Agent icon; status dot illuminates only on active/attention states
                                                             div()
+                                                                .relative()
+                                                                .w(px(16.0))
+                                                                .h(px(16.0))
                                                                 .flex_shrink_0()
-                                                                .w(px(6.0))
-                                                                .h(px(6.0))
-                                                                .rounded_full()
-                                                                .bg(status_color(sess.status)),
-                                                        )
-                                                        .when(multiple, |d| {
-                                                            d.child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .px_1p5()
-                                                                    .py(px(1.0))
-                                                                    .rounded(px(crate::theme::RADIUS_SM))
-                                                                    .bg(c(BG_CARD))
-                                                                    .text_size(
-                                                                        crate::theme::text_micro(),
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .child(agent_icon(
+                                                                    sess.agent_kind,
+                                                                    14.5,
+                                                                ))
+                                                                .when(show_live_dot, |d| {
+                                                                    d.child(
+                                                                        div()
+                                                                            .absolute()
+                                                                            .bottom(px(-1.0))
+                                                                            .right(px(-1.0))
+                                                                            .w(px(6.0))
+                                                                            .h(px(6.0))
+                                                                            .rounded_full()
+                                                                            .bg(status_color(
+                                                                                sess.status,
+                                                                            )),
                                                                     )
-                                                                    .text_color(c(TEXT_SECONDARY))
-                                                                    .child(sess.agent_kind.name()),
-                                                            )
-                                                        })
-                                                        .when(is_pinned, |d| {
-                                                            d.child(
-                                                                icon(IconName::Pin, 11.0)
-                                                                    .flex_shrink_0()
-                                                                    .text_color(c(TEXT_MUTED)),
-                                                            )
-                                                        })
+                                                                }),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .flex_1()
-                                                                .min_w(px(52.0))
-                                                                .truncate()
-                                                                .text_size(crate::theme::text_ui())
-                                                                .font_weight(if selected {
-                                                                    gpui::FontWeight::MEDIUM
-                                                                } else {
-                                                                    gpui::FontWeight::NORMAL
-                                                                })
-                                                                .text_color(if is_archived {
-                                                                    c(TEXT_MUTED)
-                                                                } else if selected {
-                                                                    c(TEXT_PRIMARY)
-                                                                } else {
-                                                                    c(TEXT_SECONDARY)
-                                                                })
-                                                                .child(sess.title),
-                                                        )
-                                                        .when(is_archived, |d| {
-                                                            d.child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .px_1()
-                                                                    .rounded_sm()
-                                                                    .bg(c(BG_CARD))
-                                                                    .text_size(
-                                                                        crate::theme::text_micro(),
-                                                                    )
-                                                                    .text_color(c(TEXT_MUTED))
-                                                                    .child("归档"),
-                                                            )
-                                                        })
-                                                        .when_some(wt_branch, |d, br| {
-                                                            let br_tip = br.clone();
-                                                            let wt_id = SharedString::from(
-                                                                format!("tree-sess-wt-{}", sess.id),
-                                                            );
-                                                            d.child(
-                                                                div()
-                                                                    .id(wt_id)
-                                                                    .min_w_0()
-                                                                    .max_w(px(160.0))
-                                                                    .px_1p5()
-                                                                    .py(px(1.5))
-                                                                    .rounded(px(crate::theme::RADIUS_SM))
-                                                                    .bg(c(ACCENT_AMBER_BG))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap_0p5()
-                                                                    .text_size(
-                                                                        crate::theme::text_micro(),
-                                                                    )
-                                                                    .text_color(c(ACCENT_AMBER))
-                                                                    .tooltip(move |window, cx| {
-                                                                        Tooltip::new(format!(
-                                                                            "Worktree 分支：{br_tip}"
-                                                                        ))
-                                                                        .build(window, cx)
-                                                                    })
-                                                                    .child(
-                                                                        icon(
-                                                                            IconName::GitBranch,
-                                                                            10.5,
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(1.5))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .min_w_0()
+                                                                        .when(is_pinned, |d| {
+                                                                            d.child(
+                                                                                icon(
+                                                                                    IconName::Pin,
+                                                                                    11.0,
+                                                                                )
+                                                                                .flex_shrink_0()
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                )),
+                                                                            )
+                                                                        })
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .truncate()
+                                                                                .text_size(
+                                                                                    crate::theme::text_ui(
+                                                                                    ),
+                                                                                )
+                                                                                .font_weight(
+                                                                                    if selected {
+                                                                                        gpui::FontWeight::MEDIUM
+                                                                                    } else {
+                                                                                        gpui::FontWeight::NORMAL
+                                                                                    },
+                                                                                )
+                                                                                .text_color(
+                                                                                    if is_archived {
+                                                                                        c(TEXT_MUTED)
+                                                                                    } else if selected
+                                                                                    {
+                                                                                        c(TEXT_PRIMARY)
+                                                                                    } else {
+                                                                                        c(TEXT_SECONDARY)
+                                                                                    },
+                                                                                )
+                                                                                .child(sess.title),
                                                                         )
-                                                                        .flex_shrink_0()
-                                                                        .text_color(c(ACCENT_AMBER)),
-                                                                    )
-                                                                    .child(
+                                                                        .when(is_archived, |d| {
+                                                                            d.child(
+                                                                                div()
+                                                                                    .flex_shrink_0()
+                                                                                    .text_size(
+                                                                                        crate::theme::text_micro(
+                                                                                        ),
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        TEXT_MUTED,
+                                                                                    ))
+                                                                                    .child("已归档"),
+                                                                            )
+                                                                        }),
+                                                                )
+                                                                .when_some(wt_branch, |d, br| {
+                                                                    let br_tip = br.clone();
+                                                                    let wt_id = SharedString::from(
+                                                                        format!(
+                                                                            "tree-sess-wt-{}",
+                                                                            sess.id
+                                                                        ),
+                                                                    );
+                                                                    d.child(
                                                                         div()
+                                                                            .id(wt_id)
                                                                             .min_w_0()
-                                                                            .truncate()
-                                                                            .child(br),
-                                                                    ),
-                                                            )
-                                                        }),
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap_1()
+                                                                            .font_family(
+                                                                                "JetBrains Mono",
+                                                                            )
+                                                                            .text_size(
+                                                                                crate::theme::text_micro(
+                                                                                ),
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_MUTED,
+                                                                            ))
+                                                                            .tooltip(
+                                                                                move |window, cx| {
+                                                                                    Tooltip::new(
+                                                                                        format!(
+                                                                                            "Worktree 分支：{br_tip}"
+                                                                                        ),
+                                                                                    )
+                                                                                    .build(
+                                                                                        window, cx,
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                icon(
+                                                                                    IconName::GitBranch,
+                                                                                    10.5,
+                                                                                )
+                                                                                .flex_shrink_0()
+                                                                                .text_color(c(
+                                                                                    TEXT_MUTED,
+                                                                                )),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .min_w_0()
+                                                                                    .truncate()
+                                                                                    .child(br),
+                                                                            ),
+                                                                    )
+                                                                }),
+                                                        ),
                                                 )
                                                 .child(
                                                     div()
@@ -616,49 +675,29 @@ impl AioApp {
                             })
                     })),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_1p5()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(crate::theme::text_caption())
-                    .text_color(c(TEXT_MUTED))
-                    .child(if archived_total > 0 || self.show_archived_sessions {
-                        div()
-                            .id("sidebar-toggle-archived")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(if self.show_archived_sessions {
-                                c(BG_CARD)
-                            } else {
-                                c(BG_PANEL)
-                            })
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_color(if self.show_archived_sessions {
-                                c(TEXT_PRIMARY)
-                            } else {
-                                c(TEXT_MUTED)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_archived_sessions = !this.show_archived_sessions;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::Archive, 10.0).text_color(c(TEXT_MUTED)))
-                            .child(format!("已归档 · {archived_total}"))
-                            .into_any_element()
-                    } else {
-                        div().child("项目 → 会话").into_any_element()
-                    }),
-            )
+            .when(archived_total > 0 || self.show_archived_sessions, |panel| {
+                panel.child(
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_t_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .child(
+                            ghost_pill_trigger("sidebar-toggle-archived", self.show_archived_sessions)
+                                .h(px(24.0))
+                                .px_2()
+                                .text_size(crate::theme::text_caption())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_archived_sessions = !this.show_archived_sessions;
+                                    cx.notify();
+                                }))
+                                .child(icon(IconName::Archive, 12.0).text_color(c(TEXT_MUTED)))
+                                .child(format!("已归档 · {archived_total}")),
+                        ),
+                )
+            })
     }
 
     pub fn render_sidebar_context_menu(

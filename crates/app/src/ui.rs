@@ -17,9 +17,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, CTA_BG, CTA_FG, CTA_HOVER, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, is_light_theme, text_caption, text_micro,
-    text_ui,
+    BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, icon, is_light_theme, text_caption, text_micro, text_ui,
 };
 
 /// Canonical elevated shadow for floating popovers, dropdown menus, and context menus
@@ -181,6 +180,21 @@ pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div>
         .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
 }
 
+/// Borderless selectable sidebar row sharing the exact tactile elevation language as the
+/// Activity Rail (floating white card with `tactile_shadow()` in Pure Light, graphite pill in Dark).
+pub fn sidebar_selectable_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    let light = is_light_theme();
+    div()
+        .id(id)
+        .rounded(px(RADIUS_MD))
+        .cursor_pointer()
+        .when(selected && light, |d| {
+            d.bg(c(BG_CARD)).shadow(tactile_shadow())
+        })
+        .when(selected && !light, |d| d.bg(c(BG_ACTIVE)))
+        .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+}
+
 /// Recessed borderless search capsule (Raycast / Linear style) for global titlebar search.
 pub fn search_pill_trigger(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
@@ -196,25 +210,6 @@ pub fn search_pill_trigger(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .justify_between()
         .gap_2()
-}
-
-/// High-contrast monochrome primary CTA pill (obsidian in Pure Light, light mist in Graphite Dark).
-pub fn primary_cta_pill(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(26.0))
-        .px_2p5()
-        .rounded(px(RADIUS_MD))
-        .bg(c(CTA_BG))
-        .shadow(tactile_shadow())
-        .cursor_pointer()
-        .hover(|s| s.bg(c(CTA_HOVER)))
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(text_caption())
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(c(CTA_FG))
 }
 
 /// Recessed Segmented Control track (macOS / Linear / Vercel Geist style).
