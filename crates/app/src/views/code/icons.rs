@@ -78,11 +78,11 @@ pub(super) fn render_dir_icon(role: TreeDirRole, expanded: bool, row_bg: gpui::H
 
 pub(super) fn render_http_method_badge(method: HttpMethod) -> gpui::AnyElement {
     let (bg, fg) = match method {
-        HttpMethod::Get => (0x1B3326, ACCENT_GREEN),
+        HttpMethod::Get => (crate::theme::ACCENT_GREEN_BG, ACCENT_GREEN),
         HttpMethod::Post => (ACCENT_BLUE_BG, ACCENT_BLUE),
         HttpMethod::Put => (ACCENT_AMBER_BG, ACCENT_AMBER),
         HttpMethod::Delete => (ACCENT_RED_BG, ACCENT_RED),
-        HttpMethod::Patch => (0x2D2244, 0xC084FC),
+        HttpMethod::Patch => (crate::theme::ACCENT_PURPLE_BG, crate::theme::ACCENT_PURPLE),
         HttpMethod::Head | HttpMethod::Options | HttpMethod::Any => (BG_CARD, TEXT_SECONDARY),
     };
     div()
@@ -140,26 +140,26 @@ pub(super) fn render_file_icon(name: &str, is_dotfile: bool) -> gpui::AnyElement
     if (lower.starts_with("application") || lower.starts_with("bootstrap"))
         && (lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".properties"))
     {
-        return badge_glyph("S", 0x1F3A26, TREE_FILE_SPRING_CONFIG, true);
+        return badge_glyph("S", crate::theme::ACCENT_GREEN_BG, TREE_FILE_SPRING_CONFIG, true);
     }
     if lower == "dockerfile" || lower.starts_with("dockerfile.") {
-        return badge_glyph("D", 0x1B314E, TREE_FILE_GO, false);
+        return badge_glyph("D", ACCENT_BLUE_BG, TREE_FILE_GO, false);
     }
     if lower == ".gitignore" || lower == ".dockerignore" {
-        return badge_glyph("/", 0x2A2D33, TEXT_MUTED, true);
+        return badge_glyph("/", crate::theme::BG_HOVER, TEXT_MUTED, true);
     }
     let ext = Path::new(&lower)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
     match ext {
-        "java" => badge_glyph("C", 0x223859, TREE_FILE_JVM, true),
-        "kt" | "kts" => badge_glyph("K", 0x352548, TREE_FILE_DATA, true),
-        "go" => badge_glyph("Go", 0x1B3540, TREE_FILE_GO, false),
-        "rs" => badge_glyph("Rs", 0x3F271E, TREE_FILE_RUST, false),
-        "ts" | "tsx" => badge_glyph("TS", 0x1E3354, TREE_FILE_JS_TS, false),
-        "js" | "jsx" => badge_glyph("JS", 0x3D351E, ACCENT_AMBER, false),
-        "py" => badge_glyph("Py", 0x1E344D, TREE_FILE_PYTHON, false),
+        "java" => badge_glyph("C", ACCENT_BLUE_BG, TREE_FILE_JVM, true),
+        "kt" | "kts" => badge_glyph("K", crate::theme::ACCENT_PURPLE_BG, TREE_FILE_DATA, true),
+        "go" => badge_glyph("Go", ACCENT_BLUE_BG, TREE_FILE_GO, false),
+        "rs" => badge_glyph("Rs", ACCENT_AMBER_BG, TREE_FILE_RUST, false),
+        "ts" | "tsx" => badge_glyph("TS", ACCENT_BLUE_BG, TREE_FILE_JS_TS, false),
+        "js" | "jsx" => badge_glyph("JS", ACCENT_AMBER_BG, ACCENT_AMBER, false),
+        "py" => badge_glyph("Py", ACCENT_BLUE_BG, TREE_FILE_PYTHON, false),
         "sh" | "bash" | "zsh" => icon(IconName::Terminal, 13.0)
             .text_color(c(TREE_FILE_SPRING_CONFIG))
             .into_any_element(),

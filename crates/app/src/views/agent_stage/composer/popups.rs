@@ -212,7 +212,7 @@ impl AioApp {
                                                 };
                                                 (
                                                     IconName::MessagesSquare,
-                                                    0xA78BFA,
+                                                    crate::theme::ACCENT_PURPLE,
                                                     sess.title.clone(),
                                                     Some(meta.join(" · ")),
                                                     Some(badge),

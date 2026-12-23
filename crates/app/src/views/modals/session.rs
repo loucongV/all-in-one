@@ -329,13 +329,13 @@ impl AioApp {
                                                             })
                                                             .border_1()
                                                             .border_color(if reusing_wt.is_none() {
-                                                                c(0x264470)
+                                                                c(crate::theme::ACCENT_BLUE_BORDER)
                                                             } else {
                                                                 c(BORDER_SUBTLE)
                                                             })
                                                             .text_size(crate::theme::fs(11.0))
                                                             .text_color(if reusing_wt.is_none() {
-                                                                c(0x97C4FF)
+                                                                c(crate::theme::ACCENT_BLUE_TEXT)
                                                             } else {
                                                                 c(TEXT_SECONDARY)
                                                             })
@@ -371,7 +371,7 @@ impl AioApp {
                                                                     })
                                                                     .border_1()
                                                                     .border_color(if active {
-                                                                        c(0x264470)
+                                                                        c(crate::theme::ACCENT_BLUE_BORDER)
                                                                     } else {
                                                                         c(BORDER_SUBTLE)
                                                                     })
@@ -380,7 +380,7 @@ impl AioApp {
                                                                         11.0,
                                                                     ))
                                                                     .text_color(if active {
-                                                                        c(0x97C4FF)
+                                                                        c(crate::theme::ACCENT_BLUE_TEXT)
                                                                     } else {
                                                                         c(TEXT_SECONDARY)
                                                                     })
@@ -798,7 +798,7 @@ impl AioApp {
                                                                                                             .truncate()
                                                                                                             .text_xs()
                                                                                                             .font_weight(gpui::FontWeight::MEDIUM)
-                                                                                                            .text_color(c(0x97C4FF))
+                                                                                                            .text_color(c(crate::theme::ACCENT_BLUE_TEXT))
                                                                                                             .child(format!("使用自定义基准：{custom_val}")),
                                                                                                     )
                                                                                                     .child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE))),

@@ -13,9 +13,8 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL, BORDER_SUBTLE,
+    IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color, tip,
 };
 use crate::ui::{
     BadgeTone, badge, menu_danger_row, menu_divider, menu_item_row, menu_label, menu_panel,
@@ -75,32 +74,49 @@ impl AioApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("项目"),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(crate::theme::fs(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("WORKSPACES"),
+                            )
+                            .when(!projects.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(crate::theme::fs(10.0))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(format!("{}", projects.len())),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .id("open-add-project-modal")
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
+                            .h(px(24.0))
+                            .px_2p5()
+                            .rounded_md()
+                            .bg(c(crate::theme::CTA_BG))
                             .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                            .hover(|s| s.bg(c(crate::theme::CTA_HOVER)))
                             .tooltip(tip("添加项目"))
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
-                            .text_color(c(TEXT_PRIMARY))
+                            .text_size(crate::theme::fs(11.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(crate::theme::CTA_FG))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
-                            .child(icon(IconName::FolderPlus, 12.0).text_color(c(ACCENT_BLUE)))
+                            .child(
+                                icon(IconName::Plus, 11.5).text_color(c(crate::theme::CTA_FG)),
+                            )
                             .child("添加"),
                     ),
             )
@@ -226,7 +242,7 @@ impl AioApp {
                                             .child(
                                                 icon(IconName::FolderGit2, 13.0).text_color(
                                                     if is_selected_proj {
-                                                        c(ACCENT_BLUE)
+                                                        c(TEXT_PRIMARY)
                                                     } else {
                                                         c(TEXT_MUTED)
                                                     },
@@ -248,6 +264,7 @@ impl AioApp {
                                             .when(sess_count > 0, |d| {
                                                 d.child(
                                                     div()
+                                                        .font_family("JetBrains Mono")
                                                         .text_size(crate::theme::fs(10.0))
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(format!("{sess_count}")),
@@ -393,23 +410,23 @@ impl AioApp {
                                                     sess.id
                                                 )))
                                                 .group(sess_group.clone())
-                                                .h(px(28.0))
+                                                .h(px(29.0))
                                                 .pl_2()
                                                 .pr(px(5.0))
-                                                .rounded_md()
+                                                .rounded_lg()
                                                 .cursor_pointer()
                                                 .bg(if selected {
-                                                    c(BG_CARD)
+                                                    c(crate::theme::BG_ACTIVE)
                                                 } else {
                                                     c(BG_PANEL)
                                                 })
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    c(BORDER_STRONG)
-                                                } else {
-                                                    c(BG_PANEL)
+                                                .hover(|s| {
+                                                    s.bg(if selected {
+                                                        c(crate::theme::BG_ACTIVE)
+                                                    } else {
+                                                        c(BG_HOVER)
+                                                    })
                                                 })
-                                                .hover(|s| s.bg(c(BG_HOVER)))
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()

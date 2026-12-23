@@ -65,6 +65,7 @@ pub struct AioApp {
     pub hosts: Entity<HostsView>,
     pub terminal: Entity<TerminalView>,
     pub terminal_prefs: aio_terminal::TerminalSettings,
+    pub theme_mode: aio_workbench::UiThemeMode,
     pub ui_font_size: Option<u8>,
     pub last_auto_ui_font_size: Option<u8>,
     pub settings_section: SettingsSection,
@@ -856,6 +857,7 @@ impl AioApp {
             terminal,
             hosts,
             terminal_prefs: prefs.terminal,
+            theme_mode: prefs.theme_mode,
             ui_font_size: prefs.ui_font_size,
             last_auto_ui_font_size: None,
             settings_section: SettingsSection::Agent,
@@ -2353,11 +2355,41 @@ impl AioApp {
             sidebar_width: Some(self.sidebars.width),
             inspector_width: Some(self.inspector_width),
             code_agent_split_width: Some(self.code_agent_split_width),
+            theme_mode: self.theme_mode,
             ui_font_size: self.ui_font_size,
             selected_project_id: saved_project_id,
             selected_session_id: saved_session_id,
             onboarding_completed: self.onboarding_completed,
         });
+    }
+
+    pub fn set_theme_mode(&mut self, mode: aio_workbench::UiThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode == mode && crate::theme::active_theme_mode() == mode {
+            return;
+        }
+        self.theme_mode = mode;
+        crate::theme::apply_theme_mode(mode, cx);
+        let applied = self.effective_ui_font_size(cx);
+        crate::theme::apply_ui_font_size(applied, cx);
+        self.save_ui_prefs();
+        self.code.update(cx, |view, cx| {
+            view.reload_active_diff(cx);
+            cx.notify();
+        });
+        let label = match mode {
+            aio_workbench::UiThemeMode::Dark => "深色主题 · Graphite Dark",
+            aio_workbench::UiThemeMode::Light => "亮色主题 · Warm Paper",
+        };
+        self.show_toast(label, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_theme_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.theme_mode {
+            aio_workbench::UiThemeMode::Dark => aio_workbench::UiThemeMode::Light,
+            aio_workbench::UiThemeMode::Light => aio_workbench::UiThemeMode::Dark,
+        };
+        self.set_theme_mode(next, cx);
     }
 
     pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {

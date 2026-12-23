@@ -14,10 +14,9 @@ use gpui::{
     WindowOptions, px, size,
 };
 use gpui_component::Root;
-use gpui_component::theme::{Theme, ThemeMode};
+use gpui_component::theme::Theme;
 
 use crate::app_view::AioApp;
-use crate::theme::{BORDER_SUBTLE, c};
 
 fn main() -> anyhow::Result<()> {
     if aio_platform::ssh::answer_askpass()? {
@@ -46,8 +45,10 @@ fn main() -> anyhow::Result<()> {
         )]) {
             tracing::warn!(%error, "无法加载终端符号字体");
         }
-        Theme::change(ThemeMode::Dark, None, cx);
         {
+            let initial_prefs = service_for_ui.load_ui_prefs();
+            theme::apply_theme_mode(initial_prefs.theme_mode, cx);
+
             let installed = cx.text_system().all_font_names();
             let preferred_ui_font = [
                 "PingFang SC",
@@ -62,13 +63,11 @@ fn main() -> anyhow::Result<()> {
                 .into_iter()
                 .find(|name| installed.iter().any(|f| f == name));
 
-            let initial_ui_font_size = service_for_ui.load_ui_prefs().ui_font_size.unwrap_or_else(
-                || {
-                    cx.primary_display()
-                        .map(|d| theme::recommended_ui_font_size(f32::from(d.bounds().size.width)))
-                        .unwrap_or(theme::UI_FONT_SIZE_DEFAULT)
-                },
-            );
+            let initial_ui_font_size = initial_prefs.ui_font_size.unwrap_or_else(|| {
+                cx.primary_display()
+                    .map(|d| theme::recommended_ui_font_size(f32::from(d.bounds().size.width)))
+                    .unwrap_or(theme::UI_FONT_SIZE_DEFAULT)
+            });
 
             Theme::update(cx, |theme| {
                 if let Some(font) = preferred_ui_font {
@@ -77,11 +76,6 @@ fn main() -> anyhow::Result<()> {
                 if let Some(font) = preferred_mono_font {
                     theme.mono_font_family = font.into();
                 }
-                theme.window_radius = px(10.0);
-                theme.colors.window_border = c(BORDER_SUBTLE);
-                theme::apply_button_colors(theme);
-                theme::apply_code_editor_theme(theme);
-                theme::apply_input_theme(theme);
             });
             theme::apply_ui_font_size(initial_ui_font_size, cx);
         }

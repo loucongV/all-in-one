@@ -1314,6 +1314,218 @@ impl AioApp {
                     ),
             );
 
+        let cur_theme = self.theme_mode;
+        let render_theme_card = |id: &'static str,
+                                 target: aio_workbench::UiThemeMode,
+                                 title: &'static str,
+                                 tag: &'static str,
+                                 desc: &'static str,
+                                 preview_bg: u32,
+                                 preview_side: u32,
+                                 preview_card: u32,
+                                 preview_border: u32,
+                                 preview_cta: u32,
+                                 preview_cta_fg: u32,
+                                 preview_accent: u32,
+                                 preview_ink: u32,
+                                 preview_muted: u32,
+                                 cx: &mut Context<Self>| {
+            let active = cur_theme == target;
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .p_3()
+                .rounded_xl()
+                .cursor_pointer()
+                .bg(if active { c(BG_CARD) } else { c(BG_PANEL) })
+                .border_1()
+                .border_color(if active {
+                    c(ACCENT_BLUE)
+                } else {
+                    c(BORDER_SUBTLE)
+                })
+                .hover(|s| {
+                    s.border_color(if active {
+                        c(ACCENT_BLUE)
+                    } else {
+                        c(BORDER_STRONG)
+                    })
+                })
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_theme_mode(target, cx);
+                }))
+                .child(
+                    // Mini interactive UI swatch preview (always renders true palette colors)
+                    div()
+                        .w_full()
+                        .h(px(88.))
+                        .rounded_lg()
+                        .overflow_hidden()
+                        .bg(c(preview_bg))
+                        .border_1()
+                        .border_color(c(preview_border))
+                        .flex()
+                        .child(
+                            // Mini sidebar
+                            div()
+                                .w(px(64.))
+                                .h_full()
+                                .bg(c(preview_side))
+                                .border_r_1()
+                                .border_color(c(preview_border))
+                                .p_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(14.))
+                                        .rounded_sm()
+                                        .bg(c(preview_cta))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .w(px(24.))
+                                                .h(px(3.))
+                                                .rounded_full()
+                                                .bg(c(preview_cta_fg)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(36.))
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .bg(c(preview_ink)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(28.))
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .bg(c(preview_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(32.))
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .bg(c(preview_muted)),
+                                ),
+                        )
+                        .child(
+                            // Mini stage + elevated card
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .p_2p5()
+                                .flex()
+                                .flex_col()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .bg(c(preview_accent)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(56.))
+                                                .h(px(5.))
+                                                .rounded_full()
+                                                .bg(c(preview_ink)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .p_2()
+                                        .rounded_md()
+                                        .bg(c(preview_card))
+                                        .border_1()
+                                        .border_color(c(preview_border))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .w(px(74.))
+                                                .h(px(4.))
+                                                .rounded_full()
+                                                .bg(c(preview_ink)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(48.))
+                                                .h(px(4.))
+                                                .rounded_full()
+                                                .bg(c(preview_muted)),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_size(fs(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(fs(10.5))
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(tag),
+                                ),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                div()
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .bg(c(ACCENT_BLUE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        icon(IconName::Check, 11.)
+                                            .text_color(c(crate::theme::TEXT_ON_PRIMARY)),
+                                    ),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(fs(11.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child(desc),
+                )
+        };
+
         div()
             .w_full()
             .max_w(px(760.))
@@ -1339,7 +1551,85 @@ impl AioApp {
                         div()
                             .text_size(fs(12.5))
                             .text_color(c(TEXT_MUTED))
-                            .child("调整全局界面文字缩放，在保持组件紧凑的同时适配不同分辨率"),
+                            .child("在冷石墨深色与暖纸张亮色之间自由切换，并微调全局界面文字缩放"),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .rounded_xl()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(fs(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("界面主题"),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(fs(10.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("标题栏右上角也可一键切换"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap_3()
+                            .child(render_theme_card(
+                                "theme-swatch-dark",
+                                aio_workbench::UiThemeMode::Dark,
+                                "深色",
+                                "Graphite Dark",
+                                "冷石墨暗色表面 · 低饱和薄荷点缀，适合长时专注编码",
+                                0x111215,
+                                0x16171B,
+                                0x1E2026,
+                                0x2A2D36,
+                                0xE8EAF0,
+                                0x131417,
+                                0x5EC293,
+                                0xECEEF2,
+                                0x69707E,
+                                cx,
+                            ))
+                            .child(render_theme_card(
+                                "theme-swatch-light",
+                                aio_workbench::UiThemeMode::Light,
+                                "亮色",
+                                "Warm Paper",
+                                "暖象牙纸张表面 · 炭黑强对比操作键，日间阅读更舒缓",
+                                0xFAF8F4,
+                                0xF5F2EB,
+                                0xFFFFFF,
+                                0xE7E3D9,
+                                0x1C1C1B,
+                                0xFAF8F4,
+                                0x227A54,
+                                0x1A1918,
+                                0x8F8A80,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(11.5))
+                            .text_color(c(TEXT_MUTED))
+                            .child("内嵌终端与 SSH 画布在两种主题下均保持深炭黑底色，确保 ANSI 配色清晰可读"),
                     ),
             )
             .child(

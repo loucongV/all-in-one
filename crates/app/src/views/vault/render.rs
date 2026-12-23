@@ -35,10 +35,26 @@ use crate::views::workspace_sidebar::SidebarLayout;
 fn env_badge_colors(env: VaultEnv) -> (u32, u32, u32) {
     match env {
         VaultEnv::Local => (BG_HOVER, BORDER_STRONG, TEXT_SECONDARY),
-        VaultEnv::Dev => (ACCENT_BLUE_BG, 0x264470, 0x97C4FF),
-        VaultEnv::Test => (ACCENT_GREEN_BG, 0x1E4B32, 0x86E3AD),
-        VaultEnv::Staging => (ACCENT_AMBER_BG, 0x4A3A18, ACCENT_AMBER),
-        VaultEnv::Prod => (ACCENT_RED_BG, 0x5A232B, 0xFF9DA5),
+        VaultEnv::Dev => (
+            ACCENT_BLUE_BG,
+            crate::theme::ACCENT_BLUE_BORDER,
+            crate::theme::ACCENT_BLUE_TEXT,
+        ),
+        VaultEnv::Test => (
+            ACCENT_GREEN_BG,
+            crate::theme::ACCENT_GREEN_BORDER,
+            crate::theme::ACCENT_GREEN_TEXT,
+        ),
+        VaultEnv::Staging => (
+            ACCENT_AMBER_BG,
+            crate::theme::ACCENT_AMBER_BORDER,
+            ACCENT_AMBER,
+        ),
+        VaultEnv::Prod => (
+            ACCENT_RED_BG,
+            crate::theme::ACCENT_RED_BORDER,
+            crate::theme::ACCENT_RED_TEXT,
+        ),
     }
 }
 
@@ -311,7 +327,7 @@ impl VaultView {
             .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_PANEL) })
             .border_1()
             .border_color(if active {
-                c(0x264470)
+                c(crate::theme::ACCENT_BLUE_BORDER)
             } else {
                 c(BORDER_SUBTLE)
             })
@@ -324,7 +340,7 @@ impl VaultView {
             })
             .text_size(fs(10.5))
             .text_color(if active {
-                c(0x97C4FF)
+                c(crate::theme::ACCENT_BLUE_TEXT)
             } else {
                 c(TEXT_SECONDARY)
             })
@@ -352,12 +368,22 @@ impl VaultView {
 
         let (tile_bg, tile_border, tile_icon, tile_fg) = if is_encrypted {
             if selected {
-                (ACCENT_AMBER_BG, 0x4A3A18, IconName::Lock, ACCENT_AMBER)
+                (
+                    ACCENT_AMBER_BG,
+                    crate::theme::ACCENT_AMBER_BORDER,
+                    IconName::Lock,
+                    ACCENT_AMBER,
+                )
             } else {
                 (BG_PANEL, BORDER_SUBTLE, IconName::Lock, TEXT_MUTED)
             }
         } else if selected {
-            (ACCENT_BLUE_BG, 0x264470, IconName::Terminal, ACCENT_BLUE)
+            (
+                ACCENT_BLUE_BG,
+                crate::theme::ACCENT_BLUE_BORDER,
+                IconName::Terminal,
+                ACCENT_BLUE,
+            )
         } else {
             (BG_PANEL, BORDER_SUBTLE, IconName::Terminal, TEXT_MUTED)
         };
@@ -911,12 +937,12 @@ impl VaultView {
                                                 .rounded_full()
                                                 .bg(c(ACCENT_BLUE_BG))
                                                 .border_1()
-                                                .border_color(c(0x264470))
+                                                .border_color(c(crate::theme::ACCENT_BLUE_BORDER))
                                                 .flex()
                                                 .items_center()
                                                 .gap_1()
                                                 .text_size(fs(11.0))
-                                                .text_color(c(0x97C4FF))
+                                                .text_color(c(crate::theme::ACCENT_BLUE_TEXT))
                                                 .child(icon(IconName::Terminal, 10.5))
                                                 .child(format!(
                                                     "自动填密 · {}",
@@ -1077,7 +1103,7 @@ impl VaultView {
                             })
                             .border_1()
                             .border_color(if self.form_pinned {
-                                c(0x4A3A18)
+                                c(crate::theme::ACCENT_AMBER_BORDER)
                             } else {
                                 c(BORDER_SUBTLE)
                             })
@@ -1120,7 +1146,7 @@ impl VaultView {
                                 .border_1()
                                 .border_color(c(ACCENT_RED))
                                 .text_xs()
-                                .text_color(c(0xFF9DA5))
+                                .text_color(c(crate::theme::ACCENT_RED_TEXT))
                                 .child(err),
                         )
                     })
@@ -1161,7 +1187,7 @@ impl VaultView {
                                     })
                                     .border_1()
                                     .border_color(if encrypted {
-                                        c(0x4A3A18)
+                                        c(crate::theme::ACCENT_AMBER_BORDER)
                                     } else {
                                         c(BORDER_SUBTLE)
                                     })
@@ -1205,7 +1231,7 @@ impl VaultView {
                                             .py(px(0.5))
                                             .rounded_full()
                                             .bg(if encrypted {
-                                                c(0x4A3A18)
+                                                c(crate::theme::ACCENT_AMBER_BORDER)
                                             } else {
                                                 c(BG_PANEL)
                                             })

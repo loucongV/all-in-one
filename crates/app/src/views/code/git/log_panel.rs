@@ -467,13 +467,13 @@ impl CodeWorkbenchView {
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if is_head_selected {
-                                c(0x2E436E)
+                                c(TREE_ROW_SELECTED_BG)
                             } else {
                                 c(BG_CHROME)
                             })
                             .hover(|s| {
                                 s.bg(if is_head_selected {
-                                    c(0x2E436E)
+                                    c(TREE_ROW_SELECTED_BG)
                                 } else {
                                     c(TREE_ROW_HOVER_BG)
                                 })
@@ -500,13 +500,13 @@ impl CodeWorkbenchView {
                             .rounded_sm()
                             .cursor_pointer()
                             .bg(if is_all_selected {
-                                c(0x2E436E)
+                                c(TREE_ROW_SELECTED_BG)
                             } else {
                                 c(BG_CHROME)
                             })
                             .hover(|s| {
                                 s.bg(if is_all_selected {
-                                    c(0x2E436E)
+                                    c(TREE_ROW_SELECTED_BG)
                                 } else {
                                     c(TREE_ROW_HOVER_BG)
                                 })
@@ -678,13 +678,13 @@ impl CodeWorkbenchView {
                     .rounded_sm()
                     .cursor_pointer()
                     .bg(if selected {
-                        c(0x2E436E)
+                        c(TREE_ROW_SELECTED_BG)
                     } else {
                         c(BG_CHROME)
                     })
                     .hover(|s| {
                         s.bg(if selected {
-                            c(0x2E436E)
+                            c(TREE_ROW_SELECTED_BG)
                         } else {
                             c(TREE_ROW_HOVER_BG)
                         })

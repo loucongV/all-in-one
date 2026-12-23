@@ -409,7 +409,7 @@ impl AioApp {
                 .flex_shrink_0()
                 .bg(c(ACCENT_AMBER_BG))
                 .border_b_1()
-                .border_color(c(0x4A3A18))
+                .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
                 .flex()
                 .flex_col()
                 .gap_2()

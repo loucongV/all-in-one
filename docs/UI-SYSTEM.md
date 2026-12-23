@@ -1,115 +1,46 @@
-# All-in-One UI Design System
+# All-in-One UI Design System (`UI-SYSTEM.md`)
 
-## Single Source of Truth
-- **Design Tokens**: `crates/app/src/theme.rs`（唯一配色、语义状态、按钮/输入框工厂与数值格式化真源，禁止视图文件散写硬编码颜色）
-- **Shared Component Primitives**: `crates/app/src/ui.rs`（唯一弹出菜单、下拉浮层、分割线、分组头、状态徽章、阴影与表单下拉触发器真源；**所有视图禁止手写零散 `BoxShadow`、自定义菜单内边距或过窄固定宽度**）
-- **Workspace Shell & Views**: `crates/app/src/views/`（`chrome.rs`, `workspace_sidebar.rs`, `sidebar.rs`, `agent_stage/`, `code/`, `inspector.rs`, `modals/`）
+Single Source of Truth for AIO's visual language, dual-theme semantic tokens, typography rhythm, and reusable UI primitives.
 
-## 弹出菜单、下拉与表单组件规范（强制走 `crate::ui` 原语）
-- **弹出菜单容器（`ui::menu_panel`）**：
-  - 表面与层次：`BG_CARD` + `1px BORDER_STRONG` + `rounded_xl (12px)` + `ui::popover_shadow()`。
-  - 内边距与节奏：容器内边距 `p_2 (8px)`、行间距 `gap_1 (4px)`；菜单宽度用 `min_w` 自适应并禁止文字折行（`whitespace_nowrap`），避免高缩放下贴右边框或被裁切。
-- **菜单行（`ui::menu_item_row` / `ui::menu_danger_row` / `ui::menu_label` / `ui::menu_hint`）**：
-  - 呼吸感：统一 `px_3 (12px) × py_2 (8px)`、`rounded_lg (8px)`；左右槽位最小间距 `gap_4 (16px)`。
-  - 图标与文字：统一 `13.5px` 图标 + `gap_2p5 (10px)` + `text_xs`（随全局 `rem` 缩放）；右侧快捷键 / 提示使用 `11px TEXT_MUTED`，当前选中项用 `BG_ACTIVE` 底色或蓝色 `Check`。
-  - 危险项（删除、移除）：使用 `menu_danger_row`（`ACCENT_RED` 文字 + 悬停 `ACCENT_RED_BG`），上方必有 `menu_divider()` 分隔。
-- **分组与分割（`ui::menu_divider` / `ui::menu_section_header`）**：
-  - 主动作区 / 管理区 / 危险区之间统一使用 `ui::menu_divider()`（`mx_1 my_1 h_px BORDER_SUBTLE`）。
-  - 分类下拉（如基准分支本地/远端分组、会话按工作区分组）统一使用 `ui::menu_section_header(title, count)`。
-- **表单下拉选择器（`ui::select_trigger_button` + `theme::width_probe`）**：
-  - 触发框高度 `34px`、圆角 `6px`、`BG_INPUT`、`1px BORDER_SUBTLE`，与 `form_input` 像素级等高齐平。
-  - 浮层默认使用 `width_probe` 实时对齐触发框宽度（左右边缘齐平），不写死脱节的固定像素宽度。
-- **紧凑状态徽章（`ui::badge(label, BadgeTone)`）**：
-  - 统一 `px_1p5 py(1px) rounded_sm 10px`，通过 `BadgeTone::{Neutral, Blue, Green, Amber, Red}` 约束色板，禁止手写散落色值。
-- **紧凑工具栏按钮家族（`theme::compact_*_button`）**：
-  - `38px` 顶部子工具栏内的操作按钮统一使用 `xsmall()` + `26px` 高度 + `12px` 字号 + `6px` 圆角，禁止在同一工具栏混用 `small()` 与 `xsmall()`：
-    - 取消/弱操作：`compact_ghost_button`（无描边，次色文字）
-    - 次操作：`compact_button`（`BG_CARD` + `1px BORDER_SUBTLE`）
-    - 主操作：`compact_primary_button`（低亮度蓝底 `ACCENT_BLUE_BG` + `#264470` 细描边 + `#97C4FF` 浅蓝字，避免高饱和实心蓝在暗色工具栏刺眼）
-    - 危险确认：`compact_danger_button`（暗红底 + `#52232B` 细描边）
-- **阴影（`ui::popover_shadow` / `ui::modal_shadow`）**：
-  - 浮层菜单统一用 `ui::popover_shadow()`，模态弹窗统一用 `ui::modal_shadow()`，禁止在视图文件里内联构造 `BoxShadow`。
+## 1. Source of Truth Locations
 
-## Visual Language (Carbon Neutral Industrial Workbench)
-- **Surfaces**: 纯中性炭黑灰阶（无重蓝色底噪），按层级递进：`BG_CANVAS (#0E0F12)` < `BG_CHROME (#121316)` < `BG_PANEL (#15161A)` < `BG_CARD (#1C1E23)` < `BG_HOVER (#23262D)`。
-- **Borders**: 统一 `1px` 细分割线（`BORDER_SUBTLE #24262C`、`BORDER_STRONG #31353F`）。
-- **Semantic Accents**（克制使用，仅承载状态与主操作）：
-  - `ACCENT_BLUE (#3B82F6)`：当前选中、活跃开关、主按钮、计数徽标
-  - `ACCENT_GREEN (#22C55E)`：已连接 / 运行正常 / Diff 新增
-  - `ACCENT_AMBER (#EAB308)`：待审批 / Worktree 环境标签 / 变更修改
-  - `ACCENT_RED (#EF4444)`：错误 / 拒绝 / Diff 删除
-- **操作按钮** 使用 `theme::action_button` 和 GPUI 的按钮状态。文字按钮高 `28px`、圆角 `6px`，不加常驻描边。主操作采用低亮度蓝底和浅蓝文字，次操作用中性灰，取消和工具按钮只在悬停或聚焦时强调。删除、关闭运行中的终端等操作用红色，审批允许用绿色。保留键盘焦点、按下和禁用反馈。表单选择器沿用输入框尺寸，紧凑工具栏保留小图标按钮。
-- **Chrome Rhythm**：
-  - 顶栏标题与全局搜索（`Ctrl+K`）：`38px`
-  - 左侧图标导航栏（Activity Rail）：`46px`（仅承载业务域与搜索/设置）
-  - Agent 项目、设置导航和 SSH 主机分类共用左侧栏，默认宽 `252px`，拖动分隔线可调至 `200–420px`。宽度跨页共享，展开状态分页面保存。悬停分隔线显示收起箭头，收起后常驻展开箭头，也可用 `Ctrl+B` 切换。弹窗和终端输入期间保留原有按键行为。
-  - 窄窗口优先为主区保留 `360px`，临时限宽不覆盖用户偏好。Agent 检视面板和 SSH 主机详情在剩余空间不足时浮在主区内。
-  - 会话子工具条：`34px`（Agent 视图不叠多余标签栏；终端工作区使用 38px 标签工具栏）
-  - Agent 预览、Diff、遥测与 SSH 主机详情共用右侧面板宽度，默认 `560px`，拖动分隔线可调至 `380–960px`。宽度跨页保存，悬停分隔线可收起当前面板。Agent 检视面板默认收起，点击底部状态栏的对应入口或会话中的文件、图片可展开。
-  - 底部状态栏：`26px`
-- **Modal Size Tiers（`theme::ModalSize`）**：
-  - `Sm`（`480px`）：轻量确认、重命名、单字段弹窗
-  - `Md`（`640px`）：标准表单与命令面板（如新建会话、`Ctrl+K`）
-  - `Lg`（`780px`）：含目录浏览、列表选择或多栏配置的内容型弹窗（如添加项目、导入历史对话、多仓 Worktree、未来 SSH/SQL 配置）
-- **Modal Form & Stability Rules**：
-  - 全弹窗保持单色克制：选中态采用 `BG_ACTIVE` + `TEXT_MUTED` 细描边 + 勾选图标，仅右下角主提交按钮保留单一品牌强调色。
-  - 输入框统一封装为 `34px` 炭黑输入容器（`Input::small().appearance(false)`）。
-  - 列表型弹窗（导入历史对话、命令面板、目录浏览）固定主体高度，加载态骨架占位、空态与最终列表态尺寸完全一致、零跳动。
+| Asset | Path |
+| --- | --- |
+| Design specification | `docs/UI-SYSTEM.md` |
+| Dual-theme semantic tokens & GPUI theme sync | `crates/app/src/theme.rs` |
+| Reusable UI primitives (menus, badges, shadows, triggers) | `crates/app/src/ui.rs` |
+| Shared Agent/Bot composer shell & popovers | `crates/app/src/views/agent_stage/composer/controls.rs` |
+| Theme preference persistence (`UiThemeMode`) | `crates/workbench/src/models.rs` (`UiPrefs::theme_mode`) |
 
-## Agent 接入
+**Hard rules**:
+- Never scatter raw `c(0x...)` hex literals in view code when a semantic token exists in `crates/app/src/theme.rs`.
+- All floating menus, dropdowns, section headers, and inline badges must compose from `crates/app/src/ui.rs`.
+- All text sizes must use `fs(base_px)` (`Rems`) so adaptive display scaling and `Ctrl+=/-` zoom stay proportional.
 
-- 配置中心位于设置页，入口为侧栏设置、命令面板和标题栏账户胶囊。左侧列表首行放品牌图标、名称和启用开关，次行左侧显示连接状态，右侧显示「默认」或「设为默认」。停用项不显示默认操作。设置、新建、导入和遥测面板共用 [Antigravity](https://antigravity.google/) 与 [Codex](https://chatgpt.com/codex) 的图标，资源随应用打包。
-- 右侧标题区只显示名称、协议、版本和运行环境。每个 Agent 的「常规设置」和「环境与用量」分开展示，切换页签保留表单草稿。实现位于 `crates/app/src/views/settings.rs`。
-- 启用和设为默认即时生效，切换默认项保留当前编辑对象及表单草稿。默认 Agent 必须已启用，停用前先切换默认项。「常规设置」中的 CLI 路径、权限与审批、模型和推理强度通过「保存更改」提交。「撤销更改」还原已保存的值。新会话默认值仅用于新建会话。
-- 打开设置时自动探测已启用的 Agent，启用或保存路径变更后只探测对应的 Agent。探测失败或未登录时在提示旁提供「重试」。手动刷新图标位于「环境与用量」的配额卡片内。停用的 Agent 只查找路径，不启动 CLI。
-- CLI 路径默认显示自动探测结果。点击路径或「修改…」打开当前环境的可执行文件选择器，从当前文件所在目录或用户目录开始。支持按名称筛选、方向键导航、回车选择和 Esc 取消。长路径中间省略，悬停显示完整值。
-- Local 和每个 WSL 发行版分别保存路径。指定路径失效时保留选择并显示错误。「恢复自动探测」清除手动指定的路径，保存后生效。
-- 新建和导入的选择器只列已启用项，每次打开选中全局默认值。切换历史来源后清空旧列表。会话归属固定，停用后保留本地记录。仅在启用多个 Agent 时附加列表和顶栏名称标识。
-- 「环境与用量」集中展示只读的原生配置目录、账户、配额、MCP、Skills 与斜杠命令，按 Agent 与项目环境隔离。设置页只展示摘要，不展示 MCP 环境变量、启动参数或连接 URL。`/usage`、`/mcp` 和遥测面板沿用当前会话的探测结果。
+## 2. Dual Themes (Swiss Editorial × Precision Craft)
 
-## 会话指令
+### Graphite Dark (Default — Precision Telemetry)
+- **Surfaces**: Canvas `#111215` → Chrome `#141519` → Panel/Sidebar `#16171B` → Input `#1A1C21` → Elevated Card `#1E2026` → Hover `#252830` → Active Pill `#2C303A`
+- **Borders**: Hairline Subtle `#25272E` / Strong `#343844`
+- **Text**: Primary `#ECEEF2` / Secondary `#9CA2AE` / Muted `#69707E`
+- **Restrained Accents**: Slate Blue `#5A92E8`, Mint Green `#5EC293`, Warm Amber `#E2AE4B`, Coral Red `#E06C75`
+- **High-Contrast CTA**: Light Mist `#E8EAF0` fill with `#131417` ink text
+- **Code & Diff**: Refined Islands Dark syntax + calm blue/green/rose IDEA diff bands
 
-在输入框输入 `/` 查看当前 Agent 支持的操作和 Skills。方向键移动选择，Tab 只补全文字，回车或点击执行选中项。所有 Agent 均可用 `/usage`、`/mcp`、`/diff` 和 `/new`。Codex 另支持以下操作。
+### Warm Paper Light (Editorial Craft)
+- **Surfaces**: Warm Ivory Canvas `#FAF8F4` → Chrome `#F3F0E9` → Panel/Sidebar `#F5F2EB` → Input `#FFFFFF` → Elevated Card `#FFFFFF` → Hover `#EFECE4` → Active Pill `#E8E4DA`
+- **Borders**: Hairline Warm Subtle `#E5E0D6` / Strong `#D3CCC0`
+- **Text**: Deep Ink `#1C1B19` / Secondary `#5C5953` / Muted `#8E8A82`
+- **Restrained Accents**: Editorial Blue `#2563C8`, Forest Mint `#257A54`, Ochre Amber `#B37308`, Crimson Ink `#C83E46`
+- **High-Contrast CTA**: Pure Charcoal `#1C1C1B` fill with `#FAF8F4` warm white text
+- **Code & Diff**: Islands Light syntax (`#FCFBF8` canvas) + crisp ice-blue/mint/blush IDEA light diff bands
 
-- `/side` 基于当前上下文创建独立会话，点击「返回原会话」或输入 `/back` 返回。`/fork` 创建普通会话分支。两者都沿用原会话的模型、审批模式和推理强度。
-- `/compact` 压缩上下文并保留界面历史。`/archive` 归档当前会话，有原生记录时同步 Codex。可在归档列表中恢复。
-- `/share` 在 `~/aio-exports` 生成仅含用户和助手正文的文本快照，复制本机 `file://` 链接。快照不上传，正文中已有的敏感文字会原样保留。
-- `/init` 将起草 AGENTS.md 的请求填入输入框，编辑后自行发送。`/feedback` 经确认后提交反馈文字及会话 ID，不附加日志。
-- `/model`、`/reasoning` 和 `/permissions` 分别打开当前会话的模型、推理强度和执行权限选项。
-- `/fast` 直接在标准速度和快速模式之间切换，菜单显示下一次切换的目标。也可用 `/fast on` 开启或 `/fast off` 关闭。切换只影响当前会话的后续消息。快速模式仅限支持的模型，会增加用量。
-- Codex 的「禁止提权申请」保留沙箱。「完全访问权限」同时关闭沙箱和逐项审批，切换当前会话时需确认。退出完全访问时恢复原有受限沙箱。若会话起初已完全开放，则恢复为禁止联网的工作区写入沙箱。设置中的默认权限只影响新会话。
+### Embedded Terminal Invariant
+- Interactive PTY surfaces (Terminal & SSH) remain deep charcoal (`#131417`) in both themes so standard ANSI escape colors remain legible and never wash out on light surfaces.
 
-## 终端
+## 3. Typography & Visual Discipline
 
-- 左侧「终端」打开独立工作区。Agent 状态栏的「终端」或 <kbd>Ctrl</kbd> + <kbd>`</kbd> 切换底部面板，拖动上边缘调整高度。展开、隐藏或切换工作区时保留同一批 Shell 进程。关闭面板内的终端或退出应用会结束对应进程。
-- 从 Agent 新建时沿用项目环境和会话工作目录，包括 Worktree。切换会话会收起面板，再次打开时优先找到该会话关联的终端。分屏沿用当前 Shell，在 Linux 上跟随进程的工作目录，其他平台沿用启动目录。
-- 点击「+」新建标签，旁边的菜单可选本机 Shell 和已探测到的 WSL 发行版。双击标签改名，拖动排序，右键可复制或批量关闭。蓝点表示后台标签有新输出。单个终端或最大化面板不显示额外标题栏。分屏时，SSH 面板标题保留编号和主机名，悬停可查看地址、分组、延迟和已上报的目录。
-- 在终端输入区，`Tab` 和 `Shift+Tab` 交给当前 Shell 或前台程序处理，命令和路径补全沿用本地或 SSH 远端环境的设置。搜索框和弹窗保留焦点导航。
-- `Ctrl+Shift+D` 左右分屏，`Ctrl+Shift+E` 上下分屏。拖动分隔条调整比例，`Alt+方向键` 切换面板，`Ctrl+Shift+Enter` 最大化或还原。用 `Ctrl+Tab` 切换标签，`Ctrl+Shift+T` 新建，`Ctrl+Shift+W` 关闭当前面板。
-- `Ctrl+Shift+C / V` 复制或粘贴，`Ctrl+C` 传给前台程序。拖入文件会填入带引号的路径。按住 Ctrl 或 Command 点击 HTTP(S) 链接。用 `Ctrl+Shift+F` 搜索，Enter 和 Shift+Enter 切换匹配项，Esc 退出搜索。
-- 选中输出后按 `Ctrl+Shift+A` 或用右键菜单，将文字、目录和环境追加到关联会话的草稿。没有关联会话时使用当前选中的会话。检查内容后自行发送。Agent 回答中的 Shell 代码块可通过「填入终端」选择，填入后手动按回车执行。多行命令需要 Shell 支持括号粘贴。
-- 「设置 → 终端 → 提示符」默认选中「跟随 Shell」，保留 Starship 等原有主题。「极简模式」只显示当前目录和输入箭头，例如 `~/project ❯`。旧版默认的 AIO 样式自动转为「跟随 Shell」。切换只影响新建或重新启动的终端，启动脚本仅在子进程内生效。
-- 命令左侧的绿点表示执行成功，红点表示失败。标记跟随命令行滚动，不占用文本列，也不会被选中或复制。Bash 4.4+、Zsh、Fish 和使用 PSReadLine 的 PowerShell 通过 OSC 133 通知终端。没有收到命令边界和退出状态的行保持空白，包括普通 sh 和 CMD。
-- 独立工作区的状态栏显示活动面板的运行环境、Shell、工作目录和可用的 Git 分支。悬停查看完整路径和分支名。字体优先使用所选等宽字体，缺失的图标可由随应用内置的 [Symbols Nerd Font Mono](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1) 补齐，来源和许可见 `crates/app/assets/terminal/`。
-- 终端偏好还包括等宽字体、字号、滚动历史、选中自动复制、多行粘贴确认与关闭确认。按住 Ctrl 滚动鼠标可调整字号，`Ctrl+0` 还原。偏好即时保存，终端输出无需写入应用数据库。
-
-## SFTP 文件
-
-- 在独立终端工作区连接 SSH 后，点击右下角「文件」展开或收起面板。默认停靠在底部，点击最大化按钮旁的位置图标切换到底部或右侧，下次启动沿用所选位置。拖动上边缘调整高度，停靠右侧时拖动左边缘调整宽度。每个 SSH 分屏独立保留目录、筛选条件、编辑草稿和传输队列。本地终端隐藏文件面板。
-- 首次打开时显示远端 SFTP 的起始目录。点击路径片段跳转，点击铅笔输入目录路径。筛选只查找当前目录的文件名。点击链条按钮开启跟随，等待状态仅在悬停按钮时显示。工具栏按钮的提示优先显示在按钮下方。收到远端 Shell 的 OSC 7 工作目录通知后更新列表，手动切换目录时停止跟随。
-- 双击目录进入，双击普通文件预览和编辑。右键可复制路径、重命名或下载。工具栏支持新建文件夹、上传、下载和刷新。也可以将一个或多个本地普通文件拖入列表。无法打开系统文件选择器时，输入本地绝对路径。
-- 上传和下载按加入顺序进行，目标存在时跳过并提示。收起面板或切换标签后继续传输。断线后停止排队中的任务。关闭终端前如有未保存的编辑或未完成的写入、传输，会要求确认。草稿只在内存中保留。
-- 编辑器支持不超过 1 MiB 的 UTF-8 文本。按 `Ctrl+S` 或点击「保存」写回。保存前核对远端内容、归属和权限，若有冲突则保留草稿。服务器须支持 OpenSSH 的原子重命名扩展。特殊权限文件请在终端中编辑。
-- Linux、macOS 和在 WSL 内运行的 AIO 通过每个分屏独立的 OpenSSH 控制套接字复用本地 SSH 登录。Windows 版通过独立的非交互 SSH 连接访问 SFTP，需要可用的密钥、SSH Agent 或已保存凭据，无法复用在终端手动输入的密码。
-
-## SSH 主机
-
-- 主区顶部仅保留搜索框和「新建主机」。主机分类显示在左栏，收起左栏后可从搜索框旁的菜单切换。窄窗口下搜索框自适应收窄。底部状态栏显示主机总数、筛选结果数和当前结果中的可达数量。
-- 「主机分组」用于整理本地主机库。每台主机最多属于一个分组，未指定时显示在「未分组」。点分组标题旁的「+」可先建空组，选中分组后通过「…」改名或解散。解散只将组内主机移至「未分组」。
-- 点击主机列表中的分组标题可收起和展开整组。「未分组」同样支持折叠。收起包含选中主机的分组时同步关闭详情。搜索时自动展开匹配的分组，清空搜索后恢复原状态。
-- 主机库独立于 Agent 项目。左栏按分组、标签、收藏或最近使用浏览。新建主机会沿用当前选中的分组或标签，可在「主机资料」中修改。
-- 新建和编辑主机时，「主机资料」始终展开。「主机分组」和「认证方式」使用相同的下拉样式，可在分组菜单里新建分组。
-- 在新建或编辑主机的表单中，标签在输入框内显示，放不下时自动换行。按回车添加，中英文逗号可分隔多个标签。点击「×」移除标签。已有标签可从框内右侧下拉菜单选择。
-- 列表的星标放在每台主机最左侧，点击可切换收藏。行末可打开终端、测试连接或编辑主机。「更多操作」可复制或删除主机。较窄的列表把测试和编辑也放在菜单中。列表显示状态或延迟，测试失败时悬停状态可查看原因。右侧详情只在主机名下显示状态与运行环境。分屏由终端工作区管理。
-- 本地 SSH 选择密码认证时，「保存」和「保存并连接」都会记住已输入的密码。再次编辑同一登录信息时，留空保留原密码，填写新值即替换。点击密码框内的「×」并保存可移除密码。没有已保存密码时，连接会在终端询问密码。私钥口令仍按「保存口令」选项处理。「测试连接」仅检查 SSH 服务响应。
-- 主机记录只保存凭据引用。原生系统使用系统凭据管理器。AIO 在 WSL 内运行时，本地 SSH 通过 Windows 互操作使用当前用户的 [DPAPI](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.protecteddata) 保护凭据。Windows 版 AIO 选择 WSL 作为执行环境时，在目标终端输入凭据。
+- **Sans-serif content + Monospace metadata**: Labels and body prose use the UI sans-serif family; counts, shortcuts (`Ctrl K`), timestamps, line numbers, token/quota figures, and uppercase section labels use monospace for crisp scanning rhythm.
+- **No box-in-box clutter**: Sidebar items sit directly on `BG_PANEL` without resting borders; only the active selection uses a borderless soft rounded pill (`BG_ACTIVE`).
+- **De-noised icons**: Navigation and tree icons default to muted neutral tones (`TEXT_MUTED` / `TEXT_SECONDARY`) and illuminate only on active/running semantic states.
+- **Tree hierarchy**: Parent → child collections (Projects → Sessions) use hairline tree guides rather than heavy nested cards.

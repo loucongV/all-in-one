@@ -284,16 +284,16 @@ impl AioApp {
                             match ctx_ref {
                                 PendingContextRef::Session(_) => (
                                     IconName::MessagesSquare,
-                                    0x221B36,
-                                    0x453570,
-                                    0xA78BFA,
-                                    0xA78BFA,
+                                    crate::theme::ACCENT_PURPLE_BG,
+                                    crate::theme::ACCENT_PURPLE_BORDER,
+                                    crate::theme::ACCENT_PURPLE,
+                                    crate::theme::ACCENT_PURPLE,
                                     "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）",
                                 ),
                                 PendingContextRef::Host(_) => (
                                     IconName::Server,
                                     ACCENT_GREEN_BG,
-                                    0x1E4B32,
+                                    crate::theme::ACCENT_GREEN_BORDER,
                                     ACCENT_GREEN,
                                     ACCENT_GREEN,
                                     "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示",
@@ -301,7 +301,7 @@ impl AioApp {
                                 PendingContextRef::Database(_) => (
                                     IconName::Database,
                                     ACCENT_BLUE_BG,
-                                    0x264470,
+                                    crate::theme::ACCENT_BLUE_BORDER,
                                     ACCENT_BLUE,
                                     ACCENT_BLUE,
                                     "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示",
@@ -350,7 +350,7 @@ impl AioApp {
                             if is_encrypted {
                                 (
                                     ACCENT_AMBER_BG,
-                                    0x4A3A18,
+                                    crate::theme::ACCENT_AMBER_BORDER,
                                     ACCENT_AMBER,
                                     IconName::Lock,
                                     ACCENT_AMBER,
@@ -359,7 +359,7 @@ impl AioApp {
                             } else {
                                 (
                                     ACCENT_BLUE_BG,
-                                    0x264470,
+                                    crate::theme::ACCENT_BLUE_BORDER,
                                     ACCENT_BLUE,
                                     IconName::Terminal,
                                     ACCENT_BLUE,

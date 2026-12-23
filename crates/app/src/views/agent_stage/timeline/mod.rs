@@ -222,7 +222,7 @@ impl AioApp {
                                             .rounded_md()
                                             .bg(c(crate::theme::ACCENT_AMBER_BG))
                                             .border_1()
-                                            .border_color(c(0x4A3A18))
+                                            .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
                                             .flex()
                                             .items_center()
                                             .gap_1()
@@ -549,7 +549,7 @@ impl AioApp {
                                             })
                                             .hover(|s| {
                                                 s.bg(if rec {
-                                                    c(0x1D3354)
+                                                    c(crate::theme::ACCENT_BLUE_BORDER)
                                                 } else {
                                                     c(BG_HOVER)
                                                 })
@@ -598,7 +598,7 @@ impl AioApp {
                                                                 gpui::FontWeight::SEMIBOLD,
                                                             )
                                                             .text_color(if rec {
-                                                                c(0xFFFFFF)
+                                                                c(crate::theme::TEXT_ON_PRIMARY)
                                                             } else {
                                                                 c(TEXT_SECONDARY)
                                                             })
@@ -736,7 +736,7 @@ impl AioApp {
                                                         .cursor_pointer()
                                                         .bg(c(ACCENT_GREEN_BG))
                                                         .border_1()
-                                                        .border_color(c(0x1E4B32))
+                                                        .border_color(c(crate::theme::ACCENT_GREEN_BORDER))
                                                         .hover(|s| s.border_color(c(ACCENT_GREEN)))
                                                         .text_size(fs(11.5))
                                                         .font_weight(gpui::FontWeight::MEDIUM)
@@ -766,7 +766,7 @@ impl AioApp {
                                                 .bg(c(BG_PANEL))
                                                 .border_1()
                                                 .border_color(if chosen.is_some() {
-                                                    c(0x2B4D7E)
+                                                    c(crate::theme::ACCENT_BLUE_BORDER)
                                                 } else {
                                                     c(BORDER_SUBTLE)
                                                 })
@@ -791,7 +791,7 @@ impl AioApp {
                                                                 })
                                                                 .border_1()
                                                                 .border_color(if chosen.is_some() {
-                                                                    c(0x1E4B32)
+                                                                    c(crate::theme::ACCENT_GREEN_BORDER)
                                                                 } else {
                                                                     c(BORDER_STRONG)
                                                                 })
@@ -857,7 +857,7 @@ impl AioApp {
                                                                     })
                                                                     .hover(|s| {
                                                                         s.bg(if is_sel {
-                                                                            c(0x1D3354)
+                                                                            c(crate::theme::ACCENT_BLUE_BORDER)
                                                                         } else {
                                                                             c(BG_HOVER)
                                                                         })
@@ -915,7 +915,7 @@ impl AioApp {
                                                                                     )
                                                                                     .text_color(
                                                                                         if is_sel {
-                                                                                            c(0xFFFFFF)
+                                                                                            c(crate::theme::TEXT_ON_PRIMARY)
                                                                                         } else {
                                                                                             c(TEXT_SECONDARY)
                                                                                         },
@@ -1033,7 +1033,7 @@ impl AioApp {
                                                     })
                                                     .hover(|s| {
                                                         s.bg(if all_answered {
-                                                            c(0x2563EB)
+                                                            c(ACCENT_BLUE)
                                                         } else {
                                                             c(BG_HOVER)
                                                         })
@@ -1044,7 +1044,7 @@ impl AioApp {
                                                     .text_size(fs(12.5))
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(if all_answered {
-                                                        c(0xFFFFFF)
+                                                        c(crate::theme::TEXT_ON_PRIMARY)
                                                     } else {
                                                         c(TEXT_MUTED)
                                                     })
@@ -1303,15 +1303,15 @@ impl AioApp {
                         c(TEXT_SECONDARY),
                     ),
                     NoticeLevel::Warning => (
-                        c(BG_PANEL),
-                        c(0x3D321B),
+                        c(crate::theme::ACCENT_AMBER_BG),
+                        c(crate::theme::ACCENT_AMBER_BORDER),
                         IconName::TriangleAlert,
                         c(ACCENT_AMBER),
-                        c(TEXT_SECONDARY),
+                        c(TEXT_PRIMARY),
                     ),
                     NoticeLevel::Error => (
                         c(crate::theme::ACCENT_RED_BG),
-                        c(0x52252A),
+                        c(crate::theme::ACCENT_RED_BORDER),
                         IconName::CircleAlert,
                         c(ACCENT_RED),
                         c(TEXT_PRIMARY),

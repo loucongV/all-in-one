@@ -177,7 +177,10 @@ impl LineDecorationProvider for PreviewHighlightProvider {
         let start = rows.start.max(lo);
         let end = rows.end.min(hi.saturating_add(1));
         (start..end)
-            .map(|row| LineDecoration::new(row).with_background(crate::theme::c(0x203452)))
+            .map(|row| {
+                LineDecoration::new(row)
+                    .with_background(crate::theme::c(crate::theme::DIFF_MOD_LINE_BG))
+            })
             .collect()
     }
 }

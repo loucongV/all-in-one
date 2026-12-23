@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use aio_agent::{AgentKind, ConfigKey, SelectOption};
 use gpui::{
-    Anchor, BoxShadow, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla, point,
+    Anchor, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -12,29 +12,26 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_PURPLE, BG_ACTIVE, BG_CARD, BG_HOVER,
+    BORDER_STRONG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
 };
-use crate::ui::{menu_divider, menu_hint, menu_item_row, menu_label, menu_panel, menu_section_header};
+use crate::ui::{
+    card_shadow, menu_divider, menu_hint, menu_item_row, menu_label, menu_panel,
+    menu_section_header,
+};
 use crate::views::agent_stage::TimelineSlot;
 
-/// Unified elevated Carbon composer card container shared by Agent sessions, Wiki AI,
+/// Unified elevated composer card container shared by Agent sessions, Wiki AI,
 /// Code Split Agent, and the global Orchestrator Bot panel.
 pub(crate) fn composer_card_shell() -> Div {
     div()
         .w_full()
         .min_w_0()
         .rounded_2xl()
-        .bg(c(BG_PANEL))
+        .bg(c(BG_CARD))
         .border_1()
         .border_color(c(BORDER_STRONG))
-        .shadow(vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.32),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(card_shadow())
         .px_3p5()
         .pt_2p5()
         .pb_2()
@@ -276,7 +273,7 @@ pub(super) fn render_plus_actions_popover(
         (
             "plus-at-session",
             IconName::MessagesSquare,
-            0xA78BFA,
+            ACCENT_PURPLE,
             "引用历史会话",
             "@会话",
         ),

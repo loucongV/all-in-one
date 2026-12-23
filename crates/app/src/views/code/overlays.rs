@@ -838,7 +838,7 @@ impl CodeWorkbenchView {
                                     render_file_icon(&item.title, item.title.starts_with('.'))
                                 }
                                 SearchResultKind::Symbol => {
-                                    badge_glyph("S", 0x223859, TREE_FILE_JVM, true)
+                                    badge_glyph("S", crate::theme::ACCENT_BLUE_BG, TREE_FILE_JVM, true)
                                 }
                                 SearchResultKind::Endpoint(method) => {
                                     render_http_method_badge(method)

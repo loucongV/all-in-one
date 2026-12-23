@@ -82,7 +82,8 @@ impl AioApp {
                                         .rounded_sm()
                                         .bg(c(crate::theme::ACCENT_AMBER_BG))
                                         .border_1()
-                                        .border_color(c(0x4A3A18))
+                                        .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
+                                        .font_family("JetBrains Mono")
                                         .text_size(crate::theme::fs(9.5))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(ACCENT_AMBER))
@@ -147,7 +148,8 @@ impl AioApp {
                             .bg(c(BG_CHROME))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_size(crate::theme::fs(10.5))
+                            .font_family("JetBrains Mono")
+                            .text_size(crate::theme::fs(10.0))
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl K"),
                     ),
@@ -177,7 +179,44 @@ impl AioApp {
                             _ => None,
                         };
                         let active = self.bot_dock_open;
+                        let is_light = self.theme_mode == aio_workbench::UiThemeMode::Light;
                         row.child(
+                            div()
+                                .id("titlebar-theme-toggle")
+                                .w(px(24.0))
+                                .h(px(24.0))
+                                .rounded_md()
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(tip(if is_light {
+                                    "切换深色主题 · Graphite Dark"
+                                } else {
+                                    "切换亮色主题 · Warm Paper"
+                                }))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_theme_mode(cx);
+                                }))
+                                .child(
+                                    icon(
+                                        if is_light {
+                                            IconName::Moon
+                                        } else {
+                                            IconName::Sun
+                                        },
+                                        12.5,
+                                    )
+                                    .text_color(c(TEXT_SECONDARY)),
+                                ),
+                        )
+                        .child(
                             div()
                                 .id("titlebar-bot-dock-btn")
                                 .h(px(24.0))
@@ -192,7 +231,7 @@ impl AioApp {
                                 })
                                 .border_1()
                                 .border_color(if active {
-                                    c(0x2B4C7E)
+                                    c(crate::theme::ACCENT_BLUE_BORDER)
                                 } else if unread > 0 || bot_busy {
                                     c(ACCENT_BLUE)
                                 } else {
@@ -239,8 +278,9 @@ impl AioApp {
                                             .px_1()
                                             .rounded_full()
                                             .bg(c(ACCENT_BLUE))
+                                            .font_family("JetBrains Mono")
                                             .text_size(crate::theme::fs(9.5))
-                                            .text_color(c(TEXT_PRIMARY))
+                                            .text_color(c(crate::theme::TEXT_ON_PRIMARY))
                                             .child(unread.to_string()),
                                     )
                                 }),
@@ -445,7 +485,7 @@ impl AioApp {
                                 .relative()
                                 .w_full()
                                 .py(px(5.0))
-                                .rounded_md()
+                                .rounded_lg()
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -453,13 +493,13 @@ impl AioApp {
                                 .gap(px(2.0))
                                 .cursor_pointer()
                                 .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-                                .border_1()
-                                .border_color(if active {
-                                    c(BORDER_STRONG)
-                                } else {
-                                    c(BG_CHROME)
+                                .hover(|s| {
+                                    s.bg(if active {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_HOVER)
+                                    })
                                 })
-                                .hover(|s| s.bg(c(BG_HOVER)))
                                 .tooltip(tip(full_tip))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_domain(tab, window, cx);
@@ -503,7 +543,8 @@ impl AioApp {
                                             } else {
                                                 ACCENT_BLUE
                                             }))
-                                            .text_color(c(TEXT_PRIMARY))
+                                            .font_family("JetBrains Mono")
+                                            .text_color(c(crate::theme::TEXT_ON_PRIMARY))
                                             .text_size(crate::theme::fs(9.0))
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child(active_session_count.to_string()),

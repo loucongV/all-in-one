@@ -437,7 +437,7 @@ impl SqlWorkbenchView {
                                             .rounded_sm()
                                             .cursor_pointer()
                                             .bg(c(ACCENT_GREEN_BG))
-                                            .hover(|s| s.bg(c(0x173B29)))
+                                            .hover(|s| s.bg(c(crate::theme::ACCENT_GREEN_BORDER)))
                                             .tooltip(tip("选中时执行选中 SQL，未选中时执行全部 SQL (Ctrl+Enter)"))
                                             .text_xs()
                                             .text_color(c(ACCENT_GREEN))

@@ -238,7 +238,7 @@ impl TerminalView {
                             .text_size(fs(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_primary {
-                                c(0x97C4FF)
+                                c(crate::theme::ACCENT_BLUE_TEXT)
                             } else {
                                 c(TEXT_PRIMARY)
                             })

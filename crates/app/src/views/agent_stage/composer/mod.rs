@@ -412,7 +412,7 @@ impl AioApp {
                 .cursor_pointer()
                 .border_1()
                 .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-                .border_color(if active { c(0x264470) } else { c(BORDER_SUBTLE) })
+                .border_color(if active { c(crate::theme::ACCENT_BLUE_BORDER) } else { c(BORDER_SUBTLE) })
                 .when(!active, |d| {
                     d.hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                 })
@@ -426,7 +426,7 @@ impl AioApp {
                 } else {
                     gpui::FontWeight::NORMAL
                 })
-                .text_color(if active { c(0x97C4FF) } else { c(TEXT_SECONDARY) })
+                .text_color(if active { c(crate::theme::ACCENT_BLUE_TEXT) } else { c(TEXT_SECONDARY) })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggle_wiki_composer_mode(kind, window, cx);
                 }))

@@ -94,8 +94,19 @@ pub struct SessionRecord {
     pub updated_at: String,
 }
 
+/// Application color theme preference persisted in `UiPrefs`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UiPrefs {
+    #[serde(default)]
+    pub theme_mode: UiThemeMode,
     #[serde(default)]
     pub terminal: aio_terminal::TerminalSettings,
     #[serde(default)]

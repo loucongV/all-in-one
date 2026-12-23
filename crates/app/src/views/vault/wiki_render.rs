@@ -769,7 +769,7 @@ impl VaultView {
                         .border_b_1()
                         .border_color(c(ACCENT_RED))
                         .text_xs()
-                        .text_color(c(0xFF9DA5))
+                        .text_color(c(crate::theme::ACCENT_RED_TEXT))
                         .child(err),
                 )
             })
@@ -836,7 +836,11 @@ impl VaultView {
                                     }))
                                     .text_size(fs(10.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(if is_raw { ACCENT_AMBER } else { 0x97C4FF }))
+                                    .text_color(c(if is_raw {
+                                        ACCENT_AMBER
+                                    } else {
+                                        crate::theme::ACCENT_BLUE_TEXT
+                                    }))
                                     .child(if is_raw {
                                         "收件箱 · AI只读"
                                     } else {
@@ -999,7 +1003,7 @@ impl VaultView {
                                             .cursor_pointer()
                                             .bg(c(ACCENT_AMBER_BG))
                                             .border_1()
-                                            .border_color(c(0x5A4216))
+                                            .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
                                             .hover(|s| s.border_color(c(ACCENT_AMBER)))
                                             .tooltip(tip("点击前往加密凭据区查看此凭据"))
                                             .flex()
@@ -1086,12 +1090,12 @@ impl VaultView {
                                                             .cursor_pointer()
                                                             .bg(c(ACCENT_BLUE_BG))
                                                             .border_1()
-                                                            .border_color(c(0x264470))
+                                                            .border_color(c(crate::theme::ACCENT_BLUE_BORDER))
                                                             .hover(|s| {
                                                                 s.border_color(c(ACCENT_BLUE))
                                                             })
                                                             .text_size(fs(11.5))
-                                                            .text_color(c(0x97C4FF))
+                                                            .text_color(c(crate::theme::ACCENT_BLUE_TEXT))
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     this.open_wiki_doc(

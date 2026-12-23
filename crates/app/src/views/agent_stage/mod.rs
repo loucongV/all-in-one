@@ -891,7 +891,7 @@ impl AioApp {
                                                                                         gpui::FontWeight::MEDIUM,
                                                                                     )
                                                                                     .text_color(c(
-                                                                                        0x97C4FF,
+                                                                                        crate::theme::ACCENT_BLUE_TEXT,
                                                                                     ))
                                                                                     .on_click(
                                                                                         move |_,

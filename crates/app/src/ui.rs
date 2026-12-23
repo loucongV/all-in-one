@@ -17,29 +17,89 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
+    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, is_light_theme,
 };
 
-/// Canonical elevated shadow for floating popovers, dropdown menus, and context menus.
+/// Canonical elevated shadow for floating popovers, dropdown menus, and context menus
+/// (adapts cleanly between Graphite Dark deep shadow and Warm Paper Light soft shadow).
 pub fn popover_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.48),
-        offset: point(px(0.0), px(8.0)),
-        blur_radius: px(24.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    if is_light_theme() {
+        vec![
+            BoxShadow {
+                color: hsla(0.08, 0.12, 0.12, 0.08),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.08, 0.12, 0.12, 0.05),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(3.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    } else {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.45),
+            offset: point(px(0.0), px(8.0)),
+            blur_radius: px(24.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
 }
 
 /// Canonical elevated shadow for modal dialogs and command overlays.
 pub fn modal_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, 0.65),
-        offset: point(px(0.0), px(12.0)),
-        blur_radius: px(32.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
+    if is_light_theme() {
+        vec![BoxShadow {
+            color: hsla(0.08, 0.12, 0.10, 0.16),
+            offset: point(px(0.0), px(14.0)),
+            blur_radius: px(36.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.62),
+            offset: point(px(0.0), px(12.0)),
+            blur_radius: px(32.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
+}
+
+/// Soft elevation shadow for primary floating cards such as the Agent/Bot Composer.
+pub fn card_shadow() -> Vec<BoxShadow> {
+    if is_light_theme() {
+        vec![
+            BoxShadow {
+                color: hsla(0.08, 0.14, 0.12, 0.06),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(16.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.08, 0.12, 0.12, 0.03),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    } else {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.30),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    }
 }
 
 /// Standard floating menu / dropdown surface container (`p_2 rounded_xl BG_CARD BORDER_STRONG`).
@@ -107,11 +167,12 @@ pub fn menu_label(icon_name: IconName, icon_color: u32, text: impl IntoElement) 
         .child(text)
 }
 
-/// Standard right-side shortcut or subtle hint inside a menu row (`11px`, `TEXT_MUTED`).
+/// Standard right-side shortcut or subtle hint inside a menu row (`11px` monospace, `TEXT_MUTED`).
 pub fn menu_hint(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .text_size(fs(11.0))
+        .font_family("JetBrains Mono")
+        .text_size(fs(10.5))
         .text_color(c(TEXT_MUTED))
         .child(text.into())
 }
@@ -121,7 +182,7 @@ pub fn menu_divider() -> Div {
     div().mx_1().my_1().h_px().bg(c(BORDER_SUBTLE))
 }
 
-/// Standard muted group header inside a menu or dropdown list, with optional right-aligned count.
+/// Standard muted group header inside a menu or dropdown list (Swiss Editorial monospace metadata).
 pub fn menu_section_header(title: impl Into<SharedString>, count: Option<usize>) -> Div {
     div()
         .px_3()
@@ -131,7 +192,8 @@ pub fn menu_section_header(title: impl Into<SharedString>, count: Option<usize>)
         .items_center()
         .justify_between()
         .gap_2()
-        .text_size(fs(10.5))
+        .font_family("JetBrains Mono")
+        .text_size(fs(10.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(TEXT_MUTED))
         .child(title.into())

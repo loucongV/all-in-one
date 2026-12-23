@@ -246,6 +246,8 @@ impl TerminalView {
             .min_w_0()
             .w_full()
             .overflow_hidden()
+            .bg(c(crate::theme::TERMINAL_BG))
+            .text_color(c(crate::theme::TERMINAL_FG))
             .cursor_text()
             .pl(px(22.))
             .pr(px(10.))
@@ -496,11 +498,11 @@ impl Geometry {
             if cell.cursor.is_some() {
                 cursor = Some(rect);
                 if focused && cell.cursor == Some(CursorShape::Block) {
-                    foreground = BG_CANVAS;
-                    background = TEXT_PRIMARY;
+                    foreground = crate::theme::TERMINAL_BG;
+                    background = crate::theme::TERMINAL_FG;
                 }
             }
-            if background != BG_CANVAS {
+            if background != crate::theme::TERMINAL_BG {
                 window.paint_quad(fill(rect, c(background)));
             }
             if let Some(shape) = cell.cursor
@@ -513,7 +515,11 @@ impl Geometry {
                 };
                 window.paint_quad(fill(
                     caret,
-                    c(if focused { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    c(if focused {
+                        crate::theme::TERMINAL_FG
+                    } else {
+                        crate::theme::TERMINAL_MUTED
+                    }),
                 ));
             }
             if cell
@@ -585,7 +591,7 @@ impl Geometry {
                     point(self.bounds.right() - px(3.), self.bounds.top() + px(top)),
                     size(px(3.), px(thumb)),
                 ),
-                c(TEXT_MUTED),
+                c(crate::theme::TERMINAL_MUTED),
             ));
         }
         cursor
@@ -604,11 +610,11 @@ fn is_nerd_font_symbol(text: &str) -> bool {
 fn color(color: Color) -> u32 {
     match color {
         Color::Spec(rgb) => u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b]),
-        Color::Named(NamedColor::Background) => BG_CANVAS,
+        Color::Named(NamedColor::Background) => crate::theme::TERMINAL_BG,
         Color::Named(name) => TERMINAL_ANSI
             .get(name as usize)
             .copied()
-            .unwrap_or(TEXT_PRIMARY),
+            .unwrap_or(crate::theme::TERMINAL_FG),
         Color::Indexed(index @ 0..=15) => TERMINAL_ANSI[index as usize],
         Color::Indexed(index @ 16..=231) => {
             let idx = index - 16;

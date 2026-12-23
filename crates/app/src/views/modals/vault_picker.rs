@@ -260,7 +260,7 @@ impl AioApp {
                             .rounded_lg()
                             .bg(c(ACCENT_RED_BG))
                             .border_1()
-                            .border_color(c(0x5A232B))
+                            .border_color(c(crate::theme::ACCENT_RED_BORDER))
                             .flex()
                             .items_start()
                             .gap_2()
@@ -269,7 +269,7 @@ impl AioApp {
                                 div()
                                     .flex_1()
                                     .text_xs()
-                                    .text_color(c(0xFF9DA5))
+                                    .text_color(c(crate::theme::ACCENT_RED_TEXT))
                                     .child("该凭据标记为【生产环境 (PROD)】。确认挂载后，虽然聊天界面会脱敏折叠显示，但发送消息时完整账密会提交给当前 AI 模型执行任务。"),
                             ),
                     ),
@@ -293,7 +293,7 @@ impl AioApp {
                         action_button("vault-prod-confirm")
                             .danger()
                             .border_1()
-                            .border_color(c(0x52232B))
+                            .border_color(c(crate::theme::ACCENT_RED_BORDER))
                             .icon(IconName::Lock)
                             .label("确认引用到 AI")
                             .on_click(cx.listener(move |this, _, window, cx| {

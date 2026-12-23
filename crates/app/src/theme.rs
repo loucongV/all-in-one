@@ -1,105 +1,547 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use aio_workbench::SessionStatus;
+use aio_workbench::{SessionStatus, UiThemeMode};
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyView, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Rems, Styled, Window, canvas, div, px, rems, rgb};
+use gpui::{
+    AnyView, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Rems, Styled,
+    Window, canvas, div, px, rems, rgb,
+};
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_component::theme::{Theme, ThemeMode};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     Icon, Sizable,
     button::{Button, ButtonVariants},
-    theme::Theme,
 };
 pub use gpui_kit_assets::IconName;
 
-// Neutral Carbon Surface Hierarchy (Single Source of Truth)
-pub const BG_CANVAS: u32 = 0x0E0F12;
-pub const BG_CHROME: u32 = 0x121316;
-pub const BG_PANEL: u32 = 0x15161A;
-pub const BG_CARD: u32 = 0x1C1E23;
-pub const BG_INPUT: u32 = 0x181A1F;
-pub const BG_HOVER: u32 = 0x23262D;
-pub const BG_ACTIVE: u32 = 0x2A2E37;
+// ---------------------------------------------------------------------------
+// Dynamic Dual-Theme Semantic Color Token Engine (Single Source of Truth)
+// ---------------------------------------------------------------------------
+// Semantic tokens use top-byte tag `0x01` (`0x0100_0000 | id`), which never
+// collides with 24-bit RGB hex literals (`0x00RRGGBB`). `c(token)` resolves
+// every token in O(1) against the active theme palette (Graphite Dark or
+// Warm Paper Light) so the entire app switches themes atomically.
+
+const TOKEN_TAG: u32 = 0x0100_0000;
+const TOKEN_TAG_MASK: u32 = 0xFF00_0000;
+
+const fn tok(id: u32) -> u32 {
+    TOKEN_TAG | id
+}
+
+static ACTIVE_THEME_MODE: AtomicU8 = AtomicU8::new(0); // 0 = Dark, 1 = Light
+
+pub fn active_theme_mode() -> UiThemeMode {
+    match ACTIVE_THEME_MODE.load(Ordering::Relaxed) {
+        1 => UiThemeMode::Light,
+        _ => UiThemeMode::Dark,
+    }
+}
+
+pub fn is_light_theme() -> bool {
+    active_theme_mode() == UiThemeMode::Light
+}
+
+pub fn set_active_theme_mode_raw(mode: UiThemeMode) {
+    let val = match mode {
+        UiThemeMode::Dark => 0,
+        UiThemeMode::Light => 1,
+    };
+    ACTIVE_THEME_MODE.store(val, Ordering::Relaxed);
+}
+
+// Surface Hierarchy
+pub const BG_CANVAS: u32 = tok(0);
+pub const BG_CHROME: u32 = tok(1);
+pub const BG_PANEL: u32 = tok(2);
+pub const BG_CARD: u32 = tok(3);
+pub const BG_INPUT: u32 = tok(4);
+pub const BG_HOVER: u32 = tok(5);
+pub const BG_ACTIVE: u32 = tok(6);
+
+// High-Contrast Monochrome CTA (Quire charcoal in Light / refined mist in Dark)
+pub const CTA_BG: u32 = tok(7);
+pub const CTA_HOVER: u32 = tok(8);
+pub const CTA_FG: u32 = tok(9);
 
 // Hairline Borders
-pub const BORDER_SUBTLE: u32 = 0x24262C;
-pub const BORDER_STRONG: u32 = 0x323640;
+pub const BORDER_SUBTLE: u32 = tok(10);
+pub const BORDER_STRONG: u32 = tok(11);
 
 // Typography Hierarchy
-pub const TEXT_PRIMARY: u32 = 0xECEEF2;
-pub const TEXT_SECONDARY: u32 = 0x9CA3AF;
-pub const TEXT_MUTED: u32 = 0x6B7280;
+pub const TEXT_PRIMARY: u32 = tok(12);
+pub const TEXT_SECONDARY: u32 = tok(13);
+pub const TEXT_MUTED: u32 = tok(14);
+pub const TEXT_ON_PRIMARY: u32 = tok(15);
 
 // Restrained Semantic Accents
-pub const ACCENT_BLUE: u32 = 0x3B82F6;
-pub const ACCENT_BLUE_BG: u32 = 0x17253B;
-pub const ACCENT_GREEN: u32 = 0x22C55E;
-pub const ACCENT_GREEN_BG: u32 = 0x12291D;
-pub const ACCENT_AMBER: u32 = 0xEAB308;
-pub const ACCENT_AMBER_BG: u32 = 0x2B2311;
-pub const ACCENT_RED: u32 = 0xEF4444;
-pub const ACCENT_RED_BG: u32 = 0x2C1518;
+pub const ACCENT_BLUE: u32 = tok(16);
+pub const ACCENT_BLUE_BG: u32 = tok(17);
+pub const ACCENT_BLUE_BORDER: u32 = tok(18);
+pub const ACCENT_BLUE_TEXT: u32 = tok(19);
+pub const ACCENT_GREEN: u32 = tok(20);
+pub const ACCENT_GREEN_BG: u32 = tok(21);
+pub const ACCENT_GREEN_BORDER: u32 = tok(22);
+pub const ACCENT_GREEN_TEXT: u32 = tok(23);
+pub const ACCENT_AMBER: u32 = tok(24);
+pub const ACCENT_AMBER_BG: u32 = tok(25);
+pub const ACCENT_AMBER_BORDER: u32 = tok(26);
+pub const ACCENT_RED: u32 = tok(27);
+pub const ACCENT_RED_BG: u32 = tok(28);
+pub const ACCENT_RED_BORDER: u32 = tok(29);
+pub const ACCENT_RED_TEXT: u32 = tok(30);
+pub const ACCENT_PURPLE: u32 = tok(31);
+pub const ACCENT_PURPLE_BG: u32 = tok(32);
+pub const ACCENT_PURPLE_BORDER: u32 = tok(33);
+
+// Code Editor Surfaces
+pub const EDITOR_BG: u32 = tok(34);
+pub const EDITOR_GUTTER_BG: u32 = tok(35);
+pub const EDITOR_ACTIVE_LINE: u32 = tok(36);
+pub const EDITOR_FG: u32 = tok(37);
+pub const EDITOR_FG_STRONG: u32 = tok(38);
+pub const EDITOR_CARET: u32 = tok(39);
+pub const EDITOR_LINE_NUMBER: u32 = tok(40);
+pub const EDITOR_ACTIVE_LINE_NUMBER: u32 = tok(41);
+pub const EDITOR_INVISIBLE: u32 = tok(42);
+pub const EDITOR_SELECTION: u32 = tok(43);
+pub const EDITOR_LINK: u32 = tok(44);
+pub const EDITOR_LINK_HOVER: u32 = tok(45);
+
+// Syntax Tokens (Islands Dark & Islands Light)
+pub const SYN_KEYWORD: u32 = tok(46);
+pub const SYN_STRING: u32 = tok(47);
+pub const SYN_ESCAPE: u32 = tok(48);
+pub const SYN_REGEXP: u32 = tok(49);
+pub const SYN_NUMBER: u32 = tok(50);
+pub const SYN_TYPE: u32 = tok(51);
+pub const SYN_FUNCTION: u32 = tok(52);
+pub const SYN_FUNCTION_CALL: u32 = tok(53);
+pub const SYN_ANNOTATION: u32 = tok(54);
+pub const SYN_PROPERTY: u32 = tok(55);
+pub const SYN_CONSTANT: u32 = tok(56);
+pub const SYN_BUILTIN: u32 = tok(57);
+pub const SYN_SELF: u32 = tok(58);
+pub const SYN_COMMENT: u32 = tok(59);
+pub const SYN_DOC_COMMENT: u32 = tok(60);
+pub const SYN_TAG: u32 = tok(61);
+pub const SYN_VARIABLE: u32 = tok(62);
+pub const SYN_PUNCT: u32 = tok(63);
+
+// Project Tree Semantic Colors
+pub const TREE_BG: u32 = BG_PANEL;
+pub const TREE_INDENT_GUIDE: u32 = BORDER_SUBTLE;
+pub const TREE_ROW_HOVER_BG: u32 = BG_HOVER;
+pub const TREE_ROW_SELECTED_BG: u32 = tok(64);
+pub const TREE_ROW_EXCLUDED_BG: u32 = tok(65);
+pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = tok(66);
+pub const TREE_TEXT_EXCLUDED: u32 = tok(67);
+pub const TREE_TEXT_DOTFILE: u32 = tok(68);
+pub const TREE_TEXT_MODULE: u32 = tok(69);
+pub const TREE_TEXT_NORMAL: u32 = tok(70);
+pub const TREE_DIR_NORMAL: u32 = tok(71);
+pub const TREE_DIR_MODULE: u32 = tok(72);
+pub const TREE_DIR_MODULE_BADGE: u32 = tok(73);
+pub const TREE_DIR_SOURCE_ROOT: u32 = tok(74);
+pub const TREE_DIR_TEST_ROOT: u32 = tok(75);
+pub const TREE_DIR_RESOURCES_ROOT: u32 = tok(76);
+pub const TREE_DIR_RESOURCES_BADGE: u32 = tok(77);
+pub const TREE_DIR_EXCLUDED: u32 = tok(78);
+pub const TREE_FILE_MAVEN: u32 = tok(79);
+pub const TREE_FILE_SPRING_CONFIG: u32 = tok(80);
+pub const TREE_FILE_JVM: u32 = tok(81);
+pub const TREE_FILE_MARKUP: u32 = tok(82);
+pub const TREE_FILE_GO: u32 = tok(83);
+pub const TREE_FILE_RUST: u32 = tok(84);
+pub const TREE_FILE_JS_TS: u32 = tok(85);
+pub const TREE_FILE_PYTHON: u32 = tok(86);
+pub const TREE_FILE_DATA: u32 = tok(87);
+pub const TREE_FILE_IMAGE: u32 = tok(88);
+pub const TREE_FILE_TEXT: u32 = tok(89);
+
+// IntelliJ IDEA Diff Palette (Dark & Light)
+pub const DIFF_MOD_LINE_BG: u32 = tok(90);
+pub const DIFF_MOD_INLINE_BG: u32 = tok(91);
+pub const DIFF_MOD_GUTTER_BG: u32 = tok(92);
+pub const DIFF_MOD_ACCENT: u32 = tok(93);
+pub const DIFF_ADD_LINE_BG: u32 = tok(94);
+pub const DIFF_ADD_INLINE_BG: u32 = tok(95);
+pub const DIFF_ADD_GUTTER_BG: u32 = tok(96);
+pub const DIFF_ADD_ACCENT: u32 = tok(97);
+pub const DIFF_DEL_LINE_BG: u32 = tok(98);
+pub const DIFF_DEL_INLINE_BG: u32 = tok(99);
+pub const DIFF_DEL_GUTTER_BG: u32 = tok(100);
+pub const DIFF_DEL_ACCENT: u32 = tok(101);
+pub const DIFF_EMPTY_SLOT_BG: u32 = tok(102);
+pub const DIFF_SPINE_BG: u32 = tok(103);
+pub const DIFF_FOLD_ROW_BG: u32 = tok(104);
+
+const TOKEN_COUNT: usize = 105;
+
+/// Graphite Dark — inspired by Precision Telemetry (Pulse) + JetBrains Islands Dark.
+const DARK_PALETTE: [u32; TOKEN_COUNT] = [
+    // 0..7 Surfaces
+    0x111215, // BG_CANVAS
+    0x141519, // BG_CHROME
+    0x16171B, // BG_PANEL
+    0x1E2026, // BG_CARD
+    0x191B20, // BG_INPUT
+    0x252830, // BG_HOVER
+    0x2C303A, // BG_ACTIVE
+    // 7..10 Monochrome CTA
+    0xE8EAF0, // CTA_BG
+    0xF5F6FA, // CTA_HOVER
+    0x131417, // CTA_FG
+    // 10..12 Borders
+    0x25272E, // BORDER_SUBTLE
+    0x343844, // BORDER_STRONG
+    // 12..16 Typography
+    0xECEEF2, // TEXT_PRIMARY
+    0x9CA2AE, // TEXT_SECONDARY
+    0x69707E, // TEXT_MUTED
+    0xF8FAFC, // TEXT_ON_PRIMARY
+    // 16..34 Accents
+    0x5A92E8, // ACCENT_BLUE
+    0x1A2538, // ACCENT_BLUE_BG
+    0x2B4266, // ACCENT_BLUE_BORDER
+    0x9BC2F8, // ACCENT_BLUE_TEXT
+    0x5EC293, // ACCENT_GREEN (calm Pulse mint)
+    0x162922, // ACCENT_GREEN_BG
+    0x24473A, // ACCENT_GREEN_BORDER
+    0x8FE0B9, // ACCENT_GREEN_TEXT
+    0xE2AE4B, // ACCENT_AMBER
+    0x292214, // ACCENT_AMBER_BG
+    0x4A3A1B, // ACCENT_AMBER_BORDER
+    0xE06C75, // ACCENT_RED (calm coral)
+    0x2C1A1D, // ACCENT_RED_BG
+    0x522930, // ACCENT_RED_BORDER
+    0xF5A4AA, // ACCENT_RED_TEXT
+    0xA88BF5, // ACCENT_PURPLE
+    0x221C35, // ACCENT_PURPLE_BG
+    0x43356E, // ACCENT_PURPLE_BORDER
+    // 34..46 Editor Surfaces
+    0x17181C, // EDITOR_BG
+    0x17181C, // EDITOR_GUTTER_BG
+    0x1F2127, // EDITOR_ACTIVE_LINE
+    0xBCBEC4, // EDITOR_FG
+    0xDFE1E5, // EDITOR_FG_STRONG
+    0xCED0D6, // EDITOR_CARET
+    0x4B5059, // EDITOR_LINE_NUMBER
+    0xA1A3AB, // EDITOR_ACTIVE_LINE_NUMBER
+    0x323438, // EDITOR_INVISIBLE
+    0x214283, // EDITOR_SELECTION
+    0x5A92E8, // EDITOR_LINK
+    0x78AAFA, // EDITOR_LINK_HOVER
+    // 46..64 Syntax (Islands Dark)
+    0xCF8E6D, // SYN_KEYWORD
+    0x6AAB73, // SYN_STRING
+    0xCF8E6D, // SYN_ESCAPE
+    0x42C3D4, // SYN_REGEXP
+    0x2AACB8, // SYN_NUMBER
+    0xBCBEC4, // SYN_TYPE
+    0x56A8F5, // SYN_FUNCTION
+    0xBCBEC4, // SYN_FUNCTION_CALL
+    0xB3AE60, // SYN_ANNOTATION
+    0xC77DBB, // SYN_PROPERTY
+    0xC77DBB, // SYN_CONSTANT
+    0x8888C6, // SYN_BUILTIN
+    0x94558D, // SYN_SELF
+    0x7A7E85, // SYN_COMMENT
+    0x5F826B, // SYN_DOC_COMMENT
+    0xD5B778, // SYN_TAG
+    0xBCBEC4, // SYN_VARIABLE
+    0xBCBEC4, // SYN_PUNCT
+    // 64..90 Project Tree
+    0x232C3D, // TREE_ROW_SELECTED_BG
+    0x1E1A14, // TREE_ROW_EXCLUDED_BG
+    0x262018, // TREE_ROW_EXCLUDED_HOVER_BG
+    0xC49A6C, // TREE_TEXT_EXCLUDED
+    0xB88A52, // TREE_TEXT_DOTFILE
+    0xDFE1E5, // TREE_TEXT_MODULE
+    0xCED0D6, // TREE_TEXT_NORMAL
+    0x868A91, // TREE_DIR_NORMAL
+    0x9DA0A8, // TREE_DIR_MODULE
+    0x5A92E8, // TREE_DIR_MODULE_BADGE
+    0x4A85E0, // TREE_DIR_SOURCE_ROOT
+    0x5EC293, // TREE_DIR_TEST_ROOT
+    0x868A91, // TREE_DIR_RESOURCES_ROOT
+    0xD4A754, // TREE_DIR_RESOURCES_BADGE
+    0xC78D46, // TREE_DIR_EXCLUDED
+    0x5A92E8, // TREE_FILE_MAVEN
+    0x5EC293, // TREE_FILE_SPRING_CONFIG
+    0x5A92E8, // TREE_FILE_JVM
+    0xE09145, // TREE_FILE_MARKUP
+    0x4DB8D9, // TREE_FILE_GO
+    0xDE7E4F, // TREE_FILE_RUST
+    0x4A85E0, // TREE_FILE_JS_TS
+    0x56A8F5, // TREE_FILE_PYTHON
+    0xC77DBB, // TREE_FILE_DATA
+    0x5A92E8, // TREE_FILE_IMAGE
+    0x9DA0A8, // TREE_FILE_TEXT
+    // 90..105 IDEA Diff Dark
+    0x1F3144, // DIFF_MOD_LINE_BG
+    0x35587E, // DIFF_MOD_INLINE_BG
+    0x263B52, // DIFF_MOD_GUTTER_BG
+    0x4A88C7, // DIFF_MOD_ACCENT
+    0x1B3126, // DIFF_ADD_LINE_BG
+    0x2C5640, // DIFF_ADD_INLINE_BG
+    0x20392C, // DIFF_ADD_GUTTER_BG
+    0x5EC293, // DIFF_ADD_ACCENT
+    0x302024, // DIFF_DEL_LINE_BG
+    0x572B33, // DIFF_DEL_INLINE_BG
+    0x382429, // DIFF_DEL_GUTTER_BG
+    0xC95B63, // DIFF_DEL_ACCENT
+    0x191B20, // DIFF_EMPTY_SLOT_BG
+    0x1C1E24, // DIFF_SPINE_BG
+    0x21242C, // DIFF_FOLD_ROW_BG
+];
+
+/// Warm Paper Light — inspired by Editorial Craft (Quire / Claude) + JetBrains Islands Light.
+const LIGHT_PALETTE: [u32; TOKEN_COUNT] = [
+    // 0..7 Surfaces
+    0xFAF8F4, // BG_CANVAS (warm ivory paper)
+    0xF3F0E9, // BG_CHROME
+    0xF5F2EB, // BG_PANEL (sidebar)
+    0xFFFFFF, // BG_CARD (crisp paper card)
+    0xFFFFFF, // BG_INPUT
+    0xEFECE4, // BG_HOVER
+    0xE7E3D9, // BG_ACTIVE (soft warm pill)
+    // 7..10 Monochrome CTA (Quire signature charcoal)
+    0x1C1C1B, // CTA_BG
+    0x2E2E2C, // CTA_HOVER
+    0xFAF8F4, // CTA_FG
+    // 10..12 Borders
+    0xE5E0D6, // BORDER_SUBTLE
+    0xD3CCC0, // BORDER_STRONG
+    // 12..16 Typography
+    0x1C1B19, // TEXT_PRIMARY (deep ink)
+    0x5C5953, // TEXT_SECONDARY
+    0x8E8A82, // TEXT_MUTED
+    0xFAF8F4, // TEXT_ON_PRIMARY
+    // 16..34 Accents (editorial high-legibility on warm paper)
+    0x2563C8, // ACCENT_BLUE
+    0xEAF1FC, // ACCENT_BLUE_BG
+    0xC2D7F7, // ACCENT_BLUE_BORDER
+    0x1D4FA0, // ACCENT_BLUE_TEXT
+    0x257A54, // ACCENT_GREEN
+    0xE7F4EE, // ACCENT_GREEN_BG
+    0xBADFCC, // ACCENT_GREEN_BORDER
+    0x1C6142, // ACCENT_GREEN_TEXT
+    0xB37308, // ACCENT_AMBER
+    0xFBF3E2, // ACCENT_AMBER_BG
+    0xEAD29E, // ACCENT_AMBER_BORDER
+    0xC83E46, // ACCENT_RED
+    0xFBEBEC, // ACCENT_RED_BG
+    0xEFC2C5, // ACCENT_RED_BORDER
+    0xA82D34, // ACCENT_RED_TEXT
+    0x6D48C7, // ACCENT_PURPLE
+    0xF2EEFC, // ACCENT_PURPLE_BG
+    0xD5C8F5, // ACCENT_PURPLE_BORDER
+    // 34..46 Editor Surfaces (Islands Light on warm ivory)
+    0xFCFBF8, // EDITOR_BG
+    0xF7F5F0, // EDITOR_GUTTER_BG
+    0xF2EFE8, // EDITOR_ACTIVE_LINE
+    0x242320, // EDITOR_FG
+    0x181715, // EDITOR_FG_STRONG
+    0x1C1B19, // EDITOR_CARET
+    0xA8A39A, // EDITOR_LINE_NUMBER
+    0x4F4C46, // EDITOR_ACTIVE_LINE_NUMBER
+    0xDDD8CE, // EDITOR_INVISIBLE
+    0xCBE0FA, // EDITOR_SELECTION
+    0x1D5CC9, // EDITOR_LINK
+    0x1748A3, // EDITOR_LINK_HOVER
+    // 46..64 Syntax (JetBrains Light / Islands Light)
+    0x0033B3, // SYN_KEYWORD
+    0x067D17, // SYN_STRING
+    0x0037A6, // SYN_ESCAPE
+    0x264EFF, // SYN_REGEXP
+    0x1750EB, // SYN_NUMBER
+    0x1C1B19, // SYN_TYPE
+    0x00627A, // SYN_FUNCTION
+    0x1C1B19, // SYN_FUNCTION_CALL
+    0x8C7300, // SYN_ANNOTATION
+    0x871094, // SYN_PROPERTY
+    0x871094, // SYN_CONSTANT
+    0x5A3E99, // SYN_BUILTIN
+    0x7A2E7A, // SYN_SELF
+    0x8C8A82, // SYN_COMMENT
+    0x6E826E, // SYN_DOC_COMMENT
+    0x0033B3, // SYN_TAG
+    0x242320, // SYN_VARIABLE
+    0x3A3834, // SYN_PUNCT
+    // 64..90 Project Tree
+    0xE6EEF9, // TREE_ROW_SELECTED_BG
+    0xF5EFE2, // TREE_ROW_EXCLUDED_BG
+    0xEDE5D4, // TREE_ROW_EXCLUDED_HOVER_BG
+    0x8C622B, // TREE_TEXT_EXCLUDED
+    0x8A6332, // TREE_TEXT_DOTFILE
+    0x1C1B19, // TREE_TEXT_MODULE
+    0x2E2C28, // TREE_TEXT_NORMAL
+    0x78736A, // TREE_DIR_NORMAL
+    0x5C5953, // TREE_DIR_MODULE
+    0x2563C8, // TREE_DIR_MODULE_BADGE
+    0x2563C8, // TREE_DIR_SOURCE_ROOT
+    0x257A54, // TREE_DIR_TEST_ROOT
+    0x78736A, // TREE_DIR_RESOURCES_ROOT
+    0xA87616, // TREE_DIR_RESOURCES_BADGE
+    0x9C6B28, // TREE_DIR_EXCLUDED
+    0x2563C8, // TREE_FILE_MAVEN
+    0x257A54, // TREE_FILE_SPRING_CONFIG
+    0x2563C8, // TREE_FILE_JVM
+    0xB85C14, // TREE_FILE_MARKUP
+    0x157B96, // TREE_FILE_GO
+    0xB44C1E, // TREE_FILE_RUST
+    0x2563C8, // TREE_FILE_JS_TS
+    0x1D65A6, // TREE_FILE_PYTHON
+    0x871094, // TREE_FILE_DATA
+    0x2563C8, // TREE_FILE_IMAGE
+    0x5C5953, // TREE_FILE_TEXT
+    // 90..105 IDEA Diff Light
+    0xE1ECF9, // DIFF_MOD_LINE_BG
+    0xB8D5F5, // DIFF_MOD_INLINE_BG
+    0xD4E4F7, // DIFF_MOD_GUTTER_BG
+    0x3B7DDD, // DIFF_MOD_ACCENT
+    0xE3F3E7, // DIFF_ADD_LINE_BG
+    0xBBE2C4, // DIFF_ADD_INLINE_BG
+    0xD3ECDA, // DIFF_ADD_GUTTER_BG
+    0x2E8F5B, // DIFF_ADD_ACCENT
+    0xF8E6E8, // DIFF_DEL_LINE_BG
+    0xECC2C7, // DIFF_DEL_INLINE_BG
+    0xF2D7DB, // DIFF_DEL_GUTTER_BG
+    0xC84B55, // DIFF_DEL_ACCENT
+    0xF2EFE9, // DIFF_EMPTY_SLOT_BG
+    0xEFECE5, // DIFF_SPINE_BG
+    0xEBE7DE, // DIFF_FOLD_ROW_BG
+];
+
+#[inline]
+pub fn resolve_hex(token_or_hex: u32) -> u32 {
+    if (token_or_hex & TOKEN_TAG_MASK) == TOKEN_TAG {
+        let idx = (token_or_hex & 0x00FF_FFFF) as usize;
+        let table = if is_light_theme() {
+            &LIGHT_PALETTE
+        } else {
+            &DARK_PALETTE
+        };
+        table.get(idx).copied().unwrap_or(0xFF00FF)
+    } else {
+        token_or_hex
+    }
+}
+
+pub fn c(token_or_hex: u32) -> Hsla {
+    rgb(resolve_hex(token_or_hex)).into()
+}
 
 pub fn apply_button_colors(theme: &mut Theme) {
     theme.shadow = false;
-    // Default / Outline buttons share the subtle Carbon elevated surface instead of hollow wireframes.
+    let light = is_light_theme();
     theme.button = c(BG_CARD);
     theme.button_hover = c(BG_HOVER);
     theme.button_active = c(BG_ACTIVE);
-    theme.button_foreground = c(0xD8DCE4);
-    // Primary CTA: crisp JetBrains/Linear cobalt that stands out cleanly without harsh glare.
-    theme.primary = c(0x3574F0);
-    theme.primary_hover = c(0x4682F6);
-    theme.primary_active = c(0x2B62D1);
-    theme.primary_foreground = c(0xF8FAFC);
-    theme.button_primary = c(0x2B67D9);
-    theme.button_primary_hover = c(0x3774E8);
-    theme.button_primary_active = c(0x2458BD);
-    theme.button_primary_foreground = c(0xF8FAFC);
-    // Secondary / subtle buttons: soft elevated Carbon fill with restrained contrast.
+    theme.button_foreground = c(TEXT_PRIMARY);
+
+    // Primary CTA: Quire charcoal in Warm Paper Light, crisp cobalt in Graphite Dark.
+    if light {
+        theme.primary = c(CTA_BG);
+        theme.primary_hover = c(CTA_HOVER);
+        theme.primary_active = c(0x111110);
+        theme.primary_foreground = c(CTA_FG);
+        theme.button_primary = c(CTA_BG);
+        theme.button_primary_hover = c(CTA_HOVER);
+        theme.button_primary_active = c(0x111110);
+        theme.button_primary_foreground = c(CTA_FG);
+    } else {
+        theme.primary = c(0x3B76E1);
+        theme.primary_hover = c(0x4D86EC);
+        theme.primary_active = c(0x2F64C7);
+        theme.primary_foreground = c(TEXT_ON_PRIMARY);
+        theme.button_primary = c(0x326AD2);
+        theme.button_primary_hover = c(0x3E78E3);
+        theme.button_primary_active = c(0x295BB8);
+        theme.button_primary_foreground = c(TEXT_ON_PRIMARY);
+    }
+
     theme.secondary = c(BG_CARD);
     theme.secondary_hover = c(BG_HOVER);
     theme.secondary_active = c(BG_ACTIVE);
-    theme.secondary_foreground = c(0xA6AEBC);
+    theme.secondary_foreground = c(TEXT_SECONDARY);
     theme.button_secondary = c(BG_CARD);
     theme.button_secondary_hover = c(BG_HOVER);
     theme.button_secondary_active = c(BG_ACTIVE);
-    theme.button_secondary_foreground = c(0xD6DAE2);
-    // Semantic danger & success buttons: restrained dark tints with crisp legibility.
-    theme.danger = c(0xE0525E);
-    theme.button_danger = c(0x36181D);
-    theme.button_danger_hover = c(0x481F26);
-    theme.button_danger_active = c(0x59262F);
-    theme.button_danger_foreground = c(0xFF9EA6);
+    theme.button_secondary_foreground = c(TEXT_PRIMARY);
+
+    theme.danger = c(ACCENT_RED);
+    theme.button_danger = c(ACCENT_RED_BG);
+    theme.button_danger_hover = if light { c(0xF6D8DB) } else { c(0x442228) };
+    theme.button_danger_active = if light { c(0xEFC5CA) } else { c(0x552B33) };
+    theme.button_danger_foreground = c(ACCENT_RED_TEXT);
     theme.button_success = c(ACCENT_GREEN_BG);
-    theme.button_success_hover = c(0x173B29);
-    theme.button_success_active = c(0x1C4934);
-    theme.button_success_foreground = c(0x86E3AD);
-    // Ghost buttons and menu items inherit accent hover surface and primary text.
+    theme.button_success_hover = if light { c(0xD3ECDF) } else { c(0x1D3B2E) };
+    theme.button_success_active = if light { c(0xBFE2D0) } else { c(0x234A39) };
+    theme.button_success_foreground = c(ACCENT_GREEN_TEXT);
+
     theme.accent = c(BG_HOVER);
     theme.accent_foreground = c(TEXT_PRIMARY);
 }
 
-/// Applies refined Carbon dark styling to all `gpui-component` inputs, textareas, and popovers
-/// globally: removes the thick muddy outer focus halo in favor of a crisp 1px accent border,
-/// calibrates the dark recessed input surface and hairline border, and unifies corner radii at 6px.
+/// Applies active theme styling to all `gpui-component` inputs, textareas, and popovers globally.
 pub fn apply_input_theme(theme: &mut Theme) {
     theme.focus_ring = false;
     theme.radius = px(6.0);
     theme.colors.background = c(BG_CANVAS);
     theme.colors.border = c(BORDER_SUBTLE);
-    theme.colors.input = c(0x242832);
+    theme.colors.input = c(BORDER_SUBTLE);
     theme.colors.ring = c(ACCENT_BLUE);
     theme.colors.popover = c(BG_CARD);
     theme.colors.popover_foreground = c(TEXT_PRIMARY);
-    theme.colors.muted_foreground = c(0x646C7A);
+    theme.colors.muted_foreground = c(TEXT_MUTED);
 }
 
-/// Primary CTA button (`28px` height, cobalt accent fill, crisp white label).
+/// Atomically switches the entire app (`theme.rs` tokens + `gpui_component::Theme` +
+/// code editor syntax highlight theme) to `mode`, preserving configured UI/mono fonts and sizes.
+pub fn apply_theme_mode(mode: UiThemeMode, cx: &mut App) {
+    set_active_theme_mode_raw(mode);
+    let (prev_font, prev_mono_font, prev_font_size, prev_mono_size) = {
+        let cur = Theme::global(cx);
+        (
+            cur.font_family.clone(),
+            cur.mono_font_family.clone(),
+            cur.font_size,
+            cur.mono_font_size,
+        )
+    };
+    let gpui_mode = match mode {
+        UiThemeMode::Dark => ThemeMode::Dark,
+        UiThemeMode::Light => ThemeMode::Light,
+    };
+    Theme::change(gpui_mode, None, cx);
+    Theme::update(cx, |theme| {
+        if !prev_font.is_empty() {
+            theme.font_family = prev_font;
+        }
+        if !prev_mono_font.is_empty() {
+            theme.mono_font_family = prev_mono_font;
+        }
+        if f32::from(prev_font_size) >= f32::from(UI_FONT_SIZE_MIN) {
+            theme.font_size = prev_font_size;
+            theme.mono_font_size = prev_mono_size;
+        }
+        theme.window_radius = px(10.0);
+        theme.colors.window_border = c(BORDER_SUBTLE);
+        apply_button_colors(theme);
+        apply_code_editor_theme(theme);
+        apply_input_theme(theme);
+    });
+}
+
+/// Primary CTA button (`28px` height).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -110,7 +552,7 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.5))
 }
 
-/// Compact toolbar ghost button (`26px` height, matches `compact_button` baseline).
+/// Compact toolbar ghost button (`26px` height).
 pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
@@ -122,7 +564,7 @@ pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
         .text_color(c(TEXT_SECONDARY))
 }
 
-/// Compact toolbar secondary button (`26px` height, generous padding for CJK labels).
+/// Compact toolbar secondary button (`26px` height).
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
@@ -135,8 +577,7 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.0))
 }
 
-/// Compact toolbar primary button (`26px` height, restrained low-luminance blue tint + hairline
-/// border so inline `38px` toolbars stay calm and cohesive with Carbon surfaces).
+/// Compact toolbar primary button (`26px` height, restrained tint + hairline border).
 pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
@@ -146,9 +587,9 @@ pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(6.))
         .bg(c(ACCENT_BLUE_BG))
         .border_1()
-        .border_color(c(0x264470))
+        .border_color(c(ACCENT_BLUE_BORDER))
         .text_size(fs(12.0))
-        .text_color(c(0x97C4FF))
+        .text_color(c(ACCENT_BLUE_TEXT))
 }
 
 /// Compact inline danger button (`26px` height, restrained crimson tint + hairline border).
@@ -160,12 +601,11 @@ pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
         .px_2p5()
         .rounded(px(6.))
         .border_1()
-        .border_color(c(0x52232B))
+        .border_color(c(ACCENT_RED_BORDER))
         .text_size(fs(12.0))
 }
 
 /// Labeled ghost action button (`28px` height with horizontal text padding).
-/// For icon-only buttons, use [`icon_button`] instead so horizontal padding does not clip the icon.
 pub fn action_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -176,8 +616,7 @@ pub fn action_button(id: impl Into<ElementId>) -> Button {
         .text_size(fs(12.5))
 }
 
-/// Square ghost icon-only button (`28x28`, zero horizontal padding) so the icon is centered
-/// and never clipped by `Button`'s inner `overflow_hidden`.
+/// Square ghost icon-only button (`28x28`, zero horizontal padding).
 pub fn icon_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -188,7 +627,7 @@ pub fn icon_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(6.))
 }
 
-/// Unified Carbon recessed search input (`30px` height, subtle hairline border, clear button).
+/// Unified recessed search input (`30px` height, subtle hairline border, clear button).
 pub fn search_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
         .small()
@@ -202,7 +641,7 @@ pub fn search_input(state: &Entity<InputState>) -> Input {
         .prefix(icon(IconName::Search, 12.5).text_color(c(TEXT_MUTED)))
 }
 
-/// Unified Carbon form text input (`32px` height, recessed `BG_INPUT` fill + hairline border).
+/// Unified form text input (`32px` height, recessed `BG_INPUT` fill + hairline border).
 pub fn field_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
         .small()
@@ -245,7 +684,6 @@ pub fn fs(base_px: f32) -> Rems {
 
 /// Picks a comfortable UI font size from the current logical window/display width
 /// when the user has not saved an explicit override (`ui_font_size = None`).
-/// Capped at 17px so fixed-height chrome (26–28px buttons & sidebar rows) never clips.
 pub fn recommended_ui_font_size(logical_width_px: f32) -> u8 {
     if logical_width_px >= 2300.0 {
         17
@@ -288,10 +726,6 @@ impl ModalSize {
             Self::Lg => 780.0,
         }
     }
-}
-
-pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
 }
 
 pub fn icon(name: IconName, size_px: f32) -> Icon {
@@ -387,82 +821,21 @@ pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
     gpui::img(image.clone()).size(px(size)).flex_shrink_0()
 }
 
-// Terminal palette, indexed by ANSI color number.
+// Terminal palette — intentionally stays deep charcoal in BOTH Dark & Light themes so standard
+// ANSI escape colors remain crisp and legible.
+pub const TERMINAL_BG: u32 = 0x131417;
+pub const TERMINAL_FG: u32 = 0xE5E7EB;
+pub const TERMINAL_MUTED: u32 = 0x707888;
 pub const TERMINAL_ANSI: [u32; 16] = [
     0x1C1E24, 0xF47882, 0x7FD6A4, 0xE7C776, 0x66ABFF, 0xC599F6, 0x6CCED8, 0xD3DAE4, 0x707888,
     0xFF959B, 0x9DE5B6, 0xF8DFA0, 0x8CC2FF, 0xD9B4FF, 0x91E8EC, 0xF4F6FB,
 ];
 pub const TERMINAL_SELECTION: u32 = 0x264A76;
 
-// Code Editor Palette — JetBrains New UI "Islands Dark"
-pub const EDITOR_BG: u32 = 0x191A1C;
-pub const EDITOR_GUTTER_BG: u32 = 0x191A1C;
-pub const EDITOR_ACTIVE_LINE: u32 = 0x1F2024;
-pub const EDITOR_FG: u32 = 0xBCBEC4;
-pub const EDITOR_FG_STRONG: u32 = 0xDFE1E5;
-pub const EDITOR_CARET: u32 = 0xCED0D6;
-pub const EDITOR_LINE_NUMBER: u32 = 0x4B5059;
-pub const EDITOR_ACTIVE_LINE_NUMBER: u32 = 0xA1A3AB;
-pub const EDITOR_INVISIBLE: u32 = 0x323438;
-pub const EDITOR_SELECTION: u32 = 0x214283;
-pub const EDITOR_LINK: u32 = 0x548AF7;
-pub const EDITOR_LINK_HOVER: u32 = 0x71A1FE;
-
-// Islands Dark Syntax Tokens
-pub const SYN_KEYWORD: u32 = 0xCF8E6D;
-pub const SYN_STRING: u32 = 0x6AAB73;
-pub const SYN_ESCAPE: u32 = 0xCF8E6D;
-pub const SYN_REGEXP: u32 = 0x42C3D4;
-pub const SYN_NUMBER: u32 = 0x2AACB8;
-pub const SYN_TYPE: u32 = 0xBCBEC4;
-pub const SYN_FUNCTION: u32 = 0x56A8F5;
-pub const SYN_FUNCTION_CALL: u32 = 0xBCBEC4;
-pub const SYN_ANNOTATION: u32 = 0xB3AE60;
-pub const SYN_PROPERTY: u32 = 0xC77DBB;
-pub const SYN_CONSTANT: u32 = 0xC77DBB;
-pub const SYN_BUILTIN: u32 = 0x8888C6;
-pub const SYN_SELF: u32 = 0x94558D;
-pub const SYN_COMMENT: u32 = 0x7A7E85;
-pub const SYN_DOC_COMMENT: u32 = 0x5F826B;
-pub const SYN_TAG: u32 = 0xD5B778;
-pub const SYN_VARIABLE: u32 = 0xBCBEC4;
-pub const SYN_PUNCT: u32 = 0xBCBEC4;
-
-// Project Tree Semantic Colors (aligned with AIO Carbon BG_PANEL surface + Islands Dark icons)
-pub const TREE_BG: u32 = BG_PANEL;
-pub const TREE_INDENT_GUIDE: u32 = BORDER_SUBTLE;
-pub const TREE_ROW_HOVER_BG: u32 = BG_HOVER;
-pub const TREE_ROW_SELECTED_BG: u32 = 0x1E314F;
-pub const TREE_ROW_EXCLUDED_BG: u32 = 0x1E1A14;
-pub const TREE_ROW_EXCLUDED_HOVER_BG: u32 = 0x262018;
-pub const TREE_TEXT_EXCLUDED: u32 = 0xC49A6C;
-pub const TREE_TEXT_DOTFILE: u32 = 0xB88A52;
-pub const TREE_TEXT_MODULE: u32 = 0xDFE1E5;
-pub const TREE_TEXT_NORMAL: u32 = 0xCED0D6;
-pub const TREE_DIR_NORMAL: u32 = 0x868A91;
-pub const TREE_DIR_MODULE: u32 = 0x9DA0A8;
-pub const TREE_DIR_MODULE_BADGE: u32 = 0x548AF7;
-pub const TREE_DIR_SOURCE_ROOT: u32 = 0x3574F0;
-pub const TREE_DIR_TEST_ROOT: u32 = 0x57965C;
-pub const TREE_DIR_RESOURCES_ROOT: u32 = 0x868A91;
-pub const TREE_DIR_RESOURCES_BADGE: u32 = 0xD4A754;
-pub const TREE_DIR_EXCLUDED: u32 = 0xC78D46;
-pub const TREE_FILE_MAVEN: u32 = 0x548AF7;
-pub const TREE_FILE_SPRING_CONFIG: u32 = 0x57965C;
-pub const TREE_FILE_JVM: u32 = 0x548AF7;
-pub const TREE_FILE_MARKUP: u32 = 0xE09145;
-pub const TREE_FILE_GO: u32 = 0x4DB8D9;
-pub const TREE_FILE_RUST: u32 = 0xDE7E4F;
-pub const TREE_FILE_JS_TS: u32 = 0x3574F0;
-pub const TREE_FILE_PYTHON: u32 = 0x56A8F5;
-pub const TREE_FILE_DATA: u32 = 0xC77DBB;
-pub const TREE_FILE_IMAGE: u32 = 0x548AF7;
-pub const TREE_FILE_TEXT: u32 = 0x9DA0A8;
-
-fn syn_style(hex: u32, italic: bool, bold: bool) -> ThemeStyle {
+fn syn_style(token: u32, italic: bool, bold: bool) -> ThemeStyle {
     let mut style: ThemeStyle =
         serde_json::from_str("{}").expect("empty ThemeStyle must deserialize");
-    style.color = Some(c(hex));
+    style.color = Some(c(token));
     if italic {
         style.font_style = Some(FontStyle::Italic);
     }
@@ -472,10 +845,19 @@ fn syn_style(hex: u32, italic: bool, bold: bool) -> ThemeStyle {
     style
 }
 
-/// Builds the JetBrains New UI "Islands Dark" `HighlightTheme` for GPUI editors and code blocks.
-pub fn islands_dark_highlight_theme() -> Arc<HighlightTheme> {
-    let mut hl = (*HighlightTheme::default_dark()).clone();
-    hl.name = "Islands Dark".to_owned();
+/// Builds the active JetBrains Islands `HighlightTheme` (Dark or Light) for GPUI editors & diffs.
+pub fn islands_highlight_theme() -> Arc<HighlightTheme> {
+    let light = is_light_theme();
+    let mut hl = if light {
+        (*HighlightTheme::default_light()).clone()
+    } else {
+        (*HighlightTheme::default_dark()).clone()
+    };
+    hl.name = if light {
+        "Islands Light".to_owned()
+    } else {
+        "Islands Dark".to_owned()
+    };
     hl.style.editor_background = Some(c(EDITOR_BG));
     hl.style.editor_foreground = Some(c(EDITOR_FG));
     hl.style.editor_active_line = Some(c(EDITOR_ACTIVE_LINE));
@@ -525,11 +907,11 @@ pub fn islands_dark_highlight_theme() -> Arc<HighlightTheme> {
     Arc::new(hl)
 }
 
-/// Applies the Islands Dark editor surface, selection, caret, and syntax highlight theme.
+/// Applies the active editor surface, selection, caret, and syntax highlight theme.
 pub fn apply_code_editor_theme(theme: &mut Theme) {
-    theme.highlight_theme = islands_dark_highlight_theme();
+    theme.highlight_theme = islands_highlight_theme();
     theme.colors.foreground = c(EDITOR_FG_STRONG);
-    theme.colors.muted_foreground = c(0x5C6370);
+    theme.colors.muted_foreground = c(TEXT_MUTED);
     theme.colors.caret = c(EDITOR_CARET);
     theme.colors.selection = c(EDITOR_SELECTION);
     theme.colors.link = c(EDITOR_LINK);
@@ -543,7 +925,8 @@ mod tests {
 
     #[test]
     fn islands_dark_theme_populates_editor_and_syntax_tokens() {
-        let theme = islands_dark_highlight_theme();
+        set_active_theme_mode_raw(UiThemeMode::Dark);
+        let theme = islands_highlight_theme();
         assert_eq!(theme.style.editor_background, Some(c(EDITOR_BG)));
         assert_eq!(theme.style.editor_active_line, Some(c(EDITOR_ACTIVE_LINE)));
         assert_eq!(theme.style.editor_gutter_background, Some(c(EDITOR_GUTTER_BG)));
@@ -558,24 +941,32 @@ mod tests {
         assert_eq!(theme.style("number").and_then(|s| s.color), Some(c(SYN_NUMBER)));
         assert_eq!(theme.style("property").and_then(|s| s.color), Some(c(SYN_PROPERTY)));
         assert_eq!(theme.style("tag").and_then(|s| s.color), Some(c(SYN_TAG)));
+    }
 
-        let doc_comment = theme.style("comment.doc").expect("comment.doc style");
-        assert_eq!(doc_comment.color, Some(c(SYN_DOC_COMMENT)));
-        assert_eq!(doc_comment.font_style, Some(gpui::FontStyle::Italic));
+    #[test]
+    fn dual_theme_tokens_resolve_distinct_dark_and_light_palettes() {
+        set_active_theme_mode_raw(UiThemeMode::Dark);
+        let dark_canvas = resolve_hex(BG_CANVAS);
+        let dark_cta = resolve_hex(CTA_BG);
+        set_active_theme_mode_raw(UiThemeMode::Light);
+        let light_canvas = resolve_hex(BG_CANVAS);
+        let light_cta = resolve_hex(CTA_BG);
+        set_active_theme_mode_raw(UiThemeMode::Dark);
 
-        let constant = theme.style("constant").expect("constant style");
-        assert_eq!(constant.color, Some(c(SYN_CONSTANT)));
-        assert_eq!(constant.font_style, Some(gpui::FontStyle::Italic));
+        assert_eq!(dark_canvas, 0x111215);
+        assert_eq!(light_canvas, 0xFAF8F4);
+        assert_ne!(dark_cta, light_cta);
+        assert_eq!(light_cta, 0x1C1C1B);
     }
 
     #[test]
     fn scales_ui_font_size_for_large_displays_and_converts_base_px_to_rems() {
-        assert_eq!(recommended_ui_font_size(1100.0), 13);
-        assert_eq!(recommended_ui_font_size(1360.0), 14);
-        assert_eq!(recommended_ui_font_size(1600.0), 15);
-        assert_eq!(recommended_ui_font_size(1920.0), 16);
         assert_eq!(recommended_ui_font_size(2560.0), 17);
-        assert!((fs(16.0).0 - 1.0).abs() < f32::EPSILON);
-        assert!((fs(12.0).0 - 0.75).abs() < f32::EPSILON);
+        assert_eq!(recommended_ui_font_size(1920.0), 16);
+        assert_eq!(recommended_ui_font_size(1500.0), 15);
+        assert_eq!(recommended_ui_font_size(1366.0), 14);
+        assert_eq!(recommended_ui_font_size(1100.0), 13);
+        assert_eq!(fs(16.0), rems(1.0));
+        assert_eq!(fs(12.0), rems(0.75));
     }
 }

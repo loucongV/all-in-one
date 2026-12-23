@@ -32,33 +32,17 @@ use gpui_component::highlighter::HighlightTheme;
 use super::{ActiveDiffView, DiffSource, DiffViewMode};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_CARD,
-    BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, DIFF_ADD_ACCENT,
+    DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT, DIFF_DEL_GUTTER_BG,
+    DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG, DIFF_MOD_ACCENT,
+    DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG, EDITOR_BG, IconName,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane, editing};
 
-// IDEA Islands Dark Diff palette
+// IDEA Diff layout constants (colors are dynamically resolved via theme::DIFF_* semantic tokens)
 const DIFF_ROW_HEIGHT: f32 = 22.0;
 const DIFF_FOLD_CONTEXT_LINES: usize = 3;
-
-const DIFF_MOD_LINE_BG: u32 = 0x1F3144;
-const DIFF_MOD_INLINE_BG: u32 = 0x35587E;
-const DIFF_MOD_GUTTER_BG: u32 = 0x263B52;
-const DIFF_MOD_ACCENT: u32 = 0x4A88C7;
-
-const DIFF_ADD_LINE_BG: u32 = 0x1D3324;
-const DIFF_ADD_INLINE_BG: u32 = 0x2E593B;
-const DIFF_ADD_GUTTER_BG: u32 = 0x213B29;
-const DIFF_ADD_ACCENT: u32 = 0x499C54;
-
-const DIFF_DEL_LINE_BG: u32 = 0x302024;
-const DIFF_DEL_INLINE_BG: u32 = 0x572B33;
-const DIFF_DEL_GUTTER_BG: u32 = 0x382429;
-const DIFF_DEL_ACCENT: u32 = 0xC95B63;
-
-const DIFF_EMPTY_SLOT_BG: u32 = 0x1A1C20;
-const DIFF_SPINE_BG: u32 = 0x1E2025;
-const DIFF_FOLD_ROW_BG: u32 = 0x22262F;
 
 /// Precomputed syntax + inline word-diff highlighted line ready for zero-cost `StyledText`.
 #[derive(Debug, Clone)]
