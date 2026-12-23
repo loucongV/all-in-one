@@ -13,7 +13,7 @@ use crate::theme::{
     STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c, format_tokens,
     icon, status_color, tip,
 };
-use crate::ui::{ghost_pill_trigger, kbd_hint, search_pill_trigger};
+use crate::ui::{ghost_pill_trigger, kbd_hint, rail_icon_button, search_pill_trigger};
 
 impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -342,56 +342,77 @@ impl AioApp {
             .iter()
             .any(|s| s.status == SessionStatus::WaitingPermission);
 
-        let top_items = [
+        let primary_items = [
             (
                 DomainTab::Agent,
                 "agent",
                 IconName::Bot,
-                "智能体",
-                "Agent 工作台",
+                "智能体 · Agent 工作台",
                 true,
             ),
-            (
-                DomainTab::Code,
-                "code",
-                IconName::FolderOpen,
-                "工作区",
-                "工作区",
-                false,
-            ),
+            (DomainTab::Code, "code", IconName::FolderOpen, "工作区 · Code", false),
             (
                 DomainTab::Terminal,
                 "terminal",
                 IconName::Terminal,
-                "终端",
-                "终端工作区",
+                "终端 · Terminal",
                 false,
             ),
-            (
-                DomainTab::Ssh,
-                "ssh",
-                IconName::Server,
-                "主机",
-                "SSH 主机",
-                false,
-            ),
-            (
-                DomainTab::Sql,
-                "sql",
-                IconName::Database,
-                "数据库",
-                "数据库工作台",
-                false,
-            ),
+        ];
+        let secondary_items = [
+            (DomainTab::Ssh, "ssh", IconName::Server, "主机 · SSH", false),
+            (DomainTab::Sql, "sql", IconName::Database, "数据库 · SQL", false),
             (
                 DomainTab::Vault,
                 "vault",
                 IconName::BookOpen,
-                "知识库",
-                "知识库与凭据百宝箱 (Ctrl+Shift+K)",
+                "知识库与凭据 (Ctrl+Shift+K)",
                 false,
             ),
         ];
+
+        let render_rail_item =
+            |(tab, key, ic, full_tip, show_badge): (DomainTab, &str, IconName, &'static str, bool),
+             cx: &mut Context<Self>| {
+                let active = self.domain == tab;
+                rail_icon_button(SharedString::from(format!("rail-{key}")), active)
+                    .tooltip(tip(full_tip))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_domain(tab, window, cx);
+                    }))
+                    .child(icon(ic, 18.0).text_color(if active {
+                        c(TEXT_PRIMARY)
+                    } else {
+                        c(TEXT_MUTED)
+                    }))
+                    .when(show_badge && active_session_count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(2.0))
+                                .right(px(2.0))
+                                .min_w(px(14.0))
+                                .h(px(14.0))
+                                .px(px(3.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(c(if waiting_permission {
+                                    ACCENT_AMBER
+                                } else {
+                                    ACCENT_BLUE
+                                }))
+                                .font_family("JetBrains Mono")
+                                .text_color(c(crate::theme::TEXT_ON_PRIMARY))
+                                .text_size(crate::theme::fs(9.5))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child(active_session_count.to_string()),
+                        )
+                    })
+            };
+
+        let settings_active = self.domain == DomainTab::Settings;
 
         div()
             .w(px(RAIL_WIDTH))
@@ -400,181 +421,50 @@ impl AioApp {
             .bg(c(BG_CHROME))
             .border_r_1()
             .border_color(c(BORDER_SUBTLE))
-            .pt(px(6.0))
-            .pb_2()
+            .py_2()
             .flex()
             .flex_col()
             .items_center()
             .justify_between()
             .child(
                 div()
-                    .w_full()
-                    .px(px(4.0))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
-                    .children(top_items.into_iter().map(
-                        |(tab, key, ic, short_label, full_tip, show_badge)| {
-                            let active = self.domain == tab;
-                            div()
-                                .id(SharedString::from(format!("rail-{key}")))
-                                .relative()
-                                .w_full()
-                                .py(px(5.0))
-                                .rounded_lg()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(2.0))
-                                .cursor_pointer()
-                                .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-                                .hover(|s| {
-                                    s.bg(if active {
-                                        c(BG_ACTIVE)
-                                    } else {
-                                        c(BG_HOVER)
-                                    })
-                                })
-                                .tooltip(tip(full_tip))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_domain(tab, window, cx);
-                                }))
-                                .child(icon(ic, 16.5).text_color(if active {
-                                    c(TEXT_PRIMARY)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(crate::theme::text_caption())
-                                        .line_height(px(14.0))
-                                        .font_weight(if active {
-                                            gpui::FontWeight::SEMIBOLD
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .text_color(if active {
-                                            c(TEXT_PRIMARY)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        })
-                                        .child(short_label),
-                                )
-                                .when(show_badge && active_session_count > 0, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(2.0))
-                                            .right(px(5.0))
-                                            .min_w(px(15.0))
-                                            .h(px(15.0))
-                                            .px(px(3.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_full()
-                                            .bg(c(if waiting_permission {
-                                                ACCENT_AMBER
-                                            } else {
-                                                ACCENT_BLUE
-                                            }))
-                                            .font_family("JetBrains Mono")
-                                            .text_color(c(crate::theme::TEXT_ON_PRIMARY))
-                                            .text_size(crate::theme::text_micro())
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child(active_session_count.to_string()),
-                                    )
-                                })
-                        },
-                    )),
+                    .gap_1p5()
+                    .children(primary_items.into_iter().map(|item| render_rail_item(item, cx)))
+                    .child(div().w(px(18.0)).h_px().my_1().bg(c(BORDER_SUBTLE)))
+                    .children(
+                        secondary_items
+                            .into_iter()
+                            .map(|item| render_rail_item(item, cx)),
+                    ),
             )
             .child(
                 div()
-                    .w_full()
-                    .px(px(4.0))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
-                        div()
-                            .id("rail-search-btn")
-                            .w_full()
-                            .py(px(5.0))
-                            .rounded_md()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(2.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
+                        rail_icon_button("rail-search-btn", false)
                             .tooltip(tip("全局快捷检索 (Ctrl+K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 16.0).text_color(c(TEXT_SECONDARY)))
-                            .child(
-                                div()
-                                    .text_size(crate::theme::text_caption())
-                                    .line_height(px(14.0))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("搜索"),
-                            ),
+                            .child(icon(IconName::Search, 17.5).text_color(c(TEXT_MUTED))),
                     )
                     .child(
-                        div()
-                            .id("rail-settings-btn")
-                            .w_full()
-                            .py(px(5.0))
-                            .rounded_lg()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(2.0))
-                            .cursor_pointer()
-                            .bg(if self.domain == DomainTab::Settings {
-                                c(BG_ACTIVE)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| {
-                                s.bg(if self.domain == DomainTab::Settings {
-                                    c(BG_ACTIVE)
-                                } else {
-                                    c(BG_HOVER)
-                                })
-                            })
-                            .tooltip(tip("环境健康、配额与设置"))
+                        rail_icon_button("rail-settings-btn", settings_active)
+                            .tooltip(tip("设置与环境健康"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                             )
-                            .child(icon(IconName::Settings, 16.0).text_color(
-                                if self.domain == DomainTab::Settings {
-                                    c(TEXT_PRIMARY)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(crate::theme::text_caption())
-                                    .line_height(px(14.0))
-                                    .font_weight(if self.domain == DomainTab::Settings {
-                                        gpui::FontWeight::SEMIBOLD
-                                    } else {
-                                        gpui::FontWeight::NORMAL
-                                    })
-                                    .text_color(if self.domain == DomainTab::Settings {
-                                        c(TEXT_PRIMARY)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .child("设置"),
-                            ),
+                            .child(icon(IconName::Settings, 17.5).text_color(if settings_active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })),
                     ),
             )
     }

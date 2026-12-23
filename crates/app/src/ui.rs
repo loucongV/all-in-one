@@ -162,6 +162,25 @@ pub fn ghost_pill_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<Di
         .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
 }
 
+/// Precision pure-icon Activity Rail button (`34x34px`, `8px` radius, IntelliJ New UI / Zed craft).
+/// Active state elevates to a floating white tactile keycap in Pure Light or graphite pill in Dark.
+pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    let light = is_light_theme();
+    div()
+        .id(id)
+        .relative()
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(RADIUS_MD))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(active && light, |d| d.bg(c(BG_CARD)).shadow(tactile_shadow()))
+        .when(active && !light, |d| d.bg(c(BG_ACTIVE)))
+        .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+}
+
 /// Recessed borderless search capsule (Raycast / Linear style) for global titlebar search.
 pub fn search_pill_trigger(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
