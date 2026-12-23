@@ -54,16 +54,14 @@ impl AioApp {
         layout
             .panel()
             .overflow_hidden()
-            .bg(if is_preview_tab {
-                c(BG_CANVAS)
-            } else {
-                c(BG_PANEL)
-            })
+            .rounded_r(px(crate::theme::RADIUS_LG - 1.0))
+            .when(!is_preview_tab, |d| d.bg(c(BG_PANEL)))
             .child(
                 // Single unified subbar header row (no stacked second toolbar)
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .px_4()
+                    .rounded_tr(px(crate::theme::RADIUS_LG - 1.0))
                     .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))

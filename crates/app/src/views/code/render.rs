@@ -938,7 +938,6 @@ impl CodeWorkbenchView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -960,6 +959,7 @@ impl CodeWorkbenchView {
                         .h(px(32.0))
                         .w_full()
                         .flex_shrink_0()
+                        .rounded_t(px(crate::theme::RADIUS_LG - 1.0))
                         .bg(c(BG_CHROME))
                         .border_b_1()
                         .border_color(if is_split_mode && pane_focused {
@@ -1120,6 +1120,7 @@ impl CodeWorkbenchView {
                                 .flex_shrink_0()
                                 .h_full()
                                 .px_1()
+                                .rounded_tr(px(crate::theme::RADIUS_LG - 1.0))
                                 .border_l_1()
                                 .border_color(c(BORDER_SUBTLE))
                                 .bg(c(BG_CHROME))

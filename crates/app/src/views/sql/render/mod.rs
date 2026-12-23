@@ -99,7 +99,6 @@ impl SqlWorkbenchView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
             .overflow_hidden()

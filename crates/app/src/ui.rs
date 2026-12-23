@@ -307,6 +307,10 @@ pub fn island_shadow() -> Vec<BoxShadow> {
 /// Elevated rounded main workspace island (Linear / Arc / IntelliJ Islands architecture).
 /// Floats cleanly on the continuous `BG_CHROME` outer shell with a single 1px hairline
 /// silhouette, eliminating stacked top/bottom/side partition lines.
+///
+/// Note: GPUI's `overflow_hidden()` clips to a rectangular `content_mask` (not rounded
+/// corners), so direct children must leave their background transparent to inherit
+/// `BG_CANVAS` or use concentric `RADIUS_LG - 1.0` corners when painting distinct edge fills.
 pub fn island_surface() -> Div {
     div()
         .flex_1()

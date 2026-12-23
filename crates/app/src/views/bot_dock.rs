@@ -291,7 +291,6 @@ impl AioApp {
             .h(px(SUBBAR_HEIGHT))
             .px_3p5()
             .flex_shrink_0()
-            .bg(c(BG_CANVAS))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()

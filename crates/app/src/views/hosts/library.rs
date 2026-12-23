@@ -702,6 +702,7 @@ impl HostsView {
         let panel = layout
             .panel()
             .id("host-detail")
+            .rounded_r(px(crate::theme::RADIUS_LG - 1.0))
             .bg(c(BG_PANEL))
             .overflow_y_scroll()
             .p_3()

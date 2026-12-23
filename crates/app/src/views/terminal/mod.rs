@@ -927,7 +927,6 @@ impl Render for TerminalView {
             .flex()
             .flex_col()
             .text_xs()
-            .bg(c(BG_CANVAS))
             .text_color(c(TEXT_PRIMARY))
             .track_focus(&self.focus)
             .key_context(if grid_focused {

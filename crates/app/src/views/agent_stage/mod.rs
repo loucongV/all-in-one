@@ -54,7 +54,7 @@ impl AioApp {
             .min_h_0()
             .h_full()
             .overflow_hidden()
-            .bg(c(BG_CANVAS))
+            .when(embedded_in_code, |d| d.bg(c(BG_CANVAS)))
             .flex()
             .flex_col()
             .when_some(banner, |d, msg| {
@@ -506,11 +506,11 @@ impl AioApp {
             .when(!embedded_in_code, |outer| {
                 outer.child(
                     // Clean borderless-chrome session header seamlessly integrated into the white island
+                    // (transparent background so it never paints square corners over island_surface's radius)
                     div()
                         .h(px(SUBBAR_HEIGHT))
                         .w_full()
                         .px_4()
-                        .bg(c(BG_CANVAS))
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
                         .overflow_hidden()

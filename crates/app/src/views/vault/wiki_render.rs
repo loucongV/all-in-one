@@ -18,7 +18,7 @@ use gpui_component::text::TextView;
 use super::{VaultEvent, VaultView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
-    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button,
     compact_danger_button, compact_ghost_button, compact_primary_button, fs, icon, icon_button,
     primary_button, search_input, tip,
@@ -625,7 +625,6 @@ impl VaultView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
             .overflow_hidden()
