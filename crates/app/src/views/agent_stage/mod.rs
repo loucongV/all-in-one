@@ -1,4 +1,4 @@
-mod composer;
+pub(crate) mod composer;
 mod mentions;
 mod split_pane;
 mod timeline;

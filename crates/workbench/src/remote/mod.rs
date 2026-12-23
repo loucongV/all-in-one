@@ -15,7 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use aio_agent::{AgentEvent, AgentKind, ConfigKey, Connection, PromptInput, RpcId, Target};
+use aio_agent::{
+    AgentEvent, AgentKind, ConfigKey, Connection, PromptInput, RpcId, SelectOption,
+    SessionConfigState, Target,
+};
 use aio_platform::{ExecutionEnv, OsSecretStore};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -90,6 +93,12 @@ pub struct WeixinRemoteConfig {
     pub last_context_token: Option<String>,
     pub active_project_id: Option<String>,
     pub active_session_id: Option<String>,
+    /// Preferred CLI used by the global Orchestrator Bot (defaults to global default agent).
+    pub bot_agent_kind: Option<AgentKind>,
+    /// Preferred model ID for the global Orchestrator Bot.
+    pub bot_model_id: Option<String>,
+    /// Preferred reasoning / thought level for the global Orchestrator Bot.
+    pub bot_thought_level: Option<String>,
 }
 
 impl WeixinRemoteConfig {
@@ -144,6 +153,12 @@ pub struct WeixinRemoteSnapshot {
     pub mode: RemoteControlMode,
     pub busy: bool,
     pub has_full_reply: bool,
+    pub bot_agent_kind: AgentKind,
+    pub bot_model_id: Option<String>,
+    pub bot_thought_level: Option<String>,
+    pub bot_available_models: Vec<SelectOption>,
+    pub bot_available_thought_levels: Vec<SelectOption>,
+    pub bot_config_loading: bool,
     pub user_id_masked: Option<String>,
     pub bot_id: Option<String>,
     pub active_project_id: Option<String>,
@@ -195,6 +210,8 @@ pub(crate) struct RemoteBridge {
     activities: RwLock<Vec<RemoteActivityEntry>>,
     messages: RwLock<Vec<BotChatMessage>>,
     busy: AtomicBool,
+    bot_config: RwLock<(Option<AgentKind>, SessionConfigState)>,
+    bot_config_loading: AtomicBool,
     watched: Mutex<HashMap<String, WatchedSession>>,
     pending_picker: Mutex<Option<PendingPicker>>,
     pending_confirm: Mutex<Option<PendingVoiceConfirmation>>,
@@ -237,6 +254,8 @@ impl RemoteBridge {
             activities: RwLock::new(Vec::new()),
             messages: RwLock::new(initial_messages),
             busy: AtomicBool::new(false),
+            bot_config: RwLock::new((None, SessionConfigState::default())),
+            bot_config_loading: AtomicBool::new(false),
             watched: Mutex::new(HashMap::new()),
             pending_picker: Mutex::new(None),
             pending_confirm: Mutex::new(None),
@@ -253,21 +272,47 @@ impl RemoteBridge {
         cfg.is_bound() && cfg.enabled
     }
 
-    pub fn snapshot(&self) -> WeixinRemoteSnapshot {
+    pub fn snapshot(
+        &self,
+        resolved_agent: AgentKind,
+        fallback_config: Option<SessionConfigState>,
+    ) -> WeixinRemoteSnapshot {
         let cfg = self.config.read().unwrap().clone();
         let state = self.state.read().unwrap().clone();
         let activities = self.activities.read().unwrap().clone();
         let messages = self.messages.read().unwrap().clone();
+        let cached_cfg = {
+            let guard = self.bot_config.read().unwrap();
+            if guard.0 == Some(resolved_agent) && !guard.1.available_models.is_empty() {
+                guard.1.clone()
+            } else {
+                fallback_config.unwrap_or_default()
+            }
+        };
+        let bound = cfg.is_bound();
+        let user_id_masked = bound.then(|| mask_user_id(&cfg.ilink_user_id));
+        let bot_model_id = cfg
+            .bot_model_id
+            .filter(|v| !v.trim().is_empty())
+            .or(cached_cfg.model);
+        let bot_thought_level = cfg
+            .bot_thought_level
+            .filter(|v| !v.trim().is_empty())
+            .or(cached_cfg.thought_level);
         WeixinRemoteSnapshot {
             state,
-            bound: cfg.is_bound(),
+            bound,
             enabled: cfg.enabled,
             mode: cfg.mode,
             busy: self.busy.load(Ordering::Relaxed),
             has_full_reply: self.last_full_reply.lock().unwrap().is_some(),
-            user_id_masked: cfg
-                .is_bound()
-                .then(|| mask_user_id(&cfg.ilink_user_id)),
+            bot_agent_kind: resolved_agent,
+            bot_model_id,
+            bot_thought_level,
+            bot_available_models: cached_cfg.available_models,
+            bot_available_thought_levels: cached_cfg.available_thought_levels,
+            bot_config_loading: self.bot_config_loading.load(Ordering::Relaxed),
+            user_id_masked,
             bot_id: (!cfg.ilink_bot_id.trim().is_empty()).then_some(cfg.ilink_bot_id),
             active_project_id: cfg.active_project_id,
             active_session_id: cfg.active_session_id,
@@ -336,9 +381,139 @@ fn rpc_id_key(id: &RpcId) -> String {
 }
 
 impl WorkbenchService {
-    /// Returns the current WeChat iLink remote control state and recent activity log.
+    fn resolved_bot_agent_kind(&self) -> AgentKind {
+        let settings = self.agent_settings();
+        let preferred = self.remote.config.read().unwrap().bot_agent_kind;
+        if let Some(kind) = preferred
+            && settings.is_enabled(kind)
+        {
+            return kind;
+        }
+        settings.default
+    }
+
+    fn cached_session_config_for_agent(&self, kind: AgentKind) -> Option<SessionConfigState> {
+        let sessions = self.sessions.read().unwrap();
+        sessions
+            .values()
+            .filter(|s| s.record.agent_kind == kind && !s.config.available_models.is_empty())
+            .max_by_key(|s| (s.connected, s.record.updated_at.clone()))
+            .map(|s| s.config.clone())
+    }
+
+    /// Returns the current WeChat iLink remote control state, Bot CLI/model catalog, and history.
     pub fn weixin_remote_snapshot(&self) -> WeixinRemoteSnapshot {
-        self.remote.snapshot()
+        let kind = self.resolved_bot_agent_kind();
+        let fallback = self.cached_session_config_for_agent(kind);
+        self.remote.snapshot(kind, fallback)
+    }
+
+    /// Switches the CLI (`Agy` / `Codex`) backing the global Orchestrator Bot and refreshes its
+    /// model catalog in the background.
+    pub fn set_bot_agent_kind(self: &Arc<Self>, kind: AgentKind) -> Result<()> {
+        self.require_enabled(kind)?;
+        let mut cfg = self.remote.config.read().unwrap().clone();
+        let changed = cfg.bot_agent_kind != Some(kind);
+        cfg.bot_agent_kind = Some(kind);
+        if changed {
+            cfg.bot_model_id = None;
+            cfg.bot_thought_level = None;
+        }
+        self.repo.save_weixin_remote_config(&cfg)?;
+        *self.remote.config.write().unwrap() = cfg;
+        if changed {
+            let seeded = self
+                .cached_session_config_for_agent(kind)
+                .unwrap_or_default();
+            *self.remote.bot_config.write().unwrap() = (Some(kind), seeded);
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        self.ensure_bot_model_catalog();
+        Ok(())
+    }
+
+    /// Persists the preferred model or reasoning effort for the global Orchestrator Bot.
+    pub fn set_bot_config_option(&self, key: ConfigKey, value: String) -> Result<()> {
+        let mut cfg = self.remote.config.read().unwrap().clone();
+        match key {
+            ConfigKey::Model => cfg.bot_model_id = Some(value),
+            ConfigKey::ThoughtLevel => cfg.bot_thought_level = Some(value),
+            ConfigKey::Mode => {}
+        }
+        self.repo.save_weixin_remote_config(&cfg)?;
+        *self.remote.config.write().unwrap() = cfg;
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        Ok(())
+    }
+
+    /// Ensures the Bot's model & thought-level picker has options for the currently selected CLI,
+    /// reusing any live session's catalog first and only probing the CLI when needed.
+    pub fn ensure_bot_model_catalog(self: &Arc<Self>) {
+        let kind = self.resolved_bot_agent_kind();
+        {
+            let guard = self.remote.bot_config.read().unwrap();
+            if guard.0 == Some(kind) && !guard.1.available_models.is_empty() {
+                return;
+            }
+        }
+        if let Some(seeded) = self.cached_session_config_for_agent(kind) {
+            *self.remote.bot_config.write().unwrap() = (Some(kind), seeded);
+            let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+            return;
+        }
+        if self.remote.bot_config_loading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            let mut candidate_envs: Vec<(ExecutionEnv, String)> = Vec::new();
+            if let Some(pid) = this.resolve_remote_project_id()
+                && let Some(p) = this.get_project(&pid)
+            {
+                candidate_envs.push((p.env, p.root_path));
+            }
+            for p in this.remote_non_wiki_projects() {
+                if !candidate_envs.iter().any(|(e, _)| e == &p.env) {
+                    candidate_envs.push((p.env, p.root_path));
+                }
+            }
+            if candidate_envs.is_empty() {
+                let home = dirs::home_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| ".".to_owned());
+                candidate_envs.push((ExecutionEnv::Local, home));
+            }
+
+            let mut target_pair = None;
+            for (env, cwd) in &candidate_envs {
+                if let Ok(binary) = this.binary(kind, env).await {
+                    target_pair = Some((env.clone(), cwd.clone(), binary));
+                    break;
+                }
+            }
+            if let Some((env, cwd, binary)) = target_pair
+                && let Ok(Connection { client, .. }) = this
+                    .provider(kind)
+                    .connect(Target {
+                        env: &env,
+                        binary: &binary,
+                        cwd: &cwd,
+                    })
+                    .await
+            {
+                if let Ok(Ok(cfg)) =
+                    tokio::time::timeout(Duration::from_secs(15), client.start(&cwd, None)).await
+                {
+                    *this.remote.bot_config.write().unwrap() = (Some(kind), cfg);
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(3), client.shutdown()).await;
+            }
+            this.remote
+                .bot_config_loading
+                .store(false, Ordering::SeqCst);
+            let _ = this.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        });
     }
 
     /// Starts (or refreshes) the WeChat iLink QR code login flow in the background.
@@ -639,6 +814,7 @@ impl WorkbenchService {
                 .map(|s| s.id)
         });
 
+        let prev = self.remote.config.read().unwrap().clone();
         let cfg = WeixinRemoteConfig {
             enabled: true,
             mode: RemoteControlMode::Orchestrator,
@@ -649,6 +825,9 @@ impl WorkbenchService {
             last_context_token: None,
             active_project_id: existing_project,
             active_session_id: existing_session,
+            bot_agent_kind: prev.bot_agent_kind,
+            bot_model_id: prev.bot_model_id,
+            bot_thought_level: prev.bot_thought_level,
         };
         self.repo.save_weixin_remote_config(&cfg)?;
         *self.remote.config.write().unwrap() = cfg;
@@ -2152,7 +2331,15 @@ impl WorkbenchService {
             candidate_envs.push((ExecutionEnv::Local, home));
         }
 
-        let mut agent_order = vec![settings.default];
+        let preferred_kind = self.resolved_bot_agent_kind();
+        let (preferred_model, preferred_thought) = {
+            let cfg = self.remote.config.read().unwrap();
+            (cfg.bot_model_id.clone(), cfg.bot_thought_level.clone())
+        };
+        let mut agent_order = vec![preferred_kind];
+        if !agent_order.contains(&settings.default) {
+            agent_order.push(settings.default);
+        }
         for kind in settings.enabled() {
             if !agent_order.contains(&kind) {
                 agent_order.push(kind);
@@ -2186,7 +2373,11 @@ impl WorkbenchService {
         let run_result: Result<String> = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
             async {
-                let _ = client.start(&cwd, None).await?;
+                let started_config = client.start(&cwd, None).await?;
+                if !started_config.available_models.is_empty() {
+                    *self.remote.bot_config.write().unwrap() = (Some(kind), started_config.clone());
+                    let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+                }
                 let mut native_id = None;
                 while let Ok(ev) = events.try_recv() {
                     if let AgentEvent::SessionInitialized { session_id, .. } = ev {
@@ -2194,10 +2385,58 @@ impl WorkbenchService {
                     }
                 }
                 let native_id = native_id.context("总控临时会话未返回会话 ID")?;
-                // Prefer lowest reasoning effort for snappy mobile orchestration responses.
-                let _ = client
-                    .configure(&native_id, ConfigKey::ThoughtLevel, "low")
-                    .await;
+
+                // Apply the user's chosen Bot model (when matching the selected CLI), and
+                // defensively pick the first valid model if the CLI returned an unset/empty model.
+                let desired_model = if kind == preferred_kind {
+                    preferred_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                } else {
+                    None
+                };
+                let model_to_apply: Option<String> = match desired_model {
+                    Some(m) if started_config.model.as_deref() != Some(m) => Some(m.to_owned()),
+                    None if started_config
+                        .model
+                        .as_deref()
+                        .is_none_or(|m| m.trim().is_empty()) =>
+                    {
+                        started_config
+                            .available_models
+                            .first()
+                            .map(|opt| opt.value.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(model_val) = model_to_apply {
+                    let _ = client
+                        .configure(&native_id, ConfigKey::Model, &model_val)
+                        .await;
+                }
+
+                // Apply user's preferred reasoning effort (defaulting to `low` for snappy
+                // orchestration responses when supported by the active model).
+                let desired_thought = if kind == preferred_kind {
+                    preferred_thought
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("low")
+                } else {
+                    "low"
+                };
+                let thought_supported = started_config.available_thought_levels.is_empty()
+                    || started_config
+                        .available_thought_levels
+                        .iter()
+                        .any(|o| o.value == desired_thought);
+                if thought_supported {
+                    let _ = client
+                        .configure(&native_id, ConfigKey::ThoughtLevel, desired_thought)
+                        .await;
+                }
 
                 let client_for_events = Arc::clone(&client);
                 let collector = tokio::spawn(async move {

@@ -4,13 +4,15 @@
 //! titlebar trigger pill, status bar indicator, or `Ctrl+Shift+B`. Docked side-by-side with a
 //! resizable left border so it never obscures editors, terminals, or the main Agent composer.
 
+use aio_agent::{AgentKind, ConfigKey};
 use aio_workbench::{
     BotChatMessage, BotChatSource, RemoteConnectionState, RemoteControlMode, SessionStatus,
     WIKI_PROJECT_ID,
 };
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Textarea;
 use gpui_component::text::TextView;
@@ -22,6 +24,11 @@ use gpui_component::{
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::*;
 use crate::ui::{BadgeTone, badge};
+use crate::views::agent_stage::composer::controls::{
+    AgentSwitcherSpec, OptionPickerSpec, composer_card_shell, render_agent_switcher_menu,
+    render_option_picker_popover,
+};
+use crate::views::agent_stage::composer::{localized_options, option_label};
 use crate::views::markdown::normalize_cjk_markdown_emphasis;
 
 pub const BOT_DOCK_MIN_WIDTH: f32 = 340.0;
@@ -45,12 +52,27 @@ impl AioApp {
     pub fn toggle_bot_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bot_dock_open = !self.bot_dock_open;
         if self.bot_dock_open {
+            self.service.ensure_bot_model_catalog();
             let snap = self.service.weixin_remote_snapshot();
             self.bot_dock_seen_count = snap.messages.len();
             self.bot_dock_scroll.scroll_to_bottom();
             self.bot_dock_input.update(cx, |st, cx| {
                 st.focus(window, cx);
             });
+        }
+        cx.notify();
+    }
+
+    pub fn set_bot_agent_kind(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.set_bot_agent_kind(kind) {
+            self.show_toast(format!("切换 Bot CLI 失败：{err}"), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_bot_config(&mut self, key: ConfigKey, value: String, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.set_bot_config_option(key, value) {
+            self.show_toast(format!("保存 Bot 配置失败：{err}"), cx);
         }
         cx.notify();
     }
@@ -684,7 +706,37 @@ impl AioApp {
                 )
             });
 
-        // Clean Carbon multi-line composer card matching AIO's main Agent composer.
+        // Unified Carbon multi-line composer card sharing CLI switcher, model picker, and
+        // thought-level picker primitives with AIO's main Agent composer.
+        let cur_bot_agent = snap.bot_agent_kind;
+        let agent_settings = self.service.agent_settings();
+        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
+            .into_iter()
+            .map(|k| (k, agent_settings.is_enabled(k)))
+            .collect();
+        let bot_provider_defaults = self.service.provider(cur_bot_agent).options();
+        let bot_model_options = snap.bot_available_models.clone();
+        let bot_model_raw = snap.bot_model_id.clone().unwrap_or_default();
+        let bot_model_label = if !bot_model_raw.is_empty() {
+            bot_model_options
+                .iter()
+                .find(|o| o.value == bot_model_raw)
+                .map(|o| o.name.clone())
+                .unwrap_or_else(|| bot_model_raw.clone())
+        } else {
+            "默认模型".to_owned()
+        };
+        let bot_thought_options = localized_options(
+            &snap.bot_available_thought_levels,
+            bot_provider_defaults.available_thought_levels,
+        );
+        let bot_thought_raw = snap
+            .bot_thought_level
+            .clone()
+            .unwrap_or_else(|| "low".to_owned());
+        let bot_thought_label = option_label(&bot_thought_options, &bot_thought_raw, "低");
+        let weak_app = cx.entity().downgrade();
+
         let mut quick_actions: Vec<(&'static str, &'static str)> = vec![
             ("全局进度", "帮我汇总下当前所有项目和活跃会话的进度与待审批"),
             ("工作区改动", "改动"),
@@ -739,48 +791,117 @@ impl AioApp {
                                         .child(label)
                                 },
                             )),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(fs(10.5))
+                            .text_color(c(TEXT_MUTED))
+                            .truncate()
+                            .child(if is_orchestrator {
+                                format!("{project_count} 项目 / {session_count} 会话")
+                            } else {
+                                format!("直连 · {focus_label}")
+                            }),
                     ),
             )
             .child(
-                div()
-                    .rounded_xl()
+                composer_card_shell()
                     .bg(c(BG_INPUT))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .px_2p5()
-                    .pt_2()
-                    .pb_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(Textarea::new(&self.bot_dock_input).appearance(false))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(40.0))
+                            .child(Textarea::new(&self.bot_dock_input).appearance(false)),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(fs(10.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(if is_orchestrator {
-                                        format!("全局总控 · {project_count} 项目 / {session_count} 会话")
-                                    } else {
-                                        format!("直连 · {focus_label}")
-                                    }),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(render_agent_switcher_menu(
+                                        AgentSwitcherSpec {
+                                            popover_id: "bot-composer-agent-popover",
+                                            trigger_id: "bot-composer-agent-trigger",
+                                            option_id_prefix: "bot-agent-opt",
+                                            cur_agent: cur_bot_agent,
+                                            agent_choices,
+                                            disabled: snap.busy,
+                                            tooltip: "切换总助底层 CLI（Agy / Codex）",
+                                            header_title: "选择总助执行 CLI",
+                                            header_subtitle: "桌面总控与微信远程均使用此 CLI 与模型",
+                                        },
+                                        weak_app.clone(),
+                                        |app, kind, _window, cx| app.set_bot_agent_kind(kind, cx),
+                                    ))
+                                    .child(render_option_picker_popover(
+                                        OptionPickerSpec {
+                                            popover_id: "bot-composer-model-popover",
+                                            trigger_id: "bot-composer-model-trigger",
+                                            option_id_prefix: "bot-model-opt",
+                                            anchor: Anchor::BottomLeft,
+                                            tooltip: "选择总助模型",
+                                            header: "选择总助模型",
+                                            current_value: bot_model_raw,
+                                            trigger_label: bot_model_label,
+                                            trigger_color: TEXT_PRIMARY,
+                                            trigger_max_width: Some(136.0),
+                                            show_chevron: true,
+                                            panel_width: 280.0,
+                                            scrollable_id: Some("bot-model-popover-scroll"),
+                                            empty_placeholder: Some(if snap.bot_config_loading {
+                                                "正在获取可用模型..."
+                                            } else {
+                                                "暂无模型列表，发送首条消息或连接会话后自动加载"
+                                            }),
+                                            danger_value: None,
+                                            fallback_value_as_desc: true,
+                                            options: bot_model_options,
+                                        },
+                                        weak_app.clone(),
+                                        |app, val, cx| app.set_bot_config(ConfigKey::Model, val, cx),
+                                    ))
+                                    .child(render_option_picker_popover(
+                                        OptionPickerSpec {
+                                            popover_id: "bot-composer-thought-popover",
+                                            trigger_id: "bot-composer-thought-trigger",
+                                            option_id_prefix: "bot-thought-opt",
+                                            anchor: Anchor::BottomRight,
+                                            tooltip: "选择总助思考深度",
+                                            header: "思考深度",
+                                            current_value: bot_thought_raw,
+                                            trigger_label: bot_thought_label,
+                                            trigger_color: TEXT_MUTED,
+                                            trigger_max_width: None,
+                                            show_chevron: false,
+                                            panel_width: 204.0,
+                                            scrollable_id: None,
+                                            empty_placeholder: None,
+                                            danger_value: None,
+                                            fallback_value_as_desc: false,
+                                            options: bot_thought_options,
+                                        },
+                                        weak_app,
+                                        |app, val, cx| {
+                                            app.set_bot_config(ConfigKey::ThoughtLevel, val, cx)
+                                        },
+                                    )),
                             )
                             .child(
                                 Button::new("bot-dock-send")
                                     .small()
                                     .primary()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .px_0()
-                                    .rounded_lg()
+                                    .flex_shrink_0()
+                                    .size(px(30.0))
+                                    .rounded(px(15.0))
                                     .icon(IconName::ArrowUp)
                                     .disabled(snap.busy || input_empty)
                                     .tooltip("发送 (Enter · Shift+Enter 换行)")

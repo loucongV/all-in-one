@@ -1,7 +1,10 @@
+use std::rc::Rc;
+
 use aio_agent::{AgentKind, ConfigKey, SelectOption};
 use gpui::{
-    Anchor, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, div, prelude::FluentBuilder as _, px,
+    Anchor, BoxShadow, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, hsla, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -9,19 +12,43 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_HOVER, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
+    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
 };
 use crate::ui::{menu_divider, menu_hint, menu_item_row, menu_label, menu_panel, menu_section_header};
 
-pub(super) struct ConfigPopoverSpec {
+/// Unified elevated Carbon composer card container shared by Agent sessions, Wiki AI,
+/// Code Split Agent, and the global Orchestrator Bot panel.
+pub(crate) fn composer_card_shell() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .rounded_2xl()
+        .bg(c(BG_PANEL))
+        .border_1()
+        .border_color(c(BORDER_STRONG))
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.32),
+            offset: point(px(0.0), px(6.0)),
+            blur_radius: px(18.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .px_3p5()
+        .pt_2p5()
+        .pb_2()
+        .flex()
+        .flex_col()
+        .gap_2()
+}
+
+pub(crate) struct OptionPickerSpec {
     pub popover_id: &'static str,
     pub trigger_id: &'static str,
     pub option_id_prefix: &'static str,
     pub anchor: Anchor,
     pub tooltip: &'static str,
     pub header: &'static str,
-    pub config_key: ConfigKey,
     pub current_value: String,
     pub trigger_label: String,
     pub trigger_color: u32,
@@ -35,19 +62,20 @@ pub(super) struct ConfigPopoverSpec {
     pub options: Vec<SelectOption>,
 }
 
-/// Shared upward option-picker Popover used by Mode, Model, and ThoughtLevel controls.
-pub(super) fn render_config_option_popover(
-    spec: ConfigPopoverSpec,
+/// Shared upward option-picker Popover used by Mode, Model, and ThoughtLevel controls across
+/// both standard Agent sessions and the global Bot panel.
+pub(crate) fn render_option_picker_popover(
+    spec: OptionPickerSpec,
     weak_app: WeakEntity<AioApp>,
+    on_select: impl Fn(&mut AioApp, String, &mut Context<AioApp>) + 'static,
 ) -> impl IntoElement {
-    let ConfigPopoverSpec {
+    let OptionPickerSpec {
         popover_id,
         trigger_id,
         option_id_prefix,
         anchor,
         tooltip,
         header,
-        config_key,
         current_value,
         trigger_label,
         trigger_color,
@@ -60,6 +88,7 @@ pub(super) fn render_config_option_popover(
         fallback_value_as_desc,
         options,
     } = spec;
+    let on_select = Rc::new(on_select);
 
     Popover::new(popover_id)
         .anchor(anchor)
@@ -89,6 +118,7 @@ pub(super) fn render_config_option_popover(
             let pop = cx.entity();
             let app = weak_app.clone();
             let cur = current_value.clone();
+            let on_select = Rc::clone(&on_select);
             let mut panel = menu_panel().w(px(panel_width));
             if scrollable_id.is_some() {
                 panel = panel.max_h(px(320.0));
@@ -123,6 +153,7 @@ pub(super) fn render_config_option_popover(
                         });
                     let pop_c = pop.clone();
                     let app_c = app.clone();
+                    let on_select_c = Rc::clone(&on_select);
                     div()
                         .id(SharedString::from(format!("{option_id_prefix}-{val}")))
                         .px_2p5()
@@ -138,7 +169,7 @@ pub(super) fn render_config_option_popover(
                         .on_click(move |_, window, cx| {
                             let v = val.clone();
                             pop_c.update(cx, |st, cx| st.dismiss(window, cx));
-                            let _ = app_c.update(cx, |a, cx| a.set_config(config_key, v, cx));
+                            let _ = app_c.update(cx, |a, cx| (on_select_c)(a, v, cx));
                         })
                         .child(
                             div()
@@ -180,6 +211,58 @@ pub(super) fn render_config_option_popover(
                 content.into_any_element()
             }
         })
+}
+
+pub(super) struct ConfigPopoverSpec {
+    pub popover_id: &'static str,
+    pub trigger_id: &'static str,
+    pub option_id_prefix: &'static str,
+    pub anchor: Anchor,
+    pub tooltip: &'static str,
+    pub header: &'static str,
+    pub config_key: ConfigKey,
+    pub current_value: String,
+    pub trigger_label: String,
+    pub trigger_color: u32,
+    pub trigger_max_width: Option<f32>,
+    pub show_chevron: bool,
+    pub panel_width: f32,
+    pub scrollable_id: Option<&'static str>,
+    pub empty_placeholder: Option<&'static str>,
+    pub danger_value: Option<&'static str>,
+    pub fallback_value_as_desc: bool,
+    pub options: Vec<SelectOption>,
+}
+
+/// Shared upward option-picker Popover bound to the active session's `set_config`.
+pub(super) fn render_config_option_popover(
+    spec: ConfigPopoverSpec,
+    weak_app: WeakEntity<AioApp>,
+) -> impl IntoElement {
+    let config_key = spec.config_key;
+    render_option_picker_popover(
+        OptionPickerSpec {
+            popover_id: spec.popover_id,
+            trigger_id: spec.trigger_id,
+            option_id_prefix: spec.option_id_prefix,
+            anchor: spec.anchor,
+            tooltip: spec.tooltip,
+            header: spec.header,
+            current_value: spec.current_value,
+            trigger_label: spec.trigger_label,
+            trigger_color: spec.trigger_color,
+            trigger_max_width: spec.trigger_max_width,
+            show_chevron: spec.show_chevron,
+            panel_width: spec.panel_width,
+            scrollable_id: spec.scrollable_id,
+            empty_placeholder: spec.empty_placeholder,
+            danger_value: spec.danger_value,
+            fallback_value_as_desc: spec.fallback_value_as_desc,
+            options: spec.options,
+        },
+        weak_app,
+        move |app, value, cx| app.set_config(config_key, value, cx),
+    )
 }
 
 pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl IntoElement {
@@ -293,26 +376,47 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
         })
 }
 
-pub(super) fn render_agent_switcher_popover(
-    cur_agent: AgentKind,
-    agent_choices: Vec<(AgentKind, bool)>,
-    is_running: bool,
+pub(crate) struct AgentSwitcherSpec {
+    pub popover_id: &'static str,
+    pub trigger_id: &'static str,
+    pub option_id_prefix: &'static str,
+    pub cur_agent: AgentKind,
+    pub agent_choices: Vec<(AgentKind, bool)>,
+    pub disabled: bool,
+    pub tooltip: &'static str,
+    pub header_title: &'static str,
+    pub header_subtitle: &'static str,
+}
+
+/// Shared CLI (`Agy` / `Codex`) switcher Popover used by both Agent sessions and the global Bot.
+pub(crate) fn render_agent_switcher_menu(
+    spec: AgentSwitcherSpec,
     weak_agent: WeakEntity<AioApp>,
+    on_select: impl Fn(&mut AioApp, AgentKind, &mut Window, &mut Context<AioApp>) + 'static,
 ) -> impl IntoElement {
-    Popover::new("composer-agent-popover")
+    let AgentSwitcherSpec {
+        popover_id,
+        trigger_id,
+        option_id_prefix,
+        cur_agent,
+        agent_choices,
+        disabled,
+        tooltip,
+        header_title,
+        header_subtitle,
+    } = spec;
+    let on_select = Rc::new(on_select);
+
+    Popover::new(popover_id)
         .anchor(Anchor::BottomLeft)
         .appearance(false)
         .trigger(
-            Button::new("composer-agent-trigger")
+            Button::new(trigger_id)
                 .ghost()
                 .xsmall()
                 .compact()
-                .disabled(is_running)
-                .tooltip(if is_running {
-                    "当前轮次执行中，完成后可原地切换 Agent"
-                } else {
-                    "原地切换执行 Agent（同 Worktree 自动继承上下文）"
-                })
+                .disabled(disabled)
+                .tooltip(tooltip)
                 .child(
                     div()
                         .px_1p5()
@@ -328,6 +432,7 @@ pub(super) fn render_agent_switcher_popover(
             let pop = cx.entity();
             let app = weak_agent.clone();
             let choices = agent_choices.clone();
+            let on_select = Rc::clone(&on_select);
             menu_panel()
                 .w(px(284.0))
                 .child(
@@ -343,21 +448,22 @@ pub(super) fn render_agent_switcher_popover(
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child("原地切换执行 Agent"),
+                                .child(header_title),
                         )
                         .child(
                             div()
                                 .text_size(crate::theme::fs(10.5))
                                 .text_color(c(TEXT_MUTED))
-                                .child("共享同一 Worktree，下条消息自动增量继承上下文"),
+                                .child(header_subtitle),
                         ),
                 )
                 .children(choices.into_iter().map(move |(kind, enabled)| {
                     let selected = kind == cur_agent;
                     let pop_c = pop.clone();
                     let app_c = app.clone();
+                    let on_select_c = Rc::clone(&on_select);
                     div()
-                        .id(SharedString::from(format!("composer-agent-opt-{}", kind.id())))
+                        .id(SharedString::from(format!("{option_id_prefix}-{}", kind.id())))
                         .px_3()
                         .py_2()
                         .rounded_lg()
@@ -372,7 +478,7 @@ pub(super) fn render_agent_switcher_popover(
                             pop_c.update(cx, |st, cx| st.dismiss(window, cx));
                             let _ = app_c.update(cx, |a, cx| {
                                 if enabled {
-                                    a.switch_active_session_agent(kind, window, cx);
+                                    (on_select_c)(a, kind, window, cx);
                                 } else {
                                     a.open_settings(window, cx);
                                 }
@@ -411,4 +517,31 @@ pub(super) fn render_agent_switcher_popover(
                         })
                 }))
         })
+}
+
+pub(super) fn render_agent_switcher_popover(
+    cur_agent: AgentKind,
+    agent_choices: Vec<(AgentKind, bool)>,
+    is_running: bool,
+    weak_agent: WeakEntity<AioApp>,
+) -> impl IntoElement {
+    render_agent_switcher_menu(
+        AgentSwitcherSpec {
+            popover_id: "composer-agent-popover",
+            trigger_id: "composer-agent-trigger",
+            option_id_prefix: "composer-agent-opt",
+            cur_agent,
+            agent_choices,
+            disabled: is_running,
+            tooltip: if is_running {
+                "当前轮次执行中，完成后可原地切换 Agent"
+            } else {
+                "原地切换执行 Agent（同 Worktree 自动继承上下文）"
+            },
+            header_title: "原地切换执行 Agent",
+            header_subtitle: "共享同一 Worktree，下条消息自动增量继承上下文",
+        },
+        weak_agent,
+        |app, kind, window, cx| app.switch_active_session_agent(kind, window, cx),
+    )
 }

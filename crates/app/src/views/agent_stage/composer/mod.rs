@@ -1,13 +1,12 @@
 mod attachments;
-mod controls;
+pub(crate) mod controls;
 mod popups;
 
 use aio_agent::{AgentKind, ConfigKey, SelectOption, SlashCommandInfo};
 use aio_workbench::{SessionStatus, SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px,
-    relative,
+    Anchor, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
@@ -20,8 +19,8 @@ use crate::theme::{
     format_pct_int, format_tokens, fs, icon, status_color, tip,
 };
 use controls::{
-    ConfigPopoverSpec, render_agent_switcher_popover, render_config_option_popover,
-    render_plus_actions_popover,
+    ConfigPopoverSpec, composer_card_shell, render_agent_switcher_popover,
+    render_config_option_popover, render_plus_actions_popover,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,27 +178,11 @@ impl AioApp {
                 d.child(self.render_composer_telemetry_bar(snap, &model_label, compact, cx))
             })
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
+                composer_card_shell()
                     .max_w(gpui::rems(56.0))
-                    .rounded_2xl()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .shadow(vec![BoxShadow {
-                        color: hsla(0.0, 0.0, 0.0, 0.32),
-                        offset: point(px(0.0), px(6.0)),
-                        blur_radius: px(18.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
                     .px_4()
                     .pt_3()
                     .pb_2p5()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
                     .children(self.render_pending_attachment_rows(cx))
                     .child(
                         div()
@@ -800,7 +783,10 @@ fn summarize_active_quota(
     )
 }
 
-fn localized_options(available: &[SelectOption], labels: Vec<SelectOption>) -> Vec<SelectOption> {
+pub(crate) fn localized_options(
+    available: &[SelectOption],
+    labels: Vec<SelectOption>,
+) -> Vec<SelectOption> {
     if available.is_empty() {
         return labels;
     }
@@ -816,7 +802,7 @@ fn localized_options(available: &[SelectOption], labels: Vec<SelectOption>) -> V
         .collect()
 }
 
-fn option_label(options: &[SelectOption], value: &str, native: &str) -> String {
+pub(crate) fn option_label(options: &[SelectOption], value: &str, native: &str) -> String {
     options
         .iter()
         .find(|o| o.value == value)
