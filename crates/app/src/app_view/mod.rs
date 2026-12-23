@@ -90,6 +90,13 @@ pub struct AioApp {
     pub bot_dock_width: f32,
     pub bot_session_id: Option<String>,
     pub bot_dock_input: Entity<TextareaState>,
+    bot_composer_history: ComposerHistoryState,
+    pub bot_slash_selection: ListSelection,
+    pub bot_pending_images: Vec<String>,
+    pub bot_pending_vault_refs: Vec<VaultEntry>,
+    pub bot_pending_context_refs: Vec<PendingContextRef>,
+    bot_at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
+    pub attach_target_slot: crate::views::agent_stage::TimelineSlot,
     pub bot_timeline_list_state: ListState,
     pub bot_timeline_list_sync: std::cell::RefCell<TimelineListSync>,
     pub bot_timeline_text_views:
@@ -420,8 +427,14 @@ impl AioApp {
                         this.composer_history.reset();
                     }
                     this.slash_selection.reset();
-                    if this.active_at_query(cx).is_some() {
-                        this.ensure_at_file_cache(cx);
+                    if this
+                        .active_at_query_for(crate::views::agent_stage::TimelineSlot::Main, cx)
+                        .is_some()
+                    {
+                        this.ensure_at_file_cache_for(
+                            crate::views::agent_stage::TimelineSlot::Main,
+                            cx,
+                        );
                     }
                     cx.notify();
                 }
@@ -503,10 +516,28 @@ impl AioApp {
             window,
             |this, _state, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
+                    if !this.bot_composer_history.applying {
+                        this.bot_composer_history.reset();
+                    }
+                    this.bot_slash_selection.reset();
+                    if this
+                        .active_at_query_for(crate::views::agent_stage::TimelineSlot::Bot, cx)
+                        .is_some()
+                    {
+                        this.ensure_at_file_cache_for(
+                            crate::views::agent_stage::TimelineSlot::Bot,
+                            cx,
+                        );
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { shift: false, .. } => {
-                    this.submit_bot_dock_input(window, cx);
+                    this.submit_prompt_for(
+                        crate::views::agent_stage::TimelineSlot::Bot,
+                        aio_workbench::PromptDelivery::QueueIfBusy,
+                        window,
+                        cx,
+                    );
                 }
                 _ => {}
             },
@@ -850,6 +881,13 @@ impl AioApp {
             bot_dock_width: crate::views::bot_dock::BOT_DOCK_DEFAULT_WIDTH,
             bot_session_id: initial_bot_session_id,
             bot_dock_input,
+            bot_composer_history: ComposerHistoryState::default(),
+            bot_slash_selection: ListSelection::default(),
+            bot_pending_images: Vec::new(),
+            bot_pending_vault_refs: Vec::new(),
+            bot_pending_context_refs: Vec::new(),
+            bot_at_mentions_cache: std::cell::RefCell::new(None),
+            attach_target_slot: crate::views::agent_stage::TimelineSlot::Main,
             bot_timeline_list_state,
             bot_timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
             bot_timeline_text_views,
@@ -996,6 +1034,190 @@ impl AioApp {
         }
     }
 
+    pub(crate) fn composer_input_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &Entity<TextareaState> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.composer,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_dock_input,
+        }
+    }
+
+    pub(crate) fn pending_images_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[String] {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.pending_images,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_images,
+        }
+    }
+
+    pub(crate) fn pending_images_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<String> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_images,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_images,
+        }
+    }
+
+    pub(crate) fn pending_code_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[CodeSnippetRef] {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.pending_code_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &[],
+        }
+    }
+
+    pub(crate) fn pending_vault_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[VaultEntry] {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.pending_vault_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_vault_refs,
+        }
+    }
+
+    pub(crate) fn pending_vault_refs_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<VaultEntry> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_vault_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_vault_refs,
+        }
+    }
+
+    pub(crate) fn pending_context_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[PendingContextRef] {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.pending_context_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_context_refs,
+        }
+    }
+
+    pub(crate) fn pending_context_refs_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<PendingContextRef> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_context_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_context_refs,
+        }
+    }
+
+    fn composer_history_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ComposerHistoryState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.composer_history,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_composer_history,
+        }
+    }
+
+    fn composer_history_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ComposerHistoryState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.composer_history,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_composer_history,
+        }
+    }
+
+    pub(crate) fn slash_selection_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ListSelection {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.slash_selection,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_slash_selection,
+        }
+    }
+
+    pub(crate) fn slash_selection_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ListSelection {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.slash_selection,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_slash_selection,
+        }
+    }
+
+    pub(super) fn at_mentions_cache_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::cell::RefCell<Option<AtMentionsMemo>> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.at_mentions_cache,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_at_mentions_cache,
+        }
+    }
+
+    pub(crate) fn session_id_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> Option<String> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.selected_session_id.clone(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                self.active_bot_session_snapshot().map(|s| s.record.id)
+            }
+        }
+    }
+
+    pub(crate) fn project_id_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> Option<String> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.selected_project_id.clone(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                Some(aio_workbench::BOT_PROJECT_ID.to_owned())
+            }
+        }
+    }
+
+    pub(crate) fn scope_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> (AgentKind, Option<String>) {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_scope(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                let kind = self
+                    .active_bot_session_snapshot()
+                    .map(|s| s.record.agent_kind)
+                    .unwrap_or_else(|| self.service.agent_settings().default);
+                (kind, Some(aio_workbench::BOT_PROJECT_ID.to_owned()))
+            }
+        }
+    }
+
+    pub(crate) fn env_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> ExecutionEnv {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_project_env(),
+            crate::views::agent_stage::TimelineSlot::Bot => self
+                .service
+                .get_project(aio_workbench::BOT_PROJECT_ID)
+                .map(|p| p.env)
+                .unwrap_or(ExecutionEnv::Local),
+        }
+    }
+
     pub fn current_scope(&self) -> (AgentKind, Option<String>) {
         if let Some((kind, project)) = self
             .selected_session_id
@@ -1080,17 +1302,25 @@ impl AioApp {
         cx.notify();
     }
 
-    pub fn open_attach_image_modal(&mut self, cx: &mut Context<Self>) {
-        let project = self
-            .current_snapshot()
+    pub(crate) fn open_attach_image_modal_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_target_slot = slot;
+        let snap = match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_snapshot(),
+            crate::views::agent_stage::TimelineSlot::Bot => self.active_bot_session_snapshot(),
+        };
+        let project = snap
+            .as_ref()
             .and_then(|s| self.service.get_project(&s.record.project_id))
             .or_else(|| {
-                self.selected_project_id
+                self.project_id_for(slot)
                     .as_deref()
                     .and_then(|pid| self.service.get_project(pid))
             });
-        let raw_start = self
-            .current_snapshot()
+        let raw_start = snap
             .map(|s| s.record.cwd)
             .or_else(|| project.as_ref().map(|p| p.root_path.clone()));
         let start = raw_start
@@ -1113,6 +1343,14 @@ impl AioApp {
     /// safe to call during every render frame.
     pub fn resolve_attachment_host_path(&self, raw_path: &str) -> PathBuf {
         resolve_attachment_host_path_for_env(&self.current_project_env(), raw_path)
+    }
+
+    pub(crate) fn resolve_attachment_host_path_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        raw_path: &str,
+    ) -> PathBuf {
+        resolve_attachment_host_path_for_env(&self.env_for(slot), raw_path)
     }
 
     pub fn open_image_preview(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1370,16 +1608,24 @@ impl AioApp {
     }
 
     pub fn attach_image_path(&mut self, path: String, cx: &mut Context<Self>) {
-        if !self.pending_images.contains(&path) {
-            self.pending_images.push(path);
+        let slot = self.attach_target_slot;
+        let imgs = self.pending_images_for_mut(slot);
+        if !imgs.contains(&path) {
+            imgs.push(path);
         }
         self.active_modal = None;
         self.show_toast("已添加图片附件", cx);
     }
 
-    pub fn remove_pending_image(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx < self.pending_images.len() {
-            self.pending_images.remove(idx);
+    pub(crate) fn remove_pending_image_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let imgs = self.pending_images_for_mut(slot);
+        if idx < imgs.len() {
+            imgs.remove(idx);
             cx.notify();
         }
     }
@@ -1398,28 +1644,43 @@ impl AioApp {
         }
     }
 
-    pub fn remove_pending_vault_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx < self.pending_vault_refs.len() {
-            self.pending_vault_refs.remove(idx);
+    pub(crate) fn remove_pending_vault_ref_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_vault_refs_for_mut(slot);
+        if idx < refs.len() {
+            refs.remove(idx);
             cx.notify();
         }
     }
 
-    pub fn clear_pending_vault_refs(&mut self, cx: &mut Context<Self>) {
-        if !self.pending_vault_refs.is_empty() {
-            self.pending_vault_refs.clear();
+    pub(crate) fn clear_pending_vault_refs_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_vault_refs_for_mut(slot);
+        if !refs.is_empty() {
+            refs.clear();
             cx.notify();
         }
     }
 
-    pub fn paste_clipboard_image(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn paste_clipboard_image_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
         for entry in item.entries() {
             if let ClipboardEntry::Image(img) = entry {
                 let raw_bytes = img.bytes().to_vec();
-                let seq_hint = self.pending_images.len();
+                let seq_hint = self.pending_images_for(slot).len();
                 let runtime = self.service.runtime().clone();
                 // Offload BMP/TIFF -> PNG transcoding & disk write so large 4K Windows
                 // clipboard screenshots never block the UI thread on Ctrl+V.
@@ -1447,7 +1708,7 @@ impl AioApp {
                         .await;
                     let _ = this.update(cx, |app, cx| match result {
                         Ok(Ok(path)) => {
-                            app.pending_images.push(path);
+                            app.pending_images_for_mut(slot).push(path);
                             app.show_toast("已粘贴剪贴板图片", cx);
                         }
                         Ok(Err(err)) => {
@@ -2130,9 +2391,20 @@ impl AioApp {
     }
 
     pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
-        self.timeline_list_state.set_follow_mode(FollowMode::Tail);
-        self.timeline_list_state.scroll_to_end();
-        self.timeline_show_scroll_to_bottom = false;
+        self.scroll_timeline_to_bottom_for(crate::views::agent_stage::TimelineSlot::Main, cx);
+    }
+
+    pub(crate) fn scroll_timeline_to_bottom_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let list_state = self.timeline_list_state_for(slot);
+        list_state.set_follow_mode(FollowMode::Tail);
+        list_state.scroll_to_end();
+        if slot == crate::views::agent_stage::TimelineSlot::Main {
+            self.timeline_show_scroll_to_bottom = false;
+        }
         cx.notify();
     }
 

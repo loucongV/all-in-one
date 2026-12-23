@@ -12,6 +12,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::{Disableable as _, Sizable as _};
 
+use super::timeline::TimelineSlot;
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
@@ -24,7 +25,7 @@ use controls::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ComposerContext {
+pub(crate) enum ComposerContext {
     Standard,
     Wiki {
         mode: Option<WikiAiTaskKind>,
@@ -36,6 +37,7 @@ impl AioApp {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_composer_area(
         &self,
+        slot: TimelineSlot,
         snap: &SessionViewSnapshot,
         is_running: bool,
         running_status_text: Option<String>,
@@ -44,6 +46,7 @@ impl AioApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let prefix = slot.id_prefix();
         let provider = self.service.provider(snap.record.agent_kind);
         let supports_live_steer = provider.supports_live_steer();
         let defaults = provider.options();
@@ -89,25 +92,27 @@ impl AioApp {
             .unwrap_or_default();
         let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
 
-        let draft = self.composer.read(cx).value().to_string();
+        let input_entity = self.composer_input_for(slot);
+        let draft = input_entity.read(cx).value().to_string();
         let (is_wiki_domain, wiki_mode, wiki_raw_count) = match composer_ctx {
             ComposerContext::Standard => (false, None, 0),
             ComposerContext::Wiki { mode, raw_count } => (true, mode, raw_count),
         };
         let has_draft = !draft.trim().is_empty()
-            || !self.pending_images.is_empty()
-            || !self.pending_code_refs.is_empty()
-            || !self.pending_vault_refs.is_empty()
-            || !self.pending_context_refs.is_empty()
+            || !self.pending_images_for(slot).is_empty()
+            || !self.pending_code_refs_for(slot).is_empty()
+            || !self.pending_vault_refs_for(slot).is_empty()
+            || !self.pending_context_refs_for(slot).is_empty()
             || wiki_mode.is_some();
 
-        let slash_active_idx = self.slash_selection.clamped(slash_suggestions.len());
+        let slash_sel = self.slash_selection_for(slot);
+        let slash_active_idx = slash_sel.clamped(slash_suggestions.len());
         let at_suggestions = if slash_suggestions.is_empty() {
-            self.current_at_mentions(cx)
+            self.current_at_mentions_for(slot, cx)
         } else {
             Vec::new()
         };
-        let at_active_idx = self.slash_selection.clamped(at_suggestions.len());
+        let at_active_idx = slash_sel.clamped(at_suggestions.len());
 
         let weak_app = cx.entity().downgrade();
         let cur_agent = snap.record.agent_kind;
@@ -129,6 +134,7 @@ impl AioApp {
             .gap_2()
             .when(!slash_suggestions.is_empty(), |d| {
                 d.child(self.render_slash_suggestions_popup(
+                    slot,
                     slash_suggestions,
                     slash_active_idx,
                     provider.commands(),
@@ -136,7 +142,7 @@ impl AioApp {
                 ))
             })
             .when(!at_suggestions.is_empty(), |d| {
-                d.child(self.render_at_mentions_popup(at_suggestions, at_active_idx, cx))
+                d.child(self.render_at_mentions_popup(slot, at_suggestions, at_active_idx, cx))
             })
             .when_some(running_status_text, |d, status_text| {
                 let is_waiting = snap.record.status == SessionStatus::WaitingPermission;
@@ -172,23 +178,27 @@ impl AioApp {
                 )
             })
             .when(!snap.queued_prompts.is_empty(), |d| {
-                d.child(self.render_queued_prompts_bar(snap, is_running, supports_live_steer, cx))
+                d.child(self.render_queued_prompts_bar(
+                    slot,
+                    snap,
+                    is_running,
+                    supports_live_steer,
+                    cx,
+                ))
             })
             .when(!is_wiki_domain, |d| {
-                d.child(self.render_composer_telemetry_bar(snap, &model_label, compact, cx))
+                d.child(self.render_composer_telemetry_bar(slot, snap, &model_label, compact, cx))
             })
             .child(
                 composer_card_shell()
                     .max_w(gpui::rems(56.0))
-                    .px_4()
-                    .pt_3()
-                    .pb_2p5()
-                    .children(self.render_pending_attachment_rows(cx))
+                    .when(!compact, |c| c.px_4().pt_3().pb_2p5())
+                    .children(self.render_pending_attachment_rows(slot, cx))
                     .child(
                         div()
                             .w_full()
                             .min_h(px(44.0))
-                            .child(Textarea::new(&self.composer).appearance(false)),
+                            .child(Textarea::new(input_entity).appearance(false)),
                     )
                     .when(is_wiki_domain, |card| {
                         card.child(self.render_wiki_mode_pills(wiki_mode, wiki_raw_count, cx))
@@ -204,18 +214,26 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(render_plus_actions_popover(weak_app.clone()))
+                                    .child(render_plus_actions_popover(slot, weak_app.clone()))
                                     .child(render_agent_switcher_popover(
+                                        slot,
                                         cur_agent,
                                         agent_choices,
                                         is_running,
                                         weak_app.clone(),
                                     ))
                                     .child(render_config_option_popover(
+                                        slot,
                                         ConfigPopoverSpec {
-                                            popover_id: "composer-mode-popover",
-                                            trigger_id: "composer-mode-trigger",
-                                            option_id_prefix: "mode-opt",
+                                            popover_id: SharedString::from(format!(
+                                                "{prefix}-composer-mode-popover"
+                                            )),
+                                            trigger_id: SharedString::from(format!(
+                                                "{prefix}-composer-mode-trigger"
+                                            )),
+                                            option_id_prefix: SharedString::from(format!(
+                                                "{prefix}-mode-opt"
+                                            )),
                                             anchor: Anchor::BottomLeft,
                                             tooltip: "选择执行权限模式",
                                             header: "执行权限模式",
@@ -245,10 +263,17 @@ impl AioApp {
                                     .items_center()
                                     .gap_1p5()
                                     .child(render_config_option_popover(
+                                        slot,
                                         ConfigPopoverSpec {
-                                            popover_id: "composer-model-popover",
-                                            trigger_id: "composer-model-trigger",
-                                            option_id_prefix: "model-opt",
+                                            popover_id: SharedString::from(format!(
+                                                "{prefix}-composer-model-popover"
+                                            )),
+                                            trigger_id: SharedString::from(format!(
+                                                "{prefix}-composer-model-trigger"
+                                            )),
+                                            option_id_prefix: SharedString::from(format!(
+                                                "{prefix}-model-opt"
+                                            )),
                                             anchor: Anchor::BottomRight,
                                             tooltip: "选择模型",
                                             header: "选择模型",
@@ -259,7 +284,9 @@ impl AioApp {
                                             trigger_max_width: Some(180.0),
                                             show_chevron: true,
                                             panel_width: 284.0,
-                                            scrollable_id: Some("model-popover-scroll"),
+                                            scrollable_id: Some(SharedString::from(format!(
+                                                "{prefix}-model-popover-scroll"
+                                            ))),
                                             empty_placeholder: Some("正在获取可用模型..."),
                                             danger_value: None,
                                             fallback_value_as_desc: true,
@@ -268,10 +295,17 @@ impl AioApp {
                                         weak_app.clone(),
                                     ))
                                     .child(render_config_option_popover(
+                                        slot,
                                         ConfigPopoverSpec {
-                                            popover_id: "composer-thought-popover",
-                                            trigger_id: "composer-thought-trigger",
-                                            option_id_prefix: "thought-opt",
+                                            popover_id: SharedString::from(format!(
+                                                "{prefix}-composer-thought-popover"
+                                            )),
+                                            trigger_id: SharedString::from(format!(
+                                                "{prefix}-composer-thought-trigger"
+                                            )),
+                                            option_id_prefix: SharedString::from(format!(
+                                                "{prefix}-thought-opt"
+                                            )),
                                             anchor: Anchor::BottomRight,
                                             tooltip: "选择思考深度",
                                             header: "思考深度",
@@ -292,47 +326,58 @@ impl AioApp {
                                     ))
                                     .when(is_running && has_draft && supports_live_steer, |d| {
                                         d.child(
-                                            Button::new("steer-prompt-btn")
-                                                .primary()
-                                                .small()
-                                                .ml_1()
-                                                .h(px(30.))
-                                                .px_2p5()
-                                                .rounded(px(15.))
-                                                .tooltip(
-                                                    "立即插话到当前执行轮次 (Alt+M · Enter 加入队列)",
-                                                )
-                                                .label("插话")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.submit_steer_prompt(window, cx);
-                                                })),
+                                            Button::new(SharedString::from(format!(
+                                                "{prefix}-steer-prompt-btn"
+                                            )))
+                                            .primary()
+                                            .small()
+                                            .ml_1()
+                                            .h(px(30.))
+                                            .px_2p5()
+                                            .rounded(px(15.))
+                                            .tooltip(
+                                                "立即插话到当前执行轮次 (Alt+M · Enter 加入队列)",
+                                            )
+                                            .label("插话")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.submit_steer_prompt_for(slot, window, cx);
+                                            })),
                                         )
                                     })
                                     .child(if is_running {
-                                        Button::new("cancel-turn-btn")
-                                            .danger()
-                                            .small()
-                                            .ml_1()
-                                            .size(px(30.))
-                                            .rounded(px(15.))
-                                            .tooltip("中断当前生成")
-                                            .icon(IconName::Square)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_current_turn(cx);
-                                            }))
+                                        Button::new(SharedString::from(format!(
+                                            "{prefix}-cancel-turn-btn"
+                                        )))
+                                        .danger()
+                                        .small()
+                                        .ml_1()
+                                        .size(px(30.))
+                                        .rounded(px(15.))
+                                        .tooltip("中断当前生成")
+                                        .icon(IconName::Square)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.cancel_turn_for(slot, cx);
+                                        }))
                                     } else {
-                                        Button::new("send-prompt-btn")
-                                            .small()
-                                            .primary()
-                                            .ml_1()
-                                            .size(px(30.))
-                                            .rounded(px(15.))
-                                            .disabled(!has_draft)
-                                            .tooltip("发送消息 (Enter · Shift+Enter 换行)")
-                                            .icon(IconName::ArrowUp)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit_prompt(window, cx);
-                                            }))
+                                        Button::new(SharedString::from(format!(
+                                            "{prefix}-send-prompt-btn"
+                                        )))
+                                        .small()
+                                        .primary()
+                                        .ml_1()
+                                        .size(px(30.))
+                                        .rounded(px(15.))
+                                        .disabled(!has_draft)
+                                        .tooltip("发送消息 (Enter · Shift+Enter 换行)")
+                                        .icon(IconName::ArrowUp)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.submit_prompt_for(
+                                                slot,
+                                                aio_workbench::PromptDelivery::QueueIfBusy,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
                                     }),
                             ),
                     ),
@@ -419,11 +464,13 @@ impl AioApp {
     /// visual clutter. Cumulative token counts and secondary quota groups live in hover tooltips.
     fn render_composer_telemetry_bar(
         &self,
+        slot: TimelineSlot,
         snap: &SessionViewSnapshot,
         active_model: &str,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let prefix = slot.id_prefix();
         let ctx_used = snap.record.context_used;
         let ctx_size = snap.record.context_size;
         let in_tok = snap.record.total_input_tokens;
@@ -478,7 +525,7 @@ impl AioApp {
             }
         };
 
-        let (cur_kind, cur_project) = self.current_scope();
+        let (cur_kind, cur_project) = self.scope_for(slot);
 
         div()
             .w_full()
@@ -493,7 +540,7 @@ impl AioApp {
             .child(
                 // Left pill: context window micro-bar + percentage (tokens in tooltip)
                 div()
-                    .id("composer-telemetry-ctx")
+                    .id(SharedString::from(format!("{prefix}-telemetry-ctx")))
                     .min_w_0()
                     .h(px(22.0))
                     .px_2()
@@ -549,7 +596,7 @@ impl AioApp {
                 cur_kind,
                 cur_project.as_deref(),
                 active_model,
-                "composer",
+                prefix,
                 cx,
             ))
     }

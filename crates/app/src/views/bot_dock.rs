@@ -2,39 +2,32 @@
 //!
 //! Backed by a first-class persistent AIO Agent session (`BOT_PROJECT_ID`) living in
 //! `<app_data_dir>/bot-workspace`, with exclusive access to AIO's in-process MCP server
-//! (`aio_orchestrator`). Shares the exact same virtualized Timeline, Thought/Tool/Permission
-//! cards, Context/Quota bar, and Composer primitives as AIO's main Agent stage while staying
-//! completely independent of the left-side active coding session.
+//! (`aio_orchestrator`). Mounts the exact same unified conversation component
+//! (`render_conversation_body(TimelineSlot::Bot, ...)`) as AIO's main Agent stage while
+//! staying completely independent of the left-side active coding session.
 
 use std::rc::Rc;
 
-use aio_agent::{AgentKind, ConfigKey};
+use aio_agent::AgentKind;
 use aio_platform::ExecutionEnv;
 use aio_workbench::{
     BOT_PROJECT_ID, PromptDelivery, RemoteConnectionState, SessionStatus, SessionViewSnapshot,
     SwitchAgentOutcome, is_internal_project_id,
 };
 use gpui::{
-    Anchor, AnyElement, Context, FollowMode, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    list, prelude::FluentBuilder as _, px, relative,
+    AnyElement, Context, FollowMode, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::Textarea;
-use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
-    Disableable, Sizable,
+    Sizable,
     button::{Button, ButtonVariants},
 };
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::*;
 use crate::ui::{BadgeTone, badge};
-use crate::views::agent_stage::composer::controls::{
-    AgentSwitcherSpec, OptionPickerSpec, composer_card_shell, render_agent_switcher_menu,
-    render_option_picker_popover,
-};
-use crate::views::agent_stage::composer::{localized_options, option_label};
-use crate::views::agent_stage::timeline::{TimelineBlockContext, TimelineSlot};
+use crate::views::agent_stage::{ComposerContext, TimelineSlot};
 
 pub const BOT_DOCK_MIN_WIDTH: f32 = 380.0;
 pub const BOT_DOCK_MAX_WIDTH: f32 = 860.0;
@@ -46,7 +39,7 @@ pub fn bot_dock_width_bounds(workspace_width: f32) -> (f32, f32) {
 }
 
 impl AioApp {
-    fn active_bot_session_snapshot(&self) -> Option<SessionViewSnapshot> {
+    pub(crate) fn active_bot_session_snapshot(&self) -> Option<SessionViewSnapshot> {
         self.bot_session_id
             .as_deref()
             .and_then(|sid| self.service.session_snapshot(sid))
@@ -87,7 +80,7 @@ impl AioApp {
         }
     }
 
-    fn ensure_bot_session_ready(&mut self, cx: &mut Context<Self>) -> Option<String> {
+    pub(crate) fn ensure_bot_session_ready(&mut self, cx: &mut Context<Self>) -> Option<String> {
         if let Some(snap) = self.active_bot_session_snapshot() {
             let sid = snap.record.id.clone();
             self.bot_session_id = Some(sid.clone());
@@ -138,6 +131,9 @@ impl AioApp {
             Ok(rec) => {
                 self.bot_session_id = Some(rec.id.clone());
                 self.bot_dock_seen_timeline_len = 0;
+                self.bot_pending_images.clear();
+                self.bot_pending_vault_refs.clear();
+                self.bot_pending_context_refs.clear();
                 self.bot_timeline_list_state.set_follow_mode(FollowMode::Tail);
                 self.bot_timeline_list_state.scroll_to_end();
                 self.connect_session(rec.id, cx);
@@ -153,17 +149,6 @@ impl AioApp {
         }
     }
 
-    pub fn submit_bot_dock_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.bot_dock_input.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
-        self.bot_dock_input.update(cx, |st, cx| {
-            st.set_value("", window, cx);
-        });
-        self.send_bot_dock_text(text, cx);
-    }
-
     pub fn send_bot_dock_text(&mut self, text: String, cx: &mut Context<Self>) {
         let trimmed = text.trim().to_owned();
         if trimmed.is_empty() {
@@ -172,7 +157,7 @@ impl AioApp {
         let Some(sid) = self.ensure_bot_session_ready(cx) else {
             return;
         };
-        self.service.spawn_send_prompt_with_sessions(
+        let outcome = self.service.spawn_send_prompt_with_sessions(
             sid,
             trimmed.clone(),
             trimmed,
@@ -182,18 +167,8 @@ impl AioApp {
             PromptDelivery::QueueIfBusy,
         );
         self.sync_bot_dock_seen();
-        self.bot_timeline_list_state.set_follow_mode(FollowMode::Tail);
-        self.bot_timeline_list_state.scroll_to_end();
-        cx.notify();
-    }
-
-    pub fn cancel_bot_turn(&mut self, cx: &mut Context<Self>) {
-        if let Some(sid) = self.active_bot_session_snapshot().map(|s| s.record.id)
-            && let Err(err) = self.service.cancel_turn(&sid)
-        {
-            self.show_toast(format!("停止 Bot 执行失败：{err}"), cx);
-        }
-        cx.notify();
+        self.notify_prompt_dispatch_outcome(outcome, cx);
+        self.scroll_timeline_to_bottom_for(TimelineSlot::Bot, cx);
     }
 
     pub fn switch_bot_agent_kind(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
@@ -221,7 +196,11 @@ impl AioApp {
             }
             Ok(SwitchAgentOutcome::SummarizingBeforeSwitch { from, to, .. }) => {
                 self.show_toast(
-                    format!("正在由 {} 生成交接摘要，完成后自动切换至 {}", from.name(), to.name()),
+                    format!(
+                        "正在由 {} 生成交接摘要，完成后自动切换至 {}",
+                        from.name(),
+                        to.name()
+                    ),
                     cx,
                 );
             }
@@ -229,14 +208,6 @@ impl AioApp {
                 self.show_toast(format!("切换 Bot CLI 失败：{err}"), cx);
             }
         }
-        cx.notify();
-    }
-
-    pub fn set_bot_config(&mut self, key: ConfigKey, value: String, cx: &mut Context<Self>) {
-        let Some(sid) = self.ensure_bot_session_ready(cx) else {
-            return;
-        };
-        self.service.spawn_set_config_option(sid, key, value);
         cx.notify();
     }
 
@@ -285,12 +256,6 @@ impl AioApp {
                 .map(|p| p.env)
                 .unwrap_or(ExecutionEnv::Local),
         );
-        let is_running = bot_snap.as_ref().is_some_and(|s| {
-            matches!(
-                s.record.status,
-                SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
-            )
-        });
         let needs_reconnect = bot_snap.as_ref().is_some_and(|s| {
             !s.connected
                 || matches!(
@@ -535,68 +500,22 @@ impl AioApp {
                 ))
         });
 
-        // Synchronize & render the real persistent Bot session timeline (identical to Agent stage).
-        let (running_status_text, timeline_body): (Option<String>, AnyElement) =
-            if let Some(snap) = bot_snap.clone() {
-                let (blocks, running_text) =
-                    self.sync_timeline_list_for(TimelineSlot::Bot, &snap, is_running);
-                if snap.timeline.is_empty() && !is_running {
-                    (running_text, self.render_bot_empty_state(cx))
-                } else {
-                    let snap_rc = Rc::new(snap);
-                    let blocks_for_list = Rc::clone(&blocks);
-                    let snap_for_list = Rc::clone(&snap_rc);
-                    let env_for_list = Rc::clone(&bot_env);
-                    let app_entity = cx.entity();
-                    let body = div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .child(
-                            list(
-                                self.bot_timeline_list_state.clone(),
-                                move |ix, _window, cx| {
-                                    let Some(block) = blocks_for_list.get(ix) else {
-                                        return div().into_any_element();
-                                    };
-                                    let total = blocks_for_list.len();
-                                    let snap_ref = &snap_for_list;
-                                    let content = app_entity.update(cx, |this, cx| {
-                                        this.render_timeline_block(
-                                            TimelineBlockContext {
-                                                slot: TimelineSlot::Bot,
-                                                block_ix: ix,
-                                                session_id: &snap_ref.record.id,
-                                                cwd: &snap_ref.record.cwd,
-                                                env: &env_for_list,
-                                            },
-                                            &snap_ref.timeline,
-                                            block,
-                                            cx,
-                                        )
-                                    });
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .overflow_x_hidden()
-                                        .px_3p5()
-                                        .pt(if ix == 0 { px(14.0) } else { px(0.0) })
-                                        .pb(if ix + 1 == total { px(24.0) } else { px(16.0) })
-                                        .child(content)
-                                        .into_any_element()
-                                },
-                            )
-                            .size_full(),
-                        )
-                        .vertical_scrollbar(&self.bot_timeline_list_state)
-                        .into_any_element();
-                    (running_text, body)
-                }
-            } else {
-                (None, self.render_bot_empty_state(cx))
-            };
+        // Mount the exact same unified conversation component (Timeline + Scrollbar +
+        // Scroll-to-bottom + Full Composer) as the main Agent stage.
+        let conversation_body = if let Some(snap) = bot_snap {
+            self.render_conversation_body(
+                TimelineSlot::Bot,
+                snap,
+                bot_env,
+                ComposerContext::Standard,
+                true,
+                Some(self.render_bot_empty_state(cx)),
+                cx,
+            )
+        } else {
+            self.render_bot_uninitialized_state(cx)
+        };
 
-        let composer = self.render_bot_composer(bot_snap.as_ref(), is_running, running_status_text, cx);
         let resizing_this = self.resizing == Some(ResizeTarget::BotDock);
 
         div()
@@ -620,8 +539,7 @@ impl AioApp {
                     .flex_col()
                     .child(header)
                     .when_some(approvals_banner, |d, banner| d.child(banner))
-                    .child(timeline_body)
-                    .child(composer),
+                    .child(conversation_body),
             )
             .child(
                 div()
@@ -731,344 +649,32 @@ impl AioApp {
             .into_any_element()
     }
 
-    fn render_bot_composer(
-        &self,
-        bot_snap: Option<&SessionViewSnapshot>,
-        is_running: bool,
-        running_status_text: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let agent_settings = self.service.agent_settings();
-        let cur_agent = bot_snap
-            .map(|s| s.record.agent_kind)
-            .unwrap_or(agent_settings.default);
-        let provider = self.service.provider(cur_agent);
-        let defaults = provider.options();
-        let full_access = provider.full_access_mode();
-        let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
-            .into_iter()
-            .map(|k| (k, agent_settings.is_enabled(k)))
-            .collect();
-
-        let (mode_options, thought_options, model_options, mode_raw, model_raw, thought_raw) =
-            match bot_snap {
-                Some(snap) => (
-                    localized_options(&snap.config.available_modes, defaults.available_modes),
-                    localized_options(
-                        &snap.config.available_thought_levels,
-                        defaults.available_thought_levels,
-                    ),
-                    snap.config.available_models.clone(),
-                    snap.config
-                        .mode
-                        .clone()
-                        .or_else(|| snap.record.mode_id.clone())
-                        .unwrap_or_default(),
-                    snap.config
-                        .model
-                        .clone()
-                        .or_else(|| snap.record.model_id.clone())
-                        .unwrap_or_default(),
-                    snap.config
-                        .thought_level
-                        .clone()
-                        .or_else(|| snap.record.thought_level.clone())
-                        .unwrap_or_default(),
-                ),
-                None => (
-                    defaults.available_modes,
-                    defaults.available_thought_levels,
-                    Vec::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
-
-        let mode_label = option_label(&mode_options, &mode_raw, "原生策略");
-        let mode_is_full_access = Some(mode_raw.as_str()) == full_access;
-        let model_label = if !model_raw.is_empty() {
-            model_options
-                .iter()
-                .find(|o| o.value == model_raw)
-                .map(|o| o.name.clone())
-                .unwrap_or_else(|| model_raw.clone())
-        } else {
-            "默认模型".to_owned()
-        };
-        let thought_label = option_label(&thought_options, &thought_raw, "原生强度");
-
-        let (ctx_used, ctx_size) = bot_snap
-            .map(|s| (s.record.context_used, s.record.context_size))
-            .unwrap_or((0, 0));
-        let ctx_ratio = if ctx_size > 0 {
-            (ctx_used as f64 / ctx_size as f64).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let ctx_color = if ctx_ratio > 0.85 {
-            ACCENT_RED
-        } else if ctx_ratio > 0.7 {
-            ACCENT_AMBER
-        } else {
-            ACCENT_BLUE
-        };
-        let ctx_pct_text = if ctx_size > 0 {
-            format!("{}%", (ctx_ratio * 100.0).round() as u32)
-        } else {
-            "--".to_owned()
-        };
-
-        let input_empty = self.bot_dock_input.read(cx).value().trim().is_empty();
-        let weak_app = cx.entity().downgrade();
-
+    fn render_bot_uninitialized_state(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .px_3()
-            .pb_3()
-            .pt_1p5()
-            .flex_shrink_0()
-            .bg(c(BG_CANVAS))
+            .flex_1()
+            .min_h_0()
+            .px_4()
+            .py_8()
             .flex()
             .flex_col()
-            .gap_2()
-            .when_some(running_status_text, |d, status_text| {
-                let is_waiting = bot_snap
-                    .is_some_and(|s| s.record.status == SessionStatus::WaitingPermission);
-                let dot = bot_snap
-                    .map(|s| status_color(s.record.status))
-                    .unwrap_or_else(|| c(ACCENT_BLUE));
-                d.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px_1p5()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_shrink_0().size(px(6.0)).rounded_full().bg(dot))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(fs(11.5))
-                                .text_color(c(if is_waiting {
-                                    ACCENT_AMBER
-                                } else {
-                                    TEXT_SECONDARY
-                                }))
-                                .child(status_text),
-                        ),
-                )
-            })
-            // Telemetry strip matching main Agent stage: Context micro-pill on left, Quota pill on right
+            .items_center()
+            .justify_center()
+            .gap_3()
             .child(
                 div()
-                    .w_full()
-                    .min_w_0()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_size(fs(11.0))
-                    .child(
-                        div()
-                            .h(px(22.0))
-                            .px_2()
-                            .rounded_md()
-                            .bg(c(BG_PANEL))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .w(px(28.0))
-                                    .h(px(4.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(c(BG_CHROME))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(ctx_ratio as f32))
-                                            .rounded_full()
-                                            .bg(c(ctx_color)),
-                                    ),
-                            )
-                            .child(div().text_color(c(TEXT_MUTED)).whitespace_nowrap().child("上下文"))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if ctx_ratio > 0.7 {
-                                        c(ctx_color)
-                                    } else {
-                                        c(TEXT_PRIMARY)
-                                    })
-                                    .whitespace_nowrap()
-                                    .child(ctx_pct_text),
-                            ),
-                    )
-                    .child(self.render_quota_pill_group(
-                        cur_agent,
-                        Some(BOT_PROJECT_ID),
-                        &model_label,
-                        "bot",
-                        cx,
-                    )),
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child("请先在设置中启用至少一个 AI Agent"),
             )
-            // Unified Composer Card matching main Agent stage
             .child(
-                composer_card_shell()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_h(px(44.0))
-                            .child(Textarea::new(&self.bot_dock_input).appearance(false)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                // Left: CLI switcher + Permission mode
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(render_agent_switcher_menu(
-                                        AgentSwitcherSpec {
-                                            popover_id: "bot-composer-agent-popover",
-                                            trigger_id: "bot-composer-agent-trigger",
-                                            option_id_prefix: "bot-agent-opt",
-                                            cur_agent,
-                                            agent_choices,
-                                            disabled: is_running,
-                                            tooltip: if is_running {
-                                                "当前轮次执行中，完成后可切换 Bot CLI"
-                                            } else {
-                                                "原地切换 Bot 执行 CLI（自动继承上下文）"
-                                            },
-                                            header_title: "原地切换 Bot CLI",
-                                            header_subtitle: "保留 Bot 空间与对话历史，自动增量继承上下文",
-                                        },
-                                        weak_app.clone(),
-                                        |app, kind, _window, cx| app.switch_bot_agent_kind(kind, cx),
-                                    ))
-                                    .child(render_option_picker_popover(
-                                        OptionPickerSpec {
-                                            popover_id: "bot-composer-mode-popover",
-                                            trigger_id: "bot-composer-mode-trigger",
-                                            option_id_prefix: "bot-mode-opt",
-                                            anchor: Anchor::BottomLeft,
-                                            tooltip: "选择执行权限模式",
-                                            header: "执行权限模式",
-                                            current_value: mode_raw,
-                                            trigger_label: mode_label,
-                                            trigger_color: if mode_is_full_access {
-                                                ACCENT_AMBER
-                                            } else {
-                                                TEXT_SECONDARY
-                                            },
-                                            trigger_max_width: None,
-                                            show_chevron: true,
-                                            panel_width: 296.0,
-                                            scrollable_id: None,
-                                            empty_placeholder: None,
-                                            danger_value: full_access,
-                                            fallback_value_as_desc: false,
-                                            options: mode_options,
-                                        },
-                                        weak_app.clone(),
-                                        |app, val, cx| app.set_bot_config(ConfigKey::Mode, val, cx),
-                                    )),
-                            )
-                            .child(
-                                // Right: Model + Thought Level + Stop/Send
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(render_option_picker_popover(
-                                        OptionPickerSpec {
-                                            popover_id: "bot-composer-model-popover",
-                                            trigger_id: "bot-composer-model-trigger",
-                                            option_id_prefix: "bot-model-opt",
-                                            anchor: Anchor::BottomRight,
-                                            tooltip: "选择模型",
-                                            header: "选择模型",
-                                            current_value: model_raw,
-                                            trigger_label: model_label,
-                                            trigger_color: TEXT_PRIMARY,
-                                            trigger_max_width: Some(180.0),
-                                            show_chevron: true,
-                                            panel_width: 284.0,
-                                            scrollable_id: Some("bot-model-popover-scroll"),
-                                            empty_placeholder: Some("正在获取可用模型..."),
-                                            danger_value: None,
-                                            fallback_value_as_desc: true,
-                                            options: model_options,
-                                        },
-                                        weak_app.clone(),
-                                        |app, val, cx| app.set_bot_config(ConfigKey::Model, val, cx),
-                                    ))
-                                    .child(render_option_picker_popover(
-                                        OptionPickerSpec {
-                                            popover_id: "bot-composer-thought-popover",
-                                            trigger_id: "bot-composer-thought-trigger",
-                                            option_id_prefix: "bot-thought-opt",
-                                            anchor: Anchor::BottomRight,
-                                            tooltip: "选择思考深度",
-                                            header: "思考深度",
-                                            current_value: thought_raw,
-                                            trigger_label: thought_label,
-                                            trigger_color: TEXT_MUTED,
-                                            trigger_max_width: None,
-                                            show_chevron: false,
-                                            panel_width: 212.0,
-                                            scrollable_id: None,
-                                            empty_placeholder: None,
-                                            danger_value: None,
-                                            fallback_value_as_desc: false,
-                                            options: thought_options,
-                                        },
-                                        weak_app,
-                                        |app, val, cx| {
-                                            app.set_bot_config(ConfigKey::ThoughtLevel, val, cx)
-                                        },
-                                    ))
-                                    .child(if is_running {
-                                        Button::new("bot-dock-cancel")
-                                            .danger()
-                                            .small()
-                                            .ml_1()
-                                            .size(px(30.0))
-                                            .rounded(px(15.0))
-                                            .tooltip("中断当前生成")
-                                            .icon(IconName::Square)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_bot_turn(cx);
-                                            }))
-                                    } else {
-                                        Button::new("bot-dock-send")
-                                            .small()
-                                            .primary()
-                                            .ml_1()
-                                            .size(px(30.0))
-                                            .rounded(px(15.0))
-                                            .icon(IconName::ArrowUp)
-                                            .disabled(input_empty)
-                                            .tooltip("发送消息 (Enter · Shift+Enter 换行)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.submit_bot_dock_input(window, cx);
-                                            }))
-                                    }),
-                            ),
-                    ),
+                action_button("bot-open-agent-settings")
+                    .primary()
+                    .icon(IconName::Settings)
+                    .label("前往智能体设置")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(window, cx);
+                    })),
             )
             .into_any_element()
     }

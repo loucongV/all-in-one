@@ -3,8 +3,8 @@
 
 use aio_workbench::{VaultEntry, VaultEntryKind, VaultEnv};
 use gpui::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    Window, div, px,
+    ClipboardItem, Context, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Styled, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 
@@ -13,6 +13,7 @@ use crate::app_view::{ActiveModal, AioApp, DomainTab};
 use crate::theme::{
     ACCENT_RED, ACCENT_RED_BG, BG_PANEL, BORDER_SUBTLE, IconName, ModalSize, action_button, c, icon,
 };
+use crate::views::agent_stage::TimelineSlot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultPickerContext {
@@ -33,7 +34,9 @@ impl VaultPickerContext {
 
 impl AioApp {
     pub fn vault_picker_context(&self, window: &Window, cx: &Context<Self>) -> VaultPickerContext {
-        if self.domain == DomainTab::Terminal
+        if self.bot_dock_open && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window) {
+            VaultPickerContext::Agent
+        } else if self.domain == DomainTab::Terminal
             || (self.domain == DomainTab::Agent
                 && self.dock_open
                 && self.terminal.read(cx).has_focus(window, cx))
@@ -50,7 +53,27 @@ impl AioApp {
     }
 
     pub fn open_vault_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = if self.bot_dock_open
+            && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            TimelineSlot::Bot
+        } else {
+            TimelineSlot::Main
+        };
+        self.open_vault_picker_for(slot, window, cx);
+    }
+
+    pub(crate) fn open_vault_picker_for(
+        &mut self,
+        slot: TimelineSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_target_slot = slot;
         self.open_secrets_modal(None, window, cx);
+        if slot == TimelineSlot::Bot {
+            self.vault_picker_ctx = VaultPickerContext::Agent;
+        }
     }
 
     pub fn open_secrets_modal(
@@ -144,6 +167,18 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.attach_target_slot;
+        self.attach_vault_entry_to_slot(slot, entry, window, cx);
+    }
+
+    pub(crate) fn attach_vault_entry_to_slot(
+        &mut self,
+        slot: TimelineSlot,
+        entry: VaultEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_target_slot = slot;
         if entry.env.is_some_and(VaultEnv::requires_ai_confirm) {
             self.active_modal = Some(ActiveModal::ConfirmProdVaultForAgent {
                 entry: Box::new(entry),
@@ -160,17 +195,22 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.attach_target_slot;
         self.active_modal = None;
-        if !self.pending_vault_refs.iter().any(|e| e.id == entry.id) {
-            self.pending_vault_refs.push(entry.clone());
+        let refs = self.pending_vault_refs_for_mut(slot);
+        if !refs.iter().any(|e| e.id == entry.id) {
+            refs.push(entry.clone());
         }
-        if self.domain != DomainTab::Agent
+        if slot == TimelineSlot::Main
+            && self.domain != DomainTab::Agent
             && !(self.domain == DomainTab::Code && self.code_agent_split_open)
             && !(self.domain == DomainTab::Vault && self.wiki_ai_open)
         {
             self.select_domain(DomainTab::Agent, window, cx);
         }
-        self.composer.update(cx, |st, cx| st.focus(window, cx));
+        self.composer_input_for(slot)
+            .clone()
+            .update(cx, |st, cx| st.focus(window, cx));
         let toast = if entry.kind == VaultEntryKind::Secret {
             format!("已脱敏挂载凭据「{}」（发送时自动提供给 AI）", entry.title)
         } else {

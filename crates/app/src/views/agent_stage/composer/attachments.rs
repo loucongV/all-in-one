@@ -6,6 +6,7 @@ use gpui::{
 
 use super::super::mentions::PendingContextRef;
 use super::super::single_line_preview;
+use super::super::timeline::TimelineSlot;
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
@@ -14,7 +15,7 @@ use crate::theme::{
 };
 
 struct PendingRefChipSpec {
-    id_prefix: &'static str,
+    id_prefix: String,
     idx: usize,
     icon_name: IconName,
     icon_color: u32,
@@ -84,13 +85,13 @@ fn render_pending_ref_chip(
 }
 
 fn render_clear_all_link(
-    id: &'static str,
+    id: impl Into<SharedString>,
     on_clear: impl Fn(&mut AioApp, &gpui::ClickEvent, &mut gpui::Window, &mut Context<AioApp>)
         + 'static,
     cx: &mut Context<AioApp>,
 ) -> impl IntoElement {
     div()
-        .id(id)
+        .id(id.into())
         .px_1p5()
         .py_0p5()
         .rounded_sm()
@@ -105,11 +106,13 @@ fn render_clear_all_link(
 impl AioApp {
     pub(super) fn render_queued_prompts_bar(
         &self,
+        slot: TimelineSlot,
         snap: &SessionViewSnapshot,
         is_running: bool,
         supports_live_steer: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let prefix = slot.id_prefix();
         let queued_sid = snap.record.id.clone();
         let queued_count = snap.queued_prompts.len();
         let queued_items = snap.queued_prompts.clone();
@@ -159,7 +162,7 @@ impl AioApp {
                         let steer_sid = queued_sid.clone();
                         hdr.child(
                             div()
-                                .id("queued-steer-now")
+                                .id(SharedString::from(format!("{prefix}-queued-steer-now")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded_sm()
@@ -177,7 +180,7 @@ impl AioApp {
                                         {
                                             this.show_toast("已立即插话到当前执行轮次", cx);
                                         }
-                                        this.scroll_timeline_to_bottom(cx);
+                                        this.scroll_timeline_to_bottom_for(slot, cx);
                                     }
                                     cx.notify();
                                 }))
@@ -188,7 +191,7 @@ impl AioApp {
                         let flush_sid = queued_sid.clone();
                         hdr.child(
                             div()
-                                .id("queued-flush-now")
+                                .id(SharedString::from(format!("{prefix}-queued-flush-now")))
                                 .px_2()
                                 .py_0p5()
                                 .rounded_sm()
@@ -235,7 +238,7 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("rm-queued-prompt-{qi}")))
+                            .id(SharedString::from(format!("{prefix}-rm-queued-prompt-{qi}")))
                             .flex_shrink_0()
                             .w(px(18.0))
                             .h(px(18.0))
@@ -255,11 +258,20 @@ impl AioApp {
             }))
     }
 
-    pub(super) fn render_pending_attachment_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_pending_attachment_rows(
+        &self,
+        slot: TimelineSlot,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let prefix = slot.id_prefix();
         let mut rows: Vec<AnyElement> = Vec::new();
+        let pending_ctx = self.pending_context_refs_for(slot);
+        let pending_vault = self.pending_vault_refs_for(slot);
+        let pending_code = self.pending_code_refs_for(slot);
+        let pending_imgs = self.pending_images_for(slot);
 
-        if !self.pending_context_refs.is_empty() {
-            let show_clear_all = self.pending_context_refs.len() > 1;
+        if !pending_ctx.is_empty() {
+            let show_clear_all = pending_ctx.len() > 1;
             rows.push(
                 div()
                     .w_full()
@@ -267,57 +279,55 @@ impl AioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_1p5()
-                    .children(self.pending_context_refs.iter().enumerate().map(
-                        |(idx, ctx_ref)| {
-                            let (icon_name, bg_color, border_color, hover_border, icon_color, tip_text) =
-                                match ctx_ref {
-                                    PendingContextRef::Session(_) => (
-                                        IconName::MessagesSquare,
-                                        0x221B36,
-                                        0x453570,
-                                        0xA78BFA,
-                                        0xA78BFA,
-                                        "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）",
-                                    ),
-                                    PendingContextRef::Host(_) => (
-                                        IconName::Server,
-                                        ACCENT_GREEN_BG,
-                                        0x1E4B32,
-                                        ACCENT_GREEN,
-                                        ACCENT_GREEN,
-                                        "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示",
-                                    ),
-                                    PendingContextRef::Database(_) => (
-                                        IconName::Database,
-                                        ACCENT_BLUE_BG,
-                                        0x264470,
-                                        ACCENT_BLUE,
-                                        ACCENT_BLUE,
-                                        "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示",
-                                    ),
-                                };
-                            render_pending_ref_chip(
-                                PendingRefChipSpec {
-                                    id_prefix: "pending-ctx-ref",
-                                    idx,
-                                    icon_name,
-                                    icon_color,
-                                    bg_color,
-                                    border_color,
-                                    hover_border_color: hover_border,
-                                    max_width: 240.0,
-                                    label: ctx_ref.chip_label(),
-                                    tooltip: tip_text.to_owned(),
-                                },
-                                move |this, _, _, cx| this.remove_pending_context_ref(idx, cx),
-                                cx,
-                            )
-                        },
-                    ))
+                    .children(pending_ctx.iter().enumerate().map(|(idx, ctx_ref)| {
+                        let (icon_name, bg_color, border_color, hover_border, icon_color, tip_text) =
+                            match ctx_ref {
+                                PendingContextRef::Session(_) => (
+                                    IconName::MessagesSquare,
+                                    0x221B36,
+                                    0x453570,
+                                    0xA78BFA,
+                                    0xA78BFA,
+                                    "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）",
+                                ),
+                                PendingContextRef::Host(_) => (
+                                    IconName::Server,
+                                    ACCENT_GREEN_BG,
+                                    0x1E4B32,
+                                    ACCENT_GREEN,
+                                    ACCENT_GREEN,
+                                    "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示",
+                                ),
+                                PendingContextRef::Database(_) => (
+                                    IconName::Database,
+                                    ACCENT_BLUE_BG,
+                                    0x264470,
+                                    ACCENT_BLUE,
+                                    ACCENT_BLUE,
+                                    "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示",
+                                ),
+                            };
+                        render_pending_ref_chip(
+                            PendingRefChipSpec {
+                                id_prefix: format!("{prefix}-pending-ctx-ref"),
+                                idx,
+                                icon_name,
+                                icon_color,
+                                bg_color,
+                                border_color,
+                                hover_border_color: hover_border,
+                                max_width: 240.0,
+                                label: ctx_ref.chip_label(),
+                                tooltip: tip_text.to_owned(),
+                            },
+                            move |this, _, _, cx| this.remove_pending_context_ref_for(slot, idx, cx),
+                            cx,
+                        )
+                    }))
                     .when(show_clear_all, |row| {
                         row.child(render_clear_all_link(
-                            "clear-all-pending-ctx-refs",
-                            |this, _, _, cx| this.clear_pending_context_refs(cx),
+                            format!("{prefix}-clear-all-pending-ctx-refs"),
+                            move |this, _, _, cx| this.clear_pending_context_refs_for(slot, cx),
                             cx,
                         ))
                     })
@@ -325,8 +335,8 @@ impl AioApp {
             );
         }
 
-        if !self.pending_vault_refs.is_empty() {
-            let show_clear_all = self.pending_vault_refs.len() > 1;
+        if !pending_vault.is_empty() {
+            let show_clear_all = pending_vault.len() > 1;
             rows.push(
                 div()
                     .w_full()
@@ -334,52 +344,49 @@ impl AioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_1p5()
-                    .children(self.pending_vault_refs.iter().enumerate().map(
-                        |(idx, entry)| {
-                            let is_encrypted =
-                                entry.kind == aio_workbench::VaultEntryKind::Secret;
-                            let (bg_color, border_color, hover_border, icon_name, icon_color, tip_text) =
-                                if is_encrypted {
-                                    (
-                                        ACCENT_AMBER_BG,
-                                        0x4A3A18,
-                                        ACCENT_AMBER,
-                                        IconName::Lock,
-                                        ACCENT_AMBER,
-                                        "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
-                                    )
-                                } else {
-                                    (
-                                        ACCENT_BLUE_BG,
-                                        0x264470,
-                                        ACCENT_BLUE,
-                                        IconName::Terminal,
-                                        ACCENT_BLUE,
-                                        "发送时自动将常用片段内容提供给 AI",
-                                    )
-                                };
-                            render_pending_ref_chip(
-                                PendingRefChipSpec {
-                                    id_prefix: "pending-vault-ref",
-                                    idx,
-                                    icon_name,
-                                    icon_color,
-                                    bg_color,
-                                    border_color,
-                                    hover_border_color: hover_border,
-                                    max_width: 220.0,
-                                    label: aio_workbench::format_vault_ref_badge(entry),
-                                    tooltip: tip_text.to_owned(),
-                                },
-                                move |this, _, _, cx| this.remove_pending_vault_ref(idx, cx),
-                                cx,
-                            )
-                        },
-                    ))
+                    .children(pending_vault.iter().enumerate().map(|(idx, entry)| {
+                        let is_encrypted = entry.kind == aio_workbench::VaultEntryKind::Secret;
+                        let (bg_color, border_color, hover_border, icon_name, icon_color, tip_text) =
+                            if is_encrypted {
+                                (
+                                    ACCENT_AMBER_BG,
+                                    0x4A3A18,
+                                    ACCENT_AMBER,
+                                    IconName::Lock,
+                                    ACCENT_AMBER,
+                                    "发送时自动将完整凭证提供给 AI，聊天记录中脱敏显示",
+                                )
+                            } else {
+                                (
+                                    ACCENT_BLUE_BG,
+                                    0x264470,
+                                    ACCENT_BLUE,
+                                    IconName::Terminal,
+                                    ACCENT_BLUE,
+                                    "发送时自动将常用片段内容提供给 AI",
+                                )
+                            };
+                        render_pending_ref_chip(
+                            PendingRefChipSpec {
+                                id_prefix: format!("{prefix}-pending-vault-ref"),
+                                idx,
+                                icon_name,
+                                icon_color,
+                                bg_color,
+                                border_color,
+                                hover_border_color: hover_border,
+                                max_width: 220.0,
+                                label: aio_workbench::format_vault_ref_badge(entry),
+                                tooltip: tip_text.to_owned(),
+                            },
+                            move |this, _, _, cx| this.remove_pending_vault_ref_for(slot, idx, cx),
+                            cx,
+                        )
+                    }))
                     .when(show_clear_all, |row| {
                         row.child(render_clear_all_link(
-                            "clear-all-pending-vault-refs",
-                            |this, _, _, cx| this.clear_pending_vault_refs(cx),
+                            format!("{prefix}-clear-all-pending-vault-refs"),
+                            move |this, _, _, cx| this.clear_pending_vault_refs_for(slot, cx),
                             cx,
                         ))
                     })
@@ -387,8 +394,8 @@ impl AioApp {
             );
         }
 
-        if !self.pending_code_refs.is_empty() {
-            let show_clear_all = self.pending_code_refs.len() > 1;
+        if !pending_code.is_empty() {
+            let show_clear_all = pending_code.len() > 1;
             rows.push(
                 div()
                     .w_full()
@@ -396,29 +403,27 @@ impl AioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_1p5()
-                    .children(self.pending_code_refs.iter().enumerate().map(
-                        |(idx, snippet)| {
-                            render_pending_ref_chip(
-                                PendingRefChipSpec {
-                                    id_prefix: "pending-code-ref",
-                                    idx,
-                                    icon_name: IconName::FileCode,
-                                    icon_color: ACCENT_BLUE,
-                                    bg_color: ACCENT_BLUE_BG,
-                                    border_color: BORDER_STRONG,
-                                    hover_border_color: ACCENT_BLUE,
-                                    max_width: 200.0,
-                                    label: snippet.chip_label(),
-                                    tooltip: snippet.tooltip_preview(),
-                                },
-                                move |this, _, _, cx| this.remove_pending_code_ref(idx, cx),
-                                cx,
-                            )
-                        },
-                    ))
+                    .children(pending_code.iter().enumerate().map(|(idx, snippet)| {
+                        render_pending_ref_chip(
+                            PendingRefChipSpec {
+                                id_prefix: format!("{prefix}-pending-code-ref"),
+                                idx,
+                                icon_name: IconName::FileCode,
+                                icon_color: ACCENT_BLUE,
+                                bg_color: ACCENT_BLUE_BG,
+                                border_color: BORDER_STRONG,
+                                hover_border_color: ACCENT_BLUE,
+                                max_width: 200.0,
+                                label: snippet.chip_label(),
+                                tooltip: snippet.tooltip_preview(),
+                            },
+                            move |this, _, _, cx| this.remove_pending_code_ref(idx, cx),
+                            cx,
+                        )
+                    }))
                     .when(show_clear_all, |row| {
                         row.child(render_clear_all_link(
-                            "clear-all-pending-code-refs",
+                            format!("{prefix}-clear-all-pending-code-refs"),
                             |this, _, _, cx| this.clear_pending_code_refs(cx),
                             cx,
                         ))
@@ -427,7 +432,7 @@ impl AioApp {
             );
         }
 
-        if !self.pending_images.is_empty() {
+        if !pending_imgs.is_empty() {
             rows.push(
                 div()
                     .w_full()
@@ -435,16 +440,16 @@ impl AioApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .children(self.pending_images.iter().enumerate().map(|(idx, path)| {
+                    .children(pending_imgs.iter().enumerate().map(|(idx, path)| {
                         let click_p = path.clone();
-                        let host_path = self.resolve_attachment_host_path(path);
+                        let host_path = self.resolve_attachment_host_path_for(slot, path);
                         let fname = host_path
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("image")
                             .to_string();
                         div()
-                            .id(SharedString::from(format!("pending-img-{idx}")))
+                            .id(SharedString::from(format!("{prefix}-pending-img-{idx}")))
                             .h(px(40.0))
                             .pl_1()
                             .pr_2()
@@ -472,7 +477,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("rm-pending-img-{idx}")))
+                                    .id(SharedString::from(format!("{prefix}-rm-pending-img-{idx}")))
                                     .w(px(18.0))
                                     .h(px(18.0))
                                     .rounded_sm()
@@ -485,7 +490,7 @@ impl AioApp {
                                         cx.stop_propagation()
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_pending_image(idx, cx);
+                                        this.remove_pending_image_for(slot, idx, cx);
                                     }))
                                     .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
                             )

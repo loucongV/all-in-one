@@ -4,6 +4,7 @@ mod split_pane;
 pub(crate) mod timeline;
 mod tools;
 
+pub(crate) use composer::ComposerContext;
 pub use mentions::{
     AtMentionSuggestion, DbMentionTarget, PendingContextRef, build_at_mention_suggestions,
     format_database_for_agent, format_host_for_agent,
@@ -281,16 +282,183 @@ impl AioApp {
         (new_blocks, running_text)
     }
 
+    /// Shared conversation body (virtualized timeline + scrollbar + floating scroll-to-bottom +
+    /// unified composer area) reused identically by Main Agent stage, Code Split, Wiki AI, and the
+    /// persistent right-side Bot drawer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_conversation_body(
+        &self,
+        slot: TimelineSlot,
+        snap: SessionViewSnapshot,
+        project_env: Rc<aio_platform::ExecutionEnv>,
+        composer_ctx: composer::ComposerContext,
+        compact: bool,
+        empty_timeline_override: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let prefix = slot.id_prefix();
+        let is_running = matches!(
+            snap.record.status,
+            SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
+        );
+        let slash_suggestions = self.current_slash_suggestions_for(slot, cx);
+        let slash_suggestions_empty = slash_suggestions.is_empty();
+        let list_state = self.timeline_list_state_for(slot);
+        let is_scrollable = list_state.max_offset_for_scrollbar().y > px(1.0);
+        let show_scroll_to_bottom = if !is_scrollable {
+            false
+        } else {
+            match list_state.is_scrolled_to_end() {
+                Some(at_end) => !at_end,
+                None => !list_state.is_following_tail(),
+            }
+        };
+
+        let (blocks, running_status_text) = self.sync_timeline_list_for(slot, &snap, is_running);
+        let show_empty_override =
+            snap.timeline.is_empty() && !is_running && empty_timeline_override.is_some();
+
+        let snap_rc = Rc::new(snap);
+        let app_entity = cx.entity();
+        let blocks_for_list = Rc::clone(&blocks);
+        let snap_for_list = Rc::clone(&snap_rc);
+        let env_for_list = Rc::clone(&project_env);
+
+        let timeline_canvas = if let Some(empty_el) =
+            empty_timeline_override.filter(|_| show_empty_override)
+        {
+            empty_el
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    list(list_state.clone(), move |ix, _window, cx| {
+                        let Some(block) = blocks_for_list.get(ix) else {
+                            return div().into_any_element();
+                        };
+                        let total = blocks_for_list.len();
+                        let snap_ref = &snap_for_list;
+                        let content = app_entity.update(cx, |this, cx| {
+                            this.render_timeline_block(
+                                timeline::TimelineBlockContext {
+                                    slot,
+                                    block_ix: ix,
+                                    session_id: &snap_ref.record.id,
+                                    cwd: &snap_ref.record.cwd,
+                                    env: &env_for_list,
+                                },
+                                &snap_ref.timeline,
+                                block,
+                                cx,
+                            )
+                        });
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .when(compact, |d| d.px_3())
+                            .when(!compact, |d| d.px_5())
+                            .pt(if ix == 0 { px(16.0) } else { px(0.0) })
+                            .pb(if ix + 1 == total { px(28.0) } else { px(18.0) })
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_w(gpui::rems(56.0))
+                                    .overflow_x_hidden()
+                                    .child(content),
+                            )
+                            .into_any_element()
+                    })
+                    .size_full(),
+                )
+                // Mount scrollbar AFTER list viewport so overlay paints & receives drags on top
+                .vertical_scrollbar(list_state)
+                .when(show_scroll_to_bottom && slash_suggestions_empty, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(12.0))
+                            .left_0()
+                            .right_0()
+                            .when(compact, |d| d.px_3())
+                            .when(!compact, |d| d.px_5())
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(gpui::rems(56.0))
+                                    .flex()
+                                    .justify_end()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "{prefix}-scroll-to-bottom-btn"
+                                            )))
+                                            .w(px(32.0))
+                                            .h(px(32.0))
+                                            .rounded_full()
+                                            .bg(c(BG_CARD))
+                                            .border_1()
+                                            .border_color(c(BORDER_STRONG))
+                                            .shadow(popover_shadow())
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(c(BG_HOVER)).border_color(c(TEXT_MUTED))
+                                            })
+                                            .tooltip(tip("回到底部"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.scroll_timeline_to_bottom_for(slot, cx);
+                                            }))
+                                            .child(
+                                                icon(IconName::ArrowDown, 14.0)
+                                                    .text_color(c(TEXT_PRIMARY)),
+                                            ),
+                                    ),
+                            ),
+                    )
+                })
+                .into_any_element()
+        };
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(timeline_canvas)
+            .child(self.render_composer_area(
+                slot,
+                &snap_rc,
+                is_running,
+                running_status_text,
+                slash_suggestions,
+                composer_ctx,
+                compact,
+                cx,
+            ))
+            .into_any_element()
+    }
+
     fn render_active_session(
         &self,
         snap: SessionViewSnapshot,
         embedded_in_code: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_running = matches!(
-            snap.record.status,
-            SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
-        );
         let enabled = self.service.agent_settings().is_enabled(snap.record.agent_kind);
         let needs_reconnect = !snap.connected
             || matches!(
@@ -321,31 +489,22 @@ impl AioApp {
         let weak_wt = cx.entity().downgrade();
 
         let short_cwd = shorten_path(&snap.record.cwd);
-        let slash_suggestions = self.current_slash_suggestions(cx);
-        let slash_suggestions_empty = slash_suggestions.is_empty();
-
         let full_cwd = snap.record.cwd.clone();
         let sid_open_code = snap.record.id.clone();
         let wt_branch_label = snap.record.worktree_branch.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
-        let is_scrollable = self.timeline_list_state.max_offset_for_scrollbar().y > px(1.0);
-        let show_scroll_to_bottom = if !is_scrollable {
-            false
-        } else {
-            match self.timeline_list_state.is_scrolled_to_end() {
-                Some(at_end) => !at_end,
-                None => !self.timeline_list_state.is_following_tail(),
+        let subbar_status = snap.record.status;
+        let subbar_title = snap.record.title.clone();
+        let subbar_sid = snap.record.id.clone();
+        let subbar_fast_mode = snap.config.fast_mode == Some(true);
+        let composer_ctx = if self.domain == DomainTab::Vault {
+            composer::ComposerContext::Wiki {
+                mode: self.wiki_composer_mode,
+                raw_count: self.vault.read(cx).raw_doc_count(),
             }
+        } else {
+            composer::ComposerContext::Standard
         };
-
-        let (blocks, running_status_text) =
-            self.sync_timeline_list_for(TimelineSlot::Main, &snap, is_running);
-
-        let snap_rc = Rc::new(snap);
-        let app_entity = cx.entity();
-        let blocks_for_list = Rc::clone(&blocks);
-        let snap_for_list = Rc::clone(&snap_rc);
-        let env_for_list = Rc::clone(&project_env);
 
         div()
             .flex_1()
@@ -384,7 +543,7 @@ impl AioApp {
                                         .w(px(7.0))
                                         .h(px(7.0))
                                         .rounded_full()
-                                        .bg(status_color(snap_rc.record.status)),
+                                        .bg(status_color(subbar_status)),
                                 )
                                 .child(
                                     div()
@@ -394,10 +553,10 @@ impl AioApp {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(TEXT_PRIMARY))
-                                        .child(snap_rc.record.title.clone()),
+                                        .child(subbar_title),
                                 )
-                                .when(self.side_parents.contains_key(&snap_rc.record.id), |d| {
-                                    let child = snap_rc.record.id.clone();
+                                .when(self.side_parents.contains_key(&subbar_sid), |d| {
+                                    let child = subbar_sid.clone();
                                     d.child(
                                         Button::new("return-to-main")
                                             .xsmall()
@@ -408,7 +567,7 @@ impl AioApp {
                                             })),
                                     )
                                 })
-                                .when(snap_rc.config.fast_mode == Some(true), |d| {
+                                .when(subbar_fast_mode, |d| {
                                     d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
                                 })
                                 .child(if let Some(wt_status) = multi_wt_status {
@@ -888,127 +1047,15 @@ impl AioApp {
                         ),
                 )
             })
-            .child(
-                // Virtualized conversation canvas (`gpui::list`) + native vertical scrollbar + floating scroll-to-bottom button
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        list(self.timeline_list_state.clone(), move |ix, _window, cx| {
-                            let Some(block) = blocks_for_list.get(ix) else {
-                                return div().into_any_element();
-                            };
-                            let total = blocks_for_list.len();
-                            let snap_ref = &snap_for_list;
-                            let content = app_entity.update(cx, |this, cx| {
-                                this.render_timeline_block(
-                                    timeline::TimelineBlockContext {
-                                        slot: TimelineSlot::Main,
-                                        block_ix: ix,
-                                        session_id: &snap_ref.record.id,
-                                        cwd: &snap_ref.record.cwd,
-                                        env: &env_for_list,
-                                    },
-                                    &snap_ref.timeline,
-                                    block,
-                                    cx,
-                                )
-                            });
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .overflow_x_hidden()
-                                .when(embedded_in_code, |d| d.px_3())
-                                .when(!embedded_in_code, |d| d.px_5())
-                                .pt(if ix == 0 { px(16.0) } else { px(0.0) })
-                                .pb(if ix + 1 == total { px(28.0) } else { px(18.0) })
-                                .flex()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .max_w(gpui::rems(56.0))
-                                        .overflow_x_hidden()
-                                        .child(content),
-                                )
-                                .into_any_element()
-                        })
-                        .size_full(),
-                    )
-                    // Mount scrollbar AFTER list viewport so overlay paints & receives drags on top
-                    .vertical_scrollbar(&self.timeline_list_state)
-                    .when(show_scroll_to_bottom && slash_suggestions_empty, |d| {
-                        // Align right-flush with the 860px content column & composer card
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom(px(12.0))
-                                .left_0()
-                                .right_0()
-                                .when(embedded_in_code, |d| d.px_3())
-                                .when(!embedded_in_code, |d| d.px_5())
-                                .flex()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .max_w(gpui::rems(56.0))
-                                        .flex()
-                                        .justify_end()
-                                        .child(
-                                            div()
-                                                .id("scroll-to-bottom-btn")
-                                                .w(px(32.0))
-                                                .h(px(32.0))
-                                                .rounded_full()
-                                                .bg(c(BG_CARD))
-                                                .border_1()
-                                                .border_color(c(BORDER_STRONG))
-                                                .shadow(popover_shadow())
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(c(BG_HOVER)).border_color(c(TEXT_MUTED))
-                                                })
-                                                .tooltip(tip("回到底部"))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.scroll_timeline_to_bottom(cx);
-                                                }))
-                                                .child(
-                                                    icon(IconName::ArrowDown, 14.0)
-                                                        .text_color(c(TEXT_PRIMARY)),
-                                                ),
-                                        ),
-                                ),
-                        )
-                    }),
-            )
-            .child({
-                let composer_ctx = if self.domain == DomainTab::Vault {
-                    composer::ComposerContext::Wiki {
-                        mode: self.wiki_composer_mode,
-                        raw_count: self.vault.read(cx).raw_doc_count(),
-                    }
-                } else {
-                    composer::ComposerContext::Standard
-                };
-                self.render_composer_area(
-                    &snap_rc,
-                    is_running,
-                    running_status_text,
-                    slash_suggestions,
-                    composer_ctx,
-                    embedded_in_code,
-                    cx,
-                )
-            })
+            .child(self.render_conversation_body(
+                TimelineSlot::Main,
+                snap,
+                project_env,
+                composer_ctx,
+                embedded_in_code,
+                None,
+                cx,
+            ))
     }
 }
 

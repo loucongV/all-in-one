@@ -6,6 +6,7 @@ use gpui::{
 
 use super::super::mentions::AtMentionSuggestion;
 use super::super::popover_shadow;
+use super::super::timeline::TimelineSlot;
 use crate::app_view::{AioApp, is_ui_meta_command};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_PANEL, BORDER_STRONG,
@@ -15,18 +16,20 @@ use crate::theme::{
 impl AioApp {
     pub(super) fn render_slash_suggestions_popup(
         &self,
+        slot: TimelineSlot,
         slash_suggestions: Vec<SlashCommandInfo>,
         slash_active_idx: usize,
         provider_commands: &'static [AgentCommand],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let prefix = slot.id_prefix();
                             div()
                                 .w_full()
                                 .min_w_0()
                                 .max_w(gpui::rems(56.0))
                                 .max_h(px(268.0))
-                                .id("composer-slash-popup")
-                                .track_scroll(self.slash_selection.scroll_handle())
+                                .id(SharedString::from(format!("{prefix}-composer-slash-popup")))
+                                .track_scroll(self.slash_selection_for(slot).scroll_handle())
                                 .overflow_y_scroll()
                                 .rounded_xl()
                                 .bg(c(BG_PANEL))
@@ -49,7 +52,7 @@ impl AioApp {
                                         let desc = cmd.description.clone();
                                         div()
                                             .id(SharedString::from(format!(
-                                                "slash-cmd-{cmd_name}"
+                                                "{prefix}-slash-cmd-{cmd_name}"
                                             )))
                                             .h(px(34.0))
                                             .flex_shrink_0()
@@ -67,13 +70,17 @@ impl AioApp {
                                             .justify_between()
                                             .gap_3()
                                             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                                if *hovered && this.slash_selection.index() != i {
-                                                    this.slash_selection.set_without_scroll(i);
+                                                if *hovered
+                                                    && this.slash_selection_for(slot).index() != i
+                                                {
+                                                    this.slash_selection_for_mut(slot)
+                                                        .set_without_scroll(i);
                                                     cx.notify();
                                                 }
                                             }))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.apply_slash_command(
+                                                this.apply_slash_command_for(
+                                                    slot,
                                                     &cmd_name_click,
                                                     window,
                                                     cx,
@@ -159,17 +166,20 @@ impl AioApp {
 
     pub(super) fn render_at_mentions_popup(
         &self,
+        slot: TimelineSlot,
         at_suggestions: Vec<AtMentionSuggestion>,
         at_active_idx: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let prefix = slot.id_prefix();
+        let slot_project_id = self.project_id_for(slot);
                             div()
                                 .w_full()
                                 .min_w_0()
                                 .max_w(gpui::rems(56.0))
                                 .max_h(px(300.0))
-                                .id("composer-at-popup")
-                                .track_scroll(self.slash_selection.scroll_handle())
+                                .id(SharedString::from(format!("{prefix}-composer-at-popup")))
+                                .track_scroll(self.slash_selection_for(slot).scroll_handle())
                                 .overflow_y_scroll()
                                 .rounded_xl()
                                 .bg(c(BG_PANEL))
@@ -186,8 +196,7 @@ impl AioApp {
                                     let (row_icon, icon_col, primary_label, secondary_label, badge_text) =
                                         match &item {
                                             AtMentionSuggestion::Session(sess) => {
-                                                let cross_project = self
-                                                    .selected_project_id
+                                                let cross_project = slot_project_id
                                                     .as_deref()
                                                     != Some(sess.project_id.as_str());
                                                 let mut meta = vec![format!("{} 轮", sess.turn_count)];
@@ -292,7 +301,7 @@ impl AioApp {
                                             }
                                         };
                                     div()
-                                        .id(SharedString::from(format!("at-mention-{i}")))
+                                        .id(SharedString::from(format!("{prefix}-at-mention-{i}")))
                                         .h(px(36.0))
                                         .flex_shrink_0()
                                         .px_3()
@@ -309,13 +318,16 @@ impl AioApp {
                                         .justify_between()
                                         .gap_3()
                                         .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                            if *hovered && this.slash_selection.index() != i {
-                                                this.slash_selection.set_without_scroll(i);
+                                            if *hovered
+                                                && this.slash_selection_for(slot).index() != i
+                                            {
+                                                this.slash_selection_for_mut(slot)
+                                                    .set_without_scroll(i);
                                                 cx.notify();
                                             }
                                         }))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.apply_at_mention(&item_click, window, cx);
+                                            this.apply_at_mention_for(slot, &item_click, window, cx);
                                         }))
                                         .child(
                                             div()

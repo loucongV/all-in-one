@@ -4,6 +4,7 @@ use aio_workbench::{QueuedPrompt, TimelineItem};
 use gpui::{ClipboardItem, Context, Focusable, Keystroke, Window};
 
 use super::{ActiveModal, AioApp, DomainTab, command_text, is_ui_meta_command};
+use crate::views::agent_stage::TimelineSlot;
 use crate::views::code::CodeKeyOutcome;
 use crate::views::sql::SqlKeyOutcome;
 
@@ -120,10 +121,6 @@ impl AioApp {
             && self.bot_dock_open
             && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window)
         {
-            if keystroke.key == "escape" {
-                self.close_bot_dock(cx);
-                return true;
-            }
             if keystroke.key == "c"
                 && (keystroke.modifiers.control || keystroke.modifiers.platform)
                 && !keystroke.modifiers.shift
@@ -138,6 +135,13 @@ impl AioApp {
                     self.show_toast("已复制选中内容".to_string(), cx);
                     return true;
                 }
+            }
+            if self.handle_slot_composer_keystroke(TimelineSlot::Bot, keystroke, window, cx) {
+                return true;
+            }
+            if keystroke.key == "escape" {
+                self.close_bot_dock(cx);
+                return true;
             }
             return false;
         }
@@ -282,63 +286,79 @@ impl AioApp {
         if self.active_modal.is_some() || !agent_composer_domain {
             return false;
         }
+        self.handle_slot_composer_keystroke(TimelineSlot::Main, keystroke, window, cx)
+    }
+
+    fn handle_slot_composer_keystroke(
+        &mut self,
+        slot: TimelineSlot,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if keystroke.modifiers.alt
             && !keystroke.modifiers.control
             && !keystroke.modifiers.platform
             && !keystroke.modifiers.shift
             && keystroke.key.eq_ignore_ascii_case("m")
         {
-            self.submit_steer_prompt(window, cx);
+            self.submit_steer_prompt_for(slot, window, cx);
             return true;
         }
         if keystroke.key == "v"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
-            && self.paste_clipboard_image(cx)
+            && self.paste_clipboard_image_for(slot, cx)
         {
             return true;
         }
 
-        let slash_items = self.current_slash_suggestions(cx);
+        let slash_items = self.current_slash_suggestions_for(slot, cx);
         if !slash_items.is_empty() {
             let len = slash_items.len();
             return match keystroke.key.as_str() {
                 "up" => {
-                    self.slash_selection.move_up(len);
+                    self.slash_selection_for_mut(slot).move_up(len);
                     cx.notify();
                     true
                 }
                 "down" => {
-                    self.slash_selection.move_down(len);
+                    self.slash_selection_for_mut(slot).move_down(len);
                     cx.notify();
                     true
                 }
                 "tab" => {
-                    let idx = self.slash_selection.clamped(len);
-                    self.complete_slash_command(command_text(&slash_items[idx].name), window, cx);
+                    let idx = self.slash_selection_for(slot).clamped(len);
+                    self.complete_slash_command_for(
+                        slot,
+                        command_text(&slash_items[idx].name),
+                        window,
+                        cx,
+                    );
                     true
                 }
                 "enter" if !keystroke.modifiers.shift => {
-                    let idx = self.slash_selection.clamped(len);
+                    let idx = self.slash_selection_for(slot).clamped(len);
                     let selected = &slash_items[idx];
-                    let draft = self.composer.read(cx).value().to_string();
+                    let draft = self.composer_input_for(slot).read(cx).value().to_string();
                     let prefix = draft.trim_start().strip_prefix('/').unwrap_or("");
                     if is_ui_meta_command(&selected.name)
-                        || self
-                            .current_agent_actions()
-                            .iter()
-                            .any(|c| c.name() == selected.name)
+                        || (slot == TimelineSlot::Main
+                            && self
+                                .current_agent_actions()
+                                .iter()
+                                .any(|c| c.name() == selected.name))
                         || !selected.name.eq_ignore_ascii_case(prefix)
                     {
                         let name = selected.name.clone();
-                        self.apply_slash_command(&name, window, cx);
+                        self.apply_slash_command_for(slot, &name, window, cx);
                         true
                     } else {
                         false
                     }
                 }
                 "escape" => {
-                    self.slash_selection.reset();
-                    self.composer.update(cx, |st, cx| {
+                    self.slash_selection_for_mut(slot).reset();
+                    self.composer_input_for(slot).clone().update(cx, |st, cx| {
                         st.set_value("", window, cx);
                     });
                     cx.notify();
@@ -348,35 +368,35 @@ impl AioApp {
             };
         }
 
-        if self.active_at_query(cx).is_some() {
-            self.ensure_at_file_cache(cx);
+        if self.active_at_query_for(slot, cx).is_some() {
+            self.ensure_at_file_cache_for(slot, cx);
         }
-        let at_items = self.current_at_mentions(cx);
+        let at_items = self.current_at_mentions_for(slot, cx);
         if !at_items.is_empty() {
             let len = at_items.len();
             return match keystroke.key.as_str() {
                 "up" => {
-                    self.slash_selection.move_up(len);
+                    self.slash_selection_for_mut(slot).move_up(len);
                     cx.notify();
                     true
                 }
                 "down" => {
-                    self.slash_selection.move_down(len);
+                    self.slash_selection_for_mut(slot).move_down(len);
                     cx.notify();
                     true
                 }
                 "tab" | "enter" if !keystroke.modifiers.shift => {
-                    let idx = self.slash_selection.clamped(len);
+                    let idx = self.slash_selection_for(slot).clamped(len);
                     let item = at_items[idx].clone();
-                    self.apply_at_mention(&item, window, cx);
+                    self.apply_at_mention_for(slot, &item, window, cx);
                     true
                 }
                 "escape" => {
-                    if let Some((at_pos, _)) = self.active_at_query(cx) {
-                        let draft = self.composer.read(cx).value().to_string();
+                    if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
+                        let draft = self.composer_input_for(slot).read(cx).value().to_string();
                         let trimmed = draft[..at_pos].to_string();
-                        self.slash_selection.reset();
-                        self.composer.update(cx, |st, cx| {
+                        self.slash_selection_for_mut(slot).reset();
+                        self.composer_input_for(slot).clone().update(cx, |st, cx| {
                             st.set_value(trimmed, window, cx);
                         });
                         cx.notify();
@@ -394,35 +414,40 @@ impl AioApp {
             && !keystroke.modifiers.shift
             && !keystroke.modifiers.platform;
         if no_mods
-            && self.composer.read(cx).focus_handle(cx).is_focused(window)
+            && self
+                .composer_input_for(slot)
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             && matches!(keystroke.key.as_str(), "up" | "down")
         {
-            return self.try_step_composer_history(keystroke.key == "up", window, cx);
+            return self.try_step_composer_history_for(slot, keystroke.key == "up", window, cx);
         }
 
         false
     }
 
-    fn try_step_composer_history(
+    fn try_step_composer_history_for(
         &mut self,
+        slot: TimelineSlot,
         step_up: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(sid) = self.selected_session_id.clone() else {
+        let Some(sid) = self.session_id_for(slot) else {
             return false;
         };
-        if self.composer_history.session_id.as_deref() != Some(sid.as_str()) {
-            self.composer_history.reset();
+        if self.composer_history_for(slot).session_id.as_deref() != Some(sid.as_str()) {
+            self.composer_history_for_mut(slot).reset();
         }
         let (current_text, sel) = {
-            let composer = self.composer.read(cx);
+            let composer = self.composer_input_for(slot).read(cx);
             (composer.value().to_string(), composer.selected_range())
         };
         if !cursor_allows_history_step(
             &current_text,
             sel,
-            self.composer_history.is_browsing(),
+            self.composer_history_for(slot).is_browsing(),
             step_up,
         ) {
             return false;
@@ -435,27 +460,34 @@ impl AioApp {
             return false;
         }
 
-        let Some((next_index, next_text)) = step_prompt_history(
-            &history,
-            self.composer_history.index,
-            &mut self.composer_history.draft,
-            &current_text,
-            step_up,
-        ) else {
-            // 已在最早一条历史记录时继续按 ↑，吞掉按键避免光标跳回行首。
-            return step_up && self.composer_history.index == Some(0);
+        let (next_index, next_text) = {
+            let hist = self.composer_history_for_mut(slot);
+            let Some(res) = step_prompt_history(
+                &history,
+                hist.index,
+                &mut hist.draft,
+                &current_text,
+                step_up,
+            ) else {
+                // 已在最早一条历史记录时继续按 ↑，吞掉按键避免光标跳回行首。
+                return step_up && hist.index == Some(0);
+            };
+            res
         };
 
-        self.composer_history.session_id = next_index.map(|_| sid);
-        self.composer_history.index = next_index;
-        self.composer_history.applying = true;
-        self.slash_selection.reset();
-        self.composer.update(cx, |st, cx| {
+        {
+            let hist = self.composer_history_for_mut(slot);
+            hist.session_id = next_index.map(|_| sid);
+            hist.index = next_index;
+            hist.applying = true;
+        }
+        self.slash_selection_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.set_value(next_text, window, cx);
             let end = st.value().len();
             st.set_selected_range(end..end, cx);
         });
-        self.composer_history.applying = false;
+        self.composer_history_for_mut(slot).applying = false;
         cx.notify();
         true
     }

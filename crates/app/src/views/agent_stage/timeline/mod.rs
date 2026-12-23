@@ -84,6 +84,15 @@ pub(crate) enum TimelineSlot {
     Bot,
 }
 
+impl TimelineSlot {
+    pub(crate) const fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Bot => "bot",
+        }
+    }
+}
+
 /// Shared context passed while rendering a virtualized timeline block so click handlers
 /// can re-measure only the affected block without resetting the list's scroll anchor.
 #[derive(Clone, Copy)]
@@ -551,7 +560,11 @@ impl AioApp {
                                             .justify_between()
                                             .gap_2()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.submit_quick_choice(reply.clone(), cx);
+                                                this.submit_quick_choice_for(
+                                                    slot,
+                                                    reply.clone(),
+                                                    cx,
+                                                );
                                             }))
                                             .child(
                                                 div()
@@ -986,8 +999,10 @@ impl AioApp {
                                                     .text_size(fs(12.0))
                                                     .text_color(c(TEXT_SECONDARY))
                                                     .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.focus_composer(window, cx);
+                                                        move |this, _, window, cx| {
+                                                            this.focus_composer_for(
+                                                                slot, window, cx,
+                                                            );
                                                         },
                                                     ))
                                                     .child(
@@ -1035,7 +1050,8 @@ impl AioApp {
                                                     })
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.submit_multi_choice_answers(
+                                                            this.submit_multi_choice_answers_for(
+                                                                slot,
                                                                 &key_submit,
                                                                 &submit_payload,
                                                                 cx,

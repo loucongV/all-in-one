@@ -16,6 +16,7 @@ use crate::theme::{
     IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
 };
 use crate::ui::{menu_divider, menu_hint, menu_item_row, menu_label, menu_panel, menu_section_header};
+use crate::views::agent_stage::TimelineSlot;
 
 /// Unified elevated Carbon composer card container shared by Agent sessions, Wiki AI,
 /// Code Split Agent, and the global Orchestrator Bot panel.
@@ -43,9 +44,9 @@ pub(crate) fn composer_card_shell() -> Div {
 }
 
 pub(crate) struct OptionPickerSpec {
-    pub popover_id: &'static str,
-    pub trigger_id: &'static str,
-    pub option_id_prefix: &'static str,
+    pub popover_id: SharedString,
+    pub trigger_id: SharedString,
+    pub option_id_prefix: SharedString,
     pub anchor: Anchor,
     pub tooltip: &'static str,
     pub header: &'static str,
@@ -55,7 +56,7 @@ pub(crate) struct OptionPickerSpec {
     pub trigger_max_width: Option<f32>,
     pub show_chevron: bool,
     pub panel_width: f32,
-    pub scrollable_id: Option<&'static str>,
+    pub scrollable_id: Option<SharedString>,
     pub empty_placeholder: Option<&'static str>,
     pub danger_value: Option<&'static str>,
     pub fallback_value_as_desc: bool,
@@ -119,6 +120,7 @@ pub(crate) fn render_option_picker_popover(
             let app = weak_app.clone();
             let cur = current_value.clone();
             let on_select = Rc::clone(&on_select);
+            let opt_prefix = option_id_prefix.clone();
             let mut panel = menu_panel().w(px(panel_width));
             if scrollable_id.is_some() {
                 panel = panel.max_h(px(320.0));
@@ -155,7 +157,7 @@ pub(crate) fn render_option_picker_popover(
                     let app_c = app.clone();
                     let on_select_c = Rc::clone(&on_select);
                     div()
-                        .id(SharedString::from(format!("{option_id_prefix}-{val}")))
+                        .id(SharedString::from(format!("{opt_prefix}-{val}")))
                         .px_2p5()
                         .py_1p5()
                         .rounded_lg()
@@ -205,7 +207,7 @@ pub(crate) fn render_option_picker_popover(
                         })
                 }));
 
-            if let Some(scroll_id) = scrollable_id {
+            if let Some(scroll_id) = scrollable_id.clone() {
                 content.id(scroll_id).overflow_y_scroll().into_any_element()
             } else {
                 content.into_any_element()
@@ -214,9 +216,9 @@ pub(crate) fn render_option_picker_popover(
 }
 
 pub(super) struct ConfigPopoverSpec {
-    pub popover_id: &'static str,
-    pub trigger_id: &'static str,
-    pub option_id_prefix: &'static str,
+    pub popover_id: SharedString,
+    pub trigger_id: SharedString,
+    pub option_id_prefix: SharedString,
     pub anchor: Anchor,
     pub tooltip: &'static str,
     pub header: &'static str,
@@ -227,15 +229,16 @@ pub(super) struct ConfigPopoverSpec {
     pub trigger_max_width: Option<f32>,
     pub show_chevron: bool,
     pub panel_width: f32,
-    pub scrollable_id: Option<&'static str>,
+    pub scrollable_id: Option<SharedString>,
     pub empty_placeholder: Option<&'static str>,
     pub danger_value: Option<&'static str>,
     pub fallback_value_as_desc: bool,
     pub options: Vec<SelectOption>,
 }
 
-/// Shared upward option-picker Popover bound to the active session's `set_config`.
+/// Shared upward option-picker Popover bound to the target slot's `set_config_for`.
 pub(super) fn render_config_option_popover(
+    slot: TimelineSlot,
     spec: ConfigPopoverSpec,
     weak_app: WeakEntity<AioApp>,
 ) -> impl IntoElement {
@@ -261,11 +264,14 @@ pub(super) fn render_config_option_popover(
             options: spec.options,
         },
         weak_app,
-        move |app, value, cx| app.set_config(config_key, value, cx),
+        move |app, value, cx| app.set_config_for(slot, config_key, value, cx),
     )
 }
 
-pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl IntoElement {
+pub(super) fn render_plus_actions_popover(
+    slot: TimelineSlot,
+    weak_plus: WeakEntity<AioApp>,
+) -> impl IntoElement {
     const AT_TRIGGERS: &[(&str, IconName, u32, &str, &str)] = &[
         (
             "plus-at-session",
@@ -277,14 +283,15 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
         ("plus-at-host", IconName::Server, ACCENT_GREEN, "引用 SSH 主机", "@主机"),
         ("plus-at-db", IconName::Database, ACCENT_BLUE, "引用数据库", "@数据库"),
         ("plus-at-secret", IconName::Lock, ACCENT_AMBER, "引用片段 / 凭据", "@凭据"),
-        ("plus-at-file", IconName::AtSign, TEXT_SECONDARY, "引用项目文件", "@"),
+        ("plus-at-file", IconName::AtSign, TEXT_SECONDARY, "引用空间文件", "@"),
     ];
+    let prefix = slot.id_prefix();
 
-    Popover::new("composer-plus-popover")
+    Popover::new(SharedString::from(format!("{prefix}-composer-plus-popover")))
         .anchor(Anchor::BottomLeft)
         .appearance(false)
         .trigger(
-            Button::new("composer-plus-trigger")
+            Button::new(SharedString::from(format!("{prefix}-composer-plus-trigger")))
                 .ghost()
                 .xsmall()
                 .compact()
@@ -306,19 +313,19 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
             menu_panel()
                 .min_w(px(276.0))
                 .child(
-                    menu_item_row("plus-attach-img", false)
+                    menu_item_row(SharedString::from(format!("{prefix}-plus-attach-img")), false)
                         .on_click(move |_, window, cx| {
                             pop_img.update(cx, |st, cx| st.dismiss(window, cx));
-                            let _ = app_img.update(cx, |a, cx| a.open_attach_image_modal(cx));
+                            let _ = app_img.update(cx, |a, cx| a.open_attach_image_modal_for(slot, cx));
                         })
                         .child(menu_label(IconName::Image, TEXT_SECONDARY, "添加图片附件")),
                 )
                 .child(
-                    menu_item_row("plus-paste-img", false)
+                    menu_item_row(SharedString::from(format!("{prefix}-plus-paste-img")), false)
                         .on_click(move |_, window, cx| {
                             pop_paste.update(cx, |st, cx| st.dismiss(window, cx));
                             let _ = app_paste.update(cx, |a, cx| {
-                                if !a.paste_clipboard_image(cx) {
+                                if !a.paste_clipboard_image_for(slot, cx) {
                                     a.show_toast("剪贴板中未检测到图片", cx);
                                 }
                             });
@@ -334,19 +341,23 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
                 .children(AT_TRIGGERS.iter().map(|&(id, ic, col, label, trigger)| {
                     let pop_c = pop.clone();
                     let app_c = app.clone();
-                    menu_item_row(id, false)
+                    menu_item_row(SharedString::from(format!("{prefix}-{id}")), false)
                         .on_click(move |_, window, cx| {
                             pop_c.update(cx, |st, cx| st.dismiss(window, cx));
-                            let _ = app_c.update(cx, |a, cx| a.insert_at_trigger(trigger, window, cx));
+                            let _ = app_c.update(cx, |a, cx| {
+                                a.insert_at_trigger_for(slot, trigger, window, cx)
+                            });
                         })
                         .child(menu_label(ic, col, label))
                         .child(menu_hint(trigger))
                 }))
                 .child(
-                    menu_item_row("plus-vault-ref", false)
+                    menu_item_row(SharedString::from(format!("{prefix}-plus-vault-ref")), false)
                         .on_click(move |_, window, cx| {
                             pop_vault.update(cx, |st, cx| st.dismiss(window, cx));
-                            let _ = app_vault.update(cx, |a, cx| a.open_vault_picker(window, cx));
+                            let _ = app_vault.update(cx, |a, cx| {
+                                a.open_vault_picker_for(slot, window, cx)
+                            });
                         })
                         .child(menu_label(
                             IconName::KeyRound,
@@ -357,11 +368,11 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
                 )
                 .child(menu_divider())
                 .child(
-                    menu_item_row("plus-slash-cmd", false)
+                    menu_item_row(SharedString::from(format!("{prefix}-plus-slash-cmd")), false)
                         .on_click(move |_, window, cx| {
                             pop_slash.update(cx, |st, cx| st.dismiss(window, cx));
                             let _ = app_slash.update(cx, |a, cx| {
-                                a.composer.update(cx, |st, cx| {
+                                a.composer_input_for(slot).clone().update(cx, |st, cx| {
                                     if st.value().trim().is_empty() {
                                         st.set_value("/", window, cx);
                                     }
@@ -377,9 +388,9 @@ pub(super) fn render_plus_actions_popover(weak_plus: WeakEntity<AioApp>) -> impl
 }
 
 pub(crate) struct AgentSwitcherSpec {
-    pub popover_id: &'static str,
-    pub trigger_id: &'static str,
-    pub option_id_prefix: &'static str,
+    pub popover_id: SharedString,
+    pub trigger_id: SharedString,
+    pub option_id_prefix: SharedString,
     pub cur_agent: AgentKind,
     pub agent_choices: Vec<(AgentKind, bool)>,
     pub disabled: bool,
@@ -433,6 +444,7 @@ pub(crate) fn render_agent_switcher_menu(
             let app = weak_agent.clone();
             let choices = agent_choices.clone();
             let on_select = Rc::clone(&on_select);
+            let opt_prefix = option_id_prefix.clone();
             menu_panel()
                 .w(px(284.0))
                 .child(
@@ -463,7 +475,7 @@ pub(crate) fn render_agent_switcher_menu(
                     let app_c = app.clone();
                     let on_select_c = Rc::clone(&on_select);
                     div()
-                        .id(SharedString::from(format!("{option_id_prefix}-{}", kind.id())))
+                        .id(SharedString::from(format!("{opt_prefix}-{}", kind.id())))
                         .px_3()
                         .py_2()
                         .rounded_lg()
@@ -520,28 +532,46 @@ pub(crate) fn render_agent_switcher_menu(
 }
 
 pub(super) fn render_agent_switcher_popover(
+    slot: TimelineSlot,
     cur_agent: AgentKind,
     agent_choices: Vec<(AgentKind, bool)>,
     is_running: bool,
     weak_agent: WeakEntity<AioApp>,
 ) -> impl IntoElement {
-    render_agent_switcher_menu(
-        AgentSwitcherSpec {
-            popover_id: "composer-agent-popover",
-            trigger_id: "composer-agent-trigger",
-            option_id_prefix: "composer-agent-opt",
-            cur_agent,
-            agent_choices,
-            disabled: is_running,
-            tooltip: if is_running {
+    let prefix = slot.id_prefix();
+    let (tooltip, header_title, header_subtitle) = match slot {
+        TimelineSlot::Main => (
+            if is_running {
                 "当前轮次执行中，完成后可原地切换 Agent"
             } else {
                 "原地切换执行 Agent（同 Worktree 自动继承上下文）"
             },
-            header_title: "原地切换执行 Agent",
-            header_subtitle: "共享同一 Worktree，下条消息自动增量继承上下文",
+            "原地切换执行 Agent",
+            "共享同一 Worktree，下条消息自动增量继承上下文",
+        ),
+        TimelineSlot::Bot => (
+            if is_running {
+                "当前轮次执行中，完成后可切换 Bot CLI"
+            } else {
+                "原地切换 Bot 执行 CLI（自动继承上下文）"
+            },
+            "原地切换 Bot CLI",
+            "保留 Bot 空间与对话历史，自动增量继承上下文",
+        ),
+    };
+    render_agent_switcher_menu(
+        AgentSwitcherSpec {
+            popover_id: SharedString::from(format!("{prefix}-composer-agent-popover")),
+            trigger_id: SharedString::from(format!("{prefix}-composer-agent-trigger")),
+            option_id_prefix: SharedString::from(format!("{prefix}-composer-agent-opt")),
+            cur_agent,
+            agent_choices,
+            disabled: is_running,
+            tooltip,
+            header_title,
+            header_subtitle,
         },
         weak_agent,
-        |app, kind, window, cx| app.switch_active_session_agent(kind, window, cx),
+        move |app, kind, window, cx| app.switch_agent_for(slot, kind, window, cx),
     )
 }

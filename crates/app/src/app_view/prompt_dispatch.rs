@@ -12,7 +12,7 @@ use super::{
     default_meta_commands, is_ui_meta_command,
 };
 use crate::views::agent_stage::{
-    AtMentionSuggestion, PendingContextRef, build_at_mention_suggestions,
+    AtMentionSuggestion, PendingContextRef, TimelineSlot, build_at_mention_suggestions,
     format_database_for_agent, format_host_for_agent,
 };
 use crate::views::code::compose_prompt_with_code_refs;
@@ -20,60 +20,70 @@ use crate::views::commands::CommandDialog;
 
 impl AioApp {
     pub fn submit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit_prompt_with_delivery(PromptDelivery::QueueIfBusy, window, cx);
+        self.submit_prompt_for(TimelineSlot::Main, PromptDelivery::QueueIfBusy, window, cx);
     }
 
     /// `Alt+M` live steer / interject: injects the current draft (or next queued prompt when the
     /// composer is empty) directly into the running turn without waiting for completion.
-    pub fn submit_steer_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().trim().to_string();
+    pub(crate) fn submit_steer_prompt_for(
+        &mut self,
+        slot: TimelineSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.composer_input_for(slot).read(cx).value().trim().to_string();
         if text.is_empty()
-            && self.pending_images.is_empty()
-            && self.pending_code_refs.is_empty()
-            && self.pending_vault_refs.is_empty()
-            && self.pending_context_refs.is_empty()
+            && self.pending_images_for(slot).is_empty()
+            && self.pending_code_refs_for(slot).is_empty()
+            && self.pending_vault_refs_for(slot).is_empty()
+            && self.pending_context_refs_for(slot).is_empty()
         {
-            let Some(sid) = self.selected_session_id.clone() else {
+            let Some(sid) = self.session_id_for(slot) else {
                 return;
             };
             if let Some(outcome) = self.service.steer_next_queued_prompt(&sid) {
                 self.notify_prompt_dispatch_outcome(outcome, cx);
-                self.scroll_timeline_to_bottom(cx);
+                self.scroll_timeline_to_bottom_for(slot, cx);
             }
             return;
         }
-        self.submit_prompt_with_delivery(PromptDelivery::SteerImmediate, window, cx);
+        self.submit_prompt_for(slot, PromptDelivery::SteerImmediate, window, cx);
     }
 
-    fn submit_prompt_with_delivery(
+    pub(crate) fn submit_prompt_for(
         &mut self,
+        slot: TimelineSlot,
         delivery: PromptDelivery,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.composer.read(cx).value().trim().to_string();
-        let is_wiki_domain = self.domain == DomainTab::Vault;
+        let text = self.composer_input_for(slot).read(cx).value().trim().to_string();
+        let is_wiki_domain = slot == TimelineSlot::Main && self.domain == DomainTab::Vault;
         let has_wiki_pill = is_wiki_domain && self.wiki_composer_mode.is_some();
         if text.is_empty()
-            && self.pending_images.is_empty()
-            && self.pending_code_refs.is_empty()
-            && self.pending_vault_refs.is_empty()
-            && self.pending_context_refs.is_empty()
+            && self.pending_images_for(slot).is_empty()
+            && self.pending_code_refs_for(slot).is_empty()
+            && self.pending_vault_refs_for(slot).is_empty()
+            && self.pending_context_refs_for(slot).is_empty()
             && !has_wiki_pill
         {
             return;
         }
         // Intercept ephemeral UI meta-commands so they never pollute chat history
         if !has_wiki_pill
-            && self.pending_code_refs.is_empty()
-            && self.pending_vault_refs.is_empty()
-            && self.pending_context_refs.is_empty()
-            && self.try_run_meta_command(&text, window, cx)
+            && self.pending_code_refs_for(slot).is_empty()
+            && self.pending_vault_refs_for(slot).is_empty()
+            && self.pending_context_refs_for(slot).is_empty()
+            && self.try_run_meta_command_for(slot, &text, window, cx)
         {
             return;
         }
-        let sid = if is_wiki_domain {
-            match self.ensure_active_wiki_session(cx) {
+        let sid = match slot {
+            TimelineSlot::Bot => match self.ensure_bot_session_ready(cx) {
+                Some(sid) => sid,
+                None => return,
+            },
+            TimelineSlot::Main if is_wiki_domain => match self.ensure_active_wiki_session(cx) {
                 Some(sid) => sid,
                 None => {
                     self.banner_message =
@@ -81,30 +91,38 @@ impl AioApp {
                     cx.notify();
                     return;
                 }
-            }
-        } else {
-            match self.selected_session_id.clone() {
+            },
+            TimelineSlot::Main => match self.selected_session_id.clone() {
                 Some(sid) => sid,
                 None => {
                     self.banner_message = Some("请先新建或选择一个会话".to_string());
                     cx.notify();
                     return;
                 }
-            }
+            },
         };
         if self.command_busy.contains(&sid) {
             self.show_toast("请等待当前指令完成", cx);
             return;
         }
-        if !self.service.agent_settings().is_enabled(self.current_scope().0) {
-            self.banner_message = Some("当前 Agent 已停用，请在设置中启用后再发送".into());
-            cx.notify();
+        let agent_kind = self.scope_for(slot).0;
+        if !self.service.agent_settings().is_enabled(agent_kind) {
+            if slot == TimelineSlot::Bot {
+                self.show_toast("当前 Bot Agent 已停用，请在设置中启用后再发送", cx);
+            } else {
+                self.banner_message = Some("当前 Agent 已停用，请在设置中启用后再发送".into());
+                cx.notify();
+            }
             return;
         }
-        let images = std::mem::take(&mut self.pending_images);
-        let code_refs = std::mem::take(&mut self.pending_code_refs);
-        let vault_refs = std::mem::take(&mut self.pending_vault_refs);
-        let context_refs = std::mem::take(&mut self.pending_context_refs);
+        let images = std::mem::take(self.pending_images_for_mut(slot));
+        let code_refs = if slot == TimelineSlot::Main {
+            std::mem::take(&mut self.pending_code_refs)
+        } else {
+            Vec::new()
+        };
+        let vault_refs = std::mem::take(self.pending_vault_refs_for_mut(slot));
+        let context_refs = std::mem::take(self.pending_context_refs_for_mut(slot));
         let wiki_mode = if is_wiki_domain {
             self.wiki_composer_mode.take()
         } else {
@@ -185,11 +203,13 @@ impl AioApp {
         } else {
             wire_blocks.join("\n\n")
         };
-        self.composer_history.reset();
-        self.composer.update(cx, |st, cx| {
+        self.composer_history_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
-        self.banner_message = None;
+        if slot == TimelineSlot::Main {
+            self.banner_message = None;
+        }
         let outcome = self.service.spawn_send_prompt_with_sessions(
             sid,
             display_text,
@@ -199,11 +219,14 @@ impl AioApp {
             images,
             delivery,
         );
+        if slot == TimelineSlot::Bot {
+            self.sync_bot_dock_seen();
+        }
         self.notify_prompt_dispatch_outcome(outcome, cx);
-        self.scroll_timeline_to_bottom(cx);
+        self.scroll_timeline_to_bottom_for(slot, cx);
     }
 
-    pub(super) fn notify_prompt_dispatch_outcome(
+    pub(crate) fn notify_prompt_dispatch_outcome(
         &mut self,
         outcome: PromptDispatchOutcome,
         cx: &mut Context<Self>,
@@ -222,9 +245,10 @@ impl AioApp {
         }
     }
 
-    /// Sends a clicked interactive multiple-choice option directly to the active session.
-    pub fn submit_quick_choice(
+    /// Sends a clicked interactive multiple-choice option directly to the owning slot's session.
+    pub(crate) fn submit_quick_choice_for(
         &mut self,
+        slot: TimelineSlot,
         choice_text: String,
         cx: &mut Context<Self>,
     ) {
@@ -232,21 +256,26 @@ impl AioApp {
         if trimmed.is_empty() {
             return;
         }
-        let Some(sid) = self.selected_session_id.clone() else {
+        let Some(sid) = self.session_id_for(slot) else {
             return;
         };
         if self.command_busy.contains(&sid) {
             self.show_toast("请等待当前指令完成", cx);
             return;
         }
-        self.banner_message = None;
+        if slot == TimelineSlot::Main {
+            self.banner_message = None;
+        }
         let queued = self
             .service
             .spawn_send_prompt(sid, trimmed.to_owned(), Vec::new());
         if queued {
             self.show_toast("已加入待发送队列，当前轮次完成后自动发送", cx);
         }
-        self.scroll_timeline_to_bottom(cx);
+        if slot == TimelineSlot::Bot {
+            self.sync_bot_dock_seen();
+        }
+        self.scroll_timeline_to_bottom_for(slot, cx);
     }
 
     pub fn select_multi_choice_option(
@@ -291,8 +320,9 @@ impl AioApp {
         cx.notify();
     }
 
-    pub fn submit_multi_choice_answers(
+    pub(crate) fn submit_multi_choice_answers_for(
         &mut self,
+        slot: TimelineSlot,
         key: &str,
         questions: &[(String, Vec<(usize, String)>)],
         cx: &mut Context<Self>,
@@ -328,17 +358,27 @@ impl AioApp {
             return;
         }
         self.pending_choice_selections.remove(key);
-        self.submit_quick_choice(lines.join("\n"), cx);
+        self.submit_quick_choice_for(slot, lines.join("\n"), cx);
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |st, cx| {
+        self.focus_composer_for(TimelineSlot::Main, window, cx);
+    }
+
+    pub(crate) fn focus_composer_for(
+        &mut self,
+        slot: TimelineSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.focus(window, cx);
         });
     }
 
-    fn try_run_meta_command(
+    fn try_run_meta_command_for(
         &mut self,
+        slot: TimelineSlot,
         raw: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -347,9 +387,10 @@ impl AioApp {
         if !cmd.starts_with('/') {
             return false;
         }
-        if !self.pending_images.is_empty()
+        if !self.pending_images_for(slot).is_empty()
             && (is_ui_meta_command(&cmd[1..])
-                || (!self.current_agent_actions().is_empty()
+                || (slot == TimelineSlot::Main
+                    && !self.current_agent_actions().is_empty()
                     && crate::views::commands::split_command(raw).is_some()))
         {
             self.show_toast("请移除附件后再执行指令", cx);
@@ -357,26 +398,35 @@ impl AioApp {
         }
         match cmd.as_str() {
             "/usage" => {
-                self.clear_composer_after_meta(window, cx);
+                self.clear_composer_after_meta_for(slot, window, cx);
                 self.open_usage_modal(cx);
                 true
             }
             "/mcp" => {
-                self.clear_composer_after_meta(window, cx);
+                self.clear_composer_after_meta_for(slot, window, cx);
                 self.open_mcp_modal(cx);
                 true
             }
             "/diff" => {
-                self.clear_composer_after_meta(window, cx);
+                self.clear_composer_after_meta_for(slot, window, cx);
                 self.open_inspector_tab(InspectorTab::Changes, cx);
                 true
             }
             "/new" => {
-                self.clear_composer_after_meta(window, cx);
-                self.open_new_session_modal_for_current(window, cx);
+                self.clear_composer_after_meta_for(slot, window, cx);
+                match slot {
+                    TimelineSlot::Main => self.open_new_session_modal_for_current(window, cx),
+                    TimelineSlot::Bot => self.reset_bot_conversation(window, cx),
+                }
                 true
             }
-            _ => self.try_agent_command(raw, window, cx),
+            _ => {
+                if slot == TimelineSlot::Main {
+                    self.try_agent_command(raw, window, cx)
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -385,19 +435,32 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.composer_history.reset();
-        self.slash_selection.reset();
-        self.composer.update(cx, |st, cx| {
+        self.clear_composer_after_meta_for(TimelineSlot::Main, window, cx);
+    }
+
+    fn clear_composer_after_meta_for(
+        &mut self,
+        slot: TimelineSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer_history_for_mut(slot).reset();
+        self.slash_selection_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
     }
 
-    pub fn cancel_current_turn(&mut self, cx: &mut Context<Self>) {
-        if let Some(sid) = &self.selected_session_id
-            && let Err(err) = self.service.cancel_turn(sid)
+    pub(crate) fn cancel_turn_for(&mut self, slot: TimelineSlot, cx: &mut Context<Self>) {
+        if let Some(sid) = self.session_id_for(slot)
+            && let Err(err) = self.service.cancel_turn(&sid)
         {
-            self.banner_message = Some(format!("中断失败: {err}"));
-            cx.notify();
+            if slot == TimelineSlot::Bot {
+                self.show_toast(format!("停止 Bot 执行失败：{err}"), cx);
+            } else {
+                self.banner_message = Some(format!("中断失败: {err}"));
+                cx.notify();
+            }
         }
     }
 
@@ -418,13 +481,30 @@ impl AioApp {
     }
 
     pub fn set_config(&mut self, config_id: ConfigKey, value: String, cx: &mut Context<Self>) {
-        let Some(sid) = self.selected_session_id.clone() else {
-            return;
+        self.set_config_for(TimelineSlot::Main, config_id, value, cx);
+    }
+
+    pub(crate) fn set_config_for(
+        &mut self,
+        slot: TimelineSlot,
+        config_id: ConfigKey,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let sid = match slot {
+            TimelineSlot::Main => match self.selected_session_id.clone() {
+                Some(sid) => sid,
+                None => return,
+            },
+            TimelineSlot::Bot => match self.ensure_bot_session_ready(cx) {
+                Some(sid) => sid,
+                None => return,
+            },
         };
         if config_id == ConfigKey::Mode
             && self
                 .service
-                .provider(self.current_scope().0)
+                .provider(self.scope_for(slot).0)
                 .full_access_mode()
                 == Some(value.as_str())
         {
@@ -438,23 +518,43 @@ impl AioApp {
         cx.notify();
     }
 
-    pub fn apply_slash_command(
+    pub(crate) fn switch_agent_for(
         &mut self,
+        slot: TimelineSlot,
+        kind: aio_agent::AgentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match slot {
+            TimelineSlot::Main => self.switch_active_session_agent(kind, window, cx),
+            TimelineSlot::Bot => self.switch_bot_agent_kind(kind, cx),
+        }
+    }
+
+    pub(crate) fn apply_slash_command_for(
+        &mut self,
+        slot: TimelineSlot,
         cmd_name: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let full = command_text(cmd_name);
-        if self.try_run_meta_command(&full, window, cx) {
+        if self.try_run_meta_command_for(slot, &full, window, cx) {
             return;
         }
-        self.complete_slash_command(full, window, cx);
+        self.complete_slash_command_for(slot, full, window, cx);
     }
 
-    pub(super) fn complete_slash_command(&mut self, full: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.slash_selection.reset();
+    pub(super) fn complete_slash_command_for(
+        &mut self,
+        slot: TimelineSlot,
+        full: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.slash_selection_for_mut(slot).reset();
         let text = format!("{full} ");
-        self.composer.update(cx, |st, cx| {
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.set_value(text, window, cx);
             st.focus(window, cx);
         });
@@ -462,12 +562,16 @@ impl AioApp {
     }
 
     /// Returns filtered, relevance-sorted slash commands when composer starts with `/<prefix>`.
-    pub fn current_slash_suggestions(&self, cx: &Context<Self>) -> Vec<SlashCommandInfo> {
+    pub(crate) fn current_slash_suggestions_for(
+        &self,
+        slot: TimelineSlot,
+        cx: &Context<Self>,
+    ) -> Vec<SlashCommandInfo> {
         // 历史翻页回显期间不弹补全菜单，避免回显到 `/cmd` 时截走后续 ↑/↓ 翻页按键。
-        if self.composer_history.is_browsing() {
+        if self.composer_history_for(slot).is_browsing() {
             return Vec::new();
         }
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer_input_for(slot).read(cx).value().to_string();
         let Some(prefix) = draft
             .trim_start()
             .strip_prefix('/')
@@ -478,31 +582,34 @@ impl AioApp {
 
         let q = prefix.to_lowercase();
         let mut source = default_meta_commands();
-        let session_meta = self.selected_session_id.as_deref().and_then(|sid| {
+        let sid_opt = self.session_id_for(slot);
+        let session_meta = sid_opt.as_deref().and_then(|sid| {
             self.service
                 .with_session(sid, |s| (s.config.fast_mode, s.commands.clone()))
         });
-        let fast = session_meta
-            .as_ref()
-            .is_some_and(|(fast_mode, _)| *fast_mode == Some(true));
-        source.extend(crate::views::commands::agent_actions(
-            self.current_agent_actions(),
-            fast,
-        ));
-        if self
-            .selected_session_id
-            .as_ref()
-            .is_some_and(|sid| self.side_parents.contains_key(sid))
-        {
-            source.push(SlashCommandInfo {
-                name: "back".into(),
-                description: "返回原会话".into(),
-            });
+        if slot == TimelineSlot::Main {
+            let fast = session_meta
+                .as_ref()
+                .is_some_and(|(fast_mode, _)| *fast_mode == Some(true));
+            source.extend(crate::views::commands::agent_actions(
+                self.current_agent_actions(),
+                fast,
+            ));
+            if sid_opt
+                .as_ref()
+                .is_some_and(|sid| self.side_parents.contains_key(sid))
+            {
+                source.push(SlashCommandInfo {
+                    name: "back".into(),
+                    description: "返回原会话".into(),
+                });
+            }
         }
         let mut seen: HashSet<String> = source.iter().map(|c| c.name.to_lowercase()).collect();
         let agent_cmds = session_meta.map(|(_, cmds)| cmds).unwrap_or_default();
-        let agent_cmds = agent_cmds.into_iter().chain(self.current_report().commands);
-        for cmd in agent_cmds {
+        let (kind, proj) = self.scope_for(slot);
+        let report_cmds = self.service.agent_report(kind, proj.as_deref()).commands;
+        for cmd in agent_cmds.into_iter().chain(report_cmds) {
             if seen.insert(cmd.name.to_lowercase()) {
                 source.push(cmd);
             }
@@ -529,11 +636,15 @@ impl AioApp {
     }
 
     /// Extracts trailing `@<query>` token at the end of composer text for file autocomplete.
-    pub fn active_at_query(&self, cx: &Context<Self>) -> Option<(usize, String)> {
-        if self.composer_history.is_browsing() {
+    pub(crate) fn active_at_query_for(
+        &self,
+        slot: TimelineSlot,
+        cx: &Context<Self>,
+    ) -> Option<(usize, String)> {
+        if self.composer_history_for(slot).is_browsing() {
             return None;
         }
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer_input_for(slot).read(cx).value().to_string();
         let at_pos = draft.rfind('@')?;
         if at_pos > 0 {
             let prev = draft[..at_pos].chars().next_back()?;
@@ -549,14 +660,14 @@ impl AioApp {
     }
 
     /// Populates the `@` workspace file list off the UI thread so typing `@` never blocks GPUI.
-    pub fn ensure_at_file_cache(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_at_file_cache_for(&mut self, slot: TimelineSlot, cx: &mut Context<Self>) {
         let Some(cwd) = self
-            .selected_session_id
+            .session_id_for(slot)
             .as_deref()
             .and_then(|sid| self.service.session_record(sid))
             .map(|r| r.cwd)
             .or_else(|| {
-                self.selected_project_id
+                self.project_id_for(slot)
                     .as_deref()
                     .and_then(|pid| self.service.get_project(pid))
                     .map(|p| p.root_path)
@@ -594,29 +705,41 @@ impl AioApp {
         .detach();
     }
 
-    pub fn remove_pending_context_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx < self.pending_context_refs.len() {
-            self.pending_context_refs.remove(idx);
-            cx.notify();
-        }
-    }
-
-    pub fn clear_pending_context_refs(&mut self, cx: &mut Context<Self>) {
-        if !self.pending_context_refs.is_empty() {
-            self.pending_context_refs.clear();
-            cx.notify();
-        }
-    }
-
-    pub fn insert_at_trigger(
+    pub(crate) fn remove_pending_context_ref_for(
         &mut self,
+        slot: TimelineSlot,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_context_refs_for_mut(slot);
+        if idx < refs.len() {
+            refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_pending_context_refs_for(
+        &mut self,
+        slot: TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_context_refs_for_mut(slot);
+        if !refs.is_empty() {
+            refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn insert_at_trigger_for(
+        &mut self,
+        slot: TimelineSlot,
         trigger: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ensure_at_file_cache(cx);
-        self.slash_selection.reset();
-        self.composer.update(cx, |st, cx| {
+        self.ensure_at_file_cache_for(slot, cx);
+        self.slash_selection_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
             let cur = st.value().to_string();
             let next = if cur.is_empty() || cur.ends_with(char::is_whitespace) {
                 format!("{cur}{trigger}")
@@ -629,18 +752,34 @@ impl AioApp {
         cx.notify();
     }
 
-    pub fn current_at_mentions(&self, cx: &Context<Self>) -> Vec<AtMentionSuggestion> {
-        let Some((_, query)) = self.active_at_query(cx) else {
+    pub(crate) fn current_at_mentions_for(
+        &self,
+        slot: TimelineSlot,
+        cx: &Context<Self>,
+    ) -> Vec<AtMentionSuggestion> {
+        let Some((_, query)) = self.active_at_query_for(slot, cx) else {
             return Vec::new();
         };
+        let sid = self.session_id_for(slot);
+        let pid = self.project_id_for(slot);
+        let expected_cwd = sid
+            .as_deref()
+            .and_then(|s| self.service.session_record(s))
+            .map(|r| r.cwd)
+            .or_else(|| {
+                pid.as_deref()
+                    .and_then(|p| self.service.get_project(p))
+                    .map(|p| p.root_path)
+            });
         let files = self
             .at_file_cache
             .as_ref()
+            .filter(|(cached_cwd, _)| expected_cwd.as_deref() == Some(cached_cwd.as_str()))
             .map(|(_, f)| f.as_slice())
             .unwrap_or(&[]);
-        if let Some(memo) = self.at_mentions_cache.borrow().as_ref()
-            && memo.session_id == self.selected_session_id
-            && memo.project_id == self.selected_project_id
+        if let Some(memo) = self.at_mentions_cache_for(slot).borrow().as_ref()
+            && memo.session_id == sid
+            && memo.project_id == pid
             && memo.query == query
             && memo.files_len == files.len()
             && memo.revision == self.at_mentions_revision
@@ -650,21 +789,19 @@ impl AioApp {
         let hosts = self.service.load_hosts().unwrap_or_default();
         let dbs = self.sql.read(cx).list_mention_targets();
         let secrets = self.service.list_vault_entries();
-        let sessions = self
-            .service
-            .list_mentionable_sessions(self.selected_session_id.as_deref());
+        let sessions = self.service.list_mentionable_sessions(sid.as_deref());
         let items = build_at_mention_suggestions(
             &query,
             &hosts,
             &dbs,
             &secrets,
             &sessions,
-            self.selected_project_id.as_deref(),
+            pid.as_deref(),
             files,
         );
-        *self.at_mentions_cache.borrow_mut() = Some(AtMentionsMemo {
-            session_id: self.selected_session_id.clone(),
-            project_id: self.selected_project_id.clone(),
+        *self.at_mentions_cache_for(slot).borrow_mut() = Some(AtMentionsMemo {
+            session_id: sid,
+            project_id: pid,
             query,
             files_len: files.len(),
             revision: self.at_mentions_revision,
@@ -673,30 +810,28 @@ impl AioApp {
         items
     }
 
-    pub fn apply_at_mention(
+    pub(crate) fn apply_at_mention_for(
         &mut self,
+        slot: TimelineSlot,
         item: &AtMentionSuggestion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer_input_for(slot).read(cx).value().to_string();
         match item {
             AtMentionSuggestion::Session(sess) => {
-                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
                     draft[..at_pos].to_string()
                 } else {
                     draft
                 };
                 let target = PendingContextRef::Session(sess.clone());
-                if !self
-                    .pending_context_refs
-                    .iter()
-                    .any(|existing| existing.same_target(&target))
-                {
-                    self.pending_context_refs.push(target);
+                let refs = self.pending_context_refs_for_mut(slot);
+                if !refs.iter().any(|existing| existing.same_target(&target)) {
+                    refs.push(target);
                 }
-                self.slash_selection.reset();
-                self.composer.update(cx, |st, cx| {
+                self.slash_selection_for_mut(slot).reset();
+                self.composer_input_for(slot).clone().update(cx, |st, cx| {
                     st.set_value(replaced, window, cx);
                     st.focus(window, cx);
                 });
@@ -709,33 +844,30 @@ impl AioApp {
                 );
             }
             AtMentionSuggestion::File(rel_path) => {
-                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
                     format!("{}@{} ", &draft[..at_pos], rel_path)
                 } else {
                     format!("{draft}@{rel_path} ")
                 };
-                self.slash_selection.reset();
-                self.composer.update(cx, |st, cx| {
+                self.slash_selection_for_mut(slot).reset();
+                self.composer_input_for(slot).clone().update(cx, |st, cx| {
                     st.set_value(replaced, window, cx);
                     st.focus(window, cx);
                 });
             }
             AtMentionSuggestion::Host(host) => {
-                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
                     draft[..at_pos].to_string()
                 } else {
                     draft
                 };
                 let target = PendingContextRef::Host(host.clone());
-                if !self
-                    .pending_context_refs
-                    .iter()
-                    .any(|existing| existing.same_target(&target))
-                {
-                    self.pending_context_refs.push(target);
+                let refs = self.pending_context_refs_for_mut(slot);
+                if !refs.iter().any(|existing| existing.same_target(&target)) {
+                    refs.push(target);
                 }
-                self.slash_selection.reset();
-                self.composer.update(cx, |st, cx| {
+                self.slash_selection_for_mut(slot).reset();
+                self.composer_input_for(slot).clone().update(cx, |st, cx| {
                     st.set_value(replaced, window, cx);
                     st.focus(window, cx);
                 });
@@ -745,21 +877,18 @@ impl AioApp {
                 );
             }
             AtMentionSuggestion::Database(db) => {
-                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
                     draft[..at_pos].to_string()
                 } else {
                     draft
                 };
                 let target = PendingContextRef::Database(db.clone());
-                if !self
-                    .pending_context_refs
-                    .iter()
-                    .any(|existing| existing.same_target(&target))
-                {
-                    self.pending_context_refs.push(target);
+                let refs = self.pending_context_refs_for_mut(slot);
+                if !refs.iter().any(|existing| existing.same_target(&target)) {
+                    refs.push(target);
                 }
-                self.slash_selection.reset();
-                self.composer.update(cx, |st, cx| {
+                self.slash_selection_for_mut(slot).reset();
+                self.composer_input_for(slot).clone().update(cx, |st, cx| {
                     st.set_value(replaced, window, cx);
                     st.focus(window, cx);
                 });
@@ -769,17 +898,17 @@ impl AioApp {
                 );
             }
             AtMentionSuggestion::Secret(entry) => {
-                let replaced = if let Some((at_pos, _)) = self.active_at_query(cx) {
+                let replaced = if let Some((at_pos, _)) = self.active_at_query_for(slot, cx) {
                     draft[..at_pos].to_string()
                 } else {
                     draft
                 };
-                self.slash_selection.reset();
-                self.composer.update(cx, |st, cx| {
+                self.slash_selection_for_mut(slot).reset();
+                self.composer_input_for(slot).clone().update(cx, |st, cx| {
                     st.set_value(replaced, window, cx);
                     st.focus(window, cx);
                 });
-                self.attach_vault_entry_to_agent(entry.clone(), window, cx);
+                self.attach_vault_entry_to_slot(slot, entry.clone(), window, cx);
             }
         }
         cx.notify();
