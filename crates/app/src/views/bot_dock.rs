@@ -31,12 +31,12 @@ use crate::views::agent_stage::composer::controls::{
 use crate::views::agent_stage::composer::{localized_options, option_label};
 use crate::views::markdown::normalize_cjk_markdown_emphasis;
 
-pub const BOT_DOCK_MIN_WIDTH: f32 = 340.0;
-pub const BOT_DOCK_MAX_WIDTH: f32 = 720.0;
-pub const BOT_DOCK_DEFAULT_WIDTH: f32 = 420.0;
+pub const BOT_DOCK_MIN_WIDTH: f32 = 380.0;
+pub const BOT_DOCK_MAX_WIDTH: f32 = 860.0;
+pub const BOT_DOCK_DEFAULT_WIDTH: f32 = 520.0;
 
 pub fn bot_dock_width_bounds(workspace_width: f32) -> (f32, f32) {
-    let max_w = (workspace_width * 0.52).clamp(BOT_DOCK_MIN_WIDTH, BOT_DOCK_MAX_WIDTH);
+    let max_w = (workspace_width * 0.60).clamp(BOT_DOCK_MIN_WIDTH, BOT_DOCK_MAX_WIDTH);
     (BOT_DOCK_MIN_WIDTH.min(max_w), max_w)
 }
 
@@ -853,7 +853,7 @@ impl AioApp {
                                             current_value: bot_model_raw,
                                             trigger_label: bot_model_label,
                                             trigger_color: TEXT_PRIMARY,
-                                            trigger_max_width: Some(136.0),
+                                            trigger_max_width: Some(180.0),
                                             show_chevron: true,
                                             panel_width: 280.0,
                                             scrollable_id: Some("bot-model-popover-scroll"),
