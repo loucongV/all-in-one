@@ -122,7 +122,8 @@ impl WorkbenchService {
         };
         let repo = WorkbenchRepo::new(db);
         let remote_cfg = repo.load_weixin_remote_config();
-        let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg);
+        let remote_msgs = repo.load_remote_bot_messages();
+        let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg, remote_msgs);
         let recovered = repo.recover_stale_running_sessions()?;
         if recovered > 0 {
             tracing::info!(

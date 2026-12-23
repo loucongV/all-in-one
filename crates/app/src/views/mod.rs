@@ -1,4 +1,5 @@
 pub mod agent_stage;
+pub mod bot_dock;
 pub mod chrome;
 pub mod code;
 pub mod code_highlight;

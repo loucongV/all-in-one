@@ -86,6 +86,10 @@ pub struct AioApp {
     pub shortcuts_category: ShortcutCategory,
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
+    pub bot_dock_open: bool,
+    pub bot_dock_input: Entity<InputState>,
+    pub bot_dock_scroll: gpui::ScrollHandle,
+    pub bot_dock_seen_count: usize,
     pub command_busy: HashSet<String>,
     pub side_parents: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
@@ -395,6 +399,9 @@ impl AioApp {
             InputState::new(window, cx).placeholder("搜索快捷键名称、说明或按键...")
         });
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
+        let bot_dock_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("向总控管家提问、跨项目派活或查进度…")
+        });
 
         let sub_composer = cx.subscribe_in(
             &composer,
@@ -479,6 +486,19 @@ impl AioApp {
                 }
                 InputEvent::PressEnter { .. } => {
                     this.confirm_active_rename(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_bot_dock_input = cx.subscribe_in(
+            &bot_dock_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit_bot_dock_input(window, cx);
                 }
                 _ => {}
             },
@@ -689,6 +709,13 @@ impl AioApp {
                                 });
                             }
                         }
+                        if app.bot_dock_open {
+                            let new_len = app.service.weixin_remote_snapshot().messages.len();
+                            if new_len != app.bot_dock_seen_count {
+                                app.bot_dock_seen_count = new_len;
+                                app.bot_dock_scroll.scroll_to_bottom();
+                            }
+                        }
                         cx.notify();
                     });
                 }
@@ -744,6 +771,7 @@ impl AioApp {
         let initial_agent_project_id = selected_project_id.clone();
         let initial_agent_session_id = selected_session_id.clone();
         let session_agent = service.agent_settings().default;
+        let initial_bot_dock_seen_count = service.weixin_remote_snapshot().messages.len();
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
             onboarding: crate::views::onboarding::OnboardingState::default(),
@@ -780,6 +808,10 @@ impl AioApp {
             rename_input,
             feedback_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
+            bot_dock_open: false,
+            bot_dock_input,
+            bot_dock_scroll: gpui::ScrollHandle::new(),
+            bot_dock_seen_count: initial_bot_dock_seen_count,
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
@@ -799,6 +831,7 @@ impl AioApp {
                 sub_search,
                 sub_shortcuts_search,
                 sub_rename,
+                sub_bot_dock_input,
                 sub_keys,
             ],
             sidebars,
@@ -2248,6 +2281,8 @@ impl Render for AioApp {
                     this.open_command_palette(window, cx);
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                     this.close_modal(cx);
+                } else if ev.keystroke.key == "escape" && this.bot_dock_open {
+                    this.close_bot_dock(cx);
                 } else if ev.keystroke.key == "escape"
                     && this.composer.read(cx).value().trim_start().starts_with('/')
                 {
@@ -2524,6 +2559,7 @@ impl Render for AioApp {
             .when_some(self.sidebar_context_menu.clone(), |d, menu| {
                 d.child(self.render_sidebar_context_menu(menu, cx))
             })
+            .child(self.render_bot_dock(window, cx))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

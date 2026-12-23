@@ -26,8 +26,9 @@ pub use handoff::{
 };
 pub use models::*;
 pub use remote::{
-    DEFAULT_ILINK_BASE_URL, QrMatrix, RemoteActivityEntry, RemoteConnectionState,
-    RemoteControlMode, RemoteDirection, WeixinRemoteConfig, WeixinRemoteSnapshot,
+    BotChatMessage, BotChatSource, DEFAULT_ILINK_BASE_URL, QrMatrix, RemoteActivityEntry,
+    RemoteConnectionState, RemoteControlMode, RemoteDirection, WeixinRemoteConfig,
+    WeixinRemoteSnapshot,
 };
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, SessionCommand,

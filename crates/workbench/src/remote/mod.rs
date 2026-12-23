@@ -11,6 +11,7 @@ pub mod orchestrator;
 pub mod router;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -39,8 +40,41 @@ pub use router::{
 
 const WEIXIN_TOKEN_SECRET_KEY: &str = "weixin_ilink_bot_token";
 const MAX_ACTIVITY_ENTRIES: usize = 24;
+const MAX_BOT_CHAT_MESSAGES: usize = 80;
 const PICKER_TTL: Duration = Duration::from_secs(120);
 const VOICE_CONFIRM_TTL: Duration = Duration::from_secs(60);
+
+/// Origin channel of a message inside the shared Desktop ↔ WeChat Orchestrator Bot timeline.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BotChatSource {
+    Desktop,
+    WeixinText,
+    WeixinVoice,
+    SystemReport,
+}
+
+impl BotChatSource {
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Desktop => "桌面",
+            Self::WeixinText => "微信",
+            Self::WeixinVoice => "微信语音",
+            Self::SystemReport => "进度回报",
+        }
+    }
+}
+
+/// Persistent message rendered in the global bottom-right Orchestrator Bot panel and synced
+/// bidirectionally with WeChat iLink.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotChatMessage {
+    pub id: String,
+    pub timestamp: String,
+    pub is_user: bool,
+    pub source: BotChatSource,
+    pub text: String,
+}
 
 /// Non-secret WeChat iLink binding metadata persisted in SQLite `app_kv`.
 /// The bearer `bot_token` is persisted separately in [`OsSecretStore`].
@@ -101,18 +135,20 @@ pub enum RemoteConnectionState {
     },
 }
 
-/// Read-only snapshot rendered by Settings → 远程控制 and the global status bar.
+/// Read-only snapshot rendered by Settings → 远程控制, the status bar, and the global Bot dock.
 #[derive(Debug, Clone)]
 pub struct WeixinRemoteSnapshot {
     pub state: RemoteConnectionState,
     pub bound: bool,
     pub enabled: bool,
     pub mode: RemoteControlMode,
+    pub busy: bool,
     pub user_id_masked: Option<String>,
     pub bot_id: Option<String>,
     pub active_project_id: Option<String>,
     pub active_session_id: Option<String>,
     pub activities: Vec<RemoteActivityEntry>,
+    pub messages: Vec<BotChatMessage>,
 }
 
 /// Tracks an in-flight remote turn so the event watcher knows which assistant reply or
@@ -156,6 +192,8 @@ pub(crate) struct RemoteBridge {
     config: RwLock<WeixinRemoteConfig>,
     state: RwLock<RemoteConnectionState>,
     activities: RwLock<Vec<RemoteActivityEntry>>,
+    messages: RwLock<Vec<BotChatMessage>>,
+    busy: AtomicBool,
     watched: Mutex<HashMap<String, WatchedSession>>,
     pending_picker: Mutex<Option<PendingPicker>>,
     pending_confirm: Mutex<Option<PendingVoiceConfirmation>>,
@@ -163,10 +201,15 @@ pub(crate) struct RemoteBridge {
     last_full_reply: Mutex<Option<(String, String)>>,
     qr_task: Mutex<Option<JoinHandle<()>>>,
     worker_task: Mutex<Option<JoinHandle<()>>>,
+    event_watcher_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl RemoteBridge {
-    pub fn new(secrets: OsSecretStore, config: WeixinRemoteConfig) -> Self {
+    pub fn new(
+        secrets: OsSecretStore,
+        config: WeixinRemoteConfig,
+        initial_messages: Vec<BotChatMessage>,
+    ) -> Self {
         let initial_state = if !config.is_bound() {
             RemoteConnectionState::Unbound
         } else if config.enabled {
@@ -174,18 +217,33 @@ impl RemoteBridge {
         } else {
             RemoteConnectionState::Paused
         };
+        let initial_memory: Vec<BotMemoryTurn> = initial_messages
+            .iter()
+            .rev()
+            .take(MAX_BOT_MEMORY_TURNS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| BotMemoryTurn {
+                is_user: m.is_user,
+                text: orchestrator::compact_excerpt(&m.text, 240),
+            })
+            .collect();
         Self {
             secrets,
             config: RwLock::new(config),
             state: RwLock::new(initial_state),
             activities: RwLock::new(Vec::new()),
+            messages: RwLock::new(initial_messages),
+            busy: AtomicBool::new(false),
             watched: Mutex::new(HashMap::new()),
             pending_picker: Mutex::new(None),
             pending_confirm: Mutex::new(None),
-            bot_memory: Mutex::new(Vec::new()),
+            bot_memory: Mutex::new(initial_memory),
             last_full_reply: Mutex::new(None),
             qr_task: Mutex::new(None),
             worker_task: Mutex::new(None),
+            event_watcher_task: Mutex::new(None),
         }
     }
 
@@ -198,11 +256,13 @@ impl RemoteBridge {
         let cfg = self.config.read().unwrap().clone();
         let state = self.state.read().unwrap().clone();
         let activities = self.activities.read().unwrap().clone();
+        let messages = self.messages.read().unwrap().clone();
         WeixinRemoteSnapshot {
             state,
             bound: cfg.is_bound(),
             enabled: cfg.enabled,
             mode: cfg.mode,
+            busy: self.busy.load(Ordering::Relaxed),
             user_id_masked: cfg
                 .is_bound()
                 .then(|| mask_user_id(&cfg.ilink_user_id)),
@@ -210,6 +270,7 @@ impl RemoteBridge {
             active_project_id: cfg.active_project_id,
             active_session_id: cfg.active_session_id,
             activities,
+            messages,
         }
     }
 
@@ -218,6 +279,9 @@ impl RemoteBridge {
             h.abort();
         }
         if let Some(h) = self.worker_task.lock().unwrap().take() {
+            h.abort();
+        }
+        if let Some(h) = self.event_watcher_task.lock().unwrap().take() {
             h.abort();
         }
     }
@@ -451,21 +515,96 @@ impl WorkbenchService {
         Ok(())
     }
 
-    /// Updates the default project/session target routed from WeChat messages.
+    /// Updates the default project/session target routed from the Bot (Desktop & WeChat).
     pub fn set_weixin_remote_target(
         &self,
         project_id: Option<String>,
         session_id: Option<String>,
     ) {
         let mut cfg = self.remote.config.read().unwrap().clone();
-        if !cfg.is_bound() {
-            return;
-        }
         cfg.active_project_id = project_id;
         cfg.active_session_id = session_id;
         let _ = self.repo.save_weixin_remote_config(&cfg);
         *self.remote.config.write().unwrap() = cfg;
         let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+    }
+
+    /// Appends a message to the shared Desktop ↔ WeChat Bot chat history and persists it.
+    fn append_bot_chat_message(&self, is_user: bool, source: BotChatSource, text: impl Into<String>) {
+        let body = text.into();
+        if body.trim().is_empty() {
+            return;
+        }
+        let msg = BotChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Local::now().format("%H:%M").to_string(),
+            is_user,
+            source,
+            text: body,
+        };
+        let snapshot = {
+            let mut guard = self.remote.messages.write().unwrap();
+            guard.push(msg);
+            if guard.len() > MAX_BOT_CHAT_MESSAGES {
+                let excess = guard.len() - MAX_BOT_CHAT_MESSAGES;
+                guard.drain(0..excess);
+            }
+            guard.clone()
+        };
+        let _ = self.repo.save_remote_bot_messages(&snapshot);
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+    }
+
+    /// Clears the shared Desktop ↔ WeChat Orchestrator Bot conversation history.
+    pub fn clear_bot_messages(&self) {
+        self.remote.messages.write().unwrap().clear();
+        self.remote.bot_memory.lock().unwrap().clear();
+        *self.remote.last_full_reply.lock().unwrap() = None;
+        let _ = self.repo.save_remote_bot_messages(&[]);
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+    }
+
+    /// Sends a message from the global desktop floating Bot panel through the exact same
+    /// Orchestrator / shortcut pipeline used by WeChat, keeping both sides synced.
+    pub fn spawn_desktop_bot_message(self: &Arc<Self>, raw_text: String) {
+        let trimmed = raw_text.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.remote.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.append_bot_chat_message(true, BotChatSource::Desktop, trimmed.clone());
+        self.ensure_bot_event_watcher_started();
+
+        let this = Arc::clone(self);
+        self.runtime.spawn(async move {
+            struct ClearBusy(Arc<WorkbenchService>);
+            impl Drop for ClearBusy {
+                fn drop(&mut self) {
+                    self.0.remote.busy.store(false, Ordering::SeqCst);
+                    let _ = self.0.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+                }
+            }
+            let _busy_guard = ClearBusy(Arc::clone(&this));
+
+            if let Some(reply) = this.process_bot_turn(&trimmed, false, "", "").await {
+                this.append_bot_chat_message(false, BotChatSource::Desktop, reply);
+            }
+        });
+    }
+
+    /// Ensures the single unified child-session event watcher is running so both desktop- and
+    /// WeChat-initiated tasks report permissions and final replies into the shared Bot timeline.
+    fn ensure_bot_event_watcher_started(self: &Arc<Self>) {
+        let mut slot = self.remote.event_watcher_task.lock().unwrap();
+        if slot.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let this = Arc::clone(self);
+        *slot = Some(self.runtime.spawn(async move {
+            this.run_bot_event_forwarder().await;
+        }));
     }
 
     /// Unbinds WeChat completely: stops the listener, forgets the OS keyring token, and clears config.
@@ -578,22 +717,8 @@ impl WorkbenchService {
             }
         };
 
-        // Spawn event-bridge subtask to forward pending permissions and final assistant replies.
-        let event_svc = Arc::clone(&self);
-        let event_client = client.clone();
-        let event_token = token.clone();
-        let event_task = tokio::spawn(async move {
-            event_svc
-                .run_weixin_event_forwarder(event_client, event_token)
-                .await;
-        });
-        struct AbortOnDrop(JoinHandle<()>);
-        impl Drop for AbortOnDrop {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-        let _event_guard = AbortOnDrop(event_task);
+        // Ensure the unified child-session event watcher is active alongside long-polling.
+        self.ensure_bot_event_watcher_started();
 
         let mut backoff_secs = 2u64;
         let mut connected_announced = false;
@@ -709,6 +834,11 @@ impl WorkbenchService {
         }
 
         let text = msg.text.as_str();
+        let source = if msg.is_voice {
+            BotChatSource::WeixinVoice
+        } else {
+            BotChatSource::WeixinText
+        };
         let log_label = if msg.is_voice {
             format!("🎙️ {text}")
         } else {
@@ -716,19 +846,40 @@ impl WorkbenchService {
         };
         self.remote
             .push_activity(RemoteDirection::Inbound, log_label, &self.events_tx);
+        self.append_bot_chat_message(true, source, text.to_owned());
 
-        // Priority 1: Voice safety confirmation for high-risk side effects (permission allow / stop).
-        if let Some(reply) = self.try_handle_voice_confirmation(text) {
+        self.remote.busy.store(true, Ordering::SeqCst);
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+        let reply = self
+            .process_bot_turn(text, msg.is_voice, from_user_id, context_token)
+            .await;
+        self.remote.busy.store(false, Ordering::SeqCst);
+        let _ = self.events_tx.send(WorkbenchEvent::RemoteStatusChanged);
+
+        if let Some(reply_text) = reply {
+            self.append_bot_chat_message(false, source, reply_text.clone());
             self.send_weixin_reply_chunked(
                 client,
                 base_url,
                 token,
                 from_user_id,
                 context_token,
-                &reply,
+                &reply_text,
             )
             .await;
-            return;
+        }
+    }
+
+    async fn process_bot_turn(
+        self: &Arc<Self>,
+        text: &str,
+        is_voice: bool,
+        from_user_id: &str,
+        context_token: &str,
+    ) -> Option<String> {
+        // Priority 1: Voice safety confirmation for high-risk side effects (permission allow / stop).
+        if let Some(reply) = self.try_handle_voice_confirmation(text) {
+            return Some(reply);
         }
 
         let pending_perm = self.active_remote_pending_permission();
@@ -749,7 +900,7 @@ impl WorkbenchService {
 
         let current_mode = self.remote.config.read().unwrap().mode;
 
-        let reply: Option<String> = match command {
+        match command {
             RemoteCommand::Help => Some(format_remote_help()),
             RemoteCommand::ListProjects => Some(self.format_remote_projects_list()),
             RemoteCommand::UseProject(query) => Some(self.remote_select_project(&query)),
@@ -765,9 +916,7 @@ impl WorkbenchService {
             RemoteCommand::SetMode(mode) => Some(self.remote_set_mode_command(mode)),
             RemoteCommand::Status => Some(self.format_remote_status()),
             RemoteCommand::Stop => Some(self.remote_stop_active_turn()),
-            RemoteCommand::ApproveIndex(idx) => {
-                Some(self.remote_resolve_permission_by_index(idx))
-            }
+            RemoteCommand::ApproveIndex(idx) => Some(self.remote_resolve_permission_by_index(idx)),
             RemoteCommand::ApproveAllow => Some(self.remote_resolve_permission_by_kind(true)),
             RemoteCommand::ApproveDeny => Some(self.remote_resolve_permission_by_kind(false)),
             RemoteCommand::PickIndex(idx) => Some(self.remote_apply_picker_index(idx)),
@@ -787,7 +936,7 @@ impl WorkbenchService {
                 RemoteControlMode::Orchestrator => {
                     self.remote_orchestrate_message(
                         prompt_text,
-                        msg.is_voice,
+                        is_voice,
                         from_user_id,
                         context_token,
                     )
@@ -798,18 +947,6 @@ impl WorkbenchService {
                         .await
                 }
             },
-        };
-
-        if let Some(reply_text) = reply {
-            self.send_weixin_reply_chunked(
-                client,
-                base_url,
-                token,
-                from_user_id,
-                context_token,
-                &reply_text,
-            )
-            .await;
         }
     }
 
@@ -866,12 +1003,9 @@ impl WorkbenchService {
         }
     }
 
-    async fn run_weixin_event_forwarder(
-        self: Arc<Self>,
-        client: IlinkClient,
-        token: String,
-    ) {
+    async fn run_bot_event_forwarder(self: Arc<Self>) {
         let mut rx = self.subscribe();
+        let weixin_client = IlinkClient::new().ok();
         loop {
             match rx.recv().await {
                 Ok(WorkbenchEvent::SessionUpdated { session_id }) => {
@@ -948,6 +1082,15 @@ impl WorkbenchService {
                                 Some(session_id.clone()),
                             );
                         }
+                        let weixin_token = self
+                            .remote
+                            .secrets
+                            .load(WEIXIN_TOKEN_SECRET_KEY)
+                            .ok()
+                            .flatten()
+                            .map(|s| s.to_string())
+                            .filter(|s| !s.trim().is_empty());
+
                         for (to_user, ctx_token, msg) in outbound {
                             let final_msg = if settled_session && !msg.starts_with("⚠️") {
                                 *self.remote.last_full_reply.lock().unwrap() =
@@ -969,10 +1112,21 @@ impl WorkbenchService {
                             } else {
                                 msg
                             };
-                            self.send_weixin_reply_chunked(
-                                &client, &base_url, &token, &to_user, &ctx_token, &final_msg,
-                            )
-                            .await;
+                            self.append_bot_chat_message(
+                                false,
+                                BotChatSource::SystemReport,
+                                final_msg.clone(),
+                            );
+                            if !to_user.is_empty()
+                                && !ctx_token.is_empty()
+                                && let (Some(client), Some(token)) =
+                                    (weixin_client.as_ref(), weixin_token.as_deref())
+                            {
+                                self.send_weixin_reply_chunked(
+                                    client, &base_url, token, &to_user, &ctx_token, &final_msg,
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
@@ -2113,6 +2267,7 @@ impl WorkbenchService {
             );
         }
 
+        self.ensure_bot_event_watcher_started();
         self.spawn_send_prompt_with_sessions(
             sid,
             prompt_text.clone(),

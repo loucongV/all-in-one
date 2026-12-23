@@ -105,6 +105,15 @@ impl AioApp {
                 _ => {}
             }
         }
+        if self.active_modal.is_none() && self.bot_dock_open {
+            if keystroke.key == "escape" {
+                self.close_bot_dock(cx);
+                return true;
+            }
+            if self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window) {
+                return false;
+            }
+        }
         if (self.domain == DomainTab::Terminal || (self.domain == DomainTab::Agent && self.dock_open))
             && self.terminal.read(cx).has_focus(window, cx)
         {
