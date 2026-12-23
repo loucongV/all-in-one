@@ -94,35 +94,8 @@ impl AioApp {
         self.select_session(sid, cx);
     }
 
-    /// Renders the 5px interactive left-edge resize handle for the docked Bot panel.
-    pub fn render_bot_dock_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
-        let resizing_this = self.resizing == Some(ResizeTarget::BotDock);
-        div()
-            .id("bot-dock-resize-handle")
-            .w(px(5.0))
-            .h_full()
-            .flex_shrink_0()
-            .cursor_col_resize()
-            .bg(if resizing_this {
-                c(ACCENT_BLUE)
-            } else {
-                c(BG_CANVAS)
-            })
-            .hover(|s| s.bg(c(ACCENT_BLUE)))
-            .border_l_1()
-            .border_color(c(BORDER_SUBTLE))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.resizing = Some(ResizeTarget::BotDock);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
-    }
-
-    /// Renders the full-height right-side docked Orchestrator Bot workspace panel.
+    /// Renders the full-height right-side docked Orchestrator Bot workspace panel with a
+    /// razor-sharp 1px left seam and overlaid resize grab strip (zero gap between subbars).
     pub fn render_bot_dock(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let snap = self.service.weixin_remote_snapshot();
         let wx_badge = match snap.state {
@@ -198,10 +171,10 @@ impl AioApp {
         let is_orchestrator = snap.mode == RemoteControlMode::Orchestrator;
 
         let header = div()
-            .h(px(44.0))
+            .h(px(SUBBAR_HEIGHT))
             .px_3()
             .flex_shrink_0()
-            .bg(c(BG_CHROME))
+            .bg(c(BG_PANEL))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()
@@ -818,20 +791,60 @@ impl AioApp {
                     ),
             );
 
+        let resizing_this = self.resizing == Some(ResizeTarget::BotDock);
+
         div()
             .id("global-bot-dock-panel")
+            .relative()
             .w(px(width))
             .h_full()
             .flex_shrink_0()
-            .bg(c(BG_PANEL))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(header)
-            .when_some(direct_target_strip, |d, strip| d.child(strip))
-            .when_some(approvals_banner, |d, banner| d.child(banner))
-            .child(body)
-            .child(composer)
+            .child(
+                div()
+                    .size_full()
+                    .bg(c(BG_PANEL))
+                    .border_l_1()
+                    .border_color(if resizing_this {
+                        c(ACCENT_BLUE)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .when_some(direct_target_strip, |d, strip| d.child(strip))
+                    .when_some(approvals_banner, |d, banner| d.child(banner))
+                    .child(body)
+                    .child(composer),
+            )
+            .child(
+                div()
+                    .id("bot-dock-resize-handle")
+                    .absolute()
+                    .left(px(-3.0))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(6.0))
+                    .cursor_col_resize()
+                    .flex()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing = Some(ResizeTarget::BotDock);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .when(resizing_this, |d| d.bg(c(ACCENT_BLUE)))
+                            .hover(|s| s.bg(c(ACCENT_BLUE))),
+                    ),
+            )
             .into_any_element()
     }
 

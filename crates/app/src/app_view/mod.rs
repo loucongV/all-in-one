@@ -2230,7 +2230,7 @@ impl Render for AioApp {
                 let bot_dock_reserved = if this.bot_dock_open {
                     let (b_min, b_max) =
                         crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
-                    this.bot_dock_width.clamp(b_min, b_max) + 5.0
+                    this.bot_dock_width.clamp(b_min, b_max)
                 } else {
                     0.0
                 };
@@ -2326,7 +2326,7 @@ impl Render for AioApp {
                             crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
                         let bot_dock_w = self.bot_dock_width.clamp(bot_min, bot_max);
                         let workspace_width = if self.bot_dock_open {
-                            (full_workspace_width - bot_dock_w - 5.0).max(320.0)
+                            (full_workspace_width - bot_dock_w).max(320.0)
                         } else {
                             full_workspace_width
                         };
@@ -2590,8 +2590,7 @@ impl Render for AioApp {
                             })
                             )
                             .when(self.bot_dock_open, |d| {
-                                d.child(self.render_bot_dock_resize_handle(cx))
-                                    .child(self.render_bot_dock(bot_dock_w, cx))
+                                d.child(self.render_bot_dock(bot_dock_w, cx))
                             })
                     })
             .when(self.domain.has_status_bar(), |d| d.child(self.render_status_bar(window, cx)))
