@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
-    ACCENT_BLUE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_MAX_WIDTH,
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_MAX_WIDTH,
     INSPECTOR_MIN_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     STAGE_MIN_WIDTH, STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
 };
@@ -93,13 +93,10 @@ impl SidebarLayout {
             .flex_shrink_0()
             .h_full()
             .min_h_0()
-            .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(c(if self.resizing {
-                ACCENT_BLUE
-            } else {
-                BORDER_SUBTLE
-            }))
+            .bg(c(crate::theme::BG_CHROME))
+            .when(self.resizing, |d| {
+                d.border_r_1().border_color(c(ACCENT_BLUE))
+            })
             .flex()
             .flex_col()
     }

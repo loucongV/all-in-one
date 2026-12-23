@@ -45,7 +45,7 @@ impl VaultView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
+            .bg(c(BG_CHROME))
             .flex()
             .overflow_hidden()
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
@@ -67,8 +67,12 @@ impl VaultView {
             .when_some(sidebar, |row, layout| {
                 row.child(self.render_wiki_left_sidebar(layout, cx))
             })
-            .child(self.render_wiki_center_stage(ai_open, cx))
-            .when_some(ai_split_pane, |row, pane| row.child(pane))
+            .child(
+                crate::ui::island_surface()
+                    .flex_row()
+                    .child(self.render_wiki_center_stage(ai_open, cx))
+                    .when_some(ai_split_pane, |row, pane| row.child(pane)),
+            )
             .into_any_element()
     }
 

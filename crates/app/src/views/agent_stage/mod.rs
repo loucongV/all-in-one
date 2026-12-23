@@ -505,12 +505,12 @@ impl AioApp {
             .flex_col()
             .when(!embedded_in_code, |outer| {
                 outer.child(
-                    // iShell Pro style sub-toolbar: dot + title + env pill + cwd pill + right controls
+                    // Clean borderless-chrome session header seamlessly integrated into the white island
                     div()
                         .h(px(SUBBAR_HEIGHT))
                         .w_full()
-                        .px_3()
-                        .bg(c(BG_PANEL))
+                        .px_4()
+                        .bg(c(BG_CANVAS))
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
                         .overflow_hidden()

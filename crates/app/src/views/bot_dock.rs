@@ -289,9 +289,9 @@ impl AioApp {
 
         let header = div()
             .h(px(SUBBAR_HEIGHT))
-            .px_3()
+            .px_3p5()
             .flex_shrink_0()
-            .bg(c(BG_PANEL))
+            .bg(c(BG_CANVAS))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()
@@ -523,16 +523,21 @@ impl AioApp {
             .relative()
             .w(px(width))
             .h_full()
+            .pr_2()
             .flex_shrink_0()
             .child(
                 div()
                     .size_full()
+                    .rounded(px(crate::theme::RADIUS_LG))
                     .bg(c(BG_CANVAS))
-                    .border_l_1()
+                    .border_1()
                     .border_color(if resizing_this {
                         c(ACCENT_BLUE)
                     } else {
                         c(BORDER_SUBTLE)
+                    })
+                    .when(crate::theme::is_light_theme(), |d| {
+                        d.shadow(crate::ui::island_shadow())
                     })
                     .overflow_hidden()
                     .flex()

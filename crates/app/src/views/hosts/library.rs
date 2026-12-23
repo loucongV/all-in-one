@@ -173,8 +173,6 @@ impl HostsView {
         row()
             .h(px(STATUSBAR_HEIGHT))
             .flex_shrink_0()
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
             .bg(c(BG_CHROME))
             .px_3()
             .text_size(crate::theme::fs(11.))
@@ -449,10 +447,14 @@ impl HostsView {
             .min_h_0()
             .gap_0()
             .when_some(sidebar, |d, layout| d.child(self.sidebar(layout, cx)))
-            .child(body)
-            .when_some(selected, |d, host| {
-                d.child(self.details(host, inspector, cx))
-            })
+            .child(
+                crate::ui::island_surface()
+                    .flex_row()
+                    .child(body)
+                    .when_some(selected, |d, host| {
+                        d.child(self.details(host, inspector, cx))
+                    }),
+            )
             .into_any_element()
     }
 

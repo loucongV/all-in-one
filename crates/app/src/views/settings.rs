@@ -360,16 +360,14 @@ impl AioApp {
             .flex_col()
             .child(
                 div()
-                    .h(px(SUBBAR_HEIGHT))
+                    .h(px(34.0))
                     .px_3()
                     .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_size(crate::theme::text_ui())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(TEXT_SECONDARY))
+                    .text_color(c(TEXT_PRIMARY))
                     .child("设置"),
             )
             .child(
@@ -1023,7 +1021,7 @@ impl AioApp {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
+            .bg(c(crate::theme::BG_CHROME))
             .flex()
             .text_xs()
             .text_color(c(TEXT_PRIMARY))
@@ -1031,23 +1029,25 @@ impl AioApp {
                 d.child(self.settings_navigation(layout, cx))
             })
             .child(
-                div()
-                    .id(SharedString::from(format!(
-                        "settings-scroll-{:?}-{}",
-                        self.settings_section,
-                        kind.id()
-                    )))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(match self.settings_section {
-                        SettingsSection::Agent => detail.into_any_element(),
-                        SettingsSection::Remote => self.render_remote_settings_page(cx),
-                        SettingsSection::Terminal => self.terminal_options(cx),
-                        SettingsSection::Appearance => self.render_appearance_settings_page(cx),
-                        SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
-                    }),
+                crate::ui::island_surface().child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "settings-scroll-{:?}-{}",
+                            self.settings_section,
+                            kind.id()
+                        )))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .child(match self.settings_section {
+                            SettingsSection::Agent => detail.into_any_element(),
+                            SettingsSection::Remote => self.render_remote_settings_page(cx),
+                            SettingsSection::Terminal => self.terminal_options(cx),
+                            SettingsSection::Appearance => self.render_appearance_settings_page(cx),
+                            SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
+                        }),
+                ),
             )
     }
 

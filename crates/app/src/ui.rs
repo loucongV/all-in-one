@@ -16,9 +16,9 @@ use gpui_component::button::{Button, ButtonVariants as _};
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, is_light_theme, text_caption, text_micro, text_ui,
+    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, is_light_theme, text_caption, text_micro, text_ui,
 };
 
 /// Canonical elevated shadow for floating popovers, dropdown menus, and context menus
@@ -264,6 +264,50 @@ pub fn kbd_hint(keys: impl Into<SharedString>) -> Div {
         .text_size(text_micro())
         .text_color(c(TEXT_MUTED))
         .child(keys.into())
+}
+
+/// Subtle ambient lift for primary floating workspace islands on the continuous `BG_CHROME` shell.
+pub fn island_shadow() -> Vec<BoxShadow> {
+    if is_light_theme() {
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.045),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.025),
+                offset: point(px(0.0), px(0.0)),
+                blur_radius: px(1.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Elevated rounded main workspace island (Linear / Arc / IntelliJ Islands architecture).
+/// Floats cleanly on the continuous `BG_CHROME` outer shell with a single 1px hairline
+/// silhouette, eliminating stacked top/bottom/side partition lines.
+pub fn island_surface() -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .h_full()
+        .mr_2()
+        .rounded(px(RADIUS_LG))
+        .bg(c(BG_CANVAS))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .when(is_light_theme(), |d| d.shadow(island_shadow()))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
 }
 
 /// Standard settings / panel grouped surface card (`12px` radius, hairline border).

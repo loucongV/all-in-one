@@ -13,8 +13,8 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
+    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
 };
 use crate::ui::{
     BadgeTone, badge, ghost_pill_trigger, menu_danger_row, menu_divider, menu_item_row, menu_label,
@@ -66,9 +66,7 @@ impl AioApp {
                 // Sidebar header: crisp Chinese heading + subtle count + borderless '+' trigger
                 div()
                     .px_3()
-                    .h(px(SUBBAR_HEIGHT))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .h(px(34.0))
                     .flex()
                     .items_center()
                     .justify_between()

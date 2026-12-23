@@ -322,7 +322,7 @@ impl HostsView {
             .relative()
             .flex()
             .flex_col()
-            .bg(c(BG_CANVAS))
+            .bg(c(BG_CHROME))
             .text_xs()
             .text_color(c(TEXT_PRIMARY))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {

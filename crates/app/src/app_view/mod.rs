@@ -39,7 +39,7 @@ use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
 use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
-    ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BORDER_STRONG, CODE_AGENT_SPLIT_MIN_WIDTH,
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, CODE_AGENT_SPLIT_MIN_WIDTH,
     CODE_AGENT_SPLIT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName,
     RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
@@ -2589,7 +2589,7 @@ impl Render for AioApp {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
-            .bg(c(BG_CANVAS))
+            .bg(c(crate::theme::BG_CHROME))
             .text_color(c(TEXT_PRIMARY))
             .flex()
             .flex_col()
@@ -2775,10 +2775,14 @@ impl Render for AioApp {
                                             .when_some(sidebar, |d, layout| {
                                                 d.child(self.render_sidebar(layout, cx))
                                             })
-                                            .child(self.agent_with_terminal(window, cx))
-                                            .when(self.inspector_open, |d| {
-                                                d.child(self.render_inspector(inspector, cx))
-                                            })
+                                            .child(
+                                                crate::ui::island_surface()
+                                                    .flex_row()
+                                                    .child(self.agent_with_terminal(window, cx))
+                                                    .when(self.inspector_open, |d| {
+                                                        d.child(self.render_inspector(inspector, cx))
+                                                    }),
+                                            )
                                             .into_any_element(),
                                         DomainTab::Code => {
                                             let agent_split_open = self.code_agent_split_open;
@@ -2813,7 +2817,9 @@ impl Render for AioApp {
                                                 .into_any_element()
                                             })
                                         }
-                                        DomainTab::Terminal => self.terminal.clone().into_any_element(),
+                                        DomainTab::Terminal => crate::ui::island_surface()
+                                            .child(self.terminal.clone())
+                                            .into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
                                             view.render_library(sidebar, inspector, workspace_width, window, cx)
                                                 .into_any_element()

@@ -186,13 +186,13 @@ const TOKEN_COUNT: usize = 105;
 
 /// Graphite Dark — inspired by Precision Telemetry (Pulse) + JetBrains Islands Dark.
 const DARK_PALETTE: [u32; TOKEN_COUNT] = [
-    // 0..7 Surfaces
-    0x111215, // BG_CANVAS
-    0x141519, // BG_CHROME
-    0x16171B, // BG_PANEL
-    0x1E2026, // BG_CARD
-    0x191B20, // BG_INPUT
-    0x252830, // BG_HOVER
+    // 0..7 Surfaces (Linear / IntelliJ Islands: deep outer shell -> elevated graphite island)
+    0x16171B, // BG_CANVAS (elevated main workspace island)
+    0x111215, // BG_CHROME (continuous outer shell: titlebar, rail, sidebar, statusbar)
+    0x1B1D23, // BG_PANEL (grouped cards & secondary surfaces inside island)
+    0x20232B, // BG_CARD (composer, floating popovers, elevated items)
+    0x191B21, // BG_INPUT
+    0x242730, // BG_HOVER
     0x2C303A, // BG_ACTIVE
     // 7..10 Monochrome CTA
     0xE8EAF0, // CTA_BG
@@ -306,21 +306,21 @@ const DARK_PALETTE: [u32; TOKEN_COUNT] = [
 /// Pure airy white canvas (`#FFFFFF`) paired with crisp neutral zinc chrome (`#F7F7F8` / `#F9F9FA`),
 /// zero yellow/warm cast, obsidian CTA (`#0D0D0D`), and WCAG AA+ neutral ink contrast.
 const LIGHT_PALETTE: [u32; TOKEN_COUNT] = [
-    // 0..7 Surfaces
-    0xFFFFFF, // BG_CANVAS (pure airy white)
-    0xF7F7F8, // BG_CHROME (titlebar, left rail, status bar)
-    0xF9F9FA, // BG_PANEL (sidebar & secondary panels)
-    0xFFFFFF, // BG_CARD (composer, elevated cards, popovers)
+    // 0..7 Surfaces (Linear / IntelliJ Islands: quiet neutral shell -> pure white island)
+    0xFFFFFF, // BG_CANVAS (pure airy white workspace island)
+    0xF3F4F6, // BG_CHROME (continuous outer shell: titlebar, rail, sidebar, statusbar)
+    0xF7F8FA, // BG_PANEL (grouped cards & secondary surfaces inside island)
+    0xFFFFFF, // BG_CARD (composer, floating popovers, tactile active keycaps)
     0xFFFFFF, // BG_INPUT
-    0xEFEFF1, // BG_HOVER
-    0xE9E9EC, // BG_ACTIVE (clean neutral selection pill)
+    0xEAECEF, // BG_HOVER
+    0xE2E5EA, // BG_ACTIVE (clean neutral selection pill)
     // 7..10 Monochrome CTA (ChatGPT signature obsidian)
     0x0D0D0D, // CTA_BG
     0x27272A, // CTA_HOVER
     0xFFFFFF, // CTA_FG
-    // 10..12 Borders (crisp neutral zinc hairlines)
-    0xE4E4E7, // BORDER_SUBTLE
-    0xD1D1D6, // BORDER_STRONG
+    // 10..12 Borders (whisper-light modern hairlines)
+    0xE5E7EB, // BORDER_SUBTLE
+    0xD1D5DB, // BORDER_STRONG
     // 12..16 Typography (pure neutral ink — zero brown/yellow cast)
     0x0D0D0D, // TEXT_PRIMARY (~19.5:1 on white)
     0x4B4B52, // TEXT_SECONDARY (~8.6:1 on white)
@@ -1006,7 +1006,7 @@ mod tests {
         let light_cta = resolve_hex(CTA_BG);
         set_active_theme_mode_raw(UiThemeMode::Dark);
 
-        assert_eq!(dark_canvas, 0x111215);
+        assert_eq!(dark_canvas, 0x16171B);
         assert_eq!(light_canvas, 0xFFFFFF);
         assert_ne!(dark_cta, light_cta);
         assert_eq!(light_cta, 0x0D0D0D);

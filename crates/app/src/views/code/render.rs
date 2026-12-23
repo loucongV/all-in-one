@@ -61,7 +61,7 @@ impl CodeWorkbenchView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
+            .bg(c(BG_CHROME))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -100,14 +100,7 @@ impl CodeWorkbenchView {
                         })
                     })
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
+                        crate::ui::island_surface()
                             .child(if let Some(ref diff) = active_diff {
                                 self.render_git_diff_view(diff, cx).into_any_element()
                             } else {
@@ -725,7 +718,6 @@ impl CodeWorkbenchView {
 
         layout
             .panel()
-            .bg(c(TREE_BG))
             .overflow_hidden()
             .child(
                 // Unified 32px left sidebar header: `[ 项目 | 提交• ]` segmented tabs + tree actions
@@ -733,9 +725,6 @@ impl CodeWorkbenchView {
                     .h(px(32.0))
                     .px_2()
                     .flex_shrink_0()
-                    .bg(c(TREE_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()

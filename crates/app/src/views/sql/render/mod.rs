@@ -44,7 +44,7 @@ impl SqlWorkbenchView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CANVAS))
+            .bg(c(BG_CHROME))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -74,10 +74,14 @@ impl SqlWorkbenchView {
                     .when_some(sidebar, |d, layout| {
                         d.child(self.render_database_tree(layout, cx))
                     })
-                    .child(self.render_main_stage(window, cx))
-                    .when_some(self.history_drawer.as_ref(), |d, drawer| {
-                        d.child(self.render_history_drawer(drawer, cx))
-                    }),
+                    .child(
+                        crate::ui::island_surface()
+                            .flex_row()
+                            .child(self.render_main_stage(window, cx))
+                            .when_some(self.history_drawer.as_ref(), |d, drawer| {
+                                d.child(self.render_history_drawer(drawer, cx))
+                            }),
+                    ),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.overlay.clone(), |d, overlay| {
