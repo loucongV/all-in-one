@@ -65,7 +65,7 @@ impl FilePanels {
 
     fn stage_width(window: &Window) -> f32 {
         let padding = gpui_component::window_paddings(window);
-        f32::from(window.viewport_size().width - padding.left - padding.right) - RAIL_WIDTH
+        f32::from(window.viewport_size().width - padding.left - padding.right)
     }
 
     fn max_height(window: &Window) -> f32 {

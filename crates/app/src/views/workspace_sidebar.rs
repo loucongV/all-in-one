@@ -1,13 +1,13 @@
 use aio_workbench::UiPrefs;
 use gpui::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
     ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_MAX_WIDTH,
-    INSPECTOR_MIN_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+    INSPECTOR_MIN_WIDTH, IconName, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     STAGE_MIN_WIDTH, STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
 };
 
@@ -57,13 +57,8 @@ impl Sidebars {
         (workspace_width - STAGE_MIN_WIDTH).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
     }
 
-    pub fn layout(
-        &self,
-        domain: DomainTab,
-        workspace_width: f32,
-        resizing: bool,
-    ) -> Option<SidebarLayout> {
-        let open = match domain {
+    pub fn is_open(&self, domain: DomainTab) -> bool {
+        match domain {
             DomainTab::Agent => self.agent_open,
             DomainTab::Settings => self.settings_open,
             DomainTab::Ssh => self.ssh_open,
@@ -71,7 +66,16 @@ impl Sidebars {
             DomainTab::Sql => self.sql_open,
             DomainTab::Vault => self.vault_open,
             DomainTab::Terminal => false,
-        };
+        }
+    }
+
+    pub fn layout(
+        &self,
+        domain: DomainTab,
+        workspace_width: f32,
+        resizing: bool,
+    ) -> Option<SidebarLayout> {
+        let open = self.is_open(domain);
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
         open.then_some(SidebarLayout {
             width: self.width.min(Self::max_width(workspace_width)),
@@ -99,6 +103,43 @@ impl SidebarLayout {
             })
             .flex()
             .flex_col()
+    }
+}
+
+/// Unified single-column sidebar frame shared by all non-Agent domains (`Code`, `Ssh`, `Sql`,
+/// `Vault`, `Settings`): renders the compact 1-row domain quick-switcher at top, the domain's
+/// own tree body in the middle, and the pinned Settings footer at bottom.
+pub(crate) struct SidebarFrame {
+    pub layout: SidebarLayout,
+    top: AnyElement,
+    bottom: AnyElement,
+}
+
+impl SidebarFrame {
+    pub fn new(layout: SidebarLayout, top: AnyElement, bottom: AnyElement) -> Self {
+        Self {
+            layout,
+            top,
+            bottom,
+        }
+    }
+
+    pub fn wrap(self, body: impl IntoElement) -> Div {
+        self.layout
+            .panel()
+            .overflow_hidden()
+            .child(self.top)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(body),
+            )
+            .child(self.bottom)
     }
 }
 
@@ -185,7 +226,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let expanded = sidebar.is_some();
-        let divider = RAIL_WIDTH + sidebar.map_or(0., |s| s.width);
+        let divider = sidebar.map_or(0., |s| s.width);
         let (label, arrow) = match (self.domain == DomainTab::Code, expanded) {
             (true, true) => ("收起左侧面板 (Alt+1)", IconName::ChevronLeft),
             (true, false) => ("展开左侧面板 (Alt+1)", IconName::ChevronRight),
@@ -196,13 +237,13 @@ impl AioApp {
         div()
             .id("sidebar-seam-trigger")
             .absolute()
-            .top(px(if self.domain == DomainTab::Code { 34. } else { 0. }))
+            .top_0()
             .bottom(px(if matches!(self.domain, DomainTab::Ssh | DomainTab::Code) {
                 STATUSBAR_HEIGHT
             } else {
                 0.
             }))
-            .left(px(divider - 5.))
+            .left(px((divider - 5.).max(0.)))
             .w(px(10.))
             .when(expanded, |d| {
                 d.cursor_col_resize()
@@ -330,7 +371,7 @@ mod tests {
             sidebar_width: Some(420.),
             ..UiPrefs::default()
         });
-        let narrow = 760. - RAIL_WIDTH;
+        let narrow = 720.;
         let left = width(&bars, DomainTab::Agent, narrow).unwrap();
         assert_eq!(narrow - left, STAGE_MIN_WIDTH);
         let inspector = InspectorLayout::new(narrow - left, INSPECTOR_WIDTH, false);

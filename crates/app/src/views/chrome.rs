@@ -1,23 +1,56 @@
 use aio_workbench::SessionStatus;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::popover::Popover;
 use gpui_component::window_corner_radii;
 
+use super::workspace_sidebar::{SidebarFrame, SidebarLayout};
 use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
-    BG_CHROME, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, RAIL_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TITLEBAR_HEIGHT, c, icon, tip,
+    BG_CHROME, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c, icon, tip,
 };
-use crate::ui::{ghost_pill_trigger, kbd_hint, rail_icon_button, search_pill_trigger};
+use crate::ui::{
+    ghost_pill_trigger, icon_action_trigger, kbd_hint, menu_divider, menu_item_row, menu_label,
+    menu_panel, rail_icon_button, search_pill_trigger, sidebar_selectable_row,
+};
+
+const NAV_DOMAINS: [(DomainTab, &str, IconName, &str, &str); 6] = [
+    (DomainTab::Agent, "agent", IconName::Bot, "智能体", "智能体 · Agent 工作台"),
+    (DomainTab::Code, "code", IconName::FolderOpen, "工作区", "工作区 · Code"),
+    (DomainTab::Terminal, "terminal", IconName::Terminal, "终端", "终端 · Terminal"),
+    (DomainTab::Ssh, "ssh", IconName::Server, "主机", "主机 · SSH"),
+    (DomainTab::Sql, "sql", IconName::Database, "数据库", "数据库 · SQL"),
+    (DomainTab::Vault, "vault", IconName::BookOpen, "知识库", "知识库与凭据 (Ctrl+Shift+K)"),
+];
+
+fn domain_meta(domain: DomainTab) -> (IconName, &'static str) {
+    match domain {
+        DomainTab::Agent => (IconName::Bot, "智能体"),
+        DomainTab::Code => (IconName::FolderOpen, "工作区"),
+        DomainTab::Terminal => (IconName::Terminal, "终端"),
+        DomainTab::Ssh => (IconName::Server, "主机"),
+        DomainTab::Sql => (IconName::Database, "数据库"),
+        DomainTab::Vault => (IconName::BookOpen, "知识库"),
+        DomainTab::Settings => (IconName::Settings, "设置"),
+    }
+}
 
 impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
         let radii = window_corner_radii(window, cx);
+        let can_toggle = !self.onboarding.visible && self.can_toggle_sidebar(cx);
+        let sidebar_hidden = !self.onboarding.visible && !self.sidebars.is_open(self.domain);
+        let (cur_dom_icon, cur_dom_label) = domain_meta(self.domain);
+        let cur_domain = self.domain;
+        let weak_app = cx.entity().downgrade();
 
         div()
             .id("aio-titlebar")
@@ -84,7 +117,131 @@ impl AioApp {
                                         .child(badge),
                                 )
                             }),
-                    ),
+                    )
+                    .when(can_toggle, |d| {
+                        let toggle_tip = if sidebar_hidden {
+                            "展开左侧栏 (Ctrl+B)"
+                        } else {
+                            "收起左侧栏 (Ctrl+B)"
+                        };
+                        d.child(
+                            icon_action_trigger("titlebar-sidebar-toggle", false)
+                                .ml_2()
+                                .h(px(26.0))
+                                .w(px(28.0))
+                                .flex_shrink_0()
+                                .tooltip(tip(toggle_tip))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                                .child(
+                                    icon(IconName::PanelLeft, 16.0)
+                                        .text_color(c(TEXT_SECONDARY)),
+                                ),
+                        )
+                    })
+                    .when(sidebar_hidden, |d| {
+                        let weak_nav = weak_app.clone();
+                        d.child(
+                            div()
+                                .ml_1()
+                                .flex_shrink_0()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    Popover::new("titlebar-domain-switcher")
+                                        .anchor(Anchor::TopLeft)
+                                        .appearance(false)
+                                        .trigger(
+                                            Button::new("titlebar-domain-switcher-btn")
+                                                .ghost()
+                                                .xsmall()
+                                                .compact()
+                                                .h(px(26.0))
+                                                .px_2()
+                                                .rounded(px(RADIUS_MD))
+                                                .tooltip("切换工作台模块")
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .text_size(crate::theme::text_caption())
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                        .child(
+                                                            icon(cur_dom_icon, 14.0)
+                                                                .text_color(c(TEXT_SECONDARY)),
+                                                        )
+                                                        .child(cur_dom_label)
+                                                        .child(
+                                                            icon(IconName::ChevronDown, 12.0)
+                                                                .text_color(c(TEXT_MUTED)),
+                                                        ),
+                                                ),
+                                        )
+                                        .content(move |_, _, cx| {
+                                            let pop = cx.entity();
+                                            let app_ref = weak_nav.clone();
+                                            let pop_set = pop.clone();
+                                            let app_set = app_ref.clone();
+                                            menu_panel()
+                                                .w(px(192.0))
+                                                .children(NAV_DOMAINS.into_iter().map(
+                                                    move |(tab, key, ic, label, _)| {
+                                                        let selected = cur_domain == tab;
+                                                        let pop_c = pop.clone();
+                                                        let app_c = app_ref.clone();
+                                                        menu_item_row(
+                                                            SharedString::from(format!(
+                                                                "titlebar-dom-{key}"
+                                                            )),
+                                                            selected,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_c.update(cx, |p, cx| {
+                                                                p.dismiss(window, cx)
+                                                            });
+                                                            let _ = app_c.update(cx, |a, cx| {
+                                                                a.select_domain(tab, window, cx);
+                                                            });
+                                                        })
+                                                        .child(menu_label(
+                                                            ic,
+                                                            if selected {
+                                                                TEXT_PRIMARY
+                                                            } else {
+                                                                TEXT_SECONDARY
+                                                            },
+                                                            label,
+                                                        ))
+                                                    },
+                                                ))
+                                                .child(menu_divider())
+                                                .child(
+                                                    menu_item_row(
+                                                        "titlebar-dom-settings",
+                                                        cur_domain == DomainTab::Settings,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_set.update(cx, |p, cx| {
+                                                            p.dismiss(window, cx)
+                                                        });
+                                                        let _ = app_set.update(cx, |a, cx| {
+                                                            a.open_settings(window, cx);
+                                                        });
+                                                    })
+                                                    .child(menu_label(
+                                                        IconName::Settings,
+                                                        if cur_domain == DomainTab::Settings {
+                                                            TEXT_PRIMARY
+                                                        } else {
+                                                            TEXT_SECONDARY
+                                                        },
+                                                        "设置",
+                                                    )),
+                                                )
+                                        }),
+                                ),
+                        )
+                    }),
             )
             .when(!self.onboarding.visible, |d| {
                 d.child(
@@ -322,7 +479,45 @@ impl AioApp {
             )
     }
 
-    pub fn render_activity_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Codex-style upper domain navigation list rendered at the top of the Agent workspace
+    /// sidebar (`工作区 / 终端 / 主机 / 数据库 / 知识库`), eliminating the separate Activity Rail.
+    pub fn render_agent_domain_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_shrink_0()
+            .px_2p5()
+            .pt_1()
+            .pb_1p5()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(NAV_DOMAINS.into_iter().skip(1).map(|(tab, key, ic, label, full_tip)| {
+                sidebar_selectable_row(SharedString::from(format!("sidebar-nav-{key}")), false)
+                    .h(px(32.0))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .tooltip(tip(full_tip))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_domain(tab, window, cx);
+                    }))
+                    .child(icon(ic, 16.0).flex_shrink_0().text_color(c(TEXT_SECONDARY)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::theme::text_ui())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(label),
+                    )
+            }))
+    }
+
+    /// Compact 1-row 6-icon domain quick-switcher mounted at the top of non-Agent sidebars
+    /// (`Code`, `Ssh`, `Sql`, `Vault`, `Settings`), preserving maximum vertical height for
+    /// file trees and schema explorers while keeping 1-click domain switching intact.
+    pub fn render_compact_domain_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sessions = self.service.list_sessions(None);
         let active_session_count = sessions
             .iter()
@@ -339,140 +534,116 @@ impl AioApp {
             .iter()
             .any(|s| s.status == SessionStatus::WaitingPermission);
 
-        let primary_items = [
-            (
-                DomainTab::Agent,
-                "agent",
-                IconName::Bot,
-                "智能体 · Agent 工作台",
-                true,
-            ),
-            (DomainTab::Code, "code", IconName::FolderOpen, "工作区 · Code", false),
-            (
-                DomainTab::Terminal,
-                "terminal",
-                IconName::Terminal,
-                "终端 · Terminal",
-                false,
-            ),
-        ];
-        let secondary_items = [
-            (DomainTab::Ssh, "ssh", IconName::Server, "主机 · SSH", false),
-            (DomainTab::Sql, "sql", IconName::Database, "数据库 · SQL", false),
-            (
-                DomainTab::Vault,
-                "vault",
-                IconName::BookOpen,
-                "知识库与凭据 (Ctrl+Shift+K)",
-                false,
-            ),
-        ];
-
-        let render_rail_item =
-            |(tab, key, ic, full_tip, show_badge): (DomainTab, &str, IconName, &'static str, bool),
-             cx: &mut Context<Self>| {
-                let active = self.domain == tab;
-                rail_icon_button(SharedString::from(format!("rail-{key}")), active)
-                    .tooltip(tip(full_tip))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_domain(tab, window, cx);
-                    }))
-                    .child(icon(ic, 18.0).text_color(if active {
-                        c(TEXT_PRIMARY)
-                    } else {
-                        c(TEXT_MUTED)
-                    }))
-                    .when(show_badge && active_session_count > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
-                                .min_w(px(14.0))
-                                .h(px(14.0))
-                                .px(px(3.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(c(if waiting_permission {
-                                    ACCENT_AMBER
-                                } else {
-                                    ACCENT_BLUE
-                                }))
-                                .font_family("JetBrains Mono")
-                                .text_color(c(crate::theme::TEXT_ON_PRIMARY))
-                                .text_size(crate::theme::fs(9.5))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(active_session_count.to_string()),
-                        )
-                    })
-            };
-
-        let settings_active = self.domain == DomainTab::Settings;
-
         div()
-            .relative()
-            .w(px(RAIL_WIDTH))
             .flex_shrink_0()
-            .h_full()
-            .bg(c(BG_CHROME))
-            .pt(px(3.0))
-            .pb_2()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_between()
-            .child(
-                // Subtle inset vertical hairline anchoring the 46px rail without harsh T-junctions
-                div()
-                    .absolute()
-                    .top(px(8.0))
-                    .bottom(px(8.0))
-                    .right_0()
-                    .w_px()
-                    .bg(c(BORDER_SUBTLE)),
-            )
             .child(
                 div()
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_2()
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .gap_1p5()
-                    .children(primary_items.into_iter().map(|item| render_rail_item(item, cx)))
-                    .child(div().w(px(18.0)).h_px().my_1().bg(c(BORDER_SUBTLE)))
-                    .children(
-                        secondary_items
-                            .into_iter()
-                            .map(|item| render_rail_item(item, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        rail_icon_button("rail-search-btn", false)
-                            .tooltip(tip("全局快捷检索 (Ctrl+K)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command_palette(window, cx);
+                    .justify_between()
+                    .gap(px(2.0))
+                    .children(NAV_DOMAINS.into_iter().map(|(tab, key, ic, _, full_tip)| {
+                        let active = self.domain == tab;
+                        let show_badge = tab == DomainTab::Agent && active_session_count > 0;
+                        rail_icon_button(SharedString::from(format!("rail-{key}")), active)
+                            .tooltip(tip(full_tip))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_domain(tab, window, cx);
                             }))
-                            .child(icon(IconName::Search, 18.0).text_color(c(TEXT_MUTED))),
-                    )
-                    .child(
-                        rail_icon_button("rail-settings-btn", settings_active)
-                            .tooltip(tip("设置与环境健康"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            )
-                            .child(icon(IconName::Settings, 18.0).text_color(if settings_active {
+                            .child(icon(ic, 16.0).text_color(if active {
                                 c(TEXT_PRIMARY)
                             } else {
                                 c(TEXT_MUTED)
-                            })),
+                            }))
+                            .when(show_badge, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(1.0))
+                                        .right(px(1.0))
+                                        .min_w(px(13.0))
+                                        .h(px(13.0))
+                                        .px(px(2.5))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(c(if waiting_permission {
+                                            ACCENT_AMBER
+                                        } else {
+                                            ACCENT_BLUE
+                                        }))
+                                        .font_family("JetBrains Mono")
+                                        .text_color(c(crate::theme::TEXT_ON_PRIMARY))
+                                        .text_size(crate::theme::fs(9.0))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(active_session_count.to_string()),
+                                )
+                            })
+                    })),
+            )
+            .child(div().mx_2p5().h_px().bg(c(BORDER_SUBTLE)))
+    }
+
+    /// Pinned bottom footer row (`⚙ 设置`) shared across the unified left sidebar.
+    pub fn render_sidebar_settings_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings_active = self.domain == DomainTab::Settings;
+        div()
+            .flex_shrink_0()
+            .px_2p5()
+            .pt_1()
+            .pb_2()
+            .child(
+                sidebar_selectable_row("rail-settings-btn", settings_active)
+                    .h(px(32.0))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .tooltip(tip("设置与环境健康"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
+                    .child(
+                        icon(IconName::Settings, 16.0)
+                            .flex_shrink_0()
+                            .text_color(if settings_active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_ui())
+                            .font_weight(if settings_active {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(if settings_active {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .child("设置"),
                     ),
             )
+    }
+
+    /// Builds the unified `SidebarFrame` (top 1-row quick-switcher + bottom Settings footer)
+    /// for all non-Agent domains (`Code`, `Ssh`, `Sql`, `Vault`, `Settings`).
+    pub(crate) fn sidebar_frame(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> SidebarFrame {
+        SidebarFrame::new(
+            layout,
+            self.render_compact_domain_strip(cx).into_any_element(),
+            self.render_sidebar_settings_footer(cx).into_any_element(),
+        )
     }
 }

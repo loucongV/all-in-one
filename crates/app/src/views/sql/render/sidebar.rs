@@ -15,7 +15,6 @@ use crate::theme::{
     action_button, c, icon, tip,
 };
 use crate::views::sql::{SqlOverlay, SqlWorkbenchView};
-use crate::views::workspace_sidebar::SidebarLayout;
 
 struct TableRowsScope<'a> {
     sid: &'a str,
@@ -26,11 +25,7 @@ struct TableRowsScope<'a> {
 }
 
 impl SqlWorkbenchView {
-    pub(super) fn render_database_tree(
-        &self,
-        layout: SidebarLayout,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn render_database_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self
             .tree_filter_input
             .read(cx)
@@ -38,9 +33,13 @@ impl SqlWorkbenchView {
             .trim()
             .to_ascii_lowercase();
 
-        layout
-            .panel()
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .child(
                 // Header toolbar (aligned with SUBBAR_HEIGHT & right tab bar)
                 div()

@@ -13,7 +13,7 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
+    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
 };
 use crate::ui::{
@@ -62,11 +62,14 @@ impl AioApp {
         layout
             .panel()
             .overflow_hidden()
+            .child(self.render_agent_domain_nav(cx))
+            .child(div().mx_3().my_1().h_px().bg(c(BORDER_SUBTLE)))
             .child(
-                // Sidebar header: aligned with the 40px SUBBAR_HEIGHT baseline (center y=20px)
+                // Codex-style muted section header ("工作区") with right `+` action
                 div()
                     .px_3()
-                    .h(px(SUBBAR_HEIGHT))
+                    .h(px(32.0))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -74,12 +77,12 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
-                                    .text_size(crate::theme::text_ui())
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
+                                    .text_color(c(TEXT_MUTED))
                                     .child("工作区"),
                             )
                             .when(!projects.is_empty(), |d| {
@@ -94,14 +97,14 @@ impl AioApp {
                     )
                     .child(
                         ghost_pill_trigger("open-add-project-modal", false)
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(px(24.0))
+                            .h(px(24.0))
                             .justify_center()
-                            .tooltip(tip("添加项目"))
+                            .tooltip(tip("添加工作区"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
-                            .child(icon(IconName::Plus, 15.0).text_color(c(TEXT_SECONDARY))),
+                            .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_SECONDARY))),
                     ),
             )
             .child(
@@ -679,9 +682,7 @@ impl AioApp {
                 panel.child(
                     div()
                         .px_2p5()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(c(BORDER_SUBTLE))
+                        .py_1()
                         .flex()
                         .items_center()
                         .child(
@@ -698,6 +699,7 @@ impl AioApp {
                         ),
                 )
             })
+            .child(self.render_sidebar_settings_footer(cx))
     }
 
     pub fn render_sidebar_context_menu(

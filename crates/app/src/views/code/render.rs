@@ -29,10 +29,10 @@ use super::{
     CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
     MarkdownViewMode, SplitDirection,
 };
-use crate::views::workspace_sidebar::SidebarLayout;
+use crate::views::workspace_sidebar::SidebarFrame;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
-    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     EDITOR_BG, IconName, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_DIR_NORMAL, TREE_INDENT_GUIDE, TREE_ROW_EXCLUDED_BG,
     TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, TREE_TEXT_DOTFILE,
     TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, fs, icon, tip,
@@ -43,7 +43,7 @@ pub(super) const CODE_PROJECT_SWITCHER_WIDTH: f32 = 320.0;
 impl CodeWorkbenchView {
     pub fn render_workbench(
         &mut self,
-        sidebar: Option<SidebarLayout>,
+        sidebar: Option<SidebarFrame>,
         agent_split: CodeAgentSplitProps<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -56,6 +56,7 @@ impl CodeWorkbenchView {
         } = agent_split;
         let has_split = !self.split_tabs.is_empty();
         let active_diff = self.git.active_diff.clone();
+        let sidebar_closed = sidebar.is_none();
         div()
             .relative()
             .flex_1()
@@ -81,7 +82,6 @@ impl CodeWorkbenchView {
                     }),
                 )
             })
-            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
             .child(
                 div()
                     .flex_1()
@@ -89,18 +89,22 @@ impl CodeWorkbenchView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when_some(sidebar, |d, layout| {
-                        d.child(match self.git.side_tool {
+                    .when_some(sidebar, |d, frame| {
+                        let tree = match self.git.side_tool {
                             CodeSideTool::Project => {
-                                self.render_project_tree(layout, cx).into_any_element()
+                                self.render_project_tree(cx).into_any_element()
                             }
                             CodeSideTool::Commit => {
-                                self.render_commit_tool_window(layout, cx).into_any_element()
+                                self.render_commit_tool_window(frame.layout.width, cx)
+                                    .into_any_element()
                             }
-                        })
+                        };
+                        d.child(frame.wrap(tree))
                     })
                     .child(
                         crate::ui::island_surface()
+                            .when(sidebar_closed, |d| d.ml_2())
+                            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
                             .child(if let Some(ref diff) = active_diff {
                                 self.render_git_diff_view(diff, cx).into_any_element()
                             } else {
@@ -346,7 +350,6 @@ impl CodeWorkbenchView {
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(c(BG_CANVAS))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .px_3()
@@ -673,16 +676,16 @@ impl CodeWorkbenchView {
             )
     }
 
-    fn render_project_tree(
-        &self,
-        layout: SidebarLayout,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_project_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_ws = self.active_workspace();
 
-        layout
-            .panel()
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .child(
                 // Unified 32px left sidebar header: `[ 项目 | 提交• ]` segmented tabs + tree actions
                 div()

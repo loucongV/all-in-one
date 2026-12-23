@@ -22,22 +22,25 @@ use crate::theme::{
     fs, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane};
-use crate::views::workspace_sidebar::SidebarLayout;
 
 impl CodeWorkbenchView {
     pub(crate) fn render_commit_tool_window(
         &self,
-        layout: SidebarLayout,
+        sidebar_width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.git.commit_tab;
         let change_count = self.git.total_changes();
         let stash_count = self.git.total_stashes();
 
-        layout
-            .panel()
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .bg(c(TREE_BG))
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .child(
                 // Unified 32px left sidebar switcher (`[ 项目 | 提交• ]`) matching Project Tree & Editor Tab Bar
                 div()
@@ -171,7 +174,7 @@ impl CodeWorkbenchView {
                 match active_tab {
                     CommitPanelTab::Commit => self.render_commit_tab_body(cx).into_any_element(),
                     CommitPanelTab::Stash => {
-                        self.render_stash_tab_body(layout.width, cx).into_any_element()
+                        self.render_stash_tab_body(sidebar_width, cx).into_any_element()
                     }
                 }
             })

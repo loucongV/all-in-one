@@ -179,15 +179,16 @@ pub fn icon_action_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<D
         .justify_center()
 }
 
-/// Precision pure-icon Activity Rail button (`34x34px`, `8px` radius, IntelliJ New UI / Zed craft).
+/// Precision pure-icon domain switcher button (`30x30px`, `8px` radius) used in the compact
+/// 1-row domain quick-switcher bar at the top of non-Agent sidebars.
 /// Active state elevates to a floating white tactile keycap in Pure Light or graphite pill in Dark.
 pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let light = is_light_theme();
     div()
         .id(id)
         .relative()
-        .w(px(34.0))
-        .h(px(34.0))
+        .w(px(30.0))
+        .h(px(30.0))
         .rounded(px(RADIUS_MD))
         .cursor_pointer()
         .flex()

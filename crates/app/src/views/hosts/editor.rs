@@ -823,8 +823,7 @@ fn selector(id: &'static str, label: String, value: impl IntoElement) -> Button 
 }
 
 fn menu_width(window: &Window) -> Pixels {
-    let modal =
-        (f32::from(window.viewport_size().width) - RAIL_WIDTH - 40.).min(ModalSize::Md.width_px());
+    let modal = (f32::from(window.viewport_size().width) - 40.).min(ModalSize::Md.width_px());
     px(modal - 42. - LABEL_WIDTH - 12.)
 }
 

@@ -24,7 +24,7 @@ use gpui_component::{
 use uuid::Uuid;
 
 use super::modals::{form_input, modal_backdrop, modal_shadow};
-use super::workspace_sidebar::{InspectorLayout, SidebarLayout};
+use super::workspace_sidebar::{InspectorLayout, SidebarFrame};
 use crate::theme::*;
 use editor::Editor;
 use filters::Category;
@@ -307,7 +307,7 @@ impl HostsView {
 
     pub fn render_library(
         &self,
-        sidebar: Option<SidebarLayout>,
+        sidebar: Option<SidebarFrame>,
         inspector: InspectorLayout,
         width: f32,
         window: &Window,
