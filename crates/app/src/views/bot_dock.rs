@@ -1,23 +1,47 @@
-//! Global bottom-right floating Orchestrator Bot ("总控管家") launcher & chat panel.
+//! Global right-side docked Orchestrator Bot ("总控管家") workspace panel.
 //!
-//! Accessible from every workspace domain (Agent, Code, Terminal, SSH, SQL, Vault, Settings)
-//! and bidirectionally synchronized with the WeChat iLink Bot conversation history.
+//! Accessible across every domain (Agent, Code, Terminal, SSH, SQL, Vault, Settings) via the
+//! titlebar trigger pill, status bar indicator, or `Ctrl+Shift+B`. Docked side-by-side with a
+//! resizable left border so it never obscures editors, terminals, or the main Agent composer.
 
-use aio_workbench::{BotChatMessage, BotChatSource, RemoteConnectionState};
+use aio_workbench::{
+    BotChatMessage, BotChatSource, RemoteConnectionState, RemoteControlMode, SessionStatus,
+    WIKI_PROJECT_ID,
+};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::input::Textarea;
+use gpui_component::text::TextView;
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
 };
 
-use crate::app_view::AioApp;
+use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::*;
-use crate::ui::{BadgeTone, badge, modal_shadow};
+use crate::ui::{BadgeTone, badge};
+use crate::views::markdown::normalize_cjk_markdown_emphasis;
+
+pub const BOT_DOCK_MIN_WIDTH: f32 = 340.0;
+pub const BOT_DOCK_MAX_WIDTH: f32 = 720.0;
+pub const BOT_DOCK_DEFAULT_WIDTH: f32 = 420.0;
+
+pub fn bot_dock_width_bounds(workspace_width: f32) -> (f32, f32) {
+    let max_w = (workspace_width * 0.52).clamp(BOT_DOCK_MIN_WIDTH, BOT_DOCK_MAX_WIDTH);
+    (BOT_DOCK_MIN_WIDTH.min(max_w), max_w)
+}
 
 impl AioApp {
+    pub fn bot_dock_unread_count(&self) -> usize {
+        if self.bot_dock_open {
+            return 0;
+        }
+        let total = self.service.weixin_remote_snapshot().messages.len();
+        total.saturating_sub(self.bot_dock_seen_count)
+    }
+
     pub fn toggle_bot_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bot_dock_open = !self.bot_dock_open;
         if self.bot_dock_open {
@@ -61,86 +85,46 @@ impl AioApp {
         cx.notify();
     }
 
-    /// Renders either the compact bottom-right floating launcher button or the expanded
-    /// global Orchestrator Bot panel anchored above the status bar.
-    pub fn render_bot_dock(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let snap = self.service.weixin_remote_snapshot();
-        let weixin_dot = match snap.state {
-            RemoteConnectionState::Connected => Some(ACCENT_GREEN),
-            RemoteConnectionState::SessionExpired { .. }
-            | RemoteConnectionState::Error { .. }
-                if snap.bound =>
-            {
-                Some(ACCENT_AMBER)
-            }
-            _ => None,
-        };
-        let has_unread = !self.bot_dock_open && snap.messages.len() > self.bot_dock_seen_count;
-
-        if !self.bot_dock_open {
-            return div()
-                .id("global-bot-dock-fab")
-                .absolute()
-                .right(px(16.0))
-                .bottom(px(36.0))
-                .w(px(38.0))
-                .h(px(38.0))
-                .rounded_xl()
-                .cursor_pointer()
-                .bg(c(BG_CARD))
-                .border_1()
-                .border_color(if has_unread || snap.busy {
-                    c(ACCENT_BLUE)
-                } else {
-                    c(BORDER_STRONG)
-                })
-                .shadow(modal_shadow())
-                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(ACCENT_BLUE)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tooltip(tip("总控管家 Bot（跨项目调度 · 同步微信）"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_bot_dock(window, cx);
-                }))
-                .child(
-                    icon(IconName::Sparkles, 16.0).text_color(if has_unread || snap.busy {
-                        c(ACCENT_BLUE)
-                    } else {
-                        c(TEXT_PRIMARY)
-                    }),
-                )
-                .when_some(weixin_dot, |d, col| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .right(px(-2.0))
-                            .bottom(px(-2.0))
-                            .size(px(9.0))
-                            .rounded_full()
-                            .bg(c(col))
-                            .border_2()
-                            .border_color(c(BG_CANVAS)),
-                    )
-                })
-                .when(has_unread, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .right(px(-2.0))
-                            .top(px(-2.0))
-                            .size(px(9.0))
-                            .rounded_full()
-                            .bg(c(ACCENT_BLUE))
-                            .border_2()
-                            .border_color(c(BG_CANVAS)),
-                    )
-                })
-                .into_any_element();
+    pub fn jump_to_bot_session(&mut self, sid: String, cx: &mut Context<Self>) {
+        if let Some(rec) = self.service.session_record(&sid) {
+            self.service
+                .set_weixin_remote_target(Some(rec.project_id), Some(sid.clone()));
         }
+        self.domain = DomainTab::Agent;
+        self.select_session(sid, cx);
+    }
 
-        let max_panel_h = (f32::from(window.viewport_size().height) - 110.0).clamp(320.0, 560.0);
+    /// Renders the 5px interactive left-edge resize handle for the docked Bot panel.
+    pub fn render_bot_dock_resize_handle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let resizing_this = self.resizing == Some(ResizeTarget::BotDock);
+        div()
+            .id("bot-dock-resize-handle")
+            .w(px(5.0))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .bg(if resizing_this {
+                c(ACCENT_BLUE)
+            } else {
+                c(BG_CANVAS)
+            })
+            .hover(|s| s.bg(c(ACCENT_BLUE)))
+            .border_l_1()
+            .border_color(c(BORDER_SUBTLE))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.resizing = Some(ResizeTarget::BotDock);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// Renders the full-height right-side docked Orchestrator Bot workspace panel.
+    pub fn render_bot_dock(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let snap = self.service.weixin_remote_snapshot();
         let (wx_label, wx_tone) = match snap.state {
             RemoteConnectionState::Connected => ("微信在线", BadgeTone::Green),
             RemoteConnectionState::Paused if snap.bound => ("微信已暂停", BadgeTone::Neutral),
@@ -152,8 +136,64 @@ impl AioApp {
             }
             _ => ("未绑微信", BadgeTone::Neutral),
         };
+
+        let projects = self.service.list_projects();
+        let mut focus_label = "未指定焦点".to_owned();
+        let mut session_chips = Vec::new();
+        let mut pending_approvals = Vec::new();
+
+        for proj in &projects {
+            if proj.id == WIKI_PROJECT_ID {
+                continue;
+            }
+            let sessions: Vec<_> = self
+                .service
+                .list_sessions(Some(&proj.id))
+                .into_iter()
+                .filter(|s| !s.archived)
+                .collect();
+            for sess in sessions {
+                let is_focused = snap.active_session_id.as_deref() == Some(sess.id.as_str())
+                    || (snap.active_session_id.is_none()
+                        && snap.active_project_id.as_deref() == Some(proj.id.as_str()));
+                if is_focused && focus_label == "未指定焦点" {
+                    focus_label = format!("{} · {}", proj.name, sess.title);
+                }
+                if let Some(ss) = self.service.session_snapshot(&sess.id) {
+                    for perm in ss.pending_permissions {
+                        pending_approvals.push((
+                            proj.name.clone(),
+                            sess.id.clone(),
+                            sess.title.clone(),
+                            perm,
+                        ));
+                    }
+                }
+                session_chips.push((
+                    proj.id.clone(),
+                    proj.name.clone(),
+                    sess.id.clone(),
+                    sess.title.clone(),
+                    sess.status,
+                    is_focused,
+                ));
+            }
+        }
+        // Keep focused & running sessions surfaced first, capped for a clean single-strip layout.
+        session_chips.sort_by_key(|(_, _, _, _, status, focused)| {
+            (
+                !*focused,
+                !matches!(
+                    status,
+                    SessionStatus::WaitingPermission | SessionStatus::Running
+                ),
+            )
+        });
+        session_chips.truncate(8);
+
         let input_empty = self.bot_dock_input.read(cx).value().trim().is_empty();
         let has_messages = !snap.messages.is_empty();
+        let is_orchestrator = snap.mode == RemoteControlMode::Orchestrator;
 
         let header = div()
             .h(px(44.0))
@@ -178,13 +218,14 @@ impl AioApp {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
+                            .whitespace_nowrap()
                             .child("总控管家"),
                     )
                     .child(
                         div()
                             .id("bot-dock-wx-badge")
                             .cursor_pointer()
-                            .tooltip(tip("点击进入「设置 → 远程控制」配置微信"))
+                            .tooltip(tip("配置微信远程控制"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_remote_settings(cx);
                             }))
@@ -197,13 +238,85 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(
+                        // Segmented mode switcher: Orchestrator (multi-project) vs Direct session
+                        div()
+                            .p(px(2.0))
+                            .rounded_md()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id("bot-mode-orchestrator")
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if is_orchestrator {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_CANVAS)
+                                    })
+                                    .text_size(fs(10.5))
+                                    .text_color(if is_orchestrator {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .tooltip(tip("总控模式：跨项目查进度、调度多会话"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Err(err) = this
+                                            .service
+                                            .set_weixin_remote_mode(RemoteControlMode::Orchestrator)
+                                        {
+                                            this.show_toast(format!("切换失败：{err}"), cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("总控"),
+                            )
+                            .child(
+                                div()
+                                    .id("bot-mode-direct")
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if !is_orchestrator {
+                                        c(BG_ACTIVE)
+                                    } else {
+                                        c(BG_CANVAS)
+                                    })
+                                    .text_size(fs(10.5))
+                                    .text_color(if !is_orchestrator {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .tooltip(tip("直连模式：消息直接发往当前焦点会话"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Err(err) = this
+                                            .service
+                                            .set_weixin_remote_mode(RemoteControlMode::DirectSession)
+                                        {
+                                            this.show_toast(format!("切换失败：{err}"), cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("直连"),
+                            ),
+                    )
                     .when(has_messages, |r| {
                         r.child(
                             Button::new("bot-dock-clear")
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::Trash)
-                                .tooltip("清空总控对话记录")
+                                .tooltip("清空总控对话")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.service.clear_bot_messages();
                                     this.bot_dock_seen_count = 0;
@@ -216,7 +329,7 @@ impl AioApp {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Settings)
-                            .tooltip("远程控制与微信设置")
+                            .tooltip("微信与远程控制设置")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_remote_settings(cx);
                             })),
@@ -226,12 +339,258 @@ impl AioApp {
                             .xsmall()
                             .ghost()
                             .icon(IconName::X)
-                            .tooltip("收起 (Esc)")
+                            .tooltip("收起 (Ctrl+Shift+B / Esc)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close_bot_dock(cx);
                             })),
                     ),
             );
+
+        // Live interactive project/session focus strip (replaces text-only WeChat number menus).
+        let focus_strip = (!session_chips.is_empty()).then(|| {
+            div()
+                .px_3p5()
+                .py_2()
+                .flex_shrink_0()
+                .bg(c(BG_PANEL))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(fs(10.5))
+                        .text_color(c(TEXT_MUTED))
+                        .child("活跃会话（点选切焦点 · 右侧箭头直达）")
+                        .child(format!("{} 个", session_chips.len())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .children(session_chips.into_iter().enumerate().map(
+                            |(idx, (pid, pname, sid, stitle, status, is_focused))| {
+                                let pid_focus = pid.clone();
+                                let sid_focus = sid.clone();
+                                let sid_jump = sid.clone();
+                                let chip_tip = SharedString::from(format!(
+                                    "{pname} · {stitle}（点击设为焦点）"
+                                ));
+                                let dot_col = status_color(status);
+                                div()
+                                    .id(SharedString::from(format!("bot-focus-chip-{idx}")))
+                                    .max_w(px(195.0))
+                                    .pl_2()
+                                    .pr_1()
+                                    .py(px(3.0))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if is_focused {
+                                        c(ACCENT_BLUE_BG)
+                                    } else {
+                                        c(BG_CARD)
+                                    })
+                                    .border_1()
+                                    .border_color(if is_focused {
+                                        c(0x2B4C7E)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
+                                    .hover(|s| {
+                                        s.bg(if is_focused {
+                                            c(ACCENT_BLUE_BG)
+                                        } else {
+                                            c(BG_HOVER)
+                                        })
+                                        .border_color(c(BORDER_STRONG))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(chip_tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.service.set_weixin_remote_target(
+                                            Some(pid_focus.clone()),
+                                            Some(sid_focus.clone()),
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(dot_col),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(fs(11.0))
+                                            .text_color(if is_focused {
+                                                c(TEXT_PRIMARY)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .child(format!("{pname} · {stitle}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "bot-jump-session-{idx}"
+                                            )))
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .flex_shrink_0()
+                                            .rounded_sm()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|s| s.bg(c(BG_ACTIVE)))
+                                            .tooltip(tip("跳转到该会话"))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.jump_to_bot_session(sid_jump.clone(), cx);
+                                            }))
+                                            .child(
+                                                icon(IconName::ArrowRight, 11.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            ),
+                                    )
+                            },
+                        )),
+                )
+        });
+
+        // Live pending approvals banner across ALL projects/sessions (1-click Allow / Reject).
+        let approvals_banner = (!pending_approvals.is_empty()).then(|| {
+            div()
+                .px_3p5()
+                .py_2()
+                .flex_shrink_0()
+                .bg(c(ACCENT_AMBER_BG))
+                .border_b_1()
+                .border_color(c(0x4A3A18))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(pending_approvals.into_iter().enumerate().map(
+                    |(idx, (pname, sid, stitle, perm))| {
+                        let allow_opt = perm.select_allow_option_id();
+                        let reject_opt = perm.select_reject_option_id();
+                        let sid_allow = sid.clone();
+                        let sid_reject = sid.clone();
+                        let req_allow = perm.request_id.clone();
+                        let req_reject = perm.request_id.clone();
+                        let tool_title = perm
+                            .tool_call
+                            .title
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .or(perm.tool_call.kind.as_deref())
+                            .unwrap_or(&perm.tool_call.name)
+                            .to_owned();
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(fs(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(ACCENT_AMBER))
+                                            .truncate()
+                                            .child(format!("待审批 · {pname} / {stitle}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fs(11.0))
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .truncate()
+                                            .child(tool_title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when_some(allow_opt, |r, opt_id| {
+                                        r.child(
+                                            compact_primary_button(SharedString::from(format!(
+                                                "bot-perm-allow-{idx}"
+                                            )))
+                                            .label("允许")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                match this.service.respond_permission(
+                                                    &sid_allow,
+                                                    req_allow.clone(),
+                                                    &opt_id,
+                                                ) {
+                                                    Ok(()) => {
+                                                        this.show_toast("已放行审批".to_owned(), cx);
+                                                    }
+                                                    Err(err) => {
+                                                        this.show_toast(
+                                                            format!("放行失败：{err}"),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                    })
+                                    .when_some(reject_opt, |r, opt_id| {
+                                        r.child(
+                                            compact_danger_button(SharedString::from(format!(
+                                                "bot-perm-reject-{idx}"
+                                            )))
+                                            .label("拒绝")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                match this.service.respond_permission(
+                                                    &sid_reject,
+                                                    req_reject.clone(),
+                                                    &opt_id,
+                                                ) {
+                                                    Ok(()) => {
+                                                        this.show_toast("已拒绝审批".to_owned(), cx);
+                                                    }
+                                                    Err(err) => {
+                                                        this.show_toast(
+                                                            format!("拒绝失败：{err}"),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                                cx.notify();
+                                            })),
+                                        )
+                                    }),
+                            )
+                    },
+                ))
+        });
 
         let body = div()
             .id("bot-dock-messages-scroll")
@@ -243,12 +602,12 @@ impl AioApp {
             .py_3()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_3()
             .when(!has_messages && !snap.busy, |d| {
                 d.child(
                     div()
                         .flex_1()
-                        .py_6()
+                        .py_8()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -256,8 +615,8 @@ impl AioApp {
                         .gap_3()
                         .child(
                             div()
-                                .w(px(36.0))
-                                .h(px(36.0))
+                                .w(px(38.0))
+                                .h(px(38.0))
                                 .rounded_xl()
                                 .bg(c(BG_CARD))
                                 .border_1()
@@ -265,22 +624,22 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::Bot, 18.0).text_color(c(TEXT_SECONDARY))),
+                                .child(icon(IconName::Bot, 19.0).text_color(c(TEXT_SECONDARY))),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child("跨项目总控管家 · 与微信双向同步"),
+                                .child("跨项目总控管家 · 桌面与微信实时同步"),
                         )
                         .child(
                             div()
-                                .max_w(px(300.0))
+                                .max_w(px(310.0))
                                 .text_center()
                                 .text_size(fs(11.5))
                                 .text_color(c(TEXT_MUTED))
-                                .child("直接提问查全局进度、跨项目新建/派发任务、审批放行或查看改动。"),
+                                .child("点击上方会话即可切换焦点，或直接下达跨项目汇总、派活、排查与代码改动查询。"),
                         )
                         .child(
                             div()
@@ -292,8 +651,8 @@ impl AioApp {
                                 .children(
                                     [
                                         "现在有哪些项目和会话在跑？",
-                                        "查看工作区改动",
-                                        "项目",
+                                        "汇总各项目最近完成的工作",
+                                        "查看焦点项目的工作区改动",
                                     ]
                                     .into_iter()
                                     .enumerate()
@@ -302,7 +661,7 @@ impl AioApp {
                                         div()
                                             .id(SharedString::from(format!("bot-starter-{i}")))
                                             .px_2p5()
-                                            .py(px(4.0))
+                                            .py(px(5.0))
                                             .rounded_md()
                                             .cursor_pointer()
                                             .bg(c(BG_CARD))
@@ -312,7 +671,7 @@ impl AioApp {
                                                 s.bg(c(BG_HOVER))
                                                     .border_color(c(BORDER_STRONG))
                                             })
-                                            .text_size(fs(11.0))
+                                            .text_size(fs(11.5))
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.send_bot_dock_text(prompt_s.clone(), cx);
@@ -347,91 +706,127 @@ impl AioApp {
                 )
             });
 
-        let quick_bar = div()
-            .px_3()
-            .pt_2()
-            .pb_1()
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_1p5()
-            .children(
-                [
-                    ("全局进度", "帮我汇总下当前所有项目和活跃会话的进度与待审批"),
-                    ("项目", "项目"),
-                    ("会话", "会话"),
-                    ("改动", "改动"),
-                    ("看全文", "看全文"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (label, cmd))| {
-                    let cmd_s = cmd.to_owned();
-                    div()
-                        .id(SharedString::from(format!("bot-quick-chip-{i}")))
-                        .px_2()
-                        .py(px(2.0))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .hover(|s| s.bg(c(BG_HOVER)))
-                        .text_size(fs(10.5))
-                        .text_color(c(TEXT_SECONDARY))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.send_bot_dock_text(cmd_s.clone(), cx);
-                        }))
-                        .child(label)
-                }),
-            );
+        // Clean Carbon multi-line composer card matching AIO's main Agent composer.
+        let mut quick_actions: Vec<(&'static str, &'static str)> = vec![
+            ("全局进度", "帮我汇总下当前所有项目和活跃会话的进度与待审批"),
+            ("工作区改动", "改动"),
+        ];
+        if snap.has_full_reply {
+            quick_actions.push(("展开全文", "看全文"));
+        }
 
-        let footer = div()
+        let composer = div()
             .px_3()
             .pb_3()
-            .pt_1()
+            .pt_2()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(c(BORDER_SUBTLE))
+            .bg(c(BG_PANEL))
             .flex()
-            .items_center()
+            .flex_col()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(field_input(&self.bot_dock_input)))
             .child(
-                Button::new("bot-dock-send")
-                    .small()
-                    .primary()
-                    .w(px(32.0))
-                    .h(px(32.0))
-                    .px_0()
-                    .rounded(px(6.0))
-                    .icon(IconName::ArrowUp)
-                    .disabled(snap.busy || input_empty)
-                    .tooltip("发送 (Enter)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_bot_dock_input(window, cx);
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(quick_actions.into_iter().enumerate().map(
+                                |(i, (label, cmd))| {
+                                    let cmd_s = cmd.to_owned();
+                                    div()
+                                        .id(SharedString::from(format!("bot-quick-chip-{i}")))
+                                        .px_2()
+                                        .py(px(2.5))
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(c(BG_CARD))
+                                        .border_1()
+                                        .border_color(c(BORDER_SUBTLE))
+                                        .hover(|s| {
+                                            s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                                        })
+                                        .text_size(fs(11.0))
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.send_bot_dock_text(cmd_s.clone(), cx);
+                                        }))
+                                        .child(label)
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .rounded_xl()
+                    .bg(c(BG_INPUT))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .px_2p5()
+                    .pt_2()
+                    .pb_1p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(Textarea::new(&self.bot_dock_input).appearance(false))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(fs(10.5))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(if is_orchestrator {
+                                        format!("总控 · 焦点：{focus_label}")
+                                    } else {
+                                        format!("直连 · {focus_label}")
+                                    }),
+                            )
+                            .child(
+                                Button::new("bot-dock-send")
+                                    .small()
+                                    .primary()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .px_0()
+                                    .rounded_lg()
+                                    .icon(IconName::ArrowUp)
+                                    .disabled(snap.busy || input_empty)
+                                    .tooltip("发送 (Enter · Shift+Enter 换行)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_bot_dock_input(window, cx);
+                                    })),
+                            ),
+                    ),
             );
 
         div()
             .id("global-bot-dock-panel")
-            .absolute()
-            .right(px(16.0))
-            .bottom(px(36.0))
-            .w(px(420.0))
-            .h(px(max_panel_h))
-            .rounded_xl()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
             .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
-            .shadow(modal_shadow())
             .overflow_hidden()
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
+            .when_some(focus_strip, |d, strip| d.child(strip))
+            .when_some(approvals_banner, |d, banner| d.child(banner))
             .child(body)
-            .child(quick_bar)
-            .child(footer)
+            .child(composer)
             .into_any_element()
     }
 
@@ -454,14 +849,14 @@ impl AioApp {
                 .gap_0p5()
                 .child(
                     div()
-                        .max_w(px(320.0))
+                        .max_w_full()
                         .px_3()
                         .py_2()
                         .rounded_xl()
                         .bg(c(BG_ACTIVE))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(fs(12.0))
+                        .text_size(fs(12.5))
                         .text_color(c(TEXT_PRIMARY))
                         .child(msg.text.clone()),
                 )
@@ -475,17 +870,18 @@ impl AioApp {
                 .into_any_element()
         } else {
             let is_report = msg.source == BotChatSource::SystemReport;
+            let md = normalize_cjk_markdown_emphasis(&msg.text);
             div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap_0p5()
+                .gap_1()
                 .child(
                     div()
                         .w_full()
                         .px_3()
-                        .py_2()
+                        .py_2p5()
                         .rounded_xl()
                         .bg(c(BG_CARD))
                         .border_1()
@@ -496,12 +892,19 @@ impl AioApp {
                         })
                         .flex()
                         .flex_col()
-                        .gap_1p5()
+                        .gap_2()
                         .child(
                             div()
-                                .text_size(fs(12.0))
+                                .w_full()
+                                .text_size(fs(12.5))
                                 .text_color(c(TEXT_PRIMARY))
-                                .child(msg.text.clone()),
+                                .child(
+                                    TextView::markdown(
+                                        SharedString::from(format!("bot-md-{}", msg.id)),
+                                        md,
+                                    )
+                                    .selectable(true),
+                                ),
                         )
                         .child(
                             div()
@@ -530,7 +933,7 @@ impl AioApp {
                                     } else {
                                         IconName::Copy
                                     })
-                                    .tooltip("复制内容")
+                                    .tooltip("复制全文")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.copy_text_with_feedback(
                                             copy_key.clone(),

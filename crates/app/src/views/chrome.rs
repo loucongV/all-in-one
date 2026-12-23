@@ -154,13 +154,98 @@ impl AioApp {
                 )
             })
             .child(
-                // Right wing balanced with left flex-1 wing: window controls
+                // Right wing balanced with left flex-1 wing: global Orchestrator Bot trigger + window controls
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .justify_end()
+                    .gap_2()
+                    .when(!self.onboarding.visible, |row| {
+                        let snap = self.service.weixin_remote_snapshot();
+                        let unread = self.bot_dock_unread_count();
+                        let wx_dot = match snap.state {
+                            aio_workbench::RemoteConnectionState::Connected => Some(ACCENT_GREEN),
+                            aio_workbench::RemoteConnectionState::SessionExpired { .. }
+                            | aio_workbench::RemoteConnectionState::Error { .. }
+                                if snap.bound =>
+                            {
+                                Some(ACCENT_AMBER)
+                            }
+                            _ => None,
+                        };
+                        let active = self.bot_dock_open;
+                        row.child(
+                            div()
+                                .id("titlebar-bot-dock-btn")
+                                .h(px(24.0))
+                                .px_2()
+                                .rounded_md()
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .bg(if active {
+                                    c(ACCENT_BLUE_BG)
+                                } else {
+                                    c(BG_CARD)
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    c(0x2B4C7E)
+                                } else if unread > 0 || snap.busy {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
+                                .hover(|s| {
+                                    s.bg(if active {
+                                        c(ACCENT_BLUE_BG)
+                                    } else {
+                                        c(BG_HOVER)
+                                    })
+                                    .border_color(c(BORDER_STRONG))
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .tooltip(tip("展开 / 收起总控管家 (Ctrl+Shift+B)"))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_bot_dock(window, cx);
+                                }))
+                                .child(icon(IconName::Sparkles, 12.0).text_color(if active || snap.busy {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(crate::theme::fs(11.5))
+                                        .text_color(if active {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .whitespace_nowrap()
+                                        .child("总控管家"),
+                                )
+                                .when_some(wx_dot, |d, col| {
+                                    d.child(div().size(px(6.0)).rounded_full().bg(c(col)))
+                                })
+                                .when(unread > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .px_1()
+                                            .rounded_full()
+                                            .bg(c(ACCENT_BLUE))
+                                            .text_size(crate::theme::fs(9.5))
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(unread.to_string()),
+                                    )
+                                }),
+                        )
+                        .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                    })
                     .child(
                         div()
                             .flex()
@@ -749,11 +834,20 @@ impl AioApp {
                                     .items_center()
                                     .gap_1()
                                     .cursor_pointer()
+                                    .bg(if self.bot_dock_open {
+                                        c(ACCENT_BLUE_BG)
+                                    } else {
+                                        c(BG_CANVAS)
+                                    })
                                     .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("微信远程控制设置"))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_remote_settings(cx);
+                                    .tooltip(tip("展开 / 收起总控管家 (Ctrl+Shift+B)"))
+                                    .text_color(if self.bot_dock_open {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_bot_dock(window, cx);
                                     }))
                                     .child(div().size(px(6.0)).rounded_full().bg(c(dot_col)))
                                     .child(label),

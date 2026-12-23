@@ -143,6 +143,7 @@ pub struct WeixinRemoteSnapshot {
     pub enabled: bool,
     pub mode: RemoteControlMode,
     pub busy: bool,
+    pub has_full_reply: bool,
     pub user_id_masked: Option<String>,
     pub bot_id: Option<String>,
     pub active_project_id: Option<String>,
@@ -263,6 +264,7 @@ impl RemoteBridge {
             enabled: cfg.enabled,
             mode: cfg.mode,
             busy: self.busy.load(Ordering::Relaxed),
+            has_full_reply: self.last_full_reply.lock().unwrap().is_some(),
             user_id_masked: cfg
                 .is_bound()
                 .then(|| mask_user_id(&cfg.ilink_user_id)),
@@ -499,11 +501,9 @@ impl WorkbenchService {
     }
 
     /// Switches between Orchestrator Bot mode and Direct Session mode.
+    /// Works both on Desktop (even before WeChat is bound) and via WeChat.
     pub fn set_weixin_remote_mode(&self, mode: RemoteControlMode) -> Result<()> {
         let mut cfg = self.remote.config.read().unwrap().clone();
-        if !cfg.is_bound() {
-            return Err(anyhow!("尚未绑定微信账号"));
-        }
         cfg.mode = mode;
         self.repo.save_weixin_remote_config(&cfg)?;
         *self.remote.config.write().unwrap() = cfg;

@@ -33,6 +33,17 @@ impl AioApp {
             }
             return true;
         }
+        // Global Ctrl+Shift+B toggles the right-side Orchestrator Bot drawer from any domain.
+        if (keystroke.modifiers.control || keystroke.modifiers.platform)
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && keystroke.key.eq_ignore_ascii_case("b")
+            && self.active_modal.is_none()
+            && !self.onboarding.visible
+        {
+            self.toggle_bot_dock(window, cx);
+            return true;
+        }
         if matches!(
             self.active_modal,
             Some(ActiveModal::VaultPicker | ActiveModal::ConfirmProdVaultForAgent { .. })
@@ -105,14 +116,30 @@ impl AioApp {
                 _ => {}
             }
         }
-        if self.active_modal.is_none() && self.bot_dock_open {
+        if self.active_modal.is_none()
+            && self.bot_dock_open
+            && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window)
+        {
             if keystroke.key == "escape" {
                 self.close_bot_dock(cx);
                 return true;
             }
-            if self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window) {
-                return false;
+            if keystroke.key == "c"
+                && (keystroke.modifiers.control || keystroke.modifiers.platform)
+                && !keystroke.modifiers.shift
+                && self.bot_dock_input.read(cx).selected_range().is_empty()
+                && gpui_base::TextSelection::has_selection(window, cx)
+            {
+                let text = gpui_base::TextSelection::selected_text(window, cx)
+                    .trim()
+                    .to_string();
+                if !text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.show_toast("已复制选中内容".to_string(), cx);
+                    return true;
+                }
             }
+            return false;
         }
         if (self.domain == DomainTab::Terminal || (self.domain == DomainTab::Agent && self.dock_open))
             && self.terminal.read(cx).has_focus(window, cx)

@@ -87,7 +87,8 @@ pub struct AioApp {
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
     pub bot_dock_open: bool,
-    pub bot_dock_input: Entity<InputState>,
+    pub bot_dock_width: f32,
+    pub bot_dock_input: Entity<TextareaState>,
     pub bot_dock_scroll: gpui::ScrollHandle,
     pub bot_dock_seen_count: usize,
     pub command_busy: HashSet<String>,
@@ -400,7 +401,10 @@ impl AioApp {
         });
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
         let bot_dock_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("向总控管家提问、跨项目派活或查进度…")
+            TextareaState::new(window, cx)
+                .auto_grow(2, 6)
+                .submit_on_enter(true)
+                .placeholder("向总控管家提问、跨项目派活或查进度… (Enter 发送 · Shift+Enter 换行)")
         });
 
         let sub_composer = cx.subscribe_in(
@@ -497,7 +501,7 @@ impl AioApp {
                 InputEvent::Change => {
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
+                InputEvent::PressEnter { shift: false, .. } => {
                     this.submit_bot_dock_input(window, cx);
                 }
                 _ => {}
@@ -809,6 +813,7 @@ impl AioApp {
             feedback_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
             bot_dock_open: false,
+            bot_dock_width: crate::views::bot_dock::BOT_DOCK_DEFAULT_WIDTH,
             bot_dock_input,
             bot_dock_scroll: gpui::ScrollHandle::new(),
             bot_dock_seen_count: initial_bot_dock_seen_count,
@@ -2221,7 +2226,16 @@ impl Render for AioApp {
                 let left_pad = f32::from(paddings.left);
                 let right_pad = f32::from(paddings.right);
                 let win_w = f32::from(window.viewport_size().width);
-                let workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
+                let full_workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
+                let bot_dock_reserved = if this.bot_dock_open {
+                    let (b_min, b_max) =
+                        crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
+                    this.bot_dock_width.clamp(b_min, b_max) + 5.0
+                } else {
+                    0.0
+                };
+                let workspace_width = (full_workspace_width - bot_dock_reserved).max(320.0);
+                let domain_right_edge = win_w - right_pad - bot_dock_reserved;
                 let mx = f32::from(ev.position.x);
                 match target {
                     ResizeTarget::Terminal => {
@@ -2239,11 +2253,18 @@ impl Render for AioApp {
                         let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
                         let max_w = InspectorLayout::max_width(stage_width);
                         this.inspector_width =
-                            (win_w - right_pad - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
+                            (domain_right_edge - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
                     }
                     ResizeTarget::CodeAgentSplit => {
                         let (min_w, max_w) = code_agent_split_bounds(workspace_width);
-                        this.code_agent_split_width = (win_w - right_pad - mx)
+                        this.code_agent_split_width = (domain_right_edge - mx)
+                            .round()
+                            .clamp(min_w, max_w);
+                    }
+                    ResizeTarget::BotDock => {
+                        let (min_w, max_w) =
+                            crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
+                        this.bot_dock_width = (win_w - right_pad - mx)
                             .round()
                             .clamp(min_w, max_w);
                     }
@@ -2281,8 +2302,6 @@ impl Render for AioApp {
                     this.open_command_palette(window, cx);
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                     this.close_modal(cx);
-                } else if ev.keystroke.key == "escape" && this.bot_dock_open {
-                    this.close_bot_dock(cx);
                 } else if ev.keystroke.key == "escape"
                     && this.composer.read(cx).value().trim_start().starts_with('/')
                 {
@@ -2300,9 +2319,17 @@ impl Render for AioApp {
                 d.child({
                         let seam_w = 10.0;
                         let paddings = window_paddings(window);
-                        let workspace_width = f32::from(
+                        let full_workspace_width = f32::from(
                             window.viewport_size().width - paddings.left - paddings.right,
                         ) - RAIL_WIDTH;
+                        let (bot_min, bot_max) =
+                            crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
+                        let bot_dock_w = self.bot_dock_width.clamp(bot_min, bot_max);
+                        let workspace_width = if self.bot_dock_open {
+                            (full_workspace_width - bot_dock_w - 5.0).max(320.0)
+                        } else {
+                            full_workspace_width
+                        };
                         let (code_split_min, code_split_max) =
                             code_agent_split_bounds(workspace_width);
                         let code_split_w = self
@@ -2336,13 +2363,20 @@ impl Render for AioApp {
                             self.inspector_seam_hovered && self.resizing.is_none();
 
                         div()
-                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
                             .overflow_hidden()
                             .flex()
-                            .child(self.render_activity_rail(cx))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .child(self.render_activity_rail(cx))
                             .child(
                                 div()
                                     .flex_1()
@@ -2554,12 +2588,16 @@ impl Render for AioApp {
                                         ),
                                 )
                             })
+                            )
+                            .when(self.bot_dock_open, |d| {
+                                d.child(self.render_bot_dock_resize_handle(cx))
+                                    .child(self.render_bot_dock(bot_dock_w, cx))
+                            })
                     })
             .when(self.domain.has_status_bar(), |d| d.child(self.render_status_bar(window, cx)))
             .when_some(self.sidebar_context_menu.clone(), |d, menu| {
                 d.child(self.render_sidebar_context_menu(menu, cx))
             })
-            .child(self.render_bot_dock(window, cx))
             .when(self.active_modal.is_some(), |d| {
                 d.child(self.render_active_modal(cx))
             })

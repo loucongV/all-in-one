@@ -75,6 +75,12 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Global,
+        title: "展开 / 收起总控管家",
+        description: "在任意工作域右侧停靠打开跨项目总控管家面板，并与微信对话双向同步",
+        keys: &["Ctrl+Shift+B"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Global,
         title: "知识库快捷调用",
         description: "随时秒搜密码、常用命令、笔记与链接，直输终端或脱敏引用给 AI",
         keys: &["Ctrl+Shift+K"],

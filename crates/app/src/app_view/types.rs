@@ -106,6 +106,7 @@ pub enum ResizeTarget {
     Inspector,
     Terminal,
     CodeAgentSplit,
+    BotDock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
