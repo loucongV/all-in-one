@@ -2,7 +2,7 @@
 //! single-user whitelist status, session target sync, and live remote activity log.
 
 use aio_workbench::{
-    QrMatrix, RemoteConnectionState, RemoteControlMode, RemoteDirection, WeixinRemoteSnapshot,
+    QrMatrix, RemoteConnectionState, RemoteDirection, WeixinRemoteSnapshot,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -444,144 +444,57 @@ impl AioApp {
 
             RemoteConnectionState::Connected
             | RemoteConnectionState::Paused
-            | RemoteConnectionState::Connecting => {
-                let target_project_name = snap
-                    .active_project_id
-                    .as_deref()
-                    .and_then(|pid| self.service.get_project(pid))
-                    .map(|p| format!("{} ({})", p.name, p.env.label()))
-                    .unwrap_or_else(|| "自动跟随首个项目".to_owned());
-                let target_session_name = snap
-                    .active_session_id
-                    .as_deref()
-                    .and_then(|sid| self.service.session_snapshot(sid))
-                    .map(|s| format!("{} · {}", s.record.title, s.record.agent_kind.name()))
-                    .unwrap_or_else(|| "自动匹配或新建会话".to_owned());
-                let desktop_has_target = self.selected_project_id.is_some();
-
-                let mode_switcher = div()
-                    .p(px(2.0))
-                    .rounded_lg()
-                    .bg(c(BG_CANVAS))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .children(
-                        [
-                            (RemoteControlMode::Orchestrator, "总控 Bot"),
-                            (RemoteControlMode::DirectSession, "直通会话"),
-                        ]
-                        .into_iter()
-                        .map(|(m, label)| {
-                            let active = snap.mode == m;
-                            div()
-                                .id(SharedString::from(format!("weixin-mode-{m:?}")))
-                                .px_2p5()
-                                .py(px(3.5))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(if active { c(BG_CARD) } else { c(BG_CANVAS) })
-                                .when(!active, |s| s.hover(|h| h.bg(c(BG_HOVER))))
-                                .text_size(fs(11.5))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(c(if active {
-                                    TEXT_PRIMARY
-                                } else {
-                                    TEXT_MUTED
-                                }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Err(err) = this.service.set_weixin_remote_mode(m) {
-                                        this.show_toast(format!("切换模式失败：{err}"), cx);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(label)
-                        }),
-                    )
-                    .into_any_element();
-
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(remote_meta_row(
-                        "交互模式",
-                        match snap.mode {
-                            RemoteControlMode::Orchestrator => {
-                                "总控管家 Bot（支持语音跨项目调度与长回复摘要）".to_owned()
-                            }
-                            RemoteControlMode::DirectSession => {
-                                "直通当前会话（零中转延迟，直接发给焦点会话）".to_owned()
-                            }
-                        },
-                        Some("微信内也可随时发「专注模式」或「回总控」切换".to_owned()),
-                        mode_switcher,
-                    ))
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
-                    .child(remote_meta_row(
-                        "已绑定微信账号",
-                        snap.user_id_masked
-                            .clone()
-                            .unwrap_or_else(|| "已绑定".to_owned()),
-                        Some("仅允许该账号发送远程指令".to_owned()),
-                        div().into_any_element(),
-                    ))
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
-                    .child(remote_meta_row(
-                        "默认路由目标",
-                        format!("{target_project_name} / {target_session_name}"),
-                        Some("也可在微信中通过 /use、/session、/new 随时切换".to_owned()),
-                        if desktop_has_target {
-                            compact_button("weixin-sync-desktop-target")
-                                .label("同步为当前会话")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.service.set_weixin_remote_target(
-                                        this.selected_project_id.clone(),
-                                        this.selected_session_id.clone(),
-                                    );
-                                    this.show_toast("已将微信默认目标同步为当前桌面会话", cx);
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        },
-                    ))
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
-                    .child(remote_meta_row(
-                        "凭据与通信安全",
-                        "iLink HTTPS 长轮询 · 系统凭据库加密保管".to_owned(),
-                        Some("24 小时无互动后在微信先发一句即可恢复上下文".to_owned()),
-                        compact_ghost_button("weixin-rebind-bound")
-                            .label("重新扫码")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.service.start_weixin_qr_bind();
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    ))
-                    .into_any_element()
-            }
+            | RemoteConnectionState::Connecting => div()
+                .flex()
+                .flex_col()
+                .child(remote_meta_row(
+                    "已绑定微信账号",
+                    snap.user_id_masked
+                        .clone()
+                        .unwrap_or_else(|| "已绑定".to_owned()),
+                    Some("仅允许该账号发送远程指令，所有消息直通持久化 Bot 总助会话".to_owned()),
+                    div().into_any_element(),
+                ))
+                .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                .child(remote_meta_row(
+                    "Bot 默认空间",
+                    snap.bot_workspace_dir.clone(),
+                    Some("Bot 可在专属空间读写 MEMORY.md / NOTES.md，并通过专属 MCP 调度项目与知识库".to_owned()),
+                    compact_button("weixin-open-bot-workspace")
+                        .icon(IconName::FolderOpen)
+                        .label("打开空间")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_bot_workspace_in_code(window, cx);
+                        }))
+                        .into_any_element(),
+                ))
+                .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
+                .child(remote_meta_row(
+                    "凭据与通信安全",
+                    "iLink HTTPS 长轮询 · 系统凭据库加密保管".to_owned(),
+                    Some("24 小时无互动后在微信先发一句即可恢复上下文".to_owned()),
+                    compact_ghost_button("weixin-rebind-bound")
+                        .label("重新扫码")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.service.start_weixin_qr_bind();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ))
+                .into_any_element(),
         }
     }
 
     fn render_remote_commands_card(&self, mono_font: SharedString) -> impl IntoElement {
         let commands = [
-            ("🎙️ 直接说语音", "「看下几个项目都在跑啥 / 有没待审批」"),
-            ("🎙️ 语音跨项目派活", "「给 finance 用 Codex 开会话查报错」"),
-            ("🎙️ 语音追问进度", "「刚才那个改了啥文件，总结给我」"),
-            ("看全文 / 最近", "长回复自动提炼摘要，发「看全文」看原文"),
-            ("项目 / 会话 / 模型", "发列表后直接回数字秒切（无需敲 /）"),
-            ("@项目名 任务", "文字版跨项目一键派活"),
-            ("专注模式 / 回总控", "切换直通单会话或总控 Bot 调度"),
-            ("改动 / 状态 / 停止", "查看 Git 变更、状态或中止运行中任务"),
-            ("1 / 允许 / 拒绝", "审批回复（语音放行/中止自动二次确认）"),
-            ("帮助 / ?", "在微信内随时查看完整指令卡片"),
+            ("🎙️ 直接语音 / 文字", "与桌面端同一个持久化 Bot 会话实时双向同步"),
+            ("🎙️ 跨项目调度", "「看下各项目进度」「给 finance 开会话查报错」"),
+            ("🎙️ 知识库 & 记录", "「查下知识库里的发布文档」「往待办记一条评审」"),
+            ("状态", "秒看全部开发项目、活跃会话与待审批列表"),
+            ("允许 / 拒绝 / 1 / 2", "一键处理 Bot 空间或任意子会话的待审批请求"),
+            ("看全文", "长回复自动折叠摘要，回复「看全文」查看原文"),
+            ("新对话", "归档当前 Bot 对话并开启一轮干净会话（保留空间文件）"),
+            ("帮助 / ?", "在微信内随时查看快捷指令说明"),
         ];
 
         div()

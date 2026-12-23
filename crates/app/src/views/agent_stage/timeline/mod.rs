@@ -76,10 +76,19 @@ pub(super) fn build_timeline_blocks(
     blocks
 }
 
+/// Identifies which virtualized conversation list owns a rendered timeline block so the main
+/// Agent stage and the right-side persistent Bot drawer can render side-by-side independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimelineSlot {
+    Main,
+    Bot,
+}
+
 /// Shared context passed while rendering a virtualized timeline block so click handlers
 /// can re-measure only the affected block without resetting the list's scroll anchor.
 #[derive(Clone, Copy)]
-pub(super) struct TimelineBlockContext<'a> {
+pub(crate) struct TimelineBlockContext<'a> {
+    pub slot: TimelineSlot,
     pub block_ix: usize,
     pub session_id: &'a str,
     pub cwd: &'a str,
@@ -92,6 +101,7 @@ impl AioApp {
     /// replies provisional until background parsing completes instead of caching a 0px height.
     fn cached_timeline_text_view(
         &self,
+        slot: TimelineSlot,
         block_ix: usize,
         key: String,
         is_markdown: bool,
@@ -99,7 +109,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> Entity<TextViewState> {
         {
-            let mut map = self.timeline_text_views.borrow_mut();
+            let mut map = self.timeline_text_views_for(slot).borrow_mut();
             if let Some(entry) = map.get_mut(&block_ix)
                 && entry.key == key
             {
@@ -129,18 +139,18 @@ impl AioApp {
             let parsing = tv.read(cx).is_parsing();
             if was_parsing_obs.replace(parsing) && !parsing {
                 let matches_slot = this
-                    .timeline_text_views
+                    .timeline_text_views_for(slot)
                     .borrow()
                     .get(&block_ix)
                     .is_some_and(|e| e.state.entity_id() == tv.entity_id());
-                if matches_slot && block_ix < this.timeline_list_state.item_count() {
-                    this.timeline_list_state
-                        .remeasure_items(block_ix..block_ix + 1);
+                let list_state = this.timeline_list_state_for(slot);
+                if matches_slot && block_ix < list_state.item_count() {
+                    list_state.remeasure_items(block_ix..block_ix + 1);
                     cx.notify();
                 }
             }
         });
-        self.timeline_text_views.borrow_mut().insert(
+        self.timeline_text_views_for(slot).borrow_mut().insert(
             block_ix,
             CachedTimelineTextView {
                 key,
@@ -162,6 +172,7 @@ impl AioApp {
         is_streaming: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let slot = rctx.slot;
         let block_ix = rctx.block_ix;
         let session_id = rctx.session_id;
         let cwd = rctx.cwd;
@@ -218,6 +229,7 @@ impl AioApp {
                         })
                         .when(!text.is_empty(), |d| {
                             let tv_state = self.cached_timeline_text_view(
+                                slot,
                                 block_ix,
                                 format!("user-msg-{session_id}-{idx}"),
                                 false,
@@ -309,9 +321,9 @@ impl AioApp {
                                 if !this.expanded_thoughts.remove(&toggle_key) {
                                     this.expanded_thoughts.insert(toggle_key.clone());
                                 }
-                                this.timeline_list_state.pause_following_tail();
-                                this.timeline_list_state
-                                    .remeasure_items(block_ix..block_ix + 1);
+                                let list_state = this.timeline_list_state_for(slot);
+                                list_state.pause_following_tail();
+                                list_state.remeasure_items(block_ix..block_ix + 1);
                                 cx.notify();
                             }))
                             .child(
@@ -469,6 +481,7 @@ impl AioApp {
                     })
                     .when(!markdown_body.trim().is_empty(), |d| {
                         let tv_state = self.cached_timeline_text_view(
+                            slot,
                             block_ix,
                             format!("md-{session_id}-{idx}"),
                             true,
@@ -1134,7 +1147,7 @@ impl AioApp {
             }
 
             TimelineItem::ToolCall(tc) => {
-                self.render_tool_card(block_ix, idx, tc, cwd, cx)
+                self.render_tool_card(slot, block_ix, idx, tc, cwd, cx)
                     .into_any_element()
             }
 
@@ -1245,12 +1258,14 @@ impl AioApp {
                                     } else {
                                         button.success()
                                     };
+                                    let perm_sid = session_id.to_owned();
                                     button
                                         .max_w_full()
                                         .label(opt.name.clone())
                                         .tooltip(opt.name.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.respond_permission(
+                                            this.respond_permission_for_session(
+                                                &perm_sid,
                                                 req_id_btn.clone(),
                                                 opt_id.clone(),
                                                 cx,
@@ -1378,7 +1393,7 @@ impl AioApp {
     /// Groups consecutive thought/tool activity items and auto-collapses any completed
     /// multi-step activity prefix (`>= 2` items, including alternating thought + tool calls)
     /// into a single expandable summary row, while keeping any currently running step visible.
-    pub(super) fn render_timeline_block(
+    pub(crate) fn render_timeline_block(
         &self,
         rctx: TimelineBlockContext<'_>,
         timeline: &[TimelineItem],
@@ -1454,6 +1469,7 @@ impl AioApp {
         items: &[TimelineItem],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let slot = rctx.slot;
         let block_ix = rctx.block_ix;
         let group_key = format!("activity-grp-{}-{start_idx}", rctx.session_id);
         let expanded = self.expanded_tool_groups.contains(&group_key);
@@ -1482,9 +1498,9 @@ impl AioApp {
                         if !this.expanded_tool_groups.remove(&toggle_key) {
                             this.expanded_tool_groups.insert(toggle_key.clone());
                         }
-                        this.timeline_list_state.pause_following_tail();
-                        this.timeline_list_state
-                            .remeasure_items(block_ix..block_ix + 1);
+                        let list_state = this.timeline_list_state_for(slot);
+                        list_state.pause_following_tail();
+                        list_state.remeasure_items(block_ix..block_ix + 1);
                         cx.notify();
                     }))
                     .child(

@@ -258,7 +258,34 @@ impl ExecutionEnv {
 
     /// Spawns a long-lived child process with piped stdio (used for ACP JSON-RPC).
     pub fn spawn_stdio(&self, program: &str, args: &[&str], cwd: &str) -> Result<ProcessHandle> {
+        self.spawn_stdio_with_env(program, args, cwd, &[])
+    }
+
+    /// Spawns a long-lived child process with piped stdio and extra environment variables.
+    /// In WSL environments, appends variable names to `WSLENV` so they cross into the Linux guest.
+    pub fn spawn_stdio_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Result<ProcessHandle> {
         let mut cmd = self.build_command(program, args, Some(cwd));
+        if !extra_env.is_empty() {
+            for &(k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            if self.is_wsl() {
+                let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
+                for &(k, _) in extra_env {
+                    if !wslenv.is_empty() && !wslenv.ends_with(':') {
+                        wslenv.push(':');
+                    }
+                    wslenv.push_str(k);
+                }
+                cmd.env("WSLENV", wslenv);
+            }
+        }
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());

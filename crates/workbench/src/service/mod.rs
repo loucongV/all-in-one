@@ -83,7 +83,7 @@ pub struct WorkbenchService {
     pub(crate) repo: WorkbenchRepo,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) events_tx: broadcast::Sender<WorkbenchEvent>,
-    projects: RwLock<Vec<ProjectRecord>>,
+    pub(crate) projects: RwLock<Vec<ProjectRecord>>,
     pub(crate) sessions: RwLock<HashMap<String, SessionViewSnapshot>>,
     agent_threads: RwLock<HashMap<String, HashMap<AgentKind, crate::AgentThreadState>>>,
     pub(crate) session_ref_summaries: RwLock<HashMap<String, crate::CachedSessionSummary>>,
@@ -93,7 +93,7 @@ pub struct WorkbenchService {
     vault_secrets: OsSecretStore,
     pub(crate) remote: crate::remote::RemoteBridge,
     hosts_cache: RwLock<Option<Vec<aio_platform::ssh::Host>>>,
-    persisted_timeline_revisions: std::sync::Mutex<HashMap<String, u64>>,
+    pub(crate) persisted_timeline_revisions: std::sync::Mutex<HashMap<String, u64>>,
     pending_timeline_persists: std::sync::Mutex<HashSet<String>>,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
@@ -122,8 +122,7 @@ impl WorkbenchService {
         };
         let repo = WorkbenchRepo::new(db);
         let remote_cfg = repo.load_weixin_remote_config();
-        let remote_msgs = repo.load_remote_bot_messages();
-        let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg, remote_msgs);
+        let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg);
         let recovered = repo.recover_stale_running_sessions()?;
         if recovered > 0 {
             tracing::info!(
@@ -265,7 +264,7 @@ impl WorkbenchService {
             .read()
             .expect("projects lock")
             .iter()
-            .filter(|p| p.id != crate::wiki::WIKI_PROJECT_ID)
+            .filter(|p| !crate::remote::is_internal_project_id(&p.id))
             .cloned()
             .collect()
     }
@@ -356,7 +355,7 @@ impl WorkbenchService {
             .values()
             .filter(|s| match project_id {
                 Some(pid) => s.record.project_id == pid,
-                None => s.record.project_id != crate::wiki::WIKI_PROJECT_ID,
+                None => !crate::remote::is_internal_project_id(&s.record.project_id),
             })
             .map(|s| s.record.clone())
             .collect();
@@ -731,11 +730,11 @@ impl WorkbenchService {
         let binary = self.binary(kind, &project.env).await?;
         tokio::time::timeout(
             std::time::Duration::from_secs(45),
-            self.provider(kind).list_sessions(Target {
-                env: &project.env,
-                binary: &binary,
-                cwd: &project.root_path,
-            }),
+            self.provider(kind).list_sessions(Target::new(
+                &project.env,
+                &binary,
+                &project.root_path,
+            )),
         )
         .await
         .context("历史会话查询超时")?
@@ -854,14 +853,19 @@ impl WorkbenchService {
         let project = self.get_project(&record.project_id).context("项目不存在")?;
         let kind = record.agent_kind;
         let binary = self.binary(kind, &project.env).await?;
-        let Connection { client, mut events } = self
-            .provider(kind)
-            .connect(Target {
-                env: &project.env,
-                binary: &binary,
-                cwd: &record.cwd,
-            })
-            .await?;
+        let injected_mcp = if record.project_id == crate::remote::BOT_PROJECT_ID {
+            vec![
+                self.remote
+                    .mcp_hub
+                    .injection_for_env(&project.env, self)
+                    .await?,
+            ]
+        } else {
+            Vec::new()
+        };
+        let target = Target::new(&project.env, &binary, &record.cwd)
+            .with_mcp_servers(&injected_mcp);
+        let Connection { client, mut events } = self.provider(kind).connect(target).await?;
         let config = client
             .start(&record.cwd, record.native_session_id.as_deref())
             .await?;
@@ -1622,7 +1626,11 @@ impl WorkbenchService {
         });
     }
 
-    fn mutate_session(&self, session_id: &str, f: impl FnOnce(&mut SessionViewSnapshot)) {
+    pub(crate) fn mutate_session(
+        &self,
+        session_id: &str,
+        f: impl FnOnce(&mut SessionViewSnapshot),
+    ) {
         let mut updated = false;
         let mut sidebar_changed = false;
         {
@@ -1670,7 +1678,7 @@ impl WorkbenchService {
     }
 
     /// Persists only `sessions` metadata row without touching `session_events`.
-    fn persist_session_record(&self, session_id: &str) {
+    pub(crate) fn persist_session_record(&self, session_id: &str) {
         if let Some(record) = self.session_record(session_id)
             && let Err(err) = self.repo.upsert_session(&record)
         {

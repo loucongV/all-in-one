@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui_component::text::TextView;
 
+use super::timeline::TimelineSlot;
 use super::{plain_text_to_html, single_line_preview};
 use crate::app_view::AioApp;
 use crate::theme::{
@@ -16,6 +17,7 @@ use crate::theme::{
 impl AioApp {
     pub(super) fn render_tool_card(
         &self,
+        slot: TimelineSlot,
         block_ix: usize,
         idx: usize,
         tc: &ToolCallState,
@@ -80,9 +82,9 @@ impl AioApp {
                         if !this.expanded_tools.remove(&toggle_key) {
                             this.expanded_tools.insert(toggle_key.clone());
                         }
-                        this.timeline_list_state.pause_following_tail();
-                        this.timeline_list_state
-                            .remeasure_items(block_ix..block_ix + 1);
+                        let list_state = this.timeline_list_state_for(slot);
+                        list_state.pause_following_tail();
+                        list_state.remeasure_items(block_ix..block_ix + 1);
                         cx.notify();
                     }))
                     .child(

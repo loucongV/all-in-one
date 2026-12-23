@@ -1,6 +1,6 @@
-//! Command parser, approval formatter, and UTF-8-safe WeChat message chunking for
-//! remote control channels. Kept pure and UI-agnostic so future channels (WeCom, Feishu,
-//! Telegram) can reuse the exact same routing grammar.
+//! Approval prompt formatter and UTF-8-safe WeChat message chunking.
+
+#![allow(dead_code)]
 
 use aio_agent::{AgentKind, PermissionRequest};
 

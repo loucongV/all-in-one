@@ -1,10 +1,11 @@
-//! AIO Chief-of-Staff Orchestrator Bot:
-//! - Builds compact L0 workspace/session indexes so the Bot understands all projects, sessions,
-//!   running states, and pending permissions without blowing up context.
-//! - Reads L1 summaries (reusing `session_ref_summaries` cache) and L2 raw recent turns on demand.
-//! - Parses strict JSON action plans emitted by the Orchestrator model so side effects are
-//!   validated and executed exclusively by Rust (`WorkbenchService`).
-//! - Summarizes long child-session replies into mobile-friendly WeChat briefs.
+//! AIO Bot Workspace & Session Index Formatters:
+//! - Builds compact L0 workspace/session indexes returned by the `aio_list_workspaces` MCP tool
+//!   and WeChat `状态` shortcut.
+//! - Reads L1 summaries (reusing `session_ref_summaries` cache) and L2 raw recent turns on demand
+//!   for `aio_inspect_session`.
+//! - Provides UTF-8 safe excerpt helpers for mobile WeChat previews.
+
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 

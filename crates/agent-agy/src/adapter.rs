@@ -124,8 +124,13 @@ impl AgentProvider for Agy {
     }
 
     async fn connect(&self, target: Target<'_>) -> Result<Connection> {
-        let (client, _, events) =
-            AgyAcpClient::connect(target.env, target.binary, target.cwd).await?;
+        let (client, _, events) = AgyAcpClient::connect_with_mcp(
+            target.env,
+            target.binary,
+            target.cwd,
+            target.mcp_servers,
+        )
+        .await?;
         Ok(Connection { client, events })
     }
 

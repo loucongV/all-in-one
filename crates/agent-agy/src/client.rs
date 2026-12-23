@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
+use aio_agent::McpServerInjection;
 use aio_agent::stdio_rpc::StdioProcess;
 use aio_platform::ExecutionEnv;
 use anyhow::{Context, Result, anyhow, bail};
@@ -51,6 +52,7 @@ pub struct AgyAcpClient {
     turn_saw_output: Arc<AtomicBool>,
     active_prompts: Arc<AtomicUsize>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
+    mcp_servers: Vec<McpServerInjection>,
 }
 
 impl AgyAcpClient {
@@ -58,6 +60,15 @@ impl AgyAcpClient {
         env: &ExecutionEnv,
         agy_bin: &str,
         cwd: &str,
+    ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
+        Self::connect_with_mcp(env, agy_bin, cwd, &[]).await
+    }
+
+    pub async fn connect_with_mcp(
+        env: &ExecutionEnv,
+        agy_bin: &str,
+        cwd: &str,
+        mcp_servers: &[McpServerInjection],
     ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
         let (process, mut lines) = StdioProcess::spawn(env, agy_bin, &["acp", "--stdio"], cwd)?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -156,6 +167,7 @@ impl AgyAcpClient {
             turn_saw_output,
             active_prompts: Arc::new(AtomicUsize::new(0)),
             event_tx,
+            mcp_servers: mcp_servers.to_vec(),
         });
 
         let init = client.initialize().await?;
@@ -224,13 +236,32 @@ impl AgyAcpClient {
         })
     }
 
+    fn mcp_servers_payload(&self) -> Vec<Value> {
+        self.mcp_servers
+            .iter()
+            .map(|srv| {
+                json!({
+                    "type": "http",
+                    "name": srv.name,
+                    "url": srv.url,
+                    "headers": [
+                        {
+                            "name": "Authorization",
+                            "value": format!("Bearer {}", srv.bearer_token),
+                        }
+                    ]
+                })
+            })
+            .collect()
+    }
+
     pub async fn new_session(&self, cwd: &str) -> Result<SessionStartResult> {
         let res = self
             .call(
                 "session/new",
                 json!({
                     "cwd": cwd,
-                    "mcpServers": [],
+                    "mcpServers": self.mcp_servers_payload(),
                 }),
             )
             .await?;
@@ -261,7 +292,7 @@ impl AgyAcpClient {
                 json!({
                     "sessionId": session_id,
                     "cwd": cwd,
-                    "mcpServers": [],
+                    "mcpServers": self.mcp_servers_payload(),
                 }),
             )
             .await?;

@@ -345,6 +345,7 @@ dependencies = [
  "aio-agent",
  "aio-agent-agy",
  "aio-agent-codex",
+ "aio-db",
  "aio-platform",
  "aio-terminal",
  "anyhow",

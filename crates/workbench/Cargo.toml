@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 aio-agent.workspace = true
+aio-db.workspace = true
 aio-platform.workspace = true
 aio-terminal.workspace = true
 anyhow.workspace = true

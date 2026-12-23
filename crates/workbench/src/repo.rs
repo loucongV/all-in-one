@@ -14,7 +14,6 @@ const SSH_HOSTS_KEY: &str = "workbench.ssh_hosts";
 const UI_PREFS_KEY: &str = "workbench.ui_prefs";
 const VAULT_ENTRIES_KEY: &str = "workbench.vault_entries";
 const REMOTE_WEIXIN_CONFIG_KEY: &str = "workbench.remote_weixin";
-const REMOTE_BOT_MESSAGES_KEY: &str = "workbench.remote_bot_messages";
 
 pub struct WorkbenchRepo {
     db: Database,
@@ -409,21 +408,6 @@ impl WorkbenchRepo {
     ) -> Result<()> {
         let json = serde_json::to_string(cfg)?;
         self.db.set_kv(REMOTE_WEIXIN_CONFIG_KEY, &json)
-    }
-
-    pub fn load_remote_bot_messages(&self) -> Vec<crate::remote::BotChatMessage> {
-        match self.db.get_kv(REMOTE_BOT_MESSAGES_KEY) {
-            Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn save_remote_bot_messages(
-        &self,
-        messages: &[crate::remote::BotChatMessage],
-    ) -> Result<()> {
-        let json = serde_json::to_string(messages)?;
-        self.db.set_kv(REMOTE_BOT_MESSAGES_KEY, &json)
     }
 
     pub fn load_session_agent_threads(

@@ -1,14 +1,14 @@
 pub(crate) mod composer;
 mod mentions;
 mod split_pane;
-mod timeline;
+pub(crate) mod timeline;
 mod tools;
 
 pub use mentions::{
     AtMentionSuggestion, DbMentionTarget, PendingContextRef, build_at_mention_suggestions,
     format_database_for_agent, format_host_for_agent,
 };
-pub(crate) use timeline::{InteractiveChoicePrompt, TimelineBlock};
+pub(crate) use timeline::{InteractiveChoicePrompt, TimelineBlock, TimelineSlot};
 
 use std::rc::Rc;
 
@@ -226,6 +226,61 @@ impl AioApp {
             )
     }
 
+    /// Synchronizes a virtualized timeline list (`Main` or `Bot`) incrementally on
+    /// `(session_id, timeline_revision, is_running)` so hover/typing frames stay O(1).
+    pub(crate) fn sync_timeline_list_for(
+        &self,
+        slot: TimelineSlot,
+        snap: &SessionViewSnapshot,
+        is_running: bool,
+    ) -> (Rc<Vec<TimelineBlock>>, Option<String>) {
+        let list_state = self.timeline_list_state_for(slot);
+        let text_views = self.timeline_text_views_for(slot);
+        let mut sync = self.timeline_list_sync_for(slot).borrow_mut();
+        let unchanged = sync.session_id == snap.record.id
+            && sync.timeline_revision == snap.timeline_revision
+            && sync.is_running == is_running
+            && (!sync.blocks.is_empty() || snap.timeline.is_empty());
+        if unchanged {
+            return (Rc::clone(&sync.blocks), sync.running_status_text.clone());
+        }
+        let running_text = derive_running_status_text(snap.record.status, &snap.timeline);
+        let new_blocks = Rc::new(build_timeline_blocks(&snap.timeline, is_running));
+        let block_fingerprints: Vec<u64> = new_blocks
+            .iter()
+            .map(|b| fingerprint_timeline_block(b, &snap.timeline))
+            .collect();
+        let block_count = new_blocks.len();
+        if sync.session_id != snap.record.id {
+            text_views.borrow_mut().clear();
+            list_state.reset_with_uniform_height(block_count, px(TIMELINE_ESTIMATED_BLOCK_HEIGHT));
+            list_state.set_follow_mode(FollowMode::Tail);
+            list_state.scroll_to_end();
+            sync.session_id = snap.record.id.clone();
+            sync.block_fingerprints = block_fingerprints;
+        } else {
+            let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
+            if let Some((range, count)) = diff.splice {
+                if count == 0 {
+                    let mut tvs = text_views.borrow_mut();
+                    tvs.retain(|&ix, _| ix < range.start);
+                }
+                list_state.splice(range, count);
+            }
+            if let Some(range) = diff.remeasure {
+                list_state.remeasure_items(range);
+            }
+            if sync.block_fingerprints != block_fingerprints {
+                sync.block_fingerprints = block_fingerprints;
+            }
+        }
+        sync.timeline_revision = snap.timeline_revision;
+        sync.is_running = is_running;
+        sync.blocks = Rc::clone(&new_blocks);
+        sync.running_status_text = running_text.clone();
+        (new_blocks, running_text)
+    }
+
     fn render_active_session(
         &self,
         snap: SessionViewSnapshot,
@@ -283,57 +338,8 @@ impl AioApp {
             }
         };
 
-        // Gate block splitting, fingerprinting, and running-status derivation on
-        // `(session_id, timeline_revision, is_running)` so hover/typing frames are O(1).
-        let (blocks, running_status_text) = {
-            let mut sync = self.timeline_list_sync.borrow_mut();
-            let unchanged = sync.session_id == snap.record.id
-                && sync.timeline_revision == snap.timeline_revision
-                && sync.is_running == is_running
-                && (!sync.blocks.is_empty() || snap.timeline.is_empty());
-            if unchanged {
-                (Rc::clone(&sync.blocks), sync.running_status_text.clone())
-            } else {
-                let running_text = derive_running_status_text(snap.record.status, &snap.timeline);
-                let new_blocks = Rc::new(build_timeline_blocks(&snap.timeline, is_running));
-                let block_fingerprints: Vec<u64> = new_blocks
-                    .iter()
-                    .map(|b| fingerprint_timeline_block(b, &snap.timeline))
-                    .collect();
-                let block_count = new_blocks.len();
-                if sync.session_id != snap.record.id {
-                    self.timeline_text_views.borrow_mut().clear();
-                    self.timeline_list_state.reset_with_uniform_height(
-                        block_count,
-                        px(TIMELINE_ESTIMATED_BLOCK_HEIGHT),
-                    );
-                    self.timeline_list_state.set_follow_mode(FollowMode::Tail);
-                    self.timeline_list_state.scroll_to_end();
-                    sync.session_id = snap.record.id.clone();
-                    sync.block_fingerprints = block_fingerprints;
-                } else {
-                    let diff = diff_timeline_blocks(&sync.block_fingerprints, &block_fingerprints);
-                    if let Some((range, count)) = diff.splice {
-                        if count == 0 {
-                            let mut tvs = self.timeline_text_views.borrow_mut();
-                            tvs.retain(|&ix, _| ix < range.start);
-                        }
-                        self.timeline_list_state.splice(range, count);
-                    }
-                    if let Some(range) = diff.remeasure {
-                        self.timeline_list_state.remeasure_items(range);
-                    }
-                    if sync.block_fingerprints != block_fingerprints {
-                        sync.block_fingerprints = block_fingerprints;
-                    }
-                }
-                sync.timeline_revision = snap.timeline_revision;
-                sync.is_running = is_running;
-                sync.blocks = Rc::clone(&new_blocks);
-                sync.running_status_text = running_text.clone();
-                (new_blocks, running_text)
-            }
-        };
+        let (blocks, running_status_text) =
+            self.sync_timeline_list_for(TimelineSlot::Main, &snap, is_running);
 
         let snap_rc = Rc::new(snap);
         let app_entity = cx.entity();
@@ -898,6 +904,7 @@ impl AioApp {
                             let content = app_entity.update(cx, |this, cx| {
                                 this.render_timeline_block(
                                     timeline::TimelineBlockContext {
+                                        slot: TimelineSlot::Main,
                                         block_ix: ix,
                                         session_id: &snap_ref.record.id,
                                         cwd: &snap_ref.record.cwd,

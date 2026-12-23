@@ -84,13 +84,37 @@ impl AgentReport {
     }
 }
 
+/// Per-session HTTP MCP server descriptor injected exclusively into privileged internal sessions
+/// (such as AIO's global Bot) without touching any user-global or project MCP config files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerInjection {
+    pub name: String,
+    pub url: String,
+    pub bearer_token: String,
+}
+
 pub struct Target<'a> {
     pub env: &'a ExecutionEnv,
     pub binary: &'a str,
     pub cwd: &'a str,
+    pub mcp_servers: &'a [McpServerInjection],
 }
 
-impl Target<'_> {
+impl<'a> Target<'a> {
+    pub fn new(env: &'a ExecutionEnv, binary: &'a str, cwd: &'a str) -> Self {
+        Self {
+            env,
+            binary,
+            cwd,
+            mcp_servers: &[],
+        }
+    }
+
+    pub fn with_mcp_servers(mut self, mcp_servers: &'a [McpServerInjection]) -> Self {
+        self.mcp_servers = mcp_servers;
+        self
+    }
+
     pub async fn home(&self) -> Result<String> {
         self.env.home_directory().await
     }

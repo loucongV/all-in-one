@@ -387,11 +387,7 @@ impl AioApp {
                     let mut report = aio_agent::AgentReport::default();
                     report.health.binary_path = Some(bin.clone());
                     report.health.installed = true;
-                    let target = Target {
-                        env: &env,
-                        binary: &bin,
-                        cwd: &cwd,
-                    };
+                    let target = Target::new(&env, &bin, &cwd);
                     let _ = tokio::time::timeout(
                         Duration::from_secs(30),
                         service.provider(kind).probe(target, &mut report),

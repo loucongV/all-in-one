@@ -401,14 +401,16 @@ impl AioApp {
         }
     }
 
-    pub fn respond_permission(
+    pub fn respond_permission_for_session(
         &mut self,
+        session_id: &str,
         request_id: RpcId,
         option_id: String,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sid) = &self.selected_session_id
-            && let Err(err) = self.service.respond_permission(sid, request_id, &option_id)
+        if let Err(err) = self
+            .service
+            .respond_permission(session_id, request_id, &option_id)
         {
             self.banner_message = Some(format!("发送审批结果失败: {err}"));
             cx.notify();

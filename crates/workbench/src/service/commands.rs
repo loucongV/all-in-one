@@ -44,11 +44,7 @@ impl WorkbenchService {
         let binary = self.binary(record.agent_kind, &project.env).await?;
         let connection = self
             .provider(record.agent_kind)
-            .connect(Target {
-                env: &project.env,
-                binary: &binary,
-                cwd: &record.cwd,
-            })
+            .connect(Target::new(&project.env, &binary, &record.cwd))
             .await?;
         Ok(connection.client)
     }

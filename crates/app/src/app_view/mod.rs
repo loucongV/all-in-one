@@ -25,8 +25,8 @@ use aio_agent::{AgentKind, AgentReport, NativeSessionSummary};
 use aio_platform::ExecutionEnv;
 use aio_platform::worktree::{ChangedFile, RepoKind};
 use aio_workbench::{
-    PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, VaultEntry, WIKI_PROJECT_ID,
-    WikiAiTaskKind, WorkbenchEvent, WorkbenchService,
+    BOT_PROJECT_ID, PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, VaultEntry,
+    WIKI_PROJECT_ID, WikiAiTaskKind, WorkbenchEvent, WorkbenchService,
 };
 use gpui::{
     AppContext, ClipboardEntry, ClipboardItem, Context, Entity, FollowMode, InteractiveElement,
@@ -88,9 +88,13 @@ pub struct AioApp {
     pub feedback_input: Entity<InputState>,
     pub bot_dock_open: bool,
     pub bot_dock_width: f32,
+    pub bot_session_id: Option<String>,
     pub bot_dock_input: Entity<TextareaState>,
-    pub bot_dock_scroll: gpui::ScrollHandle,
-    pub bot_dock_seen_count: usize,
+    pub bot_timeline_list_state: ListState,
+    pub bot_timeline_list_sync: std::cell::RefCell<TimelineListSync>,
+    pub bot_timeline_text_views:
+        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
+    pub bot_dock_seen_timeline_len: usize,
     pub command_busy: HashSet<String>,
     pub side_parents: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
@@ -404,7 +408,7 @@ impl AioApp {
             TextareaState::new(window, cx)
                 .auto_grow(2, 6)
                 .submit_on_enter(true)
-                .placeholder("向总控管家提问、跨项目派活或查进度… (Enter 发送 · Shift+Enter 换行)")
+                .placeholder("向 Bot 提问、记待办、查知识库或跨项目派活… (Enter 发送 · Shift+Enter 换行)")
         });
 
         let sub_composer = cx.subscribe_in(
@@ -714,11 +718,16 @@ impl AioApp {
                             }
                         }
                         if app.bot_dock_open {
-                            let new_len = app.service.weixin_remote_snapshot().messages.len();
-                            if new_len != app.bot_dock_seen_count {
-                                app.bot_dock_seen_count = new_len;
-                                app.bot_dock_scroll.scroll_to_bottom();
-                            }
+                            app.sync_bot_dock_seen();
+                        }
+                        if app.bot_session_id.is_none()
+                            && let Some(rec) = app
+                                .service
+                                .list_sessions(Some(BOT_PROJECT_ID))
+                                .into_iter()
+                                .find(|s| !s.archived)
+                        {
+                            app.bot_session_id = Some(rec.id);
                         }
                         cx.notify();
                     });
@@ -765,6 +774,22 @@ impl AioApp {
             state
         };
 
+        let bot_timeline_text_views: std::rc::Rc<
+            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+        let bot_timeline_list_state = {
+            let state = ListState::new(0, ListAlignment::Top, px(1200.0));
+            state.set_follow_mode(FollowMode::Tail);
+            let tv_ready = std::rc::Rc::clone(&bot_timeline_text_views);
+            state.set_item_measurement_readiness(move |block_ix, cx| {
+                tv_ready
+                    .borrow()
+                    .get(&block_ix)
+                    .is_none_or(|entry| !entry.state.read(cx).is_parsing())
+            });
+            state
+        };
+
         let saved_wiki_ai_open = prefs.wiki_ai_open.unwrap_or(true);
         let saved_wiki_root_pref = prefs.wiki_root.clone();
         let initial_wiki_session_id = service
@@ -772,10 +797,19 @@ impl AioApp {
             .into_iter()
             .find(|s| !s.archived)
             .map(|s| s.id);
+        let initial_bot_session_id = service
+            .list_sessions(Some(BOT_PROJECT_ID))
+            .into_iter()
+            .find(|s| !s.archived)
+            .map(|s| s.id);
+        let initial_bot_seen_len = initial_bot_session_id
+            .as_deref()
+            .and_then(|sid| service.session_snapshot(sid))
+            .map(|s| s.timeline.len())
+            .unwrap_or(0);
         let initial_agent_project_id = selected_project_id.clone();
         let initial_agent_session_id = selected_session_id.clone();
         let session_agent = service.agent_settings().default;
-        let initial_bot_dock_seen_count = service.weixin_remote_snapshot().messages.len();
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
             onboarding: crate::views::onboarding::OnboardingState::default(),
@@ -814,9 +848,12 @@ impl AioApp {
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
             bot_dock_open: false,
             bot_dock_width: crate::views::bot_dock::BOT_DOCK_DEFAULT_WIDTH,
+            bot_session_id: initial_bot_session_id,
             bot_dock_input,
-            bot_dock_scroll: gpui::ScrollHandle::new(),
-            bot_dock_seen_count: initial_bot_dock_seen_count,
+            bot_timeline_list_state,
+            bot_timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
+            bot_timeline_text_views,
+            bot_dock_seen_timeline_len: initial_bot_seen_len,
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
             _subscriptions: vec![
@@ -927,6 +964,36 @@ impl AioApp {
             app.refresh_multi_worktree_status(cx);
         }
         app
+    }
+
+    pub(crate) fn timeline_list_state_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ListState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_list_state,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_list_state,
+        }
+    }
+
+    pub(crate) fn timeline_list_sync_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::cell::RefCell<TimelineListSync> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_list_sync,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_list_sync,
+        }
+    }
+
+    pub(crate) fn timeline_text_views_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_text_views,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_text_views,
+        }
     }
 
     pub fn current_scope(&self) -> (AgentKind, Option<String>) {

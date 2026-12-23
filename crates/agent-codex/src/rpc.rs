@@ -27,8 +27,41 @@ impl Rpc {
     pub async fn open(
         target: &Target<'_>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AgentEvent>)> {
-        let (process, mut lines) =
-            StdioProcess::spawn(target.env, target.binary, &["app-server", "--stdio"], target.cwd)?;
+        let mut owned_args: Vec<String> = Vec::new();
+        let mut extra_env: Vec<(String, String)> = Vec::new();
+        for (idx, srv) in target.mcp_servers.iter().enumerate() {
+            let safe_name: String = srv
+                .name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            let env_var = format!("AIO_MCP_TOKEN_{idx}");
+            owned_args.push("-c".to_owned());
+            owned_args.push(format!(
+                "mcp_servers.{safe_name}.url={}",
+                serde_json::to_string(&srv.url).unwrap_or_else(|_| format!("\"{}\"", srv.url))
+            ));
+            owned_args.push("-c".to_owned());
+            owned_args.push(format!(
+                "mcp_servers.{safe_name}.bearer_token_env_var=\"{env_var}\""
+            ));
+            extra_env.push((env_var, srv.bearer_token.clone()));
+        }
+        owned_args.push("app-server".to_owned());
+        owned_args.push("--stdio".to_owned());
+
+        let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
+        let env_refs: Vec<(&str, &str)> = extra_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (process, mut lines) = StdioProcess::spawn_with_env(
+            target.env,
+            target.binary,
+            &arg_refs,
+            target.cwd,
+            &env_refs,
+        )?;
         let (events, receiver) = mpsc::unbounded_channel();
         let rpc = Arc::new(Self {
             process,

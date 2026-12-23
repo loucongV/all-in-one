@@ -33,7 +33,18 @@ impl StdioProcess {
         args: &[&str],
         cwd: &str,
     ) -> Result<(Arc<Self>, Lines<BufReader<ChildStdout>>)> {
-        let mut child = env.spawn_stdio(binary, args, cwd)?.child;
+        Self::spawn_with_env(env, binary, args, cwd, &[])
+    }
+
+    /// Same as [`Self::spawn`] with optional per-process environment variables.
+    pub fn spawn_with_env(
+        env: &ExecutionEnv,
+        binary: &str,
+        args: &[&str],
+        cwd: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Result<(Arc<Self>, Lines<BufReader<ChildStdout>>)> {
+        let mut child = env.spawn_stdio_with_env(binary, args, cwd, extra_env)?.child;
         let stdin = child.stdin.take().context("agent child missing stdin")?;
         let stdout = child.stdout.take().context("agent child missing stdout")?;
         let stderr = child.stderr.take().context("agent child missing stderr")?;

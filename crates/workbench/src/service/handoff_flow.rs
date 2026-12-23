@@ -288,7 +288,7 @@ impl WorkbenchService {
             .values()
             .filter(|snap| {
                 !snap.record.archived
-                    && snap.record.project_id != crate::WIKI_PROJECT_ID
+                    && !crate::remote::is_internal_project_id(&snap.record.project_id)
                     && exclude_session_id != Some(snap.record.id.as_str())
             })
             .filter_map(|snap| {
@@ -468,11 +468,7 @@ impl WorkbenchService {
 
         let Connection { client, mut events } = self
             .provider(kind)
-            .connect(Target {
-                env: &project.env,
-                binary: &binary,
-                cwd: &cwd,
-            })
+            .connect(Target::new(&project.env, &binary, &cwd))
             .await?;
 
         let run_result: Result<String> = tokio::time::timeout(

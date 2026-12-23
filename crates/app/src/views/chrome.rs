@@ -165,6 +165,7 @@ impl AioApp {
                     .when(!self.onboarding.visible, |row| {
                         let snap = self.service.weixin_remote_snapshot();
                         let unread = self.bot_dock_unread_count();
+                        let bot_busy = self.is_bot_session_running();
                         let wx_dot = match snap.state {
                             aio_workbench::RemoteConnectionState::Connected => Some(ACCENT_GREEN),
                             aio_workbench::RemoteConnectionState::SessionExpired { .. }
@@ -192,7 +193,7 @@ impl AioApp {
                                 .border_1()
                                 .border_color(if active {
                                     c(0x2B4C7E)
-                                } else if unread > 0 || snap.busy {
+                                } else if unread > 0 || bot_busy {
                                     c(ACCENT_BLUE)
                                 } else {
                                     c(BORDER_SUBTLE)
@@ -213,7 +214,7 @@ impl AioApp {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_bot_dock(window, cx);
                                 }))
-                                .child(icon(IconName::Sparkles, 12.0).text_color(if active || snap.busy {
+                                .child(icon(IconName::Sparkles, 12.0).text_color(if active || bot_busy {
                                     c(ACCENT_BLUE)
                                 } else {
                                     c(TEXT_SECONDARY)

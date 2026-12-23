@@ -452,11 +452,7 @@ impl WorkbenchService {
                 report.health.version = version.stdout.split_whitespace().last().map(str::to_owned);
                 this.provider(kind)
                     .probe(
-                        Target {
-                            env: &env,
-                            binary: &binary,
-                            cwd: &cwd,
-                        },
+                        Target::new(&env, &binary, &cwd),
                         &mut report,
                     )
                     .await
