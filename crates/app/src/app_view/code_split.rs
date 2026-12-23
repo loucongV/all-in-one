@@ -229,6 +229,71 @@ impl AioApp {
         self.show_toast(format!("已打开 {kind_label}：{ws_name}"), cx);
     }
 
+    /// Jumps from an Agent session / Inspector directly into the Code Workbench's IDEA-style
+    /// Side-by-Side Diff viewer for `raw_file`, positioned right on the hunk near `target_line`.
+    pub fn open_session_diff_in_code(
+        &mut self,
+        session_id: &str,
+        raw_file: String,
+        target_line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.service.session_snapshot(session_id) else {
+            self.show_toast("未找到对应会话", cx);
+            return;
+        };
+        let project = self.service.get_project(&snap.record.project_id);
+        let env = project
+            .as_ref()
+            .map(|p| p.env.clone())
+            .unwrap_or(ExecutionEnv::Local);
+        let project_name = project
+            .as_ref()
+            .map(|p| p.name.trim().to_owned())
+            .filter(|n| !n.is_empty());
+        let preferred_name = match (project_name, snap.record.worktree_branch.as_deref()) {
+            (Some(pname), Some(branch)) => Some(format!("{pname} · {branch}")),
+            (None, Some(branch)) => Some(branch.to_owned()),
+            (Some(pname), None) => Some(pname),
+            (None, None) => None,
+        };
+        let host_dir = env.to_host_path(&snap.record.cwd);
+        if let Err(err) = self.code.update(cx, |view, cx| {
+            view.open_or_select_workspace_path(host_dir, preferred_name, window, cx)
+        }) {
+            self.show_toast(format!("无法打开工作区目录：{err}"), cx);
+            return;
+        }
+
+        self.selected_project_id = Some(snap.record.project_id.clone());
+        if self.selected_session_id.as_deref() != Some(session_id) {
+            self.select_session(session_id.to_owned(), cx);
+        }
+        self.code_split_awaiting_session = false;
+
+        let resolved_str = if is_absolute_any_os_path(&raw_file) {
+            raw_file
+        } else {
+            join_env_path(&snap.record.cwd, &raw_file)
+        };
+        let host_file = resolve_attachment_host_path_for_env(&env, &resolved_str);
+        let opened_diff = self.code.update(cx, |view, cx| {
+            view.open_working_diff_by_host_path(host_file.clone(), target_line, cx)
+        });
+        if !opened_diff {
+            let target_pos = target_line.map(|line| (line.saturating_sub(1), 0));
+            self.code.update(cx, |view, cx| {
+                view.open_file(host_file, EditorPane::Primary, target_pos, true, window, cx);
+            });
+            self.show_toast("该文件不在 Git 仓库中，已打开源文件", cx);
+        }
+
+        if self.domain != DomainTab::Code {
+            self.select_domain(DomainTab::Code, window, cx);
+        }
+    }
+
     /// Jumps from a registered project workspace in the sidebar directly into the Code Workbench.
     pub fn open_project_in_code(
         &mut self,

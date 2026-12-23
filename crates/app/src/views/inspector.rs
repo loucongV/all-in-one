@@ -170,7 +170,62 @@ impl AioApp {
                                     })
                                     .flatten(),
                                 |d, (sid_code, file_path, start_line)| {
+                                    let norm_preview = file_path.replace('\\', "/");
+                                    let is_changed = self.changed_files.iter().any(|cf| {
+                                        let norm_cf = cf.path.replace('\\', "/");
+                                        norm_preview == norm_cf
+                                            || norm_preview.ends_with(&format!("/{norm_cf}"))
+                                    });
+                                    let sid_diff = sid_code.clone();
+                                    let file_diff = file_path.clone();
                                     d.child(
+                                        div()
+                                            .id("preview-open-diff-in-code")
+                                            .h(px(22.0))
+                                            .px_2()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .bg(if is_changed {
+                                                c(ACCENT_BLUE_BG)
+                                            } else {
+                                                c(BG_PANEL)
+                                            })
+                                            .hover(|s| {
+                                                s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
+                                            })
+                                            .tooltip(tip(
+                                                "直接跳转到 IDEA 并排代码对比并定位到该处变更",
+                                            ))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(crate::theme::fs(11.0))
+                                            .text_color(if is_changed {
+                                                c(ACCENT_BLUE)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_session_diff_in_code(
+                                                    &sid_diff,
+                                                    file_diff.clone(),
+                                                    start_line,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(IconName::FileDiff, 11.5).text_color(
+                                                    if is_changed {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    },
+                                                ),
+                                            )
+                                            .child("对比变更"),
+                                    )
+                                    .child(
                                         div()
                                             .id("preview-open-in-code")
                                             .h(px(22.0))
@@ -494,6 +549,8 @@ impl AioApp {
             })
             .children(self.changed_files.iter().enumerate().map(|(i, f)| {
                 let rel = f.path.clone();
+                let rel_inline = f.path.clone();
+                let sid_opt = self.selected_session_id.clone();
                 div()
                     .id(SharedString::from(format!("chg-{i}")))
                     .px_2p5()
@@ -504,24 +561,60 @@ impl AioApp {
                     .border_color(c(BORDER_SUBTLE))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(BG_HOVER)))
+                    .tooltip(tip("点击直接打开 IDEA 并排代码对比并定位到变更处"))
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_preview(rel.clone(), true, window, cx);
+                        if let Some(ref sid) = sid_opt {
+                            this.open_session_diff_in_code(sid, rel.clone(), None, window, cx);
+                        } else {
+                            this.open_preview(rel.clone(), true, window, cx);
+                        }
                     }))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(c(ACCENT_AMBER))
-                            .child(f.status.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(c(ACCENT_AMBER))
+                                    .child(f.status.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(f.path.clone()),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(f.path.clone()),
+                            .id(SharedString::from(format!("chg-inline-{i}")))
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .hover(|s| s.bg(c(BG_ACTIVE)))
+                            .tooltip(tip("在侧栏中快速预览变更"))
+                            .text_size(fs(10.5))
+                            .text_color(c(TEXT_MUTED))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_preview(rel_inline.clone(), true, window, cx);
+                            }))
+                            .child("速览"),
                     )
             }))
     }

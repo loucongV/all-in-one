@@ -90,21 +90,46 @@ impl AioApp {
         cx.notify();
 
         let svc = Arc::clone(&self.service);
+        let should_locate_first_change = !is_diff && target_range.is_none();
         cx.spawn_in(window, async move |this, cx| {
             let rt = svc.runtime().clone();
-            let content = rt
+            let (content, auto_changed_range) = rt
                 .spawn(async move {
                     if is_diff {
-                        svc.load_file_diff(&sid, &clean).await
+                        (svc.load_file_diff(&sid, &clean).await, None)
                     } else {
-                        svc.load_preview(&sid, &clean).await
+                        let preview = svc.load_preview(&sid, &clean).await;
+                        let auto_range = if should_locate_first_change
+                            && matches!(preview, PreviewContent::Text { is_diff: false, .. })
+                        {
+                            match svc.load_file_diff(&sid, &clean).await {
+                                PreviewContent::Text { content: diff_text, .. } => {
+                                    let parsed = aio_code::parse_unified_diff(&diff_text);
+                                    parsed.hunks.first().map(|h| {
+                                        let s = h.new_start_line.max(1);
+                                        let e = s.saturating_add(h.new_line_count.saturating_sub(1));
+                                        (s, e)
+                                    })
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        (preview, auto_range)
                     }
                 })
                 .await
-                .unwrap_or_else(|e| PreviewContent::Error {
-                    path: raw_path,
-                    message: e.to_string(),
+                .unwrap_or_else(|e| {
+                    (
+                        PreviewContent::Error {
+                            path: raw_path,
+                            message: e.to_string(),
+                        },
+                        None,
+                    )
                 });
+            let effective_range = target_range.or(auto_changed_range);
             let _ = this.update_in(cx, |app, window, cx| {
                 if app.preview_load_seq != seq {
                     return;
@@ -115,6 +140,10 @@ impl AioApp {
                     is_diff: false,
                 } = content
                 {
+                    app.preview_target_range = effective_range;
+                    if let Ok(mut guard) = app.preview_highlight_lines.write() {
+                        *guard = effective_range;
+                    }
                     let lang_id = app
                         .code
                         .read(cx)
@@ -124,7 +153,7 @@ impl AioApp {
                         st.set_highlighter(lang_id, cx);
                         st.set_readonly(true, cx);
                         st.set_value(text_for_editor, window, cx);
-                        if let Some((start_line, _)) = target_range {
+                        if let Some((start_line, _)) = effective_range {
                             st.set_cursor_position(
                                 Position {
                                     line: start_line.saturating_sub(1),
@@ -135,7 +164,7 @@ impl AioApp {
                             );
                         }
                     });
-                    if let Some((start_line, _)) = target_range {
+                    if let Some((start_line, _)) = effective_range {
                         let target_0based = start_line.saturating_sub(1);
                         cx.on_next_frame(window, move |app, window, cx| {
                             if app.preview_load_seq != seq {

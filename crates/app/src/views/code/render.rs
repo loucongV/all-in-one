@@ -1543,6 +1543,21 @@ impl CodeWorkbenchView {
         };
         let md_path = path.to_path_buf();
         let quote_path = path.to_path_buf();
+        let diff_target = (!readonly).then(|| {
+            let norm = aio_code::normalize_comparable_path(path);
+            self.git.snapshots.iter().find_map(|snap| {
+                let norm_root = aio_code::normalize_comparable_path(&snap.repo.host_root);
+                let prefix = format!("{}/", norm_root.trim_end_matches('/'));
+                let rel_str = norm.strip_prefix(&prefix)?.to_owned();
+                snap.changes
+                    .iter()
+                    .find(|c| c.rel_path == rel_str)
+                    .map(|c| {
+                        let cursor_line = buf.map(|b| b.editor.read(cx).cursor_position().line + 1);
+                        (snap.repo.host_root.clone(), rel_str, c.primary_kind(), cursor_line)
+                    })
+            })
+        }).flatten();
         let quote_popover = self.render_quote_session_popover(
             SharedString::from(format!("code-breadcrumb-quote-popover-{pane:?}")),
             SharedString::from(format!("code-breadcrumb-quote-{pane:?}")),
@@ -1581,6 +1596,35 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .when_some(diff_target, |d, (repo_root, rel_path, kind, cursor_line)| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("code-breadcrumb-diff-{pane:?}")))
+                                .h(px(20.0))
+                                .px_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(c(ACCENT_BLUE_BG))
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("打开 IDEA 并排代码对比并定位到当前变更"))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(crate::theme::fs(10.5))
+                                .text_color(c(ACCENT_BLUE))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_working_diff_with_target_line(
+                                        repo_root.clone(),
+                                        rel_path.clone(),
+                                        kind,
+                                        cursor_line,
+                                        cx,
+                                    );
+                                }))
+                                .child(icon(IconName::FileDiff, 11.0).text_color(c(ACCENT_BLUE)))
+                                .child("对比变更"),
+                        )
+                    })
                     .when_some(md_mode, |d, cur_mode| {
                         d.child(
                             div()

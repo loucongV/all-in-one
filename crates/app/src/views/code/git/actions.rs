@@ -184,12 +184,12 @@ impl CodeWorkbenchView {
                     DiffViewMode::SideBySide => {
                         active
                             .sbs_scroll
-                            .scroll_to_item(disp_row, ScrollStrategy::Center);
+                            .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
                     }
                     DiffViewMode::Unified => {
                         active
                             .uni_scroll
-                            .scroll_to_item(disp_row, ScrollStrategy::Center);
+                            .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
                     }
                 }
             }
@@ -402,7 +402,84 @@ impl CodeWorkbenchView {
         kind: GitFileKind,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
+        self.open_working_diff_with_target_line(repo_root, rel_path, kind, None, cx);
+    }
+
+    /// Resolves `host_path` to its owning Git repository, opens the Commit sidebar, and opens
+    /// the IDEA-style Diff directly scrolled to the hunk closest to `target_line` (1-based).
+    pub fn open_working_diff_by_host_path(
+        &mut self,
+        host_path: PathBuf,
+        target_line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let norm_file = aio_code::normalize_comparable_path(&host_path);
+        let strip_under_repo = |root: &PathBuf| -> Option<String> {
+            let norm_root = aio_code::normalize_comparable_path(root);
+            let prefix = format!("{}/", norm_root.trim_end_matches('/'));
+            norm_file
+                .strip_prefix(&prefix)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let mut matched = self
+            .git
+            .repos
+            .iter()
+            .find_map(|r| strip_under_repo(&r.host_root).map(|rel| (r.clone(), rel)));
+
+        if matched.is_none() {
+            let discovered = self
+                .active_workspace()
+                .map(|w| discover_git_repos(&w.root()))
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    host_path
+                        .parent()
+                        .map(discover_git_repos)
+                        .unwrap_or_default()
+                });
+            if !discovered.is_empty() && self.git.repos.is_empty() {
+                self.git.repos = discovered.clone();
+            }
+            matched = discovered
+                .into_iter()
+                .find_map(|r| strip_under_repo(&r.host_root).map(|rel| (r, rel)));
+        }
+
+        let Some((repo, rel_path)) = matched else {
+            return false;
+        };
+        let kind = self
+            .git
+            .find_change(&repo.host_root, &rel_path)
+            .map(GitChangeEntry::primary_kind)
+            .unwrap_or(GitFileKind::Modified);
+
+        self.git.active_repo_root = Some(repo.host_root.clone());
+        self.git.side_tool = CodeSideTool::Commit;
+        self.git.commit_tab = CommitPanelTab::Commit;
+        cx.emit(CodeWorkbenchEvent::EnsureSidebarOpen);
+        self.refresh_git(cx);
+        self.open_working_diff_with_target_line(repo.host_root, rel_path, kind, target_line, cx);
+        true
+    }
+
+    pub fn open_working_diff_with_target_line(
+        &mut self,
+        repo_root: PathBuf,
+        rel_path: String,
+        kind: GitFileKind,
+        target_line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.repo_by_root(&repo_root).cloned().or_else(|| {
+            if repo_root.join(".git").exists() {
+                Some(GitRepoInfo::from_host_root(repo_root.clone()))
+            } else {
+                None
+            }
+        }) else {
             return;
         };
         let opts = DiffOptions {
@@ -447,14 +524,14 @@ impl CodeWorkbenchView {
                 if this.git.diff_seq != seq {
                     return;
                 }
-                let mut jump_first = false;
+                let mut target_hunk = None;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
                         Ok(Ok((diff, rendered))) => {
-                            jump_first = rendered
-                                .as_ref()
-                                .is_some_and(|r| !r.hunks.is_empty());
+                            if rendered.as_ref().is_some_and(|r| !r.hunks.is_empty()) {
+                                target_hunk = Some(find_hunk_index_for_line(&diff, target_line));
+                            }
                             view.diff = diff;
                             view.rendered = rendered;
                         }
@@ -462,8 +539,8 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                if jump_first {
-                    this.diff_scroll_to_hunk(0, cx);
+                if let Some(hunk_idx) = target_hunk {
+                    this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
                     cx.notify();
                 }
@@ -1402,4 +1479,31 @@ impl CodeWorkbenchView {
         })
         .detach();
     }
+}
+
+/// Picks the hunk index closest to a 1-based `target_line` (e.g. from `#L200-L206`),
+/// defaulting to hunk `0` when no target line is provided.
+fn find_hunk_index_for_line(diff: &ParsedDiff, target_line: Option<u32>) -> usize {
+    let Some(line) = target_line else {
+        return 0;
+    };
+    if diff.hunks.is_empty() {
+        return 0;
+    }
+    diff.hunks
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, h)| {
+            let start = h.new_start_line.max(1);
+            let end = start.saturating_add(h.new_line_count.saturating_sub(1));
+            if line >= start && line <= end {
+                0
+            } else if line < start {
+                start - line
+            } else {
+                line - end
+            }
+        })
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)
 }
