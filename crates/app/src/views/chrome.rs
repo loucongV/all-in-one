@@ -69,7 +69,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("All-in-One"),
@@ -84,7 +84,7 @@ impl AioApp {
                                         .border_1()
                                         .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
                                         .font_family("JetBrains Mono")
-                                        .text_size(crate::theme::fs(9.5))
+                                        .text_size(crate::theme::text_micro())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(ACCENT_AMBER))
                                         .child(badge),
@@ -104,7 +104,7 @@ impl AioApp {
                     .max_w(px(360.0))
                     .flex_shrink(1.0)
                     .mx_3()
-                    .h(px(26.0))
+                    .h(px(28.0))
                     .px_2p5()
                     .rounded_md()
                     .bg(c(BG_CARD))
@@ -128,9 +128,9 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_xs()
+                            .text_size(crate::theme::text_ui())
                             .text_color(c(TEXT_MUTED))
-                            .child(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED)))
+                            .child(icon(IconName::Search, 13.5).text_color(c(TEXT_MUTED)))
                             .child(
                                 div()
                                     .flex_1()
@@ -149,7 +149,7 @@ impl AioApp {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .font_family("JetBrains Mono")
-                            .text_size(crate::theme::fs(10.0))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl K"),
                     ),
@@ -260,7 +260,7 @@ impl AioApp {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(if active {
                                             c(TEXT_PRIMARY)
                                         } else {
@@ -279,7 +279,7 @@ impl AioApp {
                                             .rounded_full()
                                             .bg(c(ACCENT_BLUE))
                                             .font_family("JetBrains Mono")
-                                            .text_size(crate::theme::fs(9.5))
+                                            .text_size(crate::theme::text_micro())
                                             .text_color(c(crate::theme::TEXT_ON_PRIMARY))
                                             .child(unread.to_string()),
                                     )
@@ -504,15 +504,15 @@ impl AioApp {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.select_domain(tab, window, cx);
                                 }))
-                                .child(icon(ic, 16.0).text_color(if active {
+                                .child(icon(ic, 16.5).text_color(if active {
                                     c(TEXT_PRIMARY)
                                 } else {
                                     c(TEXT_SECONDARY)
                                 }))
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(10.0))
-                                        .line_height(px(12.0))
+                                        .text_size(crate::theme::text_caption())
+                                        .line_height(px(14.0))
                                         .font_weight(if active {
                                             gpui::FontWeight::SEMIBOLD
                                         } else {
@@ -531,8 +531,8 @@ impl AioApp {
                                             .absolute()
                                             .top(px(2.0))
                                             .right(px(5.0))
-                                            .min_w(px(14.0))
-                                            .h(px(14.0))
+                                            .min_w(px(15.0))
+                                            .h(px(15.0))
                                             .px(px(3.0))
                                             .flex()
                                             .items_center()
@@ -545,7 +545,7 @@ impl AioApp {
                                             }))
                                             .font_family("JetBrains Mono")
                                             .text_color(c(crate::theme::TEXT_ON_PRIMARY))
-                                            .text_size(crate::theme::fs(9.0))
+                                            .text_size(crate::theme::text_micro())
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child(active_session_count.to_string()),
                                     )
@@ -578,11 +578,11 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_SECONDARY)))
+                            .child(icon(IconName::Search, 16.0).text_color(c(TEXT_SECONDARY)))
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(10.0))
-                                    .line_height(px(12.0))
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(px(14.0))
                                     .text_color(c(TEXT_SECONDARY))
                                     .child("搜索"),
                             ),
@@ -615,7 +615,7 @@ impl AioApp {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                             )
-                            .child(icon(IconName::Settings, 15.0).text_color(
+                            .child(icon(IconName::Settings, 16.0).text_color(
                                 if self.domain == DomainTab::Settings {
                                     c(TEXT_PRIMARY)
                                 } else {
@@ -624,8 +624,8 @@ impl AioApp {
                             ))
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(10.0))
-                                    .line_height(px(12.0))
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(px(14.0))
                                     .font_weight(if self.domain == DomainTab::Settings {
                                         gpui::FontWeight::SEMIBOLD
                                     } else {
@@ -713,7 +713,7 @@ impl AioApp {
             .flex()
             .items_center()
             .justify_between()
-            .text_size(crate::theme::fs(11.0))
+            .text_size(crate::theme::text_caption())
             .child(
                 // Left telemetry strip
                 div()
@@ -910,8 +910,9 @@ impl AioApp {
                                         .px_1()
                                         .rounded_full()
                                         .bg(c(ACCENT_BLUE))
-                                        .text_size(crate::theme::fs(9.5))
-                                        .text_color(c(TEXT_PRIMARY))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(crate::theme::text_micro())
+                                        .text_color(c(crate::theme::TEXT_ON_PRIMARY))
                                         .child(unread.to_string()),
                                 )
                             })

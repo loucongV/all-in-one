@@ -120,13 +120,14 @@ impl AioApp {
                         .bg(c(BG_PANEL))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(crate::theme::fs(10.0))
+                        .font_family("JetBrains Mono")
+                        .text_size(crate::theme::text_micro())
                         .text_color(c(TEXT_SECONDARY))
                         .child(keys),
                 )
                 .child(
                     div()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
@@ -548,9 +549,9 @@ impl AioApp {
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .max_w(px(200.0))
+                                        .max_w(px(220.0))
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_ui())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(TEXT_PRIMARY))
                                         .child(subbar_title),

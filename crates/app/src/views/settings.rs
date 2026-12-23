@@ -1203,8 +1203,9 @@ impl AioApp {
         let pct = ((f32::from(effective) / f32::from(UI_FONT_SIZE_DEFAULT)) * 100.0).round() as u32;
         let presets: &[(Option<u8>, &str)] = &[
             (None, "自动"),
-            (Some(14), "紧凑"),
+            (Some(15), "紧凑"),
             (Some(16), "标准"),
+            (Some(17), "舒适"),
             (Some(18), "大号"),
         ];
 

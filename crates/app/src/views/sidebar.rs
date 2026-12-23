@@ -80,7 +80,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .font_family("JetBrains Mono")
-                                    .text_size(crate::theme::fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_MUTED))
                                     .child("WORKSPACES"),
@@ -89,7 +89,7 @@ impl AioApp {
                                 d.child(
                                     div()
                                         .font_family("JetBrains Mono")
-                                        .text_size(crate::theme::fs(10.0))
+                                        .text_size(crate::theme::text_micro())
                                         .text_color(c(TEXT_MUTED))
                                         .child(format!("{}", projects.len())),
                                 )
@@ -98,7 +98,7 @@ impl AioApp {
                     .child(
                         div()
                             .id("open-add-project-modal")
-                            .h(px(24.0))
+                            .h(px(26.0))
                             .px_2p5()
                             .rounded_md()
                             .bg(c(crate::theme::CTA_BG))
@@ -108,14 +108,14 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(crate::theme::fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(crate::theme::CTA_FG))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
                             .child(
-                                icon(IconName::Plus, 11.5).text_color(c(crate::theme::CTA_FG)),
+                                icon(IconName::Plus, 12.0).text_color(c(crate::theme::CTA_FG)),
                             )
                             .child("添加"),
                     ),
@@ -190,7 +190,7 @@ impl AioApp {
                                 div()
                                     .id(SharedString::from(format!("tree-proj-{}", proj.id)))
                                     .group(proj_group.clone())
-                                    .h(px(28.0))
+                                    .h(px(30.0))
                                     .px_1p5()
                                     .rounded_md()
                                     .cursor_pointer()
@@ -252,7 +252,7 @@ impl AioApp {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_xs()
+                                                    .text_size(crate::theme::text_ui())
                                                     .font_weight(gpui::FontWeight::MEDIUM)
                                                     .text_color(if is_selected_proj {
                                                         c(TEXT_PRIMARY)
@@ -265,7 +265,7 @@ impl AioApp {
                                                 d.child(
                                                     div()
                                                         .font_family("JetBrains Mono")
-                                                        .text_size(crate::theme::fs(10.0))
+                                                        .text_size(crate::theme::text_micro())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(format!("{sess_count}")),
                                                 )
@@ -374,7 +374,7 @@ impl AioApp {
                                                     .tooltip(tip("点击新建会话"))
                                                     .flex()
                                                     .items_center()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
@@ -410,7 +410,7 @@ impl AioApp {
                                                     sess.id
                                                 )))
                                                 .group(sess_group.clone())
-                                                .h(px(29.0))
+                                                .h(px(32.0))
                                                 .pl_2()
                                                 .pr(px(5.0))
                                                 .rounded_lg()
@@ -484,16 +484,16 @@ impl AioApp {
                                                                     .px_1()
                                                                     .rounded_sm()
                                                                     .bg(c(BG_CARD))
-                                                                    .text_size(crate::theme::fs(
-                                                                        10.0,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_micro(),
+                                                                    )
                                                                     .text_color(c(TEXT_SECONDARY))
                                                                     .child(sess.agent_kind.name()),
                                                             )
                                                         })
                                                         .when(is_pinned, |d| {
                                                             d.child(
-                                                                icon(IconName::Pin, 10.0)
+                                                                icon(IconName::Pin, 11.0)
                                                                     .flex_shrink_0()
                                                                     .text_color(c(TEXT_MUTED)),
                                                             )
@@ -503,7 +503,7 @@ impl AioApp {
                                                                 .flex_1()
                                                                 .min_w(px(52.0))
                                                                 .truncate()
-                                                                .text_xs()
+                                                                .text_size(crate::theme::text_ui())
                                                                 .font_weight(if selected {
                                                                     gpui::FontWeight::MEDIUM
                                                                 } else {
@@ -525,9 +525,9 @@ impl AioApp {
                                                                     .px_1()
                                                                     .rounded_sm()
                                                                     .bg(c(BG_CARD))
-                                                                    .text_size(crate::theme::fs(
-                                                                        9.0,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_micro(),
+                                                                    )
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child("归档"),
                                                             )
@@ -549,9 +549,9 @@ impl AioApp {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap_0p5()
-                                                                    .text_size(crate::theme::fs(
-                                                                        9.5,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_micro(),
+                                                                    )
                                                                     .text_color(c(ACCENT_AMBER))
                                                                     .tooltip(move |window, cx| {
                                                                         Tooltip::new(format!(
@@ -562,7 +562,7 @@ impl AioApp {
                                                                     .child(
                                                                         icon(
                                                                             IconName::GitBranch,
-                                                                            9.5,
+                                                                            10.5,
                                                                         )
                                                                         .flex_shrink_0()
                                                                         .text_color(c(ACCENT_AMBER)),
@@ -638,7 +638,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(crate::theme::fs(10.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child(if archived_total > 0 || self.show_archived_sessions {
                         div()

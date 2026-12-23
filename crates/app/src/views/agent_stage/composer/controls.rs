@@ -104,11 +104,11 @@ pub(crate) fn render_option_picker_popover(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_xs()
+                        .text_size(crate::theme::text_ui())
                         .text_color(c(trigger_color))
                         .child(div().truncate().child(trigger_label))
                         .when(show_chevron, |d| {
-                            d.child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED)))
+                            d.child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED)))
                         }),
                 ),
         )
@@ -431,9 +431,14 @@ pub(crate) fn render_agent_switcher_menu(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(crate::theme::agent_icon(cur_agent, 12.5))
-                        .child(div().text_xs().text_color(c(TEXT_PRIMARY)).child(cur_agent.name()))
-                        .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
+                        .child(crate::theme::agent_icon(cur_agent, 13.5))
+                        .child(
+                            div()
+                                .text_size(crate::theme::text_ui())
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(cur_agent.name()),
+                        )
+                        .child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED))),
                 ),
         )
         .content(move |_, _, cx| {

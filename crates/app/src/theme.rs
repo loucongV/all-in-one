@@ -555,15 +555,15 @@ pub fn apply_theme_mode(mode: UiThemeMode, cx: &mut App) {
     });
 }
 
-/// Primary CTA button (`28px` height).
+/// Primary CTA button (`30px` height).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
         .primary()
-        .h(px(28.))
+        .h(px(30.))
         .px_3()
         .rounded(px(6.))
-        .text_size(fs(12.5))
+        .text_size(text_ui())
 }
 
 /// Compact toolbar ghost button (`26px` height).
@@ -574,7 +574,7 @@ pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
         .h(px(26.))
         .px_2()
         .rounded(px(6.))
-        .text_size(fs(12.0))
+        .text_size(text_caption())
         .text_color(c(TEXT_SECONDARY))
 }
 
@@ -588,7 +588,7 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(6.))
         .border_1()
         .border_color(c(BORDER_SUBTLE))
-        .text_size(fs(12.0))
+        .text_size(text_caption())
 }
 
 /// Compact toolbar primary button (`26px` height, restrained tint + hairline border).
@@ -602,7 +602,7 @@ pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
         .bg(c(ACCENT_BLUE_BG))
         .border_1()
         .border_color(c(ACCENT_BLUE_BORDER))
-        .text_size(fs(12.0))
+        .text_size(text_caption())
         .text_color(c(ACCENT_BLUE_TEXT))
 }
 
@@ -616,18 +616,18 @@ pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(6.))
         .border_1()
         .border_color(c(ACCENT_RED_BORDER))
-        .text_size(fs(12.0))
+        .text_size(text_caption())
 }
 
-/// Labeled ghost action button (`28px` height with horizontal text padding).
+/// Labeled ghost action button (`30px` height with horizontal text padding).
 pub fn action_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
         .ghost()
-        .h(px(28.))
+        .h(px(30.))
         .px_2p5()
         .rounded(px(6.))
-        .text_size(fs(12.5))
+        .text_size(text_ui())
 }
 
 /// Square ghost icon-only button (`28x28`, zero horizontal padding).
@@ -641,22 +641,8 @@ pub fn icon_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(6.))
 }
 
-/// Unified recessed search input (`30px` height, subtle hairline border, clear button).
+/// Unified recessed search input (`32px` height, subtle hairline border, clear button).
 pub fn search_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
-        .small()
-        .h(px(30.))
-        .px_2p5()
-        .rounded(px(6.))
-        .bg(c(BG_INPUT))
-        .border_color(c(BORDER_SUBTLE))
-        .text_size(fs(12.5))
-        .cleanable(true)
-        .prefix(icon(IconName::Search, 12.5).text_color(c(TEXT_MUTED)))
-}
-
-/// Unified form text input (`32px` height, recessed `BG_INPUT` fill + hairline border).
-pub fn field_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
         .small()
         .h(px(32.))
@@ -664,17 +650,31 @@ pub fn field_input(state: &Entity<InputState>) -> Input {
         .rounded(px(6.))
         .bg(c(BG_INPUT))
         .border_color(c(BORDER_SUBTLE))
-        .text_size(fs(12.5))
+        .text_size(text_ui())
+        .cleanable(true)
+        .prefix(icon(IconName::Search, 13.0).text_color(c(TEXT_MUTED)))
+}
+
+/// Unified form text input (`34px` height, recessed `BG_INPUT` fill + hairline border).
+pub fn field_input(state: &Entity<InputState>) -> Input {
+    Input::new(state)
+        .small()
+        .h(px(34.))
+        .px_2p5()
+        .rounded(px(6.))
+        .bg(c(BG_INPUT))
+        .border_color(c(BORDER_SUBTLE))
+        .text_size(text_ui())
 }
 
 // Layout Metrics
-pub const TITLEBAR_HEIGHT: f32 = 38.0;
-pub const SUBBAR_HEIGHT: f32 = 38.0;
-pub const STATUSBAR_HEIGHT: f32 = 26.0;
-pub const RAIL_WIDTH: f32 = 56.0;
+pub const TITLEBAR_HEIGHT: f32 = 40.0;
+pub const SUBBAR_HEIGHT: f32 = 40.0;
+pub const STATUSBAR_HEIGHT: f32 = 28.0;
+pub const RAIL_WIDTH: f32 = 60.0;
 pub const STAGE_MIN_WIDTH: f32 = 360.0;
-pub const SIDEBAR_WIDTH: f32 = 280.0;
-pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
+pub const SIDEBAR_WIDTH: f32 = 284.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 pub const CODE_SPLIT_PANEL_WIDTH: f32 = 340.0;
 pub const CODE_SPLIT_PANEL_MIN_WIDTH: f32 = 220.0;
@@ -686,8 +686,8 @@ pub const INSPECTOR_WIDTH: f32 = 560.0;
 pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
 pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
 
-pub const UI_FONT_SIZE_MIN: u8 = 13;
-pub const UI_FONT_SIZE_MAX: u8 = 18;
+pub const UI_FONT_SIZE_MIN: u8 = 14;
+pub const UI_FONT_SIZE_MAX: u8 = 19;
 pub const UI_FONT_SIZE_DEFAULT: u8 = 16;
 
 /// Converts a design-time pixel font size (authored against 16px root) into `Rems`
@@ -696,26 +696,62 @@ pub fn fs(base_px: f32) -> Rems {
     rems(base_px / 16.0)
 }
 
-/// Picks a comfortable UI font size from the current logical window/display width
+// ---------------------------------------------------------------------------
+// Harmonic 6-Tier Semantic Typography Scale (CJK >= 12px floor at 16px root)
+// ---------------------------------------------------------------------------
+// Tight 1–2px progression (11 -> 12 -> 13 -> 14 -> 16 -> 18) avoids the
+// jarring "tiny chrome vs oversized chat body" split while keeping Chinese
+// glyphs sharp under Windows DirectWrite.
+
+/// ASCII/numeric micro badges only (`DEV`, `Ctrl K`, unread counts).
+pub fn text_micro() -> Rems {
+    fs(11.0)
+}
+
+/// CJK legibility floor: rail labels, status bar, metadata, telemetry pills, trace rows.
+pub fn text_caption() -> Rems {
+    fs(12.0)
+}
+
+/// Primary interactive chrome: sidebar rows, buttons, inputs, pickers, menu rows, tabs.
+pub fn text_ui() -> Rems {
+    fs(13.0)
+}
+
+/// Reading and writing prose: AI Markdown replies, user bubbles, composer textarea.
+pub fn text_body() -> Rems {
+    fs(14.0)
+}
+
+/// Section, card, and modal headings.
+#[allow(dead_code)]
+pub fn text_subtitle() -> Rems {
+    fs(16.0)
+}
+
+/// Top-level page titles.
+#[allow(dead_code)]
+pub fn text_title() -> Rems {
+    fs(18.0)
+}
+
+/// Picks a comfortable UI root font size from the current logical window/display width
 /// when the user has not saved an explicit override (`ui_font_size = None`).
+/// Keeps standard 1080p/1440p Windows displays at 16px root so the 12px CJK floor holds.
 pub fn recommended_ui_font_size(logical_width_px: f32) -> u8 {
-    if logical_width_px >= 2300.0 {
+    if logical_width_px >= 2200.0 {
         17
-    } else if logical_width_px >= 1800.0 {
+    } else if logical_width_px >= 1280.0 {
         16
-    } else if logical_width_px >= 1480.0 {
-        15
-    } else if logical_width_px >= 1220.0 {
-        14
     } else {
-        13
+        15
     }
 }
 
 pub fn apply_ui_font_size(size: u8, cx: &mut App) {
     let clamped = size.clamp(UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX);
     let base = f32::from(clamped);
-    let mono = (base * 0.84).round();
+    let mono = (base * 0.88).round();
     Theme::update(cx, |theme| {
         theme.font_size = px(base);
         theme.mono_font_size = px(mono);
@@ -977,10 +1013,16 @@ mod tests {
     fn scales_ui_font_size_for_large_displays_and_converts_base_px_to_rems() {
         assert_eq!(recommended_ui_font_size(2560.0), 17);
         assert_eq!(recommended_ui_font_size(1920.0), 16);
-        assert_eq!(recommended_ui_font_size(1500.0), 15);
-        assert_eq!(recommended_ui_font_size(1366.0), 14);
-        assert_eq!(recommended_ui_font_size(1100.0), 13);
+        assert_eq!(recommended_ui_font_size(1500.0), 16);
+        assert_eq!(recommended_ui_font_size(1366.0), 16);
+        assert_eq!(recommended_ui_font_size(1100.0), 15);
         assert_eq!(fs(16.0), rems(1.0));
         assert_eq!(fs(12.0), rems(0.75));
+        assert_eq!(text_micro(), fs(11.0));
+        assert_eq!(text_caption(), fs(12.0));
+        assert_eq!(text_ui(), fs(13.0));
+        assert_eq!(text_body(), fs(14.0));
+        assert_eq!(text_subtitle(), fs(16.0));
+        assert_eq!(text_title(), fs(18.0));
     }
 }

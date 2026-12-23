@@ -252,7 +252,7 @@ impl AioApp {
                             d.child(
                                 div()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_size(crate::theme::text_body())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(TextView::new(&tv_state).selectable(true)),
                             )
@@ -482,12 +482,12 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(crate::theme::agent_icon(kind, 12.0))
+                                .child(crate::theme::agent_icon(kind, 13.0))
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(10.5))
+                                        .text_size(crate::theme::text_caption())
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(c(TEXT_MUTED))
+                                        .text_color(c(TEXT_SECONDARY))
                                         .child(kind.name()),
                                 ),
                         )
@@ -502,22 +502,29 @@ impl AioApp {
                             cx,
                         );
                         d.child(
-                            TextView::new(&tv_state)
-                                .selectable(true)
-                                .on_link_click(move |href, _ev, window, cx| {
-                                    let target = href.to_string();
-                                    if target.starts_with("http://")
-                                        || target.starts_with("https://")
-                                    {
-                                        cx.open_url(&target);
-                                        return;
-                                    }
-                                    if let Some(app) = weak_app.upgrade() {
-                                        app.update(cx, |this, cx| {
-                                            this.open_preview(target, false, window, cx);
-                                        });
-                                    }
-                                }),
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(crate::theme::text_body())
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(
+                                    TextView::new(&tv_state)
+                                        .selectable(true)
+                                        .on_link_click(move |href, _ev, window, cx| {
+                                            let target = href.to_string();
+                                            if target.starts_with("http://")
+                                                || target.starts_with("https://")
+                                            {
+                                                cx.open_url(&target);
+                                                return;
+                                            }
+                                            if let Some(app) = weak_app.upgrade() {
+                                                app.update(cx, |this, cx| {
+                                                    this.open_preview(target, false, window, cx);
+                                                });
+                                            }
+                                        }),
+                                ),
                         )
                     })
                     .when_some(interactive_prompt, |d, mut prompt| {
@@ -1130,7 +1137,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(if is_copied {
                                             c(ACCENT_GREEN)
                                         } else {
@@ -1566,7 +1573,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(if expanded { "收起" } else { "展开" })
                             .child(

@@ -17,7 +17,7 @@ use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
-    format_pct_int, format_tokens, fs, icon, status_color, tip,
+    format_pct_int, format_tokens, icon, status_color, tip,
 };
 use controls::{
     ConfigPopoverSpec, composer_card_shell, render_agent_switcher_popover,
@@ -167,7 +167,7 @@ impl AioApp {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(crate::theme::fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(if is_waiting {
                                     ACCENT_AMBER
                                 } else {
@@ -197,7 +197,8 @@ impl AioApp {
                     .child(
                         div()
                             .w_full()
-                            .min_h(px(44.0))
+                            .min_h(px(46.0))
+                            .text_size(crate::theme::text_body())
                             .child(Textarea::new(input_entity).appearance(false)),
                     )
                     .when(is_wiki_domain, |card| {
@@ -536,13 +537,13 @@ impl AioApp {
             .items_center()
             .justify_between()
             .gap_2()
-            .text_size(fs(11.0))
+            .text_size(crate::theme::text_caption())
             .child(
                 // Left pill: context window micro-bar + percentage (tokens in tooltip)
                 div()
                     .id(SharedString::from(format!("{prefix}-telemetry-ctx")))
                     .min_w_0()
-                    .h(px(22.0))
+                    .h(px(24.0))
                     .px_2()
                     .rounded_md()
                     .bg(c(BG_PANEL))
@@ -631,13 +632,13 @@ impl AioApp {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(fs(11.0))
+            .text_size(crate::theme::text_caption())
             .when(has_quota, |row| {
                 let tip_str = quota_tooltip.clone();
                 row.child(
                     div()
                         .id(SharedString::from(format!("{id_prefix}-telemetry-quota")))
-                        .h(px(22.0))
+                        .h(px(24.0))
                         .px_2()
                         .rounded_md()
                         .cursor_pointer()
@@ -701,7 +702,7 @@ impl AioApp {
             .when(!has_quota && quota_state.probing, |row| {
                 row.child(
                     div()
-                        .h(px(22.0))
+                        .h(px(24.0))
                         .px_2()
                         .rounded_md()
                         .bg(c(BG_PANEL))

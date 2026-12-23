@@ -17,7 +17,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, is_light_theme,
+    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, is_light_theme,
+    text_caption, text_micro, text_ui,
 };
 
 /// Canonical elevated shadow for floating popovers, dropdown menus, and context menus
@@ -133,7 +134,7 @@ pub fn menu_item_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> 
         .justify_between()
         .gap_4()
         .whitespace_nowrap()
-        .text_xs()
+        .text_size(text_ui())
         .text_color(c(TEXT_PRIMARY))
 }
 
@@ -152,7 +153,7 @@ pub fn menu_danger_row(id: impl Into<ElementId>) -> Stateful<Div> {
         .justify_between()
         .gap_4()
         .whitespace_nowrap()
-        .text_xs()
+        .text_size(text_ui())
         .text_color(c(ACCENT_RED))
 }
 
@@ -172,7 +173,7 @@ pub fn menu_hint(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
         .font_family("JetBrains Mono")
-        .text_size(fs(10.5))
+        .text_size(text_micro())
         .text_color(c(TEXT_MUTED))
         .child(text.into())
 }
@@ -193,12 +194,12 @@ pub fn menu_section_header(title: impl Into<SharedString>, count: Option<usize>)
         .justify_between()
         .gap_2()
         .font_family("JetBrains Mono")
-        .text_size(fs(10.0))
+        .text_size(text_micro())
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(TEXT_MUTED))
         .child(title.into())
         .when_some(count, |d, n| {
-            d.child(div().text_size(fs(10.0)).child(n.to_string()))
+            d.child(div().text_size(text_micro()).child(n.to_string()))
         })
 }
 
@@ -225,7 +226,7 @@ impl BadgeTone {
     }
 }
 
-/// Unified compact inline badge (`px_1p5 py(1px) rounded_sm 10px`).
+/// Unified compact inline badge (`px_1p5 py(1px) rounded_sm 12px`).
 pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
     let (bg, fg) = tone.colors();
     div()
@@ -234,7 +235,7 @@ pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
         .py(px(1.0))
         .rounded_sm()
         .bg(c(bg))
-        .text_size(fs(10.0))
+        .text_size(text_caption())
         .font_weight(FontWeight::MEDIUM)
         .text_color(c(fg))
         .child(label.into())

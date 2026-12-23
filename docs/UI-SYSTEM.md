@@ -40,7 +40,13 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 
 ## 3. Typography & Visual Discipline
 
-- **Sans-serif content + Monospace metadata**: Labels and body prose use the UI sans-serif family; counts, shortcuts (`Ctrl K`), timestamps, line numbers, token/quota figures, and uppercase section labels use monospace for crisp scanning rhythm.
+- **Harmonic 6-Tier Scale (CJK ≥ 12px Floor)**: Anchored to `16px` root (`theme.rs` helpers `text_micro` / `text_caption` / `text_ui` / `text_body` / `text_subtitle` / `text_title`):
+  - `text_micro` (`11px`): ASCII/numeric micro-badges only (`DEV`, `Ctrl K`, unread/count badges)
+  - `text_caption` (`12px`): CJK legibility floor — rail labels, status bar, context/quota pills, execution trace, branch chips, timestamps
+  - `text_ui` (`13px`): Primary chrome — sidebar items, buttons, inputs, search bar, model/mode pickers, menu rows
+  - `text_body` (`14px`): Reading & writing prose — AI Markdown replies, user message bubbles, composer textarea
+  - `text_subtitle` (`16px`) / `text_title` (`18px`): Section/modal headings and page titles
+- **Sans-serif content + Monospace metadata**: Labels and body prose use the UI sans-serif family; counts, shortcuts (`Ctrl K`), timestamps, line numbers, token/quota figures, and uppercase section labels use monospace (`mono_font_size = 0.88 × root`) for crisp scanning rhythm.
 - **No box-in-box clutter**: Sidebar items sit directly on `BG_PANEL` without resting borders; only the active selection uses a borderless soft rounded pill (`BG_ACTIVE`).
 - **De-noised icons**: Navigation and tree icons default to muted neutral tones (`TEXT_MUTED` / `TEXT_SECONDARY`) and illuminate only on active/running semantic states.
 - **Tree hierarchy**: Parent → child collections (Projects → Sessions) use hairline tree guides rather than heavy nested cards.
