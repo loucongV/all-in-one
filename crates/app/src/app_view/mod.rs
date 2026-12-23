@@ -904,7 +904,7 @@ impl AioApp {
             inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
             resizing: None,
-            inspector_tab: InspectorTab::Telemetry,
+            inspector_tab: InspectorTab::Changes,
             preview: None,
             preview_raw: false,
             preview_soft_wrap: true,

@@ -95,7 +95,6 @@ pub enum SettingsSection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
-    Telemetry,
     Preview,
     Changes,
 }

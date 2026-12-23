@@ -5,8 +5,9 @@ mod popups;
 use aio_agent::{AgentKind, ConfigKey, SelectOption, SlashCommandInfo};
 use aio_workbench::{SessionStatus, SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
-    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement,
+    Anchor, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
@@ -14,8 +15,9 @@ use gpui_component::{Disableable as _, Sizable as _};
 
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CHROME,
+    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, format_pct_int, format_tokens, fs, icon, status_color, tip,
 };
 use controls::{
     ConfigPopoverSpec, render_agent_switcher_popover, render_config_option_popover,
@@ -172,6 +174,9 @@ impl AioApp {
             })
             .when(!snap.queued_prompts.is_empty(), |d| {
                 d.child(self.render_queued_prompts_bar(snap, is_running, supports_live_steer, cx))
+            })
+            .when(!is_wiki_domain, |d| {
+                d.child(self.render_composer_telemetry_bar(snap, compact, cx))
             })
             .child(
                 div()
@@ -424,6 +429,242 @@ impl AioApp {
                 WikiAiTaskKind::Lint,
                 cx,
             ))
+    }
+
+    /// Compact single-line telemetry bar rendered right above the Agent composer so context
+    /// window usage, cumulative tokens, and account quota are readable at a glance without
+    /// opening a dedicated telemetry side panel.
+    fn render_composer_telemetry_bar(
+        &self,
+        snap: &SessionViewSnapshot,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let report = self.current_report();
+        let ctx_used = snap.record.context_used;
+        let ctx_size = snap.record.context_size;
+        let in_tok = snap.record.total_input_tokens;
+        let out_tok = snap.record.total_output_tokens;
+        let cache_tok = snap.record.total_cached_tokens;
+        let ctx_ratio = if ctx_size > 0 {
+            (ctx_used as f64 / ctx_size as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ctx_color = if ctx_ratio > 0.85 {
+            ACCENT_RED
+        } else if ctx_ratio > 0.7 {
+            ACCENT_AMBER
+        } else {
+            ACCENT_BLUE
+        };
+        let ctx_text = if ctx_size > 0 {
+            let pct = (ctx_ratio * 100.0).round() as u32;
+            if compact {
+                format!("上下文 {pct}%")
+            } else {
+                format!(
+                    "上下文 {pct}% ({} / {})",
+                    format_tokens(ctx_used),
+                    format_tokens(ctx_size)
+                )
+            }
+        } else {
+            "上下文 --".to_owned()
+        };
+
+        let token_text = if !compact && (in_tok > 0 || out_tok > 0) {
+            if cache_tok > 0 {
+                Some(format!(
+                    "入 {} · 出 {} · 缓存 {}",
+                    format_tokens(in_tok),
+                    format_tokens(out_tok),
+                    format_tokens(cache_tok)
+                ))
+            } else {
+                Some(format!(
+                    "入 {} · 出 {}",
+                    format_tokens(in_tok),
+                    format_tokens(out_tok)
+                ))
+            }
+        } else {
+            None
+        };
+
+        let quota_items: Vec<(String, f64)> = report
+            .quota
+            .as_ref()
+            .map(|q| {
+                q.groups
+                    .iter()
+                    .flat_map(|g| {
+                        g.buckets.iter().map(move |b| {
+                            let label = if q.groups.len() > 1 {
+                                format!("{} {}", g.name, b.window)
+                            } else {
+                                b.window.clone()
+                            };
+                            (label, b.remaining_fraction)
+                        })
+                    })
+                    .take(if compact { 1 } else { 3 })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_quota = !quota_items.is_empty();
+
+        div()
+            .w_full()
+            .min_w_0()
+            .max_w(gpui::rems(56.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_size(fs(11.0))
+            .child(
+                // Left: context window bar + cumulative tokens
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(c(BG_CHROME))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(ctx_ratio as f32))
+                                            .rounded_full()
+                                            .bg(c(ctx_color)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(if ctx_ratio > 0.7 {
+                                        c(ctx_color)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .whitespace_nowrap()
+                                    .child(ctx_text),
+                            ),
+                    )
+                    .when_some(token_text, |d, tok| {
+                        d.child(div().text_color(c(BORDER_STRONG)).child("·"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(tok),
+                            )
+                    }),
+            )
+            .child(
+                // Right: quota remaining pills (click to view full quota) + refresh
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(has_quota, |row| {
+                        row.child(
+                            div()
+                                .id("composer-telemetry-quota")
+                                .px_1p5()
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("查看完整配额详情"))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_usage_modal(cx);
+                                }))
+                                .children(quota_items.into_iter().enumerate().map(
+                                    |(i, (window_lbl, rem))| {
+                                        let col = if rem < 0.15 {
+                                            ACCENT_RED
+                                        } else if rem < 0.35 {
+                                            ACCENT_AMBER
+                                        } else {
+                                            ACCENT_GREEN
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!("quota-pill-{i}")))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .whitespace_nowrap()
+                                            .child(
+                                                div()
+                                                    .size(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(c(col)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(window_lbl),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(if rem < 0.35 {
+                                                        c(col)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    })
+                                                    .child(format_pct_int(rem)),
+                                            )
+                                    },
+                                )),
+                        )
+                    })
+                    .when(!has_quota && report.probing, |row| {
+                        row.child(
+                            div()
+                                .text_color(c(TEXT_MUTED))
+                                .whitespace_nowrap()
+                                .child("配额探测中…"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("composer-telemetry-refresh")
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("刷新账号配额"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_current_agent(true);
+                                cx.notify();
+                            }))
+                            .child(icon(IconName::RefreshCw, 10.5).text_color(c(TEXT_MUTED))),
+                    ),
+            )
     }
 }
 

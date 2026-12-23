@@ -208,7 +208,7 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .tooltip(tip("展开 / 收起总控管家 (Ctrl+Shift+B)"))
+                                .tooltip(tip("展开 / 收起 Bot 总控 (Ctrl+Shift+B)"))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_bot_dock(window, cx);
@@ -227,7 +227,7 @@ impl AioApp {
                                             c(TEXT_SECONDARY)
                                         })
                                         .whitespace_nowrap()
-                                        .child("总控管家"),
+                                        .child("Bot"),
                                 )
                                 .when_some(wx_dot, |d, col| {
                                     d.child(div().size(px(6.0)).rounded_full().bg(c(col)))
@@ -807,56 +807,21 @@ impl AioApp {
                             ))
                             .child(format!("Diff · {}", self.changed_files.len())),
                     )
-                    .when_some(
-                        {
-                            let snap = self.service.weixin_remote_snapshot();
-                            match snap.state {
-                                aio_workbench::RemoteConnectionState::Connected => {
-                                    Some(("微信在线", ACCENT_GREEN))
-                                }
-                                aio_workbench::RemoteConnectionState::SessionExpired { .. }
-                                | aio_workbench::RemoteConnectionState::Error { .. }
-                                    if snap.bound =>
-                                {
-                                    Some(("微信异常", ACCENT_AMBER))
-                                }
-                                _ => None,
+                    .child({
+                        let snap = self.service.weixin_remote_snapshot();
+                        let unread = self.bot_dock_unread_count();
+                        let wx_dot = match snap.state {
+                            aio_workbench::RemoteConnectionState::Connected => Some(ACCENT_GREEN),
+                            aio_workbench::RemoteConnectionState::SessionExpired { .. }
+                            | aio_workbench::RemoteConnectionState::Error { .. }
+                                if snap.bound =>
+                            {
+                                Some(ACCENT_AMBER)
                             }
-                        },
-                        |row, (label, dot_col)| {
-                            row.child(
-                                div()
-                                    .id("status-pill-weixin-remote")
-                                    .px_2()
-                                    .h(px(19.0))
-                                    .rounded_sm()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .cursor_pointer()
-                                    .bg(if self.bot_dock_open {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CANVAS)
-                                    })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("展开 / 收起总控管家 (Ctrl+Shift+B)"))
-                                    .text_color(if self.bot_dock_open {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_bot_dock(window, cx);
-                                    }))
-                                    .child(div().size(px(6.0)).rounded_full().bg(c(dot_col)))
-                                    .child(label),
-                            )
-                        },
-                    )
-                    .child(
+                            _ => None,
+                        };
                         div()
-                            .id("status-pill-telemetry")
+                            .id("status-pill-bot")
                             .px_2()
                             .h(px(19.0))
                             .rounded_sm()
@@ -864,40 +829,46 @@ impl AioApp {
                             .items_center()
                             .gap_1()
                             .cursor_pointer()
-                            .bg(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE_BG)
-                                } else {
-                                    c(BG_CANVAS)
-                                },
-                            )
+                            .bg(if self.bot_dock_open {
+                                c(ACCENT_BLUE_BG)
+                            } else {
+                                c(BG_CANVAS)
+                            })
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("监控与遥测面板"))
-                            .text_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Telemetry, cx);
+                            .tooltip(tip("展开 / 收起 Bot 总控 (Ctrl+Shift+B)"))
+                            .text_color(if self.bot_dock_open {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_bot_dock(window, cx);
                             }))
-                            .child(icon(IconName::Activity, 11.0).text_color(
-                                if self.inspector_open
-                                    && self.inspector_tab == InspectorTab::Telemetry
-                                {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                },
-                            ))
-                            .child("遥测"),
-                    ),
+                            .when_some(wx_dot, |d, dot_col| {
+                                d.child(div().size(px(6.0)).rounded_full().bg(c(dot_col)))
+                            })
+                            .when(wx_dot.is_none(), |d| {
+                                d.child(icon(IconName::Sparkles, 11.0).text_color(
+                                    if self.bot_dock_open {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    },
+                                ))
+                            })
+                            .child("Bot")
+                            .when(unread > 0, |d| {
+                                d.child(
+                                    div()
+                                        .px_1()
+                                        .rounded_full()
+                                        .bg(c(ACCENT_BLUE))
+                                        .text_size(crate::theme::fs(9.5))
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(unread.to_string()),
+                                )
+                            })
+                    }),
             )
     }
 }

@@ -125,20 +125,21 @@ impl AioApp {
     /// Renders the full-height right-side docked Orchestrator Bot workspace panel.
     pub fn render_bot_dock(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let snap = self.service.weixin_remote_snapshot();
-        let (wx_label, wx_tone) = match snap.state {
-            RemoteConnectionState::Connected => ("微信在线", BadgeTone::Green),
-            RemoteConnectionState::Paused if snap.bound => ("微信已暂停", BadgeTone::Neutral),
+        let wx_badge = match snap.state {
+            RemoteConnectionState::Connected => Some(("微信", BadgeTone::Green)),
             RemoteConnectionState::SessionExpired { .. }
             | RemoteConnectionState::Error { .. }
                 if snap.bound =>
             {
-                ("微信异常", BadgeTone::Amber)
+                Some(("微信异常", BadgeTone::Amber))
             }
-            _ => ("未绑微信", BadgeTone::Neutral),
+            _ => None,
         };
 
         let projects = self.service.list_projects();
-        let mut focus_label = "未指定焦点".to_owned();
+        let mut project_count = 0usize;
+        let mut session_count = 0usize;
+        let mut focus_label = "未指定会话".to_owned();
         let mut session_chips = Vec::new();
         let mut pending_approvals = Vec::new();
 
@@ -146,6 +147,7 @@ impl AioApp {
             if proj.id == WIKI_PROJECT_ID {
                 continue;
             }
+            project_count += 1;
             let sessions: Vec<_> = self
                 .service
                 .list_sessions(Some(&proj.id))
@@ -153,10 +155,11 @@ impl AioApp {
                 .filter(|s| !s.archived)
                 .collect();
             for sess in sessions {
+                session_count += 1;
                 let is_focused = snap.active_session_id.as_deref() == Some(sess.id.as_str())
                     || (snap.active_session_id.is_none()
                         && snap.active_project_id.as_deref() == Some(proj.id.as_str()));
-                if is_focused && focus_label == "未指定焦点" {
+                if is_focused && focus_label == "未指定会话" {
                     focus_label = format!("{} · {}", proj.name, sess.title);
                 }
                 if let Some(ss) = self.service.session_snapshot(&sess.id) {
@@ -179,7 +182,6 @@ impl AioApp {
                 ));
             }
         }
-        // Keep focused & running sessions surfaced first, capped for a clean single-strip layout.
         session_chips.sort_by_key(|(_, _, _, _, status, focused)| {
             (
                 !*focused,
@@ -197,7 +199,7 @@ impl AioApp {
 
         let header = div()
             .h(px(44.0))
-            .px_3p5()
+            .px_3()
             .flex_shrink_0()
             .bg(c(BG_CHROME))
             .border_b_1()
@@ -210,7 +212,7 @@ impl AioApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .min_w_0()
                     .child(icon(IconName::Sparkles, 14.0).text_color(c(ACCENT_BLUE)))
                     .child(
@@ -219,18 +221,20 @@ impl AioApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .whitespace_nowrap()
-                            .child("总控管家"),
+                            .child("Bot"),
                     )
-                    .child(
-                        div()
-                            .id("bot-dock-wx-badge")
-                            .cursor_pointer()
-                            .tooltip(tip("配置微信远程控制"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_remote_settings(cx);
-                            }))
-                            .child(badge(wx_label, wx_tone)),
-                    ),
+                    .when_some(wx_badge, |row, (label, tone)| {
+                        row.child(
+                            div()
+                                .id("bot-dock-wx-badge")
+                                .cursor_pointer()
+                                .tooltip(tip("微信已同步 · 点击配置远程控制"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_remote_settings(cx);
+                                }))
+                                .child(badge(label, tone)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -346,8 +350,9 @@ impl AioApp {
                     ),
             );
 
-        // Live interactive project/session focus strip (replaces text-only WeChat number menus).
-        let focus_strip = (!session_chips.is_empty()).then(|| {
+        // Only show target-session selector in Direct mode; Orchestrator mode routes globally
+        // across all projects without requiring a manual focus pick.
+        let direct_target_strip = (!is_orchestrator && !session_chips.is_empty()).then(|| {
             div()
                 .px_3p5()
                 .py_2()
@@ -365,7 +370,7 @@ impl AioApp {
                         .justify_between()
                         .text_size(fs(10.5))
                         .text_color(c(TEXT_MUTED))
-                        .child("活跃会话（点选切焦点 · 右侧箭头直达）")
+                        .child("直连目标会话（右侧箭头跳转）")
                         .child(format!("{} 个", session_chips.len())),
                 )
                 .child(
@@ -379,7 +384,7 @@ impl AioApp {
                                 let sid_focus = sid.clone();
                                 let sid_jump = sid.clone();
                                 let chip_tip = SharedString::from(format!(
-                                    "{pname} · {stitle}（点击设为焦点）"
+                                    "{pname} · {stitle}（点击设为直连目标）"
                                 ));
                                 let dot_col = status_color(status);
                                 div()
@@ -631,7 +636,7 @@ impl AioApp {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child("跨项目总控管家 · 桌面与微信实时同步"),
+                                .child("AIO Bot · 跨项目总控与微信同步"),
                         )
                         .child(
                             div()
@@ -639,7 +644,7 @@ impl AioApp {
                                 .text_center()
                                 .text_size(fs(11.5))
                                 .text_color(c(TEXT_MUTED))
-                                .child("点击上方会话即可切换焦点，或直接下达跨项目汇总、派活、排查与代码改动查询。"),
+                                .child("无需手动切换项目，直接对话即可查全局进度、跨项目派活、排查问题或处理审批。"),
                         )
                         .child(
                             div()
@@ -790,7 +795,7 @@ impl AioApp {
                                     .text_size(fs(10.5))
                                     .text_color(c(TEXT_MUTED))
                                     .child(if is_orchestrator {
-                                        format!("总控 · 焦点：{focus_label}")
+                                        format!("全局总控 · {project_count} 项目 / {session_count} 会话")
                                     } else {
                                         format!("直连 · {focus_label}")
                                     }),
@@ -823,7 +828,7 @@ impl AioApp {
             .flex()
             .flex_col()
             .child(header)
-            .when_some(focus_strip, |d, strip| d.child(strip))
+            .when_some(direct_target_strip, |d, strip| d.child(strip))
             .when_some(approvals_banner, |d, banner| d.child(banner))
             .child(body)
             .child(composer)
