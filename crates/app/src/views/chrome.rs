@@ -62,7 +62,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(IconName::Sparkles, 12.5).text_color(c(TEXT_PRIMARY))),
+                                    .child(icon(IconName::Sparkles, 12.0).text_color(c(TEXT_PRIMARY))),
                             )
                             .child(
                                 div()
@@ -111,7 +111,7 @@ impl AioApp {
                                 .gap_1p5()
                                 .text_size(crate::theme::text_ui())
                                 .text_color(c(TEXT_MUTED))
-                                .child(icon(IconName::Search, 13.5).text_color(c(TEXT_MUTED)))
+                                .child(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
                                 .child(
                                     div()
                                         .flex_1()
@@ -460,7 +460,7 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 17.5).text_color(c(TEXT_MUTED))),
+                            .child(icon(IconName::Search, 18.0).text_color(c(TEXT_MUTED))),
                     )
                     .child(
                         rail_icon_button("rail-settings-btn", settings_active)
@@ -468,7 +468,7 @@ impl AioApp {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                             )
-                            .child(icon(IconName::Settings, 17.5).text_color(if settings_active {
+                            .child(icon(IconName::Settings, 18.0).text_color(if settings_active {
                                 c(TEXT_PRIMARY)
                             } else {
                                 c(TEXT_MUTED)

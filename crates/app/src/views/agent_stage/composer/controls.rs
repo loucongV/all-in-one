@@ -435,7 +435,7 @@ pub(crate) fn render_agent_switcher_menu(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(crate::theme::agent_icon(cur_agent, 13.5))
+                        .child(crate::theme::agent_icon(cur_agent, 14.0))
                         .child(
                             div()
                                 .text_size(crate::theme::text_ui())

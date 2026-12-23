@@ -73,29 +73,20 @@ pub fn modal_shadow() -> Vec<BoxShadow> {
     }
 }
 
-/// Tactile micro-elevation shadow for active segmented thumbs, primary pills, and
-/// raised interactive controls (gives native macOS / Linear physical lift).
+/// Tactile micro-elevation shadow for active segmented thumbs and raised controls.
+/// Uses integer blur/offset only (never sub-pixel 0.5px rings) so edges stay razor-sharp on 1x DPI.
 pub fn tactile_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
-        vec![
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.08),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(2.5),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.05),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.5),
-                spread_radius: px(0.5),
-                inset: false,
-            },
-        ]
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.06),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
     } else {
         vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.36),
+            color: hsla(0.0, 0.0, 0.0, 0.32),
             offset: point(px(0.0), px(1.0)),
             blur_radius: px(3.0),
             spread_radius: px(0.0),
@@ -175,13 +166,18 @@ pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div>
         .flex()
         .items_center()
         .justify_center()
-        .when(active && light, |d| d.bg(c(BG_CARD)).shadow(tactile_shadow()))
+        .when(active && light, |d| {
+            d.bg(c(BG_CARD))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .shadow(tactile_shadow())
+        })
         .when(active && !light, |d| d.bg(c(BG_ACTIVE)))
         .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
 }
 
 /// Borderless selectable sidebar row sharing the exact tactile elevation language as the
-/// Activity Rail (floating white card with `tactile_shadow()` in Pure Light, graphite pill in Dark).
+/// Activity Rail (crisp white card with real 1px hairline + soft lift in Pure Light, graphite pill in Dark).
 pub fn sidebar_selectable_row(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
     let light = is_light_theme();
     div()
@@ -189,7 +185,10 @@ pub fn sidebar_selectable_row(id: impl Into<ElementId>, selected: bool) -> State
         .rounded(px(RADIUS_MD))
         .cursor_pointer()
         .when(selected && light, |d| {
-            d.bg(c(BG_CARD)).shadow(tactile_shadow())
+            d.bg(c(BG_CARD))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .shadow(tactile_shadow())
         })
         .when(selected && !light, |d| d.bg(c(BG_ACTIVE)))
         .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
@@ -248,7 +247,13 @@ pub fn segmented_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         } else {
             TEXT_SECONDARY
         }))
-        .when(active, |d| d.bg(c(BG_CARD)).shadow(tactile_shadow()))
+        .when(active, |d| {
+            d.bg(c(BG_CARD))
+                .when(is_light_theme(), |d| {
+                    d.border_1().border_color(c(BORDER_SUBTLE))
+                })
+                .shadow(tactile_shadow())
+        })
         .when(!active, |d| d.hover(|s| s.text_color(c(TEXT_PRIMARY))))
 }
 
@@ -269,22 +274,13 @@ pub fn kbd_hint(keys: impl Into<SharedString>) -> Div {
 /// Subtle ambient lift for primary floating workspace islands on the continuous `BG_CHROME` shell.
 pub fn island_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
-        vec![
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.045),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: hsla(0.0, 0.0, 0.0, 0.025),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(1.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.04),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
     } else {
         Vec::new()
     }

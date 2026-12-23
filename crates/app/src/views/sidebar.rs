@@ -220,12 +220,12 @@ impl AioApp {
                                                     } else {
                                                         IconName::ChevronRight
                                                     },
-                                                    11.0,
+                                                    12.0,
                                                 )
                                                 .text_color(c(TEXT_MUTED)),
                                             )
                                             .child(
-                                                icon(IconName::FolderGit2, 13.0).text_color(
+                                                icon(IconName::FolderGit2, 14.0).text_color(
                                                     if is_selected_proj {
                                                         c(TEXT_PRIMARY)
                                                     } else {
@@ -238,7 +238,11 @@ impl AioApp {
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_size(crate::theme::text_ui())
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .font_weight(if is_selected_proj {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::NORMAL
+                                                    })
                                                     .text_color(if is_selected_proj {
                                                         c(TEXT_PRIMARY)
                                                     } else {
@@ -476,7 +480,7 @@ impl AioApp {
                                                                 .justify_center()
                                                                 .child(agent_icon(
                                                                     sess.agent_kind,
-                                                                    14.5,
+                                                                    16.0,
                                                                 ))
                                                                 .when(show_live_dot, |d| {
                                                                     d.child(
@@ -510,7 +514,7 @@ impl AioApp {
                                                                             d.child(
                                                                                 icon(
                                                                                     IconName::Pin,
-                                                                                    11.0,
+                                                                                    12.0,
                                                                                 )
                                                                                 .flex_shrink_0()
                                                                                 .text_color(c(
@@ -529,7 +533,7 @@ impl AioApp {
                                                                                 )
                                                                                 .font_weight(
                                                                                     if selected {
-                                                                                        gpui::FontWeight::MEDIUM
+                                                                                        gpui::FontWeight::SEMIBOLD
                                                                                     } else {
                                                                                         gpui::FontWeight::NORMAL
                                                                                     },
@@ -580,7 +584,7 @@ impl AioApp {
                                                                                 "JetBrains Mono",
                                                                             )
                                                                             .text_size(
-                                                                                crate::theme::text_micro(
+                                                                                crate::theme::text_caption(
                                                                                 ),
                                                                             )
                                                                             .text_color(c(
@@ -601,7 +605,7 @@ impl AioApp {
                                                                             .child(
                                                                                 icon(
                                                                                     IconName::GitBranch,
-                                                                                    10.5,
+                                                                                    12.0,
                                                                                 )
                                                                                 .flex_shrink_0()
                                                                                 .text_color(c(

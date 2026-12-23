@@ -855,23 +855,54 @@ pub fn format_pct_int(fraction: f64) -> String {
 pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
     use gpui::{Image, ImageFormat};
     use std::sync::{Arc, LazyLock};
-    static AGY: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    // Pre-filtered area-averaged mipmaps prevent Nyquist shimmering/aliasing when GPUI
+    // downscales high-res PNGs to 12–24px on 1x DPI monitors without hardware mipmaps.
+    static AGY_32: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/antigravity_32.png").to_vec(),
+        ))
+    });
+    static AGY_64: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/antigravity_64.png").to_vec(),
+        ))
+    });
+    static AGY_FULL: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
             include_bytes!("../assets/agents/antigravity.png").to_vec(),
         ))
     });
-    static CODEX: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    static CODEX_32: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/codex_32.png").to_vec(),
+        ))
+    });
+    static CODEX_64: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/codex_64.png").to_vec(),
+        ))
+    });
+    static CODEX_FULL: LazyLock<Arc<Image>> = LazyLock::new(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
             include_bytes!("../assets/agents/codex.png").to_vec(),
         ))
     });
-    let image = match kind {
-        aio_agent::AgentKind::Agy => &*AGY,
-        aio_agent::AgentKind::Codex => &*CODEX,
+    let snapped = size.round().max(12.0);
+    let image = match (kind, snapped <= 16.0, snapped <= 32.0) {
+        (aio_agent::AgentKind::Agy, true, _) => &*AGY_32,
+        (aio_agent::AgentKind::Agy, false, true) => &*AGY_64,
+        (aio_agent::AgentKind::Agy, false, false) => &*AGY_FULL,
+        (aio_agent::AgentKind::Codex, true, _) => &*CODEX_32,
+        (aio_agent::AgentKind::Codex, false, true) => &*CODEX_64,
+        (aio_agent::AgentKind::Codex, false, false) => &*CODEX_FULL,
     };
-    gpui::img(image.clone()).size(px(size)).flex_shrink_0()
+    gpui::img(image.clone()).size(px(snapped)).flex_shrink_0()
 }
 
 // Terminal palette — intentionally stays deep charcoal in BOTH Dark & Light themes so standard
