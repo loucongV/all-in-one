@@ -127,7 +127,7 @@ impl AioApp {
         div()
             .w_full()
             .when(compact, |d| d.px_3().pt_1p5().pb_3())
-            .when(!compact, |d| d.px_5().pt_2().pb_4())
+            .when(!compact, |d| d.px_6().pt_2().pb_4())
             .flex()
             .flex_col()
             .items_center()
@@ -532,7 +532,7 @@ impl AioApp {
             .w_full()
             .min_w_0()
             .max_w(gpui::rems(56.0))
-            .px_1()
+            .px_2()
             .flex()
             .items_center()
             .justify_between()
@@ -552,46 +552,48 @@ impl AioApp {
                 })
                 .child(
                     div()
-                        .w(px(30.0))
+                        .w(px(36.0))
                         .h(px(4.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(c(crate::theme::BG_ACTIVE))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ctx_ratio as f32))
-                                    .rounded_full()
-                                    .bg(c(ctx_color)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_color(c(TEXT_SECONDARY))
-                            .whitespace_nowrap()
-                            .child("上下文"),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(if ctx_ratio > 0.7 {
-                                c(ctx_color)
-                            } else {
-                                c(TEXT_PRIMARY)
-                            })
-                            .whitespace_nowrap()
-                            .child(ctx_pct_text),
-                    )
-                    .when_some(ctx_detail_text, |d, detail| {
-                        d.child(
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(c(crate::theme::BG_ACTIVE))
+                        .overflow_hidden()
+                        .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(c(TEXT_MUTED))
-                                .child(detail),
-                        )
-                    }),
+                                .h_full()
+                                .w(relative(ctx_ratio as f32))
+                                .rounded_full()
+                                .bg(c(ctx_color)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(c(TEXT_SECONDARY))
+                        .whitespace_nowrap()
+                        .child("上下文"),
+                )
+                .child(
+                    div()
+                        .font_family("JetBrains Mono")
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(if ctx_ratio > 0.7 {
+                            c(ctx_color)
+                        } else {
+                            c(TEXT_PRIMARY)
+                        })
+                        .whitespace_nowrap()
+                        .child(ctx_pct_text),
+                )
+                .when_some(ctx_detail_text, |d, detail| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family("JetBrains Mono")
+                            .text_color(c(TEXT_MUTED))
+                            .child(detail),
+                    )
+                }),
             )
             .child(self.render_quota_pill_group(
                 slot,
@@ -667,7 +669,7 @@ impl AioApp {
                                     .gap_1()
                                     .whitespace_nowrap()
                                     .when(i > 0, |d| {
-                                        d.child(div().text_color(c(BORDER_STRONG)).child("·"))
+                                        d.child(div().text_color(c(TEXT_MUTED)).child("·"))
                                     })
                                     .when_some(alert_col, |d, col| {
                                         d.child(div().size(px(5.0)).rounded_full().bg(c(col)))
@@ -675,11 +677,8 @@ impl AioApp {
                                     .child(div().text_color(c(TEXT_SECONDARY)).child(window_lbl))
                                     .child(
                                         div()
-                                            .font_weight(if alert_col.is_some() {
-                                                gpui::FontWeight::SEMIBOLD
-                                            } else {
-                                                gpui::FontWeight::MEDIUM
-                                            })
+                                            .font_family("JetBrains Mono")
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(alert_col.unwrap_or(TEXT_PRIMARY)))
                                             .child(format_pct_int(rem)),
                                     )
@@ -720,17 +719,34 @@ fn short_quota_group_name(raw: &str) -> String {
 }
 
 fn short_quota_window_name(raw: &str) -> (u8, String) {
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower.contains("5h") || lower.contains("5-hour") || lower.contains("5 hour") {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("5h")
+        || lower.contains("5-hour")
+        || lower.contains("5 hour")
+        || trimmed.contains("5 小时")
+        || trimmed.contains("5小时")
+    {
         (0, "5h".to_owned())
-    } else if lower.contains("day") || lower == "1d" || lower.contains("daily") {
+    } else if lower.contains("day")
+        || lower == "1d"
+        || lower.contains("daily")
+        || trimmed == "1 天"
+        || trimmed == "每日"
+    {
         (1, "日".to_owned())
-    } else if lower.contains("week") || lower == "7d" || lower.contains("7-day") {
+    } else if lower.contains("week")
+        || lower == "7d"
+        || lower.contains("7-day")
+        || trimmed.contains("7 天")
+        || trimmed.contains("7天")
+        || trimmed.contains("每周")
+    {
         (2, "周".to_owned())
-    } else if lower.contains("month") || lower == "30d" {
+    } else if lower.contains("month") || lower == "30d" || trimmed.contains("30 天") {
         (3, "月".to_owned())
     } else {
-        (4, raw.trim().to_owned())
+        (4, trimmed.to_owned())
     }
 }
 

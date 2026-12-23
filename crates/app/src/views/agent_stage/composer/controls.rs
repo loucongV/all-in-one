@@ -30,15 +30,11 @@ pub(crate) fn composer_card_shell() -> Div {
         .rounded(px(crate::theme::RADIUS_XL))
         .bg(c(BG_CARD))
         .border_1()
-        .border_color(if crate::theme::is_light_theme() {
-            c(crate::theme::BORDER_SUBTLE)
-        } else {
-            c(BORDER_STRONG)
-        })
+        .border_color(c(BORDER_STRONG))
         .shadow(card_shadow())
         .px_4()
         .pt_3()
-        .pb_2p5()
+        .pb_3()
         .flex()
         .flex_col()
         .gap_2()
@@ -100,6 +96,8 @@ pub(crate) fn render_option_picker_popover(
                 .ghost()
                 .xsmall()
                 .compact()
+                .h(px(28.0))
+                .rounded(px(crate::theme::RADIUS_MD))
                 .tooltip(tooltip)
                 .child(
                     div()
@@ -183,8 +181,12 @@ pub(crate) fn render_option_picker_popover(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_size(crate::theme::text_ui())
+                                        .font_weight(if selected {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
                                         .text_color(c(if is_danger {
                                             ACCENT_AMBER
                                         } else {
@@ -196,7 +198,7 @@ pub(crate) fn render_option_picker_popover(
                                 .when_some(desc, |d, sub| {
                                     d.child(
                                         div()
-                                            .text_size(crate::theme::fs(10.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .truncate()
                                             .child(sub),
@@ -204,7 +206,7 @@ pub(crate) fn render_option_picker_popover(
                                 }),
                         )
                         .when(selected, |d| {
-                            d.child(icon(IconName::Check, 13.0).text_color(c(TEXT_PRIMARY)))
+                            d.child(icon(IconName::Check, 14.0).text_color(c(TEXT_PRIMARY)))
                         })
                 }));
 
@@ -296,8 +298,11 @@ pub(super) fn render_plus_actions_popover(
                 .ghost()
                 .xsmall()
                 .compact()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(crate::theme::RADIUS_MD))
                 .tooltip("添加图片、引用主机/数据库/文件/凭据或命令")
-                .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_SECONDARY))),
+                .child(icon(IconName::Plus, 16.0).text_color(c(TEXT_SECONDARY))),
         )
         .content(move |_, _, cx| {
             let pop = cx.entity();
@@ -427,6 +432,8 @@ pub(crate) fn render_agent_switcher_menu(
                 .ghost()
                 .xsmall()
                 .compact()
+                .h(px(28.0))
+                .rounded(px(crate::theme::RADIUS_MD))
                 .disabled(disabled)
                 .tooltip(tooltip)
                 .child(
@@ -434,7 +441,7 @@ pub(crate) fn render_agent_switcher_menu(
                         .px_1p5()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap_1p5()
                         .child(crate::theme::agent_icon(cur_agent, 14.0))
                         .child(
                             div()
@@ -463,14 +470,14 @@ pub(crate) fn render_agent_switcher_menu(
                         .gap_0p5()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(header_title),
                         )
                         .child(
                             div()
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(header_subtitle),
                         ),
@@ -484,7 +491,7 @@ pub(crate) fn render_agent_switcher_menu(
                         .id(SharedString::from(format!("{opt_prefix}-{}", kind.id())))
                         .px_3()
                         .py_2()
-                        .rounded_lg()
+                        .rounded(px(crate::theme::RADIUS_MD))
                         .cursor_pointer()
                         .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
                         .hover(|s| s.bg(c(BG_HOVER)))
@@ -507,28 +514,32 @@ pub(crate) fn render_agent_switcher_menu(
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(crate::theme::agent_icon(kind, 14.0))
+                                .child(crate::theme::agent_icon(kind, 16.0))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_size(crate::theme::text_ui())
+                                        .font_weight(if selected {
+                                            gpui::FontWeight::SEMIBOLD
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
                                         .text_color(c(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }))
                                         .child(kind.name()),
                                 ),
                         )
                         .child(if selected {
-                            icon(IconName::Check, 13.0)
+                            icon(IconName::Check, 14.0)
                                 .text_color(c(ACCENT_BLUE))
                                 .into_any_element()
                         } else if !enabled {
                             div()
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("未启用")
                                 .into_any_element()
                         } else {
                             div()
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("切换")
                                 .into_any_element()

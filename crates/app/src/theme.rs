@@ -668,7 +668,7 @@ pub fn field_input(state: &Entity<InputState>) -> Input {
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
-pub const RADIUS_XL: f32 = 18.0;
+pub const RADIUS_XL: f32 = 20.0;
 
 // Layout Metrics
 pub const TITLEBAR_HEIGHT: f32 = 40.0;

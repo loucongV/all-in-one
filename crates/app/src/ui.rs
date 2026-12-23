@@ -134,6 +134,24 @@ pub fn card_shadow() -> Vec<BoxShadow> {
     }
 }
 
+/// Quiet neutral metadata chip for workspace subbars (Worktree branch, environment tag, etc.).
+/// Keeps headers calm and monochrome instead of loud colored rectangles.
+pub fn subtle_chip() -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(24.0))
+        .px_2()
+        .rounded(px(RADIUS_SM))
+        .bg(c(BG_PANEL))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(text_caption())
+        .text_color(c(TEXT_SECONDARY))
+}
+
 /// Flat-to-Surface borderless interactive trigger used across titlebar, status bar,
 /// subbars, and composer telemetry. Invisible at rest; reveals a soft pill on hover/active.
 pub fn ghost_pill_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
@@ -238,7 +256,7 @@ pub fn segmented_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .gap_1()
         .text_size(text_caption())
         .font_weight(if active {
-            FontWeight::MEDIUM
+            FontWeight::SEMIBOLD
         } else {
             FontWeight::NORMAL
         })
@@ -372,14 +390,14 @@ pub fn menu_danger_row(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_color(c(ACCENT_RED))
 }
 
-/// Standard left-side icon + text cluster inside a menu row (`13.5px` icon + `gap_2p5`).
+/// Standard left-side icon + text cluster inside a menu row (`14px` integer icon + `gap_2p5`).
 pub fn menu_label(icon_name: IconName, icon_color: u32, text: impl IntoElement) -> Div {
     div()
         .min_w_0()
         .flex()
         .items_center()
         .gap_2p5()
-        .child(icon(icon_name, 13.5).flex_shrink_0().text_color(c(icon_color)))
+        .child(icon(icon_name, 14.0).flex_shrink_0().text_color(c(icon_color)))
         .child(text)
 }
 
@@ -451,7 +469,6 @@ pub fn badge(label: impl Into<SharedString>, tone: BadgeTone) -> Div {
         .rounded(px(RADIUS_SM))
         .bg(c(bg))
         .text_size(text_caption())
-        .font_weight(FontWeight::MEDIUM)
         .text_color(c(fg))
         .child(label.into())
 }

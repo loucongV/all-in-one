@@ -234,10 +234,10 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(ACCENT_AMBER))
                                             .child(
-                                                icon(IconName::Lock, 11.0)
+                                                icon(IconName::Lock, 12.0)
                                                     .text_color(c(ACCENT_AMBER)),
                                             )
                                             .child(format!("已引用凭证 · {badge}"))
@@ -366,7 +366,7 @@ impl AioApp {
                                     } else {
                                         IconName::ChevronRight
                                     },
-                                    13.0,
+                                    12.0,
                                 )
                                 .text_color(c(TEXT_MUTED)),
                             ),
@@ -486,11 +486,11 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(crate::theme::agent_icon(kind, 13.0))
+                                .child(crate::theme::agent_icon(kind, 14.0))
                                 .child(
                                     div()
                                         .text_size(crate::theme::text_caption())
-                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(TEXT_SECONDARY))
                                         .child(kind.name()),
                                 ),
@@ -1131,46 +1131,43 @@ impl AioApp {
                                     d.child(self.command_to_terminal(idx, shell_blocks, cx))
                                 })
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("copy-btn-{idx}")))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_CARD)))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_size(crate::theme::text_caption())
+                                    crate::ui::ghost_pill_trigger(
+                                        SharedString::from(format!("copy-btn-{idx}")),
+                                        false,
+                                    )
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded(px(crate::theme::RADIUS_SM))
+                                    .text_size(crate::theme::text_caption())
+                                    .text_color(if is_copied {
+                                        c(ACCENT_GREEN)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_text_with_feedback(
+                                            copy_key_click.clone(),
+                                            copy_text.clone(),
+                                            None,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        icon(
+                                            if is_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            },
+                                            12.0,
+                                        )
                                         .text_color(if is_copied {
                                             c(ACCENT_GREEN)
                                         } else {
                                             c(TEXT_MUTED)
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_text_with_feedback(
-                                                copy_key_click.clone(),
-                                                copy_text.clone(),
-                                                None,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            icon(
-                                                if is_copied {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Copy
-                                                },
-                                                11.0,
-                                            )
-                                            .text_color(if is_copied {
-                                                c(ACCENT_GREEN)
-                                            } else {
-                                                c(TEXT_MUTED)
-                                            }),
-                                        )
-                                        .child(if is_copied { "已复制" } else { "复制" }),
+                                        }),
+                                    )
+                                    .child(if is_copied { "已复制" } else { "复制" }),
                                 ),
                         )
                     })
@@ -1350,7 +1347,7 @@ impl AioApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                icon(icon_name, 13.0)
+                                icon(icon_name, 14.0)
                                     .flex_shrink_0()
                                     .text_color(icon_color),
                             )
@@ -1410,7 +1407,7 @@ impl AioApp {
                             .child(crate::theme::agent_icon(*to, 12.0))
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(note),
                             ),
@@ -1515,12 +1512,12 @@ impl AioApp {
             .child(
                 div()
                     .id(SharedString::from(group_key))
-                    .h(gpui::rems(1.75))
+                    .h(px(28.0))
                     .overflow_hidden()
-                    .px_1p5()
-                    .rounded_md()
+                    .px_2()
+                    .rounded(px(crate::theme::RADIUS_MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_PANEL)))
+                    .hover(|s| s.bg(c(BG_HOVER)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1556,8 +1553,8 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_size(crate::theme::text_caption())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(heading),
                             )
@@ -1566,7 +1563,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(summary),
                             ),

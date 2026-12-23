@@ -348,9 +348,9 @@ impl AioApp {
                             .min_w_0()
                             .overflow_x_hidden()
                             .when(compact, |d| d.px_3())
-                            .when(!compact, |d| d.px_5())
-                            .pt(if ix == 0 { px(16.0) } else { px(0.0) })
-                            .pb(if ix + 1 == total { px(28.0) } else { px(18.0) })
+                            .when(!compact, |d| d.px_6())
+                            .pt(if ix == 0 { px(20.0) } else { px(0.0) })
+                            .pb(if ix + 1 == total { px(28.0) } else { px(20.0) })
                             .flex()
                             .justify_center()
                             .child(
@@ -461,7 +461,6 @@ impl AioApp {
             .record
             .worktree_branch
             .clone()
-            .map(|b| format!("Worktree: {b}"))
             .unwrap_or_else(|| project_env.label());
         let is_wt = snap.record.worktree_branch.is_some();
         let multi_wt_status = (!embedded_in_code && is_wt)
@@ -483,6 +482,7 @@ impl AioApp {
         let wt_branch_label = snap.record.worktree_branch.clone();
         let cwd_copied = self.copied_key.as_deref() == Some("subbar-cwd");
         let subbar_status = snap.record.status;
+        let show_subbar_status_dot = subbar_status != SessionStatus::Idle;
         let subbar_title = snap.record.title.clone();
         let subbar_sid = snap.record.id.clone();
         let subbar_fast_mode = snap.config.fast_mode == Some(true);
@@ -526,18 +526,20 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .when(show_subbar_status_dot, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(status_color(subbar_status)),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .w(px(7.0))
-                                        .h(px(7.0))
-                                        .rounded_full()
-                                        .bg(status_color(subbar_status)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .max_w(px(220.0))
+                                        .max_w(px(240.0))
                                         .truncate()
                                         .text_size(crate::theme::text_ui())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -547,23 +549,47 @@ impl AioApp {
                                 .when(self.side_parents.contains_key(&subbar_sid), |d| {
                                     let child = subbar_sid.clone();
                                     d.child(
-                                        Button::new("return-to-main")
-                                            .xsmall()
-                                            .ghost()
-                                            .label("返回原会话")
+                                        crate::ui::ghost_pill_trigger("return-to-main", false)
+                                            .h(px(24.0))
+                                            .px_2()
+                                            .text_size(crate::theme::text_caption())
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.return_to_parent(&child, cx)
-                                            })),
+                                            }))
+                                            .child(icon(IconName::ArrowLeft, 12.0))
+                                            .child("返回原会话"),
                                     )
                                 })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(1.0))
+                                        .h(px(14.0))
+                                        .mx_0p5()
+                                        .bg(c(BORDER_SUBTLE)),
+                                )
                                 .when(subbar_fast_mode, |d| {
-                                    d.child(div().text_xs().text_color(c(ACCENT_AMBER)).child("快速"))
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .h(px(22.0))
+                                            .px_1p5()
+                                            .rounded(px(crate::theme::RADIUS_SM))
+                                            .bg(c(ACCENT_AMBER_BG))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(crate::theme::text_caption())
+                                            .text_color(c(ACCENT_AMBER))
+                                            .child(
+                                                icon(IconName::Zap, 12.0)
+                                                    .text_color(c(ACCENT_AMBER)),
+                                            )
+                                            .child("快速"),
+                                    )
                                 })
                                 .child(if let Some(wt_status) = multi_wt_status {
                                     let isolated_count = wt_status.isolated_repos.len();
-                                    let trigger_label = format!(
-                                        "{env_tag} · {isolated_count} 仓库"
-                                    );
                                     Popover::new("subbar-worktree-repos-popover")
                                         .anchor(Anchor::TopLeft)
                                         .appearance(false)
@@ -572,23 +598,43 @@ impl AioApp {
                                                 .ghost()
                                                 .xsmall()
                                                 .compact()
-                                                .h(px(21.0))
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .bg(c(ACCENT_AMBER_BG))
-                                                .tooltip("管理多仓库 Worktree（可动态纳入或移回子仓库）")
+                                                .h(px(24.0))
+                                                .px_2()
+                                                .rounded(px(crate::theme::RADIUS_SM))
+                                                .bg(c(BG_PANEL))
+                                                .border_1()
+                                                .border_color(c(BORDER_SUBTLE))
+                                                .tooltip("Worktree 隔离分支 · 管理多仓库隔离范围")
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap_1()
-                                                        .text_size(crate::theme::fs(10.0))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(c(ACCENT_AMBER))
-                                                        .child(trigger_label)
+                                                        .gap_1p5()
+                                                        .text_size(crate::theme::text_caption())
+                                                        .text_color(c(TEXT_SECONDARY))
                                                         .child(
-                                                            icon(IconName::ChevronDown, 10.5)
-                                                                .text_color(c(ACCENT_AMBER)),
+                                                            icon(IconName::GitBranch, 12.0)
+                                                                .flex_shrink_0()
+                                                                .text_color(c(TEXT_MUTED)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .max_w(px(180.0))
+                                                                .truncate()
+                                                                .font_family("JetBrains Mono")
+                                                                .text_color(c(TEXT_PRIMARY))
+                                                                .child(env_tag.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(format!(
+                                                                    "· {isolated_count} 仓库"
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            icon(IconName::ChevronDown, 12.0)
+                                                                .text_color(c(TEXT_MUTED)),
                                                         ),
                                                 ),
                                         )
@@ -921,32 +967,41 @@ impl AioApp {
                                         })
                                         .into_any_element()
                                 } else {
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(if is_wt {
-                                            c(ACCENT_AMBER_BG)
-                                        } else {
-                                            c(BG_CARD)
+                                    crate::ui::subtle_chip()
+                                        .when(is_wt, |d| {
+                                            d.child(
+                                                icon(IconName::GitBranch, 12.0)
+                                                    .flex_shrink_0()
+                                                    .text_color(c(TEXT_MUTED)),
+                                            )
                                         })
-                                        .text_size(crate::theme::fs(10.0))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(if is_wt {
-                                            c(ACCENT_AMBER)
-                                        } else {
-                                            c(TEXT_SECONDARY)
-                                        })
-                                        .child(env_tag)
+                                        .child(
+                                            div()
+                                                .max_w(px(180.0))
+                                                .truncate()
+                                                .when(is_wt, |d| {
+                                                    d.font_family("JetBrains Mono")
+                                                        .text_color(c(TEXT_PRIMARY))
+                                                })
+                                                .child(env_tag),
+                                        )
                                         .into_any_element()
                                 })
                                 .child(
                                     crate::ui::ghost_pill_trigger("subbar-cwd-copy", false)
                                         .min_w_0()
+                                        .max_w(px(280.0))
                                         .h(px(24.0))
                                         .px_2()
-                                        .tooltip(tip("点击复制当前工作目录路径"))
+                                        .tooltip({
+                                            let cwd_tip = format!("{full_cwd}\n点击复制完整路径");
+                                            move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(
+                                                    cwd_tip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.copy_text_with_feedback(
                                                 "subbar-cwd",
@@ -973,6 +1028,7 @@ impl AioApp {
                                                 },
                                                 12.0,
                                             )
+                                            .flex_shrink_0()
                                             .text_color(if cwd_copied {
                                                 c(ACCENT_GREEN)
                                             } else {
@@ -988,15 +1044,22 @@ impl AioApp {
                                 .items_center()
                                 .gap_1p5()
                                 .child(
-                                    Button::new("subbar-open-in-code")
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(IconName::FolderOpen)
-                                        .label("打开工作区")
-                                        .tooltip(if let Some(br) = wt_branch_label {
-                                            format!("在工作区中打开当前 Worktree（{br}）")
-                                        } else {
-                                            "在工作区中打开当前目录".to_owned()
+                                    crate::ui::ghost_pill_trigger("subbar-open-in-code", false)
+                                        .h(px(26.0))
+                                        .px_2p5()
+                                        .text_size(crate::theme::text_caption())
+                                        .tooltip({
+                                            let open_tip = if let Some(br) = wt_branch_label {
+                                                format!("在工作区中打开当前 Worktree（{br}）")
+                                            } else {
+                                                "在工作区中打开当前目录".to_owned()
+                                            };
+                                            move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(
+                                                    open_tip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.open_session_in_code(
@@ -1005,7 +1068,13 @@ impl AioApp {
                                                 window,
                                                 cx,
                                             );
-                                        })),
+                                        }))
+                                        .child(
+                                            icon(IconName::FolderOpen, 14.0)
+                                                .flex_shrink_0()
+                                                .text_color(c(TEXT_SECONDARY)),
+                                        )
+                                        .child("打开工作区"),
                                 )
                                 .when(needs_reconnect, |d| {
                                     d.child(

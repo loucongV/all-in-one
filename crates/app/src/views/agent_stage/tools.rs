@@ -68,12 +68,12 @@ impl AioApp {
             .child(
                 div()
                     .id(SharedString::from(format!("tool-hdr-{key}")))
-                    .h(gpui::rems(1.75))
+                    .h(px(28.0))
                     .overflow_hidden()
-                    .px_1p5()
-                    .rounded_md()
+                    .px_2()
+                    .rounded(px(crate::theme::RADIUS_MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_PANEL)))
+                    .hover(|s| s.bg(c(BG_HOVER)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -105,8 +105,8 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_size(crate::theme::text_caption())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(action_label.to_string()),
                             )
@@ -151,7 +151,7 @@ impl AioApp {
                             .when(is_failed, |d| {
                                 d.child(
                                     div()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(ACCENT_RED))
                                         .child("失败"),
                                 )
@@ -159,7 +159,7 @@ impl AioApp {
                             .when(is_running, |d| {
                                 d.child(
                                     div()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(ACCENT_BLUE))
                                         .child("执行中"),
                                 )
@@ -172,7 +172,8 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .font_family("JetBrains Mono")
+                                            .text_size(crate::theme::text_caption())
                                             .when(added > 0, |s| {
                                                 s.child(
                                                     div()
@@ -195,7 +196,8 @@ impl AioApp {
                                 |d| {
                                     d.child(
                                         div()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .font_family("JetBrains Mono")
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(format!("{out_lines} 行")),
                                     )
@@ -302,52 +304,47 @@ impl AioApp {
                                                     )),
                                             )
                                             .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "copy-tool-{key}"
-                                                    )))
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_CARD)))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_size(crate::theme::fs(10.0))
+                                                crate::ui::ghost_pill_trigger(
+                                                    SharedString::from(format!("copy-tool-{key}")),
+                                                    false,
+                                                )
+                                                .h(px(22.0))
+                                                .px_1p5()
+                                                .rounded(px(crate::theme::RADIUS_SM))
+                                                .text_size(crate::theme::text_caption())
+                                                .text_color(if out_copied {
+                                                    c(ACCENT_GREEN)
+                                                } else {
+                                                    c(TEXT_MUTED)
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.copy_text_with_feedback(
+                                                        copy_key_btn.clone(),
+                                                        full_out.clone(),
+                                                        None,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    icon(
+                                                        if out_copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::Copy
+                                                        },
+                                                        12.0,
+                                                    )
                                                     .text_color(if out_copied {
                                                         c(ACCENT_GREEN)
                                                     } else {
                                                         c(TEXT_MUTED)
-                                                    })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.copy_text_with_feedback(
-                                                            copy_key_btn.clone(),
-                                                            full_out.clone(),
-                                                            None,
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child(
-                                                        icon(
-                                                            if out_copied {
-                                                                IconName::Check
-                                                            } else {
-                                                                IconName::Copy
-                                                            },
-                                                            10.0,
-                                                        )
-                                                        .text_color(if out_copied {
-                                                            c(ACCENT_GREEN)
-                                                        } else {
-                                                            c(TEXT_MUTED)
-                                                        }),
-                                                    )
-                                                    .child(if out_copied {
-                                                        "已复制"
-                                                    } else {
-                                                        "复制输出"
                                                     }),
+                                                )
+                                                .child(if out_copied {
+                                                    "已复制"
+                                                } else {
+                                                    "复制输出"
+                                                }),
                                             ),
                                     )
                                     .child(
@@ -436,6 +433,15 @@ pub(super) fn shorten_path(path: &str) -> String {
     {
         return format!("~{rest}");
     }
+    // Also collapse POSIX/WSL home paths (`/home/<user>/...`, `/Users/<user>/...`) when
+    // rendered from a Windows host where `$HOME` does not match the WSL path prefix.
+    for prefix in ["/home/", "/Users/"] {
+        if let Some(after) = path.strip_prefix(prefix)
+            && let Some((_, rest)) = after.split_once('/')
+        {
+            return format!("~/{rest}");
+        }
+    }
     path.to_string()
 }
 
@@ -461,6 +467,24 @@ pub(super) fn human_tool_action(name: &str) -> &str {
         "run_command" | "bash" | "shell" | "execute" | "Bash" => "命令",
         "grep_search" | "find_by_name" | "list_dir" | "glob" | "grep" | "search_web" => "搜索",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten_path;
+
+    #[test]
+    fn shorten_path_collapses_posix_home_even_from_other_host() {
+        assert_eq!(
+            shorten_path("/home/alice/.aio/worktrees/finance/feat-ui"),
+            "~/.aio/worktrees/finance/feat-ui"
+        );
+        assert_eq!(
+            shorten_path("/Users/bob/projects/demo"),
+            "~/projects/demo"
+        );
+        assert_eq!(shorten_path("/opt/service/app"), "/opt/service/app");
     }
 }
 

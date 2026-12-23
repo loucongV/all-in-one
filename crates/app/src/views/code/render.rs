@@ -342,14 +342,14 @@ impl CodeWorkbenchView {
 
         div()
             .relative()
-            .h(px(36.0))
+            .h(px(crate::theme::SUBBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(c(BG_CHROME))
+            .bg(c(BG_CANVAS))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
-            .px_2p5()
+            .px_3()
             .flex()
             .items_center()
             .justify_between()
@@ -374,31 +374,13 @@ impl CodeWorkbenchView {
                     .items_center()
                     .gap_1()
                     .child(
-                        div()
-                            .id("code-project-switcher-pill")
+                        crate::ui::ghost_pill_trigger("code-project-switcher-pill", switcher_open)
                             .min_w(px(64.0))
                             .max_w(px(280.0))
                             .h(px(26.0))
                             .px_2()
-                            .rounded_md()
                             .overflow_hidden()
-                            .cursor_pointer()
-                            .bg(if switcher_open {
-                                c(BG_ACTIVE)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| {
-                                s.bg(if switcher_open {
-                                    c(BG_ACTIVE)
-                                } else {
-                                    c(BG_HOVER)
-                                })
-                            })
                             .tooltip(tip("切换或打开工作区"))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.store.workspaces.is_empty() {
                                     this.open_add_workspace_modal(window, cx);
@@ -417,13 +399,13 @@ impl CodeWorkbenchView {
                                 div()
                                     .w(px(18.0))
                                     .h(px(18.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(crate::theme::RADIUS_SM))
                                     .flex_shrink_0()
                                     .bg(c(ws_badge_bg))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(c(0x1E1F22))
                                     .child(ws_initial),
@@ -432,13 +414,13 @@ impl CodeWorkbenchView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(fs(12.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_size(crate::theme::text_ui())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(active_label),
                             )
                             .child(
-                                icon(IconName::ChevronDown, 11.0)
+                                icon(IconName::ChevronDown, 12.0)
                                     .flex_shrink_0()
                                     .text_color(c(TEXT_MUTED)),
                             ),
@@ -451,38 +433,20 @@ impl CodeWorkbenchView {
                             div()
                                 .px_0p5()
                                 .flex_shrink_0()
-                                .text_size(fs(12.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(BORDER_STRONG))
                                 .child("/"),
                         )
                         .child(
-                            div()
-                                .id("code-vcs-branch-pill")
+                            crate::ui::ghost_pill_trigger("code-vcs-branch-pill", branches_open)
                                 .relative()
                                 .min_w(px(64.0))
                                 .max_w(px(240.0))
                                 .h(px(26.0))
                                 .px_2()
-                                .rounded_md()
                                 .overflow_hidden()
-                                .bg(if branches_open {
-                                    c(BG_ACTIVE)
-                                } else {
-                                    c(BG_CHROME)
-                                })
-                                .cursor_pointer()
-                                .hover(|s| {
-                                    s.bg(if branches_open {
-                                        c(BG_ACTIVE)
-                                    } else {
-                                        c(BG_HOVER)
-                                    })
-                                })
                                 .tooltip(tip("Git 分支与多仓库管理"))
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_size(fs(12.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_PRIMARY))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if matches!(this.overlay, Some(CodeOverlay::GitBranches)) {
@@ -502,7 +466,7 @@ impl CodeWorkbenchView {
                                     .inset_0(),
                                 )
                                 .child(
-                                    icon(IconName::GitBranch, 12.5)
+                                    icon(IconName::GitBranch, 12.0)
                                         .flex_shrink_0()
                                         .text_color(if branches_open {
                                             c(ACCENT_BLUE)
@@ -510,12 +474,19 @@ impl CodeWorkbenchView {
                                             c(TEXT_SECONDARY)
                                         }),
                                 )
-                                .child(div().min_w_0().truncate().child(branch_label))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family("JetBrains Mono")
+                                        .child(branch_label),
+                                )
                                 .when(snap.branch.ahead > 0, |b| {
                                     b.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(fs(10.5))
+                                            .font_family("JetBrains Mono")
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(ACCENT_GREEN))
                                             .child(format!("↑{}", snap.branch.ahead)),
                                     )
@@ -524,13 +495,14 @@ impl CodeWorkbenchView {
                                     b.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(fs(10.5))
+                                            .font_family("JetBrains Mono")
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(ACCENT_BLUE))
                                             .child(format!("↓{}", snap.branch.behind)),
                                     )
                                 })
                                 .child(
-                                    icon(IconName::ChevronDown, 11.0)
+                                    icon(IconName::ChevronDown, 12.0)
                                         .flex_shrink_0()
                                         .text_color(c(TEXT_MUTED)),
                                 ),
@@ -549,10 +521,10 @@ impl CodeWorkbenchView {
                         .child(
                             div()
                                 .id("code-vcs-pull-btn")
-                                .w(px(24.0))
-                                .h(px(24.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
                                 .flex_shrink_0()
-                                .rounded_md()
+                                .rounded(px(crate::theme::RADIUS_MD))
                                 .when(!git_busy, |b| {
                                     b.cursor_pointer()
                                         .hover(|s| s.bg(c(BG_HOVER)))
@@ -564,7 +536,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::ArrowDown, 13.0).text_color(if git_busy {
+                                .child(icon(IconName::ArrowDown, 14.0).text_color(if git_busy {
                                     c(TEXT_MUTED)
                                 } else if active_behind > 0 {
                                     c(ACCENT_BLUE)
@@ -575,10 +547,10 @@ impl CodeWorkbenchView {
                         .child(
                             div()
                                 .id("code-vcs-push-btn")
-                                .w(px(24.0))
-                                .h(px(24.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
                                 .flex_shrink_0()
-                                .rounded_md()
+                                .rounded(px(crate::theme::RADIUS_MD))
                                 .when(!git_busy, |b| {
                                     b.cursor_pointer()
                                         .hover(|s| s.bg(c(BG_HOVER)))
@@ -590,7 +562,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::ArrowUp, 13.0).text_color(if git_busy {
+                                .child(icon(IconName::ArrowUp, 14.0).text_color(if git_busy {
                                     c(TEXT_MUTED)
                                 } else if active_ahead > 0 {
                                     c(ACCENT_GREEN)
@@ -613,14 +585,10 @@ impl CodeWorkbenchView {
                             .relative()
                             .w(px(26.0))
                             .h(px(26.0))
-                            .rounded_md()
+                            .rounded(px(crate::theme::RADIUS_MD))
                             .cursor_pointer()
-                            .bg(if build_open {
-                                c(ACCENT_BLUE_BG)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| {
+                            .when(build_open, |d| d.bg(c(ACCENT_BLUE_BG)))
+                            .hover(move |s| {
                                 s.bg(if build_open {
                                     c(ACCENT_BLUE_BG)
                                 } else {
@@ -637,7 +605,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .italic()
-                                    .text_size(fs(13.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(if build_open {
                                         c(ACCENT_BLUE)
@@ -665,14 +633,10 @@ impl CodeWorkbenchView {
                             .relative()
                             .w(px(26.0))
                             .h(px(26.0))
-                            .rounded_md()
+                            .rounded(px(crate::theme::RADIUS_MD))
                             .cursor_pointer()
-                            .bg(if agent_split_open {
-                                c(ACCENT_BLUE_BG)
-                            } else {
-                                c(BG_CHROME)
-                            })
-                            .hover(|s| {
+                            .when(agent_split_open, |d| d.bg(c(ACCENT_BLUE_BG)))
+                            .hover(move |s| {
                                 s.bg(if agent_split_open {
                                     c(ACCENT_BLUE_BG)
                                 } else {
