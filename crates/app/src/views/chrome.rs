@@ -507,21 +507,21 @@ impl AioApp {
                                 .child(icon(ic, 16.0).text_color(if active {
                                     c(TEXT_PRIMARY)
                                 } else {
-                                    c(TEXT_MUTED)
+                                    c(TEXT_SECONDARY)
                                 }))
                                 .child(
                                     div()
                                         .text_size(crate::theme::fs(10.0))
                                         .line_height(px(12.0))
                                         .font_weight(if active {
-                                            gpui::FontWeight::MEDIUM
+                                            gpui::FontWeight::SEMIBOLD
                                         } else {
                                             gpui::FontWeight::NORMAL
                                         })
                                         .text_color(if active {
                                             c(TEXT_PRIMARY)
                                         } else {
-                                            c(TEXT_MUTED)
+                                            c(TEXT_SECONDARY)
                                         })
                                         .child(short_label),
                                 )
@@ -578,12 +578,12 @@ impl AioApp {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_command_palette(window, cx);
                             }))
-                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_MUTED)))
+                            .child(icon(IconName::Search, 15.0).text_color(c(TEXT_SECONDARY)))
                             .child(
                                 div()
                                     .text_size(crate::theme::fs(10.0))
                                     .line_height(px(12.0))
-                                    .text_color(c(TEXT_MUTED))
+                                    .text_color(c(TEXT_SECONDARY))
                                     .child("搜索"),
                             ),
                     )
@@ -592,7 +592,7 @@ impl AioApp {
                             .id("rail-settings-btn")
                             .w_full()
                             .py(px(5.0))
-                            .rounded_md()
+                            .rounded_lg()
                             .flex()
                             .flex_col()
                             .items_center()
@@ -604,13 +604,13 @@ impl AioApp {
                             } else {
                                 c(BG_CHROME)
                             })
-                            .border_1()
-                            .border_color(if self.domain == DomainTab::Settings {
-                                c(BORDER_STRONG)
-                            } else {
-                                c(BG_CHROME)
+                            .hover(|s| {
+                                s.bg(if self.domain == DomainTab::Settings {
+                                    c(BG_ACTIVE)
+                                } else {
+                                    c(BG_HOVER)
+                                })
                             })
-                            .hover(|s| s.bg(c(BG_HOVER)))
                             .tooltip(tip("环境健康、配额与设置"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
@@ -619,17 +619,22 @@ impl AioApp {
                                 if self.domain == DomainTab::Settings {
                                     c(TEXT_PRIMARY)
                                 } else {
-                                    c(TEXT_MUTED)
+                                    c(TEXT_SECONDARY)
                                 },
                             ))
                             .child(
                                 div()
                                     .text_size(crate::theme::fs(10.0))
                                     .line_height(px(12.0))
+                                    .font_weight(if self.domain == DomainTab::Settings {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
                                     .text_color(if self.domain == DomainTab::Settings {
                                         c(TEXT_PRIMARY)
                                     } else {
-                                        c(TEXT_MUTED)
+                                        c(TEXT_SECONDARY)
                                     })
                                     .child("设置"),
                             ),
@@ -726,8 +731,8 @@ impl AioApp {
                             .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(conn_dot))
                             .child(div().text_color(c(TEXT_SECONDARY)).child(conn_text)),
                     )
-                    .child(div().text_color(c(TEXT_MUTED)).child(agent_ver))
-                    .child(div().text_color(c(TEXT_MUTED)).child(ctx_lbl))
+                    .child(div().text_color(c(TEXT_SECONDARY)).child(agent_ver))
+                    .child(div().text_color(c(TEXT_SECONDARY)).child(ctx_lbl))
                     .when(pending_perms > 0, |d| {
                         d.child(
                             div()

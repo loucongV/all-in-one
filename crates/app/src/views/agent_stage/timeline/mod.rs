@@ -202,7 +202,11 @@ impl AioApp {
                         .px_4()
                         .py_2p5()
                         .rounded_2xl()
-                        .bg(c(BG_CARD))
+                        .bg(if crate::theme::is_light_theme() {
+                            c(crate::theme::BG_ACTIVE)
+                        } else {
+                            c(BG_CARD)
+                        })
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()

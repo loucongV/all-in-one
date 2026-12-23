@@ -28,10 +28,10 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 - **Code & Diff**: Refined Islands Dark syntax + calm blue/green/rose IDEA diff bands
 
 ### Warm Paper Light (Editorial Craft)
-- **Surfaces**: Warm Ivory Canvas `#FAF8F4` → Chrome `#F3F0E9` → Panel/Sidebar `#F5F2EB` → Input `#FFFFFF` → Elevated Card `#FFFFFF` → Hover `#EFECE4` → Active Pill `#E8E4DA`
-- **Borders**: Hairline Warm Subtle `#E5E0D6` / Strong `#D3CCC0`
-- **Text**: Deep Ink `#1C1B19` / Secondary `#5C5953` / Muted `#8E8A82`
-- **Restrained Accents**: Editorial Blue `#2563C8`, Forest Mint `#257A54`, Ochre Amber `#B37308`, Crimson Ink `#C83E46`
+- **Surfaces**: Warm Ivory Canvas `#FAF8F4` → Chrome `#F2EFE7` → Panel/Sidebar `#F5F2EA` → Input `#FFFFFF` → Elevated Card `#FFFFFF` → Hover `#EAE5DB` → Active Pill `#E2DCD0`
+- **Borders**: Hairline Warm Subtle `#D6D0C4` / Strong `#B8B0A2`
+- **Text**: Deep Ink `#141312` / Secondary `#3D3B36` (~10:1) / Muted `#605C55` (~6:1, WCAG AA+)
+- **Restrained Accents**: Editorial Blue `#1E56B8`, Forest Mint `#186E48`, Burnt Amber `#9A5804`, Crimson Ink `#B82E37`
 - **High-Contrast CTA**: Pure Charcoal `#1C1C1B` fill with `#FAF8F4` warm white text
 - **Code & Diff**: Islands Light syntax (`#FCFBF8` canvas) + crisp ice-blue/mint/blush IDEA light diff bands
 

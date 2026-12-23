@@ -15,7 +15,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use super::timeline::TimelineSlot;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
     format_pct_int, format_tokens, fs, icon, status_color, tip,
 };
@@ -312,7 +312,7 @@ impl AioApp {
                                             config_key: ConfigKey::ThoughtLevel,
                                             current_value: thought_raw,
                                             trigger_label: thought_label,
-                                            trigger_color: TEXT_MUTED,
+                                            trigger_color: TEXT_SECONDARY,
                                             trigger_max_width: None,
                                             show_chevron: false,
                                             panel_width: 212.0,
@@ -560,7 +560,7 @@ impl AioApp {
                             .h(px(4.0))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(c(BG_CHROME))
+                            .bg(c(crate::theme::BG_ACTIVE))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -570,7 +570,12 @@ impl AioApp {
                                     .bg(c(ctx_color)),
                             ),
                     )
-                    .child(div().text_color(c(TEXT_MUTED)).whitespace_nowrap().child("上下文"))
+                    .child(
+                        div()
+                            .text_color(c(TEXT_SECONDARY))
+                            .whitespace_nowrap()
+                            .child("上下文"),
+                    )
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -652,7 +657,7 @@ impl AioApp {
                         .when_some(quota_group_label, |d, grp| {
                             d.child(
                                 div()
-                                    .text_color(c(TEXT_MUTED))
+                                    .text_color(c(TEXT_SECONDARY))
                                     .whitespace_nowrap()
                                     .child(grp),
                             )
@@ -678,7 +683,7 @@ impl AioApp {
                                     .when_some(alert_col, |d, col| {
                                         d.child(div().size(px(5.0)).rounded_full().bg(c(col)))
                                     })
-                                    .child(div().text_color(c(TEXT_MUTED)).child(window_lbl))
+                                    .child(div().text_color(c(TEXT_SECONDARY)).child(window_lbl))
                                     .child(
                                         div()
                                             .font_weight(if alert_col.is_some() {
