@@ -1626,7 +1626,46 @@ impl AioApp {
                                 "范围 {UI_FONT_SIZE_MIN}–{UI_FONT_SIZE_MAX}px，避免侧栏与按钮溢出；快捷键 Ctrl+= / Ctrl+- / Ctrl+0"
                             )),
                         stepper,
-                    )),
+                    ))
+                    .child(row_divider())
+                    .child({
+                        let cur_render_mode = cx.text_rendering_mode();
+                        let is_grayscale =
+                            cur_render_mode == gpui::TextRenderingMode::Grayscale;
+                        let render_switcher = crate::ui::segmented_track()
+                            .child(
+                                crate::ui::segmented_item("text-render-grayscale", is_grayscale)
+                                    .h(px(26.))
+                                    .px_3()
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.set_text_rendering_mode(
+                                            gpui::TextRenderingMode::Grayscale,
+                                        );
+                                        cx.refresh_windows();
+                                    }))
+                                    .child("灰度平滑"),
+                            )
+                            .child(
+                                crate::ui::segmented_item("text-render-subpixel", !is_grayscale)
+                                    .h(px(26.))
+                                    .px_3()
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.set_text_rendering_mode(
+                                            gpui::TextRenderingMode::Subpixel,
+                                        );
+                                        cx.refresh_windows();
+                                    }))
+                                    .child("ClearType"),
+                            );
+                        setting_row(
+                            "文字抗锯齿",
+                            div()
+                                .text_size(fs(11.5))
+                                .text_color(c(TEXT_MUTED))
+                                .child("1080p 100% 屏推荐「灰度平滑」（与 Windows 11 系统设置一致，无红蓝彩边）"),
+                            render_switcher,
+                        )
+                    }),
             )
             .child(
                 div()

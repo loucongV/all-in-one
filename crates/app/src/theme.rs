@@ -717,8 +717,10 @@ pub fn text_caption() -> Rems {
 }
 
 /// Primary interactive chrome: sidebar rows, buttons, inputs, pickers, menu rows, tabs.
+/// Uses even `14px` at 16px root to hit Microsoft YaHei UI's crisp 96-DPI hinting grid
+/// (matching Windows 11 Settings primary labels on 1080p @ 100% monitors).
 pub fn text_ui() -> Rems {
-    fs(13.0)
+    fs(14.0)
 }
 
 /// Reading and writing prose: AI Markdown replies, user bubbles, composer textarea.
@@ -1054,7 +1056,7 @@ mod tests {
         assert_eq!(fs(12.0), rems(0.75));
         assert_eq!(text_micro(), fs(11.0));
         assert_eq!(text_caption(), fs(12.0));
-        assert_eq!(text_ui(), fs(13.0));
+        assert_eq!(text_ui(), fs(14.0));
         assert_eq!(text_body(), fs(14.0));
         assert_eq!(text_subtitle(), fs(16.0));
         assert_eq!(text_title(), fs(18.0));

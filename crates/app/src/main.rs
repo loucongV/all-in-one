@@ -46,12 +46,20 @@ fn main() -> anyhow::Result<()> {
             tracing::warn!(%error, "无法加载终端符号字体");
         }
         {
+            // Match Windows 11 WinUI 3 / Chrome / VS Code by defaulting to grayscale glyph
+            // anti-aliasing on Windows so 100% DPI 1080p and OLED/BGR monitors stay free of
+            // ClearType RGB color fringing (users can toggle back live in Settings -> 外观).
+            #[cfg(target_os = "windows")]
+            cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+
             let initial_prefs = service_for_ui.load_ui_prefs();
             theme::apply_theme_mode(initial_prefs.theme_mode, cx);
 
             let installed = cx.text_system().all_font_names();
             let preferred_ui_font = [
                 "PingFang SC",
+                "Segoe UI Variable Text",
+                "Segoe UI",
                 "Microsoft YaHei UI",
                 "Microsoft YaHei",
                 "Noto Sans SC",
