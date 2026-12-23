@@ -10,8 +10,8 @@ use crate::app_view::{AioApp, DomainTab, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CARD, BG_CHROME, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, RAIL_WIDTH,
-    STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c, format_tokens,
-    icon, status_color, tip,
+    STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TITLEBAR_HEIGHT, c, icon,
+    status_color, tip,
 };
 use crate::ui::{ghost_pill_trigger, kbd_hint, rail_icon_button, search_pill_trigger};
 
@@ -186,7 +186,7 @@ impl AioApp {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_bot_dock(window, cx);
                                 }))
-                                .child(icon(IconName::Sparkles, 13.0).text_color(
+                                .child(icon(IconName::Sparkles, 14.0).text_color(
                                     if active || bot_busy {
                                         c(ACCENT_BLUE)
                                     } else {
@@ -253,7 +253,7 @@ impl AioApp {
                                             })
                                             .on_click(|_, window, _| window.minimize_window())
                                             .child(
-                                                icon(IconName::Minus, 13.0)
+                                                icon(IconName::Minus, 14.0)
                                                     .text_color(c(TEXT_SECONDARY)),
                                             ),
                                     )
@@ -287,7 +287,7 @@ impl AioApp {
                                                     } else {
                                                         IconName::Square
                                                     },
-                                                    11.0,
+                                                    12.0,
                                                 )
                                                 .text_color(c(TEXT_SECONDARY)),
                                             ),
@@ -314,7 +314,7 @@ impl AioApp {
                                             })
                                             .on_click(|_, window, _| window.remove_window())
                                             .child(
-                                                icon(IconName::X, 13.0)
+                                                icon(IconName::X, 14.0)
                                                     .text_color(c(TEXT_SECONDARY)),
                                             ),
                                     ),
@@ -484,44 +484,6 @@ impl AioApp {
         let ready = report.ready();
         let snap = self.current_snapshot();
 
-        let (conn_dot, conn_text, ctx_lbl) = match &snap {
-            Some(s) => {
-                let dot = if s.connected {
-                    status_color(s.record.status)
-                } else {
-                    c(TEXT_MUTED)
-                };
-                let label = if s.connected {
-                    format!("已连接 · {}", s.record.status.display_zh())
-                } else {
-                    format!("未连接 · {}", s.record.status.display_zh())
-                };
-                let ctx = if s.record.context_size > 0 {
-                    let pct = ((s.record.context_used as f64 / s.record.context_size as f64)
-                        * 100.0)
-                        .round() as u32;
-                    format!(
-                        "CTX {} / {} ({}%)",
-                        format_tokens(s.record.context_used),
-                        format_tokens(s.record.context_size),
-                        pct
-                    )
-                } else {
-                    "CTX --".to_string()
-                };
-                (dot, label, ctx)
-            }
-            None => (
-                if ready {
-                    c(ACCENT_GREEN)
-                } else {
-                    c(ACCENT_RED)
-                },
-                report.state().to_owned(),
-                "CTX --".to_string(),
-            ),
-        };
-
         let agent_ver = if snap.is_some() {
             health
                 .version
@@ -531,10 +493,47 @@ impl AioApp {
         } else {
             "Agent".to_string()
         };
+
+        let (conn_dot, conn_text, conn_tip) = match &snap {
+            Some(s) => {
+                let dot = if s.connected {
+                    status_color(s.record.status)
+                } else {
+                    c(TEXT_MUTED)
+                };
+                let label = if !s.connected {
+                    "未连接".to_owned()
+                } else if s.record.status == SessionStatus::Idle {
+                    "就绪".to_owned()
+                } else {
+                    s.record.status.display_zh().to_owned()
+                };
+                let tip_text = format!(
+                    "{agent_ver} · {}",
+                    if s.connected {
+                        format!("已连接（{}）", s.record.status.display_zh())
+                    } else {
+                        format!("未连接（{}）", s.record.status.display_zh())
+                    }
+                );
+                (dot, label, tip_text)
+            }
+            None => (
+                if ready {
+                    c(ACCENT_GREEN)
+                } else {
+                    c(ACCENT_RED)
+                },
+                report.state().to_owned(),
+                format!("{agent_ver} · {}", report.state()),
+            ),
+        };
+
         let pending_perms = snap
             .as_ref()
             .map(|s| s.pending_permissions.len())
             .unwrap_or(0);
+        let changed_count = self.changed_files.len();
 
         div()
             .h(px(STATUSBAR_HEIGHT))
@@ -548,30 +547,37 @@ impl AioApp {
             .justify_between()
             .text_size(crate::theme::text_caption())
             .child(
-                // Left telemetry strip
+                // Left concise status + on-demand attention/toast chips (diagnostics live in tooltip)
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
+                            .id("status-connection-indicator")
+                            .h(px(22.0))
+                            .px_1p5()
+                            .rounded(px(RADIUS_SM))
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(conn_tip.clone())
+                                    .build(window, cx)
+                            })
                             .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(conn_dot))
                             .child(div().text_color(c(TEXT_SECONDARY)).child(conn_text)),
                     )
-                    .child(div().text_color(c(TEXT_SECONDARY)).child(agent_ver))
-                    .child(div().text_color(c(TEXT_SECONDARY)).child(ctx_lbl))
                     .when(pending_perms > 0, |d| {
                         d.child(
                             div()
                                 .px_1p5()
-                                .rounded_sm()
-                                .bg(c(BG_CARD))
+                                .py(px(1.0))
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(crate::theme::ACCENT_AMBER_BG))
                                 .text_color(c(ACCENT_AMBER))
                                 .child(format!("待审批 · {pending_perms}")),
                         )
@@ -580,8 +586,8 @@ impl AioApp {
                         d.child(
                             div()
                                 .px_2()
-                                .py_0p5()
-                                .rounded_sm()
+                                .py(px(1.0))
+                                .rounded(px(RADIUS_SM))
                                 .bg(c(BG_CARD))
                                 .text_color(c(TEXT_PRIMARY))
                                 .truncate()
@@ -590,105 +596,80 @@ impl AioApp {
                     }),
             )
             .child(
-                // Right inspector panel toggles (single unified location)
+                // Right Agent-domain drawer toggles only (no duplicate Bot toggle; hidden outside Agent)
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_1()
                     .when(self.domain == DomainTab::Agent, |d| {
-                        d.child(self.terminal_toggle(cx))
-                    })
-                    .child({
                         let preview_active =
                             self.inspector_open && self.inspector_tab == InspectorTab::Preview;
-                        ghost_pill_trigger("status-pill-preview", preview_active)
-                            .h(px(22.0))
-                            .px_2()
-                            .gap_1()
-                            .when(preview_active, |d| {
-                                d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
-                            })
-                            .tooltip(tip("文件与图片预览"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Preview, cx);
-                            }))
-                            .child(icon(IconName::Eye, 12.0).text_color(if preview_active {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            }))
-                            .child("预览")
-                    })
-                    .child({
                         let diff_active =
                             self.inspector_open && self.inspector_tab == InspectorTab::Changes;
-                        ghost_pill_trigger("status-pill-changes", diff_active)
-                            .h(px(22.0))
-                            .px_2()
-                            .gap_1()
-                            .when(diff_active, |d| {
-                                d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
-                            })
-                            .tooltip(tip("工作区变更 Diff"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_inspector_tab(InspectorTab::Changes, cx);
-                            }))
-                            .child(icon(IconName::FileDiff, 12.0).text_color(if diff_active {
-                                c(ACCENT_BLUE)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            }))
-                            .child(format!("Diff · {}", self.changed_files.len()))
-                    })
-                    .child({
-                        let snap = self.service.weixin_remote_snapshot();
-                        let unread = self.bot_dock_unread_count();
-                        let wx_dot = match snap.state {
-                            aio_workbench::RemoteConnectionState::Connected => Some(ACCENT_GREEN),
-                            aio_workbench::RemoteConnectionState::SessionExpired { .. }
-                            | aio_workbench::RemoteConnectionState::Error { .. }
-                                if snap.bound =>
-                            {
-                                Some(ACCENT_AMBER)
-                            }
-                            _ => None,
-                        };
-                        let bot_active = self.bot_dock_open;
-                        ghost_pill_trigger("status-pill-bot", bot_active)
-                            .h(px(22.0))
-                            .px_2()
-                            .gap_1()
-                            .when(bot_active, |d| {
-                                d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
-                            })
-                            .tooltip(tip("展开 / 收起 Bot 总控 (Ctrl+Shift+B)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_bot_dock(window, cx);
-                            }))
-                            .when_some(wx_dot, |d, dot_col| {
-                                d.child(div().size(px(6.0)).rounded_full().bg(c(dot_col)))
-                            })
-                            .when(wx_dot.is_none(), |d| {
-                                d.child(icon(IconName::Sparkles, 12.0).text_color(if bot_active {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                }))
-                            })
-                            .child("Bot")
-                            .when(unread > 0, |d| {
-                                d.child(
-                                    div()
-                                        .px_1p5()
-                                        .rounded_full()
-                                        .bg(c(ACCENT_BLUE))
-                                        .font_family("JetBrains Mono")
-                                        .text_size(crate::theme::text_micro())
-                                        .text_color(c(crate::theme::TEXT_ON_PRIMARY))
-                                        .child(unread.to_string()),
-                                )
-                            })
+                        d.child(self.terminal_toggle(cx))
+                            .child(
+                                ghost_pill_trigger("status-pill-preview", preview_active)
+                                    .h(px(22.0))
+                                    .px_2()
+                                    .gap_1()
+                                    .when(preview_active, |d| {
+                                        d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
+                                    })
+                                    .tooltip(tip("文件与图片预览"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_inspector_tab(InspectorTab::Preview, cx);
+                                    }))
+                                    .child(icon(IconName::Eye, 12.0).text_color(
+                                        if preview_active {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        },
+                                    ))
+                                    .child("预览"),
+                            )
+                            .child(
+                                ghost_pill_trigger("status-pill-changes", diff_active)
+                                    .h(px(22.0))
+                                    .px_2()
+                                    .gap_1()
+                                    .when(diff_active, |d| {
+                                        d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
+                                    })
+                                    .tooltip(tip("工作区变更 Diff"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_inspector_tab(InspectorTab::Changes, cx);
+                                    }))
+                                    .child(icon(IconName::FileDiff, 12.0).text_color(
+                                        if diff_active {
+                                            c(ACCENT_BLUE)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        },
+                                    ))
+                                    .child("Diff")
+                                    .when(changed_count > 0, |p| {
+                                        p.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded_full()
+                                                .bg(c(if diff_active {
+                                                    ACCENT_BLUE
+                                                } else {
+                                                    BG_ACTIVE
+                                                }))
+                                                .font_family("JetBrains Mono")
+                                                .text_size(crate::theme::text_micro())
+                                                .text_color(c(if diff_active {
+                                                    crate::theme::TEXT_ON_PRIMARY
+                                                } else {
+                                                    TEXT_PRIMARY
+                                                }))
+                                                .child(changed_count.to_string()),
+                                        )
+                                    }),
+                            )
                     }),
             )
     }

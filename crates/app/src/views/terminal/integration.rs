@@ -177,7 +177,7 @@ impl AioApp {
                 d.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE))
             })
             .tooltip(tip("切换项目终端"))
-            .child(icon(IconName::Terminal, 12.5).text_color(c(if active {
+            .child(icon(IconName::Terminal, 12.0).text_color(c(if active {
                 ACCENT_BLUE
             } else {
                 TEXT_SECONDARY
