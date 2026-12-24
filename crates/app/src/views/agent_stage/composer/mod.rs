@@ -192,6 +192,7 @@ impl AioApp {
             .child(
                 composer_card_shell()
                     .max_w(gpui::rems(56.0))
+                    .when(compact, |c| c.px_3().pt_2p5().pb_2())
                     .when(!compact, |c| c.px_4().pt_3().pb_2p5())
                     .children(self.render_pending_attachment_rows(slot, cx))
                     .child(
@@ -206,125 +207,158 @@ impl AioApp {
                     })
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
-                                    .child(render_plus_actions_popover(slot, weak_app.clone()))
-                                    .child(render_agent_switcher_popover(
-                                        slot,
-                                        cur_agent,
-                                        agent_choices,
-                                        is_running,
-                                        weak_app.clone(),
-                                    ))
-                                    .child(render_config_option_popover(
-                                        slot,
-                                        ConfigPopoverSpec {
-                                            popover_id: SharedString::from(format!(
-                                                "{prefix}-composer-mode-popover"
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(render_plus_actions_popover(
+                                                slot,
+                                                compact,
+                                                weak_app.clone(),
+                                            ))
+                                            .child(render_agent_switcher_popover(
+                                                slot,
+                                                cur_agent,
+                                                agent_choices,
+                                                is_running,
+                                                compact,
+                                                weak_app.clone(),
+                                            ))
+                                            .child(render_config_option_popover(
+                                                slot,
+                                                ConfigPopoverSpec {
+                                                    popover_id: SharedString::from(format!(
+                                                        "{prefix}-composer-mode-popover"
+                                                    )),
+                                                    trigger_id: SharedString::from(format!(
+                                                        "{prefix}-composer-mode-trigger"
+                                                    )),
+                                                    option_id_prefix: SharedString::from(format!(
+                                                        "{prefix}-mode-opt"
+                                                    )),
+                                                    anchor: Anchor::BottomLeft,
+                                                    tooltip: "选择执行权限模式",
+                                                    header: "执行权限模式",
+                                                    config_key: ConfigKey::Mode,
+                                                    current_value: mode_raw,
+                                                    trigger_label: mode_label,
+                                                    trigger_color: if mode_is_full_access {
+                                                        ACCENT_AMBER
+                                                    } else {
+                                                        TEXT_SECONDARY
+                                                    },
+                                                    trigger_max_width: compact.then_some(92.0),
+                                                    show_chevron: true,
+                                                    compact,
+                                                    panel_width: 296.0,
+                                                    scrollable_id: None,
+                                                    empty_placeholder: None,
+                                                    danger_value: full_access_mode,
+                                                    fallback_value_as_desc: false,
+                                                    options: mode_options,
+                                                },
+                                                weak_app.clone(),
                                             )),
-                                            trigger_id: SharedString::from(format!(
-                                                "{prefix}-composer-mode-trigger"
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(render_config_option_popover(
+                                                slot,
+                                                ConfigPopoverSpec {
+                                                    popover_id: SharedString::from(format!(
+                                                        "{prefix}-composer-model-popover"
+                                                    )),
+                                                    trigger_id: SharedString::from(format!(
+                                                        "{prefix}-composer-model-trigger"
+                                                    )),
+                                                    option_id_prefix: SharedString::from(format!(
+                                                        "{prefix}-model-opt"
+                                                    )),
+                                                    anchor: Anchor::BottomRight,
+                                                    tooltip: "选择模型",
+                                                    header: "选择模型",
+                                                    config_key: ConfigKey::Model,
+                                                    current_value: cur_model_val,
+                                                    trigger_label: model_label,
+                                                    trigger_color: TEXT_PRIMARY,
+                                                    trigger_max_width: Some(if compact {
+                                                        116.0
+                                                    } else {
+                                                        180.0
+                                                    }),
+                                                    show_chevron: true,
+                                                    compact,
+                                                    panel_width: 284.0,
+                                                    scrollable_id: Some(SharedString::from(
+                                                        format!("{prefix}-model-popover-scroll"),
+                                                    )),
+                                                    empty_placeholder: Some("正在获取可用模型..."),
+                                                    danger_value: None,
+                                                    fallback_value_as_desc: true,
+                                                    options: model_options,
+                                                },
+                                                weak_app.clone(),
+                                            ))
+                                            .child(render_config_option_popover(
+                                                slot,
+                                                ConfigPopoverSpec {
+                                                    popover_id: SharedString::from(format!(
+                                                        "{prefix}-composer-thought-popover"
+                                                    )),
+                                                    trigger_id: SharedString::from(format!(
+                                                        "{prefix}-composer-thought-trigger"
+                                                    )),
+                                                    option_id_prefix: SharedString::from(format!(
+                                                        "{prefix}-thought-opt"
+                                                    )),
+                                                    anchor: Anchor::BottomRight,
+                                                    tooltip: "选择思考深度",
+                                                    header: "思考深度",
+                                                    config_key: ConfigKey::ThoughtLevel,
+                                                    current_value: thought_raw,
+                                                    trigger_label: thought_label,
+                                                    trigger_color: TEXT_SECONDARY,
+                                                    trigger_max_width: compact.then_some(56.0),
+                                                    show_chevron: false,
+                                                    compact,
+                                                    panel_width: 212.0,
+                                                    scrollable_id: None,
+                                                    empty_placeholder: None,
+                                                    danger_value: None,
+                                                    fallback_value_as_desc: false,
+                                                    options: thought_options,
+                                                },
+                                                weak_app,
                                             )),
-                                            option_id_prefix: SharedString::from(format!(
-                                                "{prefix}-mode-opt"
-                                            )),
-                                            anchor: Anchor::BottomLeft,
-                                            tooltip: "选择执行权限模式",
-                                            header: "执行权限模式",
-                                            config_key: ConfigKey::Mode,
-                                            current_value: mode_raw,
-                                            trigger_label: mode_label,
-                                            trigger_color: if mode_is_full_access {
-                                                ACCENT_AMBER
-                                            } else {
-                                                TEXT_SECONDARY
-                                            },
-                                            trigger_max_width: None,
-                                            show_chevron: true,
-                                            panel_width: 296.0,
-                                            scrollable_id: None,
-                                            empty_placeholder: None,
-                                            danger_value: full_access_mode,
-                                            fallback_value_as_desc: false,
-                                            options: mode_options,
-                                        },
-                                        weak_app.clone(),
-                                    )),
+                                    ),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
-                                    .child(render_config_option_popover(
-                                        slot,
-                                        ConfigPopoverSpec {
-                                            popover_id: SharedString::from(format!(
-                                                "{prefix}-composer-model-popover"
-                                            )),
-                                            trigger_id: SharedString::from(format!(
-                                                "{prefix}-composer-model-trigger"
-                                            )),
-                                            option_id_prefix: SharedString::from(format!(
-                                                "{prefix}-model-opt"
-                                            )),
-                                            anchor: Anchor::BottomRight,
-                                            tooltip: "选择模型",
-                                            header: "选择模型",
-                                            config_key: ConfigKey::Model,
-                                            current_value: cur_model_val,
-                                            trigger_label: model_label,
-                                            trigger_color: TEXT_PRIMARY,
-                                            trigger_max_width: Some(180.0),
-                                            show_chevron: true,
-                                            panel_width: 284.0,
-                                            scrollable_id: Some(SharedString::from(format!(
-                                                "{prefix}-model-popover-scroll"
-                                            ))),
-                                            empty_placeholder: Some("正在获取可用模型..."),
-                                            danger_value: None,
-                                            fallback_value_as_desc: true,
-                                            options: model_options,
-                                        },
-                                        weak_app.clone(),
-                                    ))
-                                    .child(render_config_option_popover(
-                                        slot,
-                                        ConfigPopoverSpec {
-                                            popover_id: SharedString::from(format!(
-                                                "{prefix}-composer-thought-popover"
-                                            )),
-                                            trigger_id: SharedString::from(format!(
-                                                "{prefix}-composer-thought-trigger"
-                                            )),
-                                            option_id_prefix: SharedString::from(format!(
-                                                "{prefix}-thought-opt"
-                                            )),
-                                            anchor: Anchor::BottomRight,
-                                            tooltip: "选择思考深度",
-                                            header: "思考深度",
-                                            config_key: ConfigKey::ThoughtLevel,
-                                            current_value: thought_raw,
-                                            trigger_label: thought_label,
-                                            trigger_color: TEXT_SECONDARY,
-                                            trigger_max_width: None,
-                                            show_chevron: false,
-                                            panel_width: 212.0,
-                                            scrollable_id: None,
-                                            empty_placeholder: None,
-                                            danger_value: None,
-                                            fallback_value_as_desc: false,
-                                            options: thought_options,
-                                        },
-                                        weak_app,
-                                    ))
+                                    .gap_1()
                                     .when(is_running && has_draft && supports_live_steer, |d| {
                                         d.child(
                                             Button::new(SharedString::from(format!(
@@ -332,10 +366,9 @@ impl AioApp {
                                             )))
                                             .primary()
                                             .small()
-                                            .ml_1()
-                                            .h(px(30.))
+                                            .h(px(if compact { 28.0 } else { 30.0 }))
                                             .px_2p5()
-                                            .rounded(px(15.))
+                                            .rounded(px(14.0))
                                             .tooltip(
                                                 "立即插话到当前执行轮次 (Alt+M · Enter 加入队列)",
                                             )
@@ -346,28 +379,28 @@ impl AioApp {
                                         )
                                     })
                                     .child(if is_running {
+                                        let btn_sz = if compact { 28.0 } else { 30.0 };
                                         Button::new(SharedString::from(format!(
                                             "{prefix}-cancel-turn-btn"
                                         )))
                                         .danger()
                                         .small()
-                                        .ml_1()
-                                        .size(px(30.))
-                                        .rounded(px(15.))
+                                        .size(px(btn_sz))
+                                        .rounded(px(btn_sz / 2.0))
                                         .tooltip("中断当前生成")
                                         .icon(IconName::Square)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.cancel_turn_for(slot, cx);
                                         }))
                                     } else {
+                                        let btn_sz = if compact { 28.0 } else { 30.0 };
                                         Button::new(SharedString::from(format!(
                                             "{prefix}-send-prompt-btn"
                                         )))
                                         .small()
                                         .primary()
-                                        .ml_1()
-                                        .size(px(30.))
-                                        .rounded(px(15.))
+                                        .size(px(btn_sz))
+                                        .rounded(px(btn_sz / 2.0))
                                         .disabled(!has_draft)
                                         .tooltip("发送消息 (Enter · Shift+Enter 换行)")
                                         .icon(IconName::ArrowUp)

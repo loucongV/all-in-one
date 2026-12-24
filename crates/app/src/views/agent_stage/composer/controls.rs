@@ -52,6 +52,7 @@ pub(crate) struct OptionPickerSpec {
     pub trigger_color: u32,
     pub trigger_max_width: Option<f32>,
     pub show_chevron: bool,
+    pub compact: bool,
     pub panel_width: f32,
     pub scrollable_id: Option<SharedString>,
     pub empty_placeholder: Option<&'static str>,
@@ -79,6 +80,7 @@ pub(crate) fn render_option_picker_popover(
         trigger_color,
         trigger_max_width,
         show_chevron,
+        compact,
         panel_width,
         scrollable_id,
         empty_placeholder,
@@ -96,21 +98,32 @@ pub(crate) fn render_option_picker_popover(
                 .ghost()
                 .xsmall()
                 .compact()
-                .h(px(28.0))
+                .h(px(if compact { 26.0 } else { 28.0 }))
                 .rounded(px(crate::theme::RADIUS_MD))
                 .tooltip(tooltip)
                 .child(
                     div()
+                        .min_w_0()
+                        .overflow_hidden()
                         .when_some(trigger_max_width, |d, mw| d.max_w(px(mw)))
-                        .px_1p5()
+                        .when(compact, |d| d.px_0p5())
+                        .when(!compact, |d| d.px_1p5())
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_size(crate::theme::text_ui())
+                        .text_size(if compact {
+                            crate::theme::text_caption()
+                        } else {
+                            crate::theme::text_ui()
+                        })
                         .text_color(c(trigger_color))
-                        .child(div().truncate().child(trigger_label))
+                        .child(div().min_w_0().truncate().child(trigger_label))
                         .when(show_chevron, |d| {
-                            d.child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED)))
+                            d.child(
+                                icon(IconName::ChevronDown, 12.0)
+                                    .flex_shrink_0()
+                                    .text_color(c(TEXT_MUTED)),
+                            )
                         }),
                 ),
         )
@@ -231,6 +244,7 @@ pub(super) struct ConfigPopoverSpec {
     pub trigger_color: u32,
     pub trigger_max_width: Option<f32>,
     pub show_chevron: bool,
+    pub compact: bool,
     pub panel_width: f32,
     pub scrollable_id: Option<SharedString>,
     pub empty_placeholder: Option<&'static str>,
@@ -259,6 +273,7 @@ pub(super) fn render_config_option_popover(
             trigger_color: spec.trigger_color,
             trigger_max_width: spec.trigger_max_width,
             show_chevron: spec.show_chevron,
+            compact: spec.compact,
             panel_width: spec.panel_width,
             scrollable_id: spec.scrollable_id,
             empty_placeholder: spec.empty_placeholder,
@@ -273,6 +288,7 @@ pub(super) fn render_config_option_popover(
 
 pub(super) fn render_plus_actions_popover(
     slot: TimelineSlot,
+    compact: bool,
     weak_plus: WeakEntity<AioApp>,
 ) -> impl IntoElement {
     const AT_TRIGGERS: &[(&str, IconName, u32, &str, &str)] = &[
@@ -298,11 +314,14 @@ pub(super) fn render_plus_actions_popover(
                 .ghost()
                 .xsmall()
                 .compact()
-                .w(px(28.0))
-                .h(px(28.0))
+                .w(px(if compact { 26.0 } else { 28.0 }))
+                .h(px(if compact { 26.0 } else { 28.0 }))
                 .rounded(px(crate::theme::RADIUS_MD))
                 .tooltip("添加图片、引用主机/数据库/文件/凭据或命令")
-                .child(icon(IconName::Plus, 16.0).text_color(c(TEXT_SECONDARY))),
+                .child(
+                    icon(IconName::Plus, if compact { 14.0 } else { 16.0 })
+                        .text_color(c(TEXT_SECONDARY)),
+                ),
         )
         .content(move |_, _, cx| {
             let pop = cx.entity();
@@ -400,6 +419,7 @@ pub(crate) struct AgentSwitcherSpec {
     pub cur_agent: AgentKind,
     pub agent_choices: Vec<(AgentKind, bool)>,
     pub disabled: bool,
+    pub compact: bool,
     pub tooltip: &'static str,
     pub header_title: &'static str,
     pub header_subtitle: &'static str,
@@ -418,6 +438,7 @@ pub(crate) fn render_agent_switcher_menu(
         cur_agent,
         agent_choices,
         disabled,
+        compact,
         tooltip,
         header_title,
         header_subtitle,
@@ -432,20 +453,27 @@ pub(crate) fn render_agent_switcher_menu(
                 .ghost()
                 .xsmall()
                 .compact()
-                .h(px(28.0))
+                .h(px(if compact { 26.0 } else { 28.0 }))
                 .rounded(px(crate::theme::RADIUS_MD))
                 .disabled(disabled)
                 .tooltip(tooltip)
                 .child(
                     div()
-                        .px_1p5()
+                        .when(compact, |d| d.px_0p5().gap_1())
+                        .when(!compact, |d| d.px_1p5().gap_1p5())
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .child(crate::theme::agent_icon(cur_agent, 14.0))
+                        .child(crate::theme::agent_icon(
+                            cur_agent,
+                            if compact { 12.0 } else { 14.0 },
+                        ))
                         .child(
                             div()
-                                .text_size(crate::theme::text_ui())
+                                .text_size(if compact {
+                                    crate::theme::text_caption()
+                                } else {
+                                    crate::theme::text_ui()
+                                })
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(cur_agent.name()),
                         )
@@ -553,6 +581,7 @@ pub(super) fn render_agent_switcher_popover(
     cur_agent: AgentKind,
     agent_choices: Vec<(AgentKind, bool)>,
     is_running: bool,
+    compact: bool,
     weak_agent: WeakEntity<AioApp>,
 ) -> impl IntoElement {
     let prefix = slot.id_prefix();
@@ -584,6 +613,7 @@ pub(super) fn render_agent_switcher_popover(
             cur_agent,
             agent_choices,
             disabled: is_running,
+            compact,
             tooltip,
             header_title,
             header_subtitle,
