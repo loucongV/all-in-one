@@ -343,15 +343,21 @@ impl AioApp {
             (
                 DomainTab::Agent,
                 "agent",
-                IconName::Bot,
+                IconName::MessageSquareCode,
                 "智能体 · Agent 工作台",
                 true,
             ),
-            (DomainTab::Code, "code", IconName::FolderOpen, "工作区 · Code", false),
+            (
+                DomainTab::Code,
+                "code",
+                IconName::FolderCode,
+                "工作区 · Code",
+                false,
+            ),
             (
                 DomainTab::Terminal,
                 "terminal",
-                IconName::Terminal,
+                IconName::SquareTerminal,
                 "终端 · Terminal",
                 false,
             ),
@@ -362,22 +368,43 @@ impl AioApp {
             (
                 DomainTab::Vault,
                 "vault",
-                IconName::BookOpen,
+                IconName::Library,
                 "知识库与凭据 (Ctrl+Shift+K)",
                 false,
             ),
         ];
 
+        let render_rail_row = |active: bool, button: gpui::Stateful<gpui::Div>| {
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(active, |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .w(px(3.0))
+                            .h(px(14.0))
+                            .rounded_r_full()
+                            .bg(c(TEXT_PRIMARY)),
+                    )
+                })
+                .child(button)
+        };
+
         let render_rail_item =
             |(tab, key, ic, full_tip, show_badge): (DomainTab, &str, IconName, &'static str, bool),
              cx: &mut Context<Self>| {
                 let active = self.domain == tab;
-                rail_icon_button(SharedString::from(format!("rail-{key}")), active)
+                let btn = rail_icon_button(SharedString::from(format!("rail-{key}")), active)
                     .tooltip(tip(full_tip))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_domain(tab, window, cx);
                     }))
-                    .child(icon(ic, 18.0).text_color(if active {
+                    .child(icon(ic, 16.0).text_color(if active {
                         c(TEXT_PRIMARY)
                     } else {
                         c(TEXT_MUTED)
@@ -386,8 +413,8 @@ impl AioApp {
                         d.child(
                             div()
                                 .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
+                                .top(px(1.0))
+                                .right(px(1.0))
                                 .min_w(px(14.0))
                                 .h(px(14.0))
                                 .px(px(3.0))
@@ -406,7 +433,8 @@ impl AioApp {
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child(active_session_count.to_string()),
                         )
-                    })
+                    });
+                render_rail_row(active, btn)
             };
 
         let settings_active = self.domain == DomainTab::Settings;
@@ -417,7 +445,7 @@ impl AioApp {
             .flex_shrink_0()
             .h_full()
             .bg(c(BG_CHROME))
-            .pt(px(3.0))
+            .pt(px(4.0))
             .pb_2()
             .flex()
             .flex_col()
@@ -435,12 +463,13 @@ impl AioApp {
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_1p5()
                     .children(primary_items.into_iter().map(|item| render_rail_item(item, cx)))
-                    .child(div().w(px(18.0)).h_px().my_1().bg(c(BORDER_SUBTLE)))
+                    .child(div().w(px(16.0)).h_px().my_1p5().bg(c(BORDER_SUBTLE)))
                     .children(
                         secondary_items
                             .into_iter()
@@ -449,30 +478,24 @@ impl AioApp {
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_1p5()
-                    .child(
-                        rail_icon_button("rail-search-btn", false)
-                            .tooltip(tip("全局快捷检索 (Ctrl+K)"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_command_palette(window, cx);
-                            }))
-                            .child(icon(IconName::Search, 18.0).text_color(c(TEXT_MUTED))),
-                    )
-                    .child(
+                    .child(render_rail_row(
+                        settings_active,
                         rail_icon_button("rail-settings-btn", settings_active)
                             .tooltip(tip("设置与环境健康"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                             )
-                            .child(icon(IconName::Settings, 18.0).text_color(if settings_active {
+                            .child(icon(IconName::Settings, 16.0).text_color(if settings_active {
                                 c(TEXT_PRIMARY)
                             } else {
                                 c(TEXT_MUTED)
                             })),
-                    ),
+                    )),
             )
     }
 }

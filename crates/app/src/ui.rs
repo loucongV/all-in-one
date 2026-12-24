@@ -179,28 +179,35 @@ pub fn icon_action_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<D
         .justify_center()
 }
 
-/// Precision pure-icon Activity Rail button (`34x34px`, `8px` radius, IntelliJ New UI / Zed craft).
-/// Active state elevates to a floating white tactile keycap in Pure Light or graphite pill in Dark.
+/// Precision pure-icon Activity Rail button (`32x32px`, `8px` radius, exact 1:2 ratio with `16px` icons).
+/// Active state elevates to a floating white tactile keycap in Pure Light or bordered graphite pill in Dark.
 pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let light = is_light_theme();
     div()
         .id(id)
         .relative()
-        .w(px(34.0))
-        .h(px(34.0))
+        .w(px(32.0))
+        .h(px(32.0))
         .rounded(px(RADIUS_MD))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
+        .text_color(c(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
         .when(active && light, |d| {
             d.bg(c(BG_CARD))
                 .border_1()
                 .border_color(c(BORDER_SUBTLE))
                 .shadow(tactile_shadow())
         })
-        .when(active && !light, |d| d.bg(c(BG_ACTIVE)))
-        .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+        .when(active && !light, |d| {
+            d.bg(c(BG_ACTIVE))
+                .border_1()
+                .border_color(c(BORDER_STRONG))
+        })
+        .when(!active, |d| {
+            d.hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+        })
 }
 
 /// Borderless selectable sidebar row sharing the exact tactile elevation language as the
