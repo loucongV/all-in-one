@@ -1,14 +1,17 @@
+use chrono::{DateTime, Local};
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, relative,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 
 use super::modal_shadow;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, format_pct, format_pct_int, format_tokens, icon,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_BLUE_BG,
+    ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, BG_ACTIVE,
+    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
+    RADIUS_LG, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, format_pct,
+    format_pct_int, format_tokens, icon, is_light_theme, text_caption, text_micro, text_ui,
 };
 use crate::views::agent_stage::TimelineSlot;
 use crate::views::agent_stage::composer::format_quota_time;
@@ -52,13 +55,17 @@ impl AioApp {
         } else {
             0.0
         };
-        let ctx_bar_color = if ctx_ratio > 0.85 {
-            c(ACCENT_RED)
+        let (ctx_fill_tok, ctx_partial_bg_tok, ctx_partial_border_tok) = if ctx_ratio > 0.85 {
+            (ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER)
         } else if ctx_ratio > 0.65 {
-            c(ACCENT_AMBER)
+            (ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER)
         } else {
-            c(ACCENT_BLUE)
+            (ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER)
         };
+        let ctx_free = ctx_size.saturating_sub(ctx_used);
+        let ctx_free_ratio = (1.0 - ctx_ratio).clamp(0.0, 1.0);
+        let card_bg = if is_light_theme() { BG_CARD } else { BG_CHROME };
+        let empty_cell_bg = if is_light_theme() { BG_HOVER } else { BG_ACTIVE };
 
         let tier_label = health
             .tier_name
@@ -93,37 +100,35 @@ impl AioApp {
             format!("暂无可用配额 · 每 {poll_mins} 分钟自动轮询")
         };
 
-        let stat_cell = |label: &'static str, value: String| {
+        let stat_col = |label: &'static str, value: String| {
             div()
                 .flex_1()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(c(BG_PANEL))
-                .border_1()
-                .border_color(c(BORDER_SUBTLE))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(crate::theme::fs(10.0))
+                        .text_size(text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .font_family("JetBrains Mono")
+                        .text_size(text_ui())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(c(TEXT_PRIMARY))
                         .child(value),
                 )
         };
+        let col_divider = || div().w_px().h(px(28.0)).bg(c(BORDER_SUBTLE));
+        let now_local = Local::now();
 
         div()
             .w(px(ModalSize::Md.width_px()))
             .max_w_full()
-            .rounded_xl()
+            .rounded(px(RADIUS_LG))
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
@@ -144,11 +149,11 @@ impl AioApp {
                     .flex_col()
                     .gap_4()
                     .child(
-                        // Session Context & Token Summary Card
+                        // Session Context Matrix Card (single-level card, 25x4 = 100 precision cells)
                         div()
                             .p_4()
-                            .rounded_lg()
-                            .bg(c(BG_CHROME))
+                            .rounded(px(RADIUS_LG))
+                            .bg(c(card_bg))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
@@ -159,12 +164,26 @@ impl AioApp {
                                     .flex()
                                     .items_baseline()
                                     .justify_between()
+                                    .gap_2()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child("当前会话上下文"),
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(text_ui())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child("当前会话上下文"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(text_micro())
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("1 格 = 1%"),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -173,7 +192,8 @@ impl AioApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(format!(
                                                         "{} / {}",
@@ -187,84 +207,169 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(crate::theme::text_subtitle())
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .text_color(c(if ctx_ratio > 0.65 {
+                                                        ctx_fill_tok
+                                                    } else {
+                                                        TEXT_PRIMARY
+                                                    }))
                                                     .child(format_pct(ctx_ratio)),
                                             ),
                                     ),
                             )
-                            .child(usage_bar(ctx_ratio as f32, ctx_bar_color))
+                            .child(render_context_square_grid(
+                                ctx_ratio,
+                                ctx_fill_tok,
+                                ctx_partial_bg_tok,
+                                ctx_partial_border_tok,
+                                empty_cell_bg,
+                            ))
                             .child(
+                                // Compact square legend directly below the 100-cell matrix
                                 div()
                                     .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .gap_2()
-                                    .child(stat_cell("输入 Token", format_tokens(in_tok)))
-                                    .child(stat_cell("输出 Token", format_tokens(out_tok)))
-                                    .child(stat_cell("思考 Token", format_tokens(thought_tok)))
-                                    .child(stat_cell("缓存命中", format_tokens(cached_tok))),
+                                    .text_size(text_caption())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .size(px(8.0))
+                                                            .rounded(px(2.0))
+                                                            .bg(c(ctx_fill_tok)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(c(TEXT_SECONDARY))
+                                                            .child("已用"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family("JetBrains Mono")
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(format_tokens(ctx_used)),
+                                                    ),
+                                            )
+                                            .when(ctx_size > 0, |row| {
+                                                row.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            div()
+                                                                .size(px(8.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(c(empty_cell_bg)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child("剩余"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family("JetBrains Mono")
+                                                                .text_color(c(TEXT_SECONDARY))
+                                                                .child(format!(
+                                                                    "{} ({})",
+                                                                    format_tokens(ctx_free),
+                                                                    format_pct(ctx_free_ratio)
+                                                                )),
+                                                        ),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(div().w_full().h_px().bg(c(BORDER_SUBTLE)))
+                            .child(
+                                // Flat borderless 4-column cumulative token telemetry strip
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(stat_col("输入 Token", format_tokens(in_tok)))
+                                    .child(col_divider())
+                                    .child(stat_col("输出 Token", format_tokens(out_tok)))
+                                    .child(col_divider())
+                                    .child(stat_col("思考 Token", format_tokens(thought_tok)))
+                                    .child(col_divider())
+                                    .child(stat_col("缓存命中", format_tokens(cached_tok))),
                             ),
                     )
                     .child(
-                        // Account Quota Card (fixed min height so loading -> loaded doesn't jump)
+                        // Account Quota section (flat section header + single-level group cards)
                         div()
-                            .min_h(px(184.0))
-                            .p_4()
-                            .rounded_lg()
-                            .bg(c(BG_CHROME))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
+                            .min_h(px(164.0))
                             .flex()
                             .flex_col()
-                            .gap_3()
+                            .gap_2p5()
                             .child(
                                 div()
+                                    .px_0p5()
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .child("账户配额（剩余可用）"),
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(text_ui())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child("账户配额"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(text_caption())
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child("剩余可用"),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .id("usage-modal-refresh-btn")
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .hover(|s| {
-                                                s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(crate::theme::fs(11.0))
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.service.refresh_quota_for_scope(
-                                                    kind,
-                                                    refresh_project.as_deref(),
-                                                    true,
-                                                );
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                icon(IconName::RefreshCw, 11.0)
-                                                    .text_color(c(TEXT_SECONDARY)),
-                                            )
-                                            .child(if probing_quota { "刷新中…" } else { "刷新" }),
+                                        crate::ui::ghost_pill_trigger(
+                                            "usage-modal-refresh-btn",
+                                            false,
+                                        )
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .text_size(text_caption())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.service.refresh_quota_for_scope(
+                                                kind,
+                                                refresh_project.as_deref(),
+                                                true,
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            icon(IconName::RefreshCw, 12.0)
+                                                .text_color(c(TEXT_SECONDARY)),
+                                        )
+                                        .child(if probing_quota { "刷新中…" } else { "刷新" }),
                                     ),
                             )
                             .when(quota.is_none() && probing_quota, |d| {
                                 d.children((0..2).map(|_| {
                                     div()
-                                        .p_3()
-                                        .rounded_md()
-                                        .bg(c(BG_PANEL))
+                                        .p_3p5()
+                                        .rounded(px(RADIUS_MD))
+                                        .bg(c(card_bg))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
@@ -272,105 +377,130 @@ impl AioApp {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .w(px(120.0))
-                                                .h(px(10.0))
-                                                .rounded_sm()
-                                                .bg(c(BG_CARD)),
+                                                .w(px(136.0))
+                                                .h(px(12.0))
+                                                .rounded(px(4.0))
+                                                .bg(c(empty_cell_bg)),
                                         )
                                         .child(
                                             div()
                                                 .w_full()
-                                                .h(px(6.0))
-                                                .rounded_full()
-                                                .bg(c(BG_CARD)),
+                                                .h(px(8.0))
+                                                .rounded(px(3.0))
+                                                .bg(c(empty_cell_bg)),
                                         )
                                 }))
                             })
                             .when_some(quota, |d, q| {
                                 d.children(q.groups.into_iter().map(|g| {
+                                    let mut buckets: Vec<(u8, String, f64, Option<String>)> = g
+                                        .buckets
+                                        .into_iter()
+                                        .map(|b| {
+                                            let (order, label) = quota_window_display(&b.window);
+                                            let reset = b
+                                                .reset_time
+                                                .as_deref()
+                                                .and_then(|raw| {
+                                                    format_reset_time_human(raw, now_local)
+                                                });
+                                            (order, label, b.remaining_fraction, reset)
+                                        })
+                                        .collect();
+                                    buckets.sort_by_key(|(order, _, _, _)| *order);
+
                                     div()
-                                        .p_3()
-                                        .rounded_md()
-                                        .bg(c(BG_PANEL))
+                                        .p_3p5()
+                                        .rounded(px(RADIUS_LG))
+                                        .bg(c(card_bg))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .flex_col()
-                                        .gap_2p5()
+                                        .gap_3()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(text_ui())
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(g.name),
                                         )
-                                        .children(g.buckets.into_iter().map(|b| {
-                                            let bar_color = if b.remaining_fraction < 0.15 {
-                                                c(ACCENT_RED)
-                                            } else if b.remaining_fraction < 0.35 {
-                                                c(ACCENT_AMBER)
-                                            } else {
-                                                c(ACCENT_GREEN)
-                                            };
-                                            let reset_label = b
-                                                .reset_time
-                                                .filter(|s| !s.is_empty())
-                                                .map(|r| format!("重置: {r}"));
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_2()
-                                                        .text_size(crate::theme::fs(11.0))
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    div()
-                                                                        .text_color(c(
-                                                                            TEXT_SECONDARY,
-                                                                        ))
-                                                                        .child(b.window),
-                                                                )
-                                                                .when_some(
-                                                                    reset_label,
-                                                                    |row, reset| {
-                                                                        row.child(
-                                                                            div()
-                                                                                .text_size(px(
-                                                                                    10.0,
-                                                                                ))
-                                                                                .text_color(c(
-                                                                                    TEXT_MUTED,
-                                                                                ))
-                                                                                .child(reset),
-                                                                        )
-                                                                    },
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .font_weight(
-                                                                    gpui::FontWeight::SEMIBOLD,
-                                                                )
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .child(format_pct_int(
-                                                                    b.remaining_fraction,
-                                                                )),
-                                                        ),
-                                                )
-                                                .child(usage_bar(
-                                                    b.remaining_fraction as f32,
-                                                    bar_color,
-                                                ))
-                                        }))
+                                        .children(buckets.into_iter().map(
+                                            |(_, window_label, rem, reset_label)| {
+                                                let fill_tok = if rem < 0.15 {
+                                                    ACCENT_RED
+                                                } else if rem < 0.35 {
+                                                    ACCENT_AMBER
+                                                } else {
+                                                    ACCENT_GREEN
+                                                };
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_baseline()
+                                                            .justify_between()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .min_w_0()
+                                                                    .flex()
+                                                                    .items_baseline()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_shrink_0()
+                                                                            .text_size(
+                                                                                text_caption(),
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_SECONDARY,
+                                                                            ))
+                                                                            .child(window_label),
+                                                                    )
+                                                                    .when_some(
+                                                                        reset_label,
+                                                                        |row, reset| {
+                                                                            row.child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_size(
+                                                                                        text_caption(),
+                                                                                    )
+                                                                                    .text_color(c(
+                                                                                        TEXT_MUTED,
+                                                                                    ))
+                                                                                    .child(reset),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .font_family("JetBrains Mono")
+                                                                    .text_size(text_caption())
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(c(if rem < 0.35 {
+                                                                        fill_tok
+                                                                    } else {
+                                                                        TEXT_PRIMARY
+                                                                    }))
+                                                                    .child(format_pct_int(rem)),
+                                                            ),
+                                                    )
+                                                    .child(render_segmented_quota_bar(
+                                                        rem,
+                                                        fill_tok,
+                                                        empty_cell_bg,
+                                                    ))
+                                            },
+                                        ))
                                 }))
                             }),
                     ),
@@ -386,7 +516,8 @@ impl AioApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .font_family("JetBrains Mono")
+                            .text_size(text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(fetched_hint),
                     )
@@ -557,14 +688,196 @@ impl AioApp {
 
 }
 
-fn usage_bar(fraction: f32, fill: gpui::Hsla) -> impl IntoElement {
-    let clamped = fraction.clamp(0.0, 1.0);
+const CONTEXT_GRID_COLS: usize = 25;
+const CONTEXT_GRID_ROWS: usize = 4;
+const CONTEXT_GRID_TOTAL: usize = CONTEXT_GRID_COLS * CONTEXT_GRID_ROWS;
+
+/// Splits a `[0.0, 1.0]` context occupancy ratio into `(full_cells, has_partial, free_cells)`
+/// over 100 discrete percentage cells (`25 × 4` matrix).
+fn context_grid_cell_counts(ratio: f64) -> (usize, bool, usize) {
+    // Quantize to 0.1% so displayed percentage (`29.0%`) and cell count never disagree on
+    // binary floating-point boundaries like `0.29 * 100.0 == 28.999999999999996`.
+    let tenths = (ratio.clamp(0.0, 1.0) * (CONTEXT_GRID_TOTAL as f64 * 10.0)).round() as usize;
+    let max_tenths = CONTEXT_GRID_TOTAL * 10;
+    let clamped = tenths.min(max_tenths);
+    let full = clamped / 10;
+    let partial = full < CONTEXT_GRID_TOTAL && (clamped % 10) >= 2;
+    let free = CONTEXT_GRID_TOTAL.saturating_sub(full + usize::from(partial));
+    (full, partial, free)
+}
+
+/// Claude Code-inspired 25×4 (`100` cells, `1 cell = 1%`) precision square-grid context meter.
+fn render_context_square_grid(
+    ratio: f64,
+    fill_tok: u32,
+    partial_bg_tok: u32,
+    partial_border_tok: u32,
+    empty_bg_tok: u32,
+) -> impl IntoElement {
+    let (full, has_partial, _) = context_grid_cell_counts(ratio);
     div()
         .w_full()
-        .h(px(5.0))
-        .rounded_full()
-        .bg(c(BG_CARD))
-        .overflow_hidden()
-        .child(div().h_full().w(relative(clamped)).rounded_full().bg(fill))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .children((0..CONTEXT_GRID_ROWS).map(move |row_ix| {
+            let row_start = row_ix * CONTEXT_GRID_COLS;
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .children((0..CONTEXT_GRID_COLS).map(move |col_ix| {
+                    let cell_ix = row_start + col_ix;
+                    if cell_ix < full {
+                        div()
+                            .flex_1()
+                            .h(px(12.0))
+                            .rounded(px(3.0))
+                            .bg(c(fill_tok))
+                    } else if has_partial && cell_ix == full {
+                        div()
+                            .flex_1()
+                            .h(px(12.0))
+                            .rounded(px(3.0))
+                            .bg(c(partial_bg_tok))
+                            .border_1()
+                            .border_color(c(partial_border_tok))
+                    } else {
+                        div()
+                            .flex_1()
+                            .h(px(12.0))
+                            .rounded(px(3.0))
+                            .bg(c(empty_bg_tok))
+                    }
+                }))
+        }))
+}
+
+/// 20-cell segmented quota meter (`1 cell = 5%`) harmonizing with the Context square-grid matrix.
+fn render_segmented_quota_bar(
+    remaining_fraction: f64,
+    fill_tok: u32,
+    empty_bg_tok: u32,
+) -> impl IntoElement {
+    const SEGMENTS: usize = 20;
+    let lit = ((remaining_fraction.clamp(0.0, 1.0) * SEGMENTS as f64).round() as usize)
+        .min(SEGMENTS);
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .children((0..SEGMENTS).map(move |i| {
+            div()
+                .flex_1()
+                .h(px(7.0))
+                .rounded(px(2.0))
+                .bg(c(if i < lit { fill_tok } else { empty_bg_tok }))
+        }))
+}
+
+fn quota_window_display(raw: &str) -> (u8, String) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("5h")
+        || lower.contains("5-hour")
+        || lower.contains("5 hour")
+        || trimmed.contains("5 小时")
+        || trimmed.contains("5小时")
+    {
+        (0, "5 小时窗口".to_owned())
+    } else if lower.contains("day")
+        || lower == "1d"
+        || lower.contains("daily")
+        || trimmed == "1 天"
+        || trimmed == "每日"
+    {
+        (1, "每日窗口".to_owned())
+    } else if lower.contains("week")
+        || lower == "7d"
+        || lower.contains("7-day")
+        || trimmed.contains("7 天")
+        || trimmed.contains("7天")
+        || trimmed.contains("每周")
+    {
+        (2, "每周窗口".to_owned())
+    } else if lower.contains("month") || lower == "30d" || trimmed.contains("30 天") {
+        (3, "每月窗口".to_owned())
+    } else {
+        (4, trimmed.to_owned())
+    }
+}
+
+/// Converts raw RFC3339 reset timestamps (`2026-12-30T13:48:39Z`) into human-readable local
+/// countdown labels (`4 小时 38 分后重置 · 13:58` / `6 天后重置 · 12/30 21:48`).
+fn format_reset_time_human(raw: &str, now: DateTime<Local>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) else {
+        return Some(format!("重置：{trimmed}"));
+    };
+    let local_dt = parsed.with_timezone(&Local);
+    let secs = (local_dt - now).num_seconds();
+    if secs <= 0 {
+        return Some("即将重置".to_owned());
+    }
+    let mins = secs / 60;
+    let hours = mins / 60;
+    let days = hours / 24;
+    if days >= 1 {
+        let clock = local_dt.format("%m/%d %H:%M");
+        Some(format!("{days} 天后重置 · {clock}"))
+    } else if hours >= 1 {
+        let rem_mins = mins % 60;
+        let clock = local_dt.format("%H:%M");
+        if rem_mins > 0 {
+            Some(format!("{hours} 小时 {rem_mins} 分后重置 · {clock}"))
+        } else {
+            Some(format!("{hours} 小时后重置 · {clock}"))
+        }
+    } else {
+        let m = mins.max(1);
+        let clock = local_dt.format("%H:%M");
+        Some(format!("{m} 分钟后重置 · {clock}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn context_grid_cells_always_sum_to_100() {
+        assert_eq!(context_grid_cell_counts(0.0), (0, false, 100));
+        assert_eq!(context_grid_cell_counts(0.29), (29, false, 71));
+        assert_eq!(context_grid_cell_counts(0.294), (29, true, 70));
+        assert_eq!(context_grid_cell_counts(1.0), (100, false, 0));
+        assert_eq!(context_grid_cell_counts(1.4), (100, false, 0));
+    }
+
+    #[test]
+    fn quota_windows_sort_short_before_long() {
+        let (o5, l5) = quota_window_display("5h");
+        let (ow, lw) = quota_window_display("weekly");
+        assert!(o5 < ow);
+        assert_eq!(l5, "5 小时窗口");
+        assert_eq!(lw, "每周窗口");
+    }
+
+    #[test]
+    fn reset_time_formats_rfc3339_to_human_countdown() {
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 9, 20, 0).unwrap();
+        let target = (now + chrono::Duration::hours(4) + chrono::Duration::minutes(38)).to_rfc3339();
+        let formatted = format_reset_time_human(&target, now).unwrap();
+        assert!(formatted.starts_with("4 小时 38 分后重置 · "));
+        assert_eq!(
+            format_reset_time_human("明天 08:00", now).as_deref(),
+            Some("重置：明天 08:00")
+        );
+    }
 }
 
