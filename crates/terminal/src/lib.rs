@@ -787,7 +787,10 @@ mod tests {
     #[test]
     fn bash_keeps_aliases_hooks_and_exit_status_without_changing_the_native_prompt() {
         let home = tempfile::tempdir().unwrap();
-        let profile = home.path().join(".bashrc");
+        // Canonicalize on macOS where `/var` symlinks to `/private/var`, otherwise Bash's `PWD`
+        // differs from `HOME` and `\w` never collapses to `~`.
+        let home_dir = std::fs::canonicalize(home.path()).unwrap();
+        let profile = home_dir.join(".bashrc");
         let rc = r#"
 alias greeting='echo alias-ok'
 STARSHIP_PROMPT_COMMAND='hook=hook-ok'
@@ -799,9 +802,10 @@ PROMPT_COMMAND=starship_precmd
             let mut command = Shell::Local("/bin/bash".into())
                 .command(None, style)
                 .unwrap();
-            command.env("HOME", home.path());
+            command.env("HOME", &home_dir);
             command.env("HISTFILE", "/dev/null");
-            command.cwd(home.path());
+            command.env("BASH_SILENCE_DEPRECATION_WARNING", "1");
+            command.cwd(&home_dir);
             Terminal::spawn_command(command, 100).unwrap()
         };
         let mut native = launch(PromptStyle::default());

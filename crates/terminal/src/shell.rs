@@ -94,6 +94,15 @@ impl Shell {
         command.env("TERM_PROGRAM", "AIO");
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        // macOS `.app` bundles launched via Finder/Dock inherit no `LANG`/`LC_ALL`, falling back
+        // to the C locale which garbles CJK and Nerd Font glyphs.
+        if !cfg!(windows)
+            && std::env::var_os("LANG").is_none()
+            && std::env::var_os("LC_ALL").is_none()
+            && std::env::var_os("LC_CTYPE").is_none()
+        {
+            command.env("LANG", "en_US.UTF-8");
+        }
         command.env_remove("COLUMNS");
         command.env_remove("LINES");
         Ok(command)
