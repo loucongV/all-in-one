@@ -527,6 +527,12 @@ impl AioApp {
         };
 
         let (cur_kind, cur_project) = self.scope_for(slot);
+        let has_right_quota = self
+            .service
+            .quota_state_for_scope(cur_kind, cur_project.as_deref())
+            .snapshot
+            .as_ref()
+            .is_some_and(|q| !q.groups.is_empty());
 
         div()
             .w_full()
@@ -600,7 +606,7 @@ impl AioApp {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_0p5()
                     .when_some(snap.generation_speed.tokens_per_sec, |row, tps| {
                         let is_live = matches!(
                             snap.record.status,
@@ -617,7 +623,7 @@ impl AioApp {
                                 false,
                             )
                             .h(px(24.0))
-                            .px_2()
+                            .px_1p5()
                             .gap_1()
                             .tooltip(tip(speed_tip))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -640,6 +646,9 @@ impl AioApp {
                                     .child(crate::theme::format_tok_per_sec(tps)),
                             ),
                         )
+                        .when(has_right_quota, |r| {
+                            r.child(div().text_color(c(TEXT_MUTED)).child("·"))
+                        })
                     })
                     .child(self.render_quota_pill_group(
                         slot,
@@ -685,7 +694,7 @@ impl AioApp {
                         false,
                     )
                     .h(px(24.0))
-                    .px_2()
+                    .px_1p5()
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
                     })
