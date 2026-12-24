@@ -170,7 +170,7 @@ impl SqlWorkbenchView {
                                 form_field(
                                     "连接名称",
                                     None,
-                                    form_input(&self.f_name, false),
+                                    form_input(&self.form_inputs.name, false),
                                 )
                                 .flex_1(),
                             ),
@@ -312,7 +312,7 @@ impl SqlWorkbenchView {
                                 d.child(form_field(
                                     "SQLite 文件路径",
                                     None,
-                                    form_input(&self.f_file, false),
+                                    form_input(&self.form_inputs.file, false),
                                 ))
                             })
                             // Network fields driven by ConnectionType
@@ -322,7 +322,7 @@ impl SqlWorkbenchView {
                                     d.child(form_field(
                                         "连接 URL",
                                         None,
-                                        form_input(&self.f_url, false),
+                                        form_input(&self.form_inputs.url, false),
                                     ))
                                 },
                             )
@@ -338,7 +338,7 @@ impl SqlWorkbenchView {
                                                 form_field(
                                                     "Unix Socket 路径",
                                                     None,
-                                                    form_input(&self.f_socket, false),
+                                                    form_input(&self.form_inputs.socket, false),
                                                 )
                                                 .flex_1(),
                                             )
@@ -346,7 +346,7 @@ impl SqlWorkbenchView {
                                                 form_field(
                                                     if is_redis { "DB 索引" } else { "默认数据库" },
                                                     is_redis.then_some("0–15"),
-                                                    form_input(&self.f_database, false),
+                                                    form_input(&self.form_inputs.database, false),
                                                 )
                                                 .w(px(186.0))
                                                 .flex_shrink_0(),
@@ -363,7 +363,7 @@ impl SqlWorkbenchView {
                                             d.child(form_field(
                                                 "集群种子节点",
                                                 Some("逗号分隔 host:port"),
-                                                form_input(&self.f_cluster_nodes, false),
+                                                form_input(&self.form_inputs.cluster_nodes, false),
                                             ))
                                         },
                                     )
@@ -380,7 +380,7 @@ impl SqlWorkbenchView {
                                                         form_field(
                                                             "主机地址",
                                                             None,
-                                                            form_input(&self.f_host, false),
+                                                            form_input(&self.form_inputs.host, false),
                                                         )
                                                         .flex_1(),
                                                     )
@@ -395,7 +395,7 @@ impl SqlWorkbenchView {
                                                                 form_field(
                                                                     "端口",
                                                                     None,
-                                                                    form_input(&self.f_port, false),
+                                                                    form_input(&self.form_inputs.port, false),
                                                                 )
                                                                 .w(px(96.0))
                                                                 .flex_shrink_0(),
@@ -409,7 +409,7 @@ impl SqlWorkbenchView {
                                                                     },
                                                                     is_redis.then_some("0–15"),
                                                                     form_input(
-                                                                        &self.f_database,
+                                                                        &self.form_inputs.database,
                                                                         false,
                                                                     ),
                                                                 )
@@ -432,7 +432,7 @@ impl SqlWorkbenchView {
                                             form_field(
                                                 "用户名",
                                                 is_redis.then_some("ACL 可选"),
-                                                form_input(&self.f_user, false),
+                                                form_input(&self.form_inputs.user, false),
                                             )
                                             .flex_1(),
                                         )
@@ -635,7 +635,7 @@ impl SqlWorkbenchView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !form.has_saved_password {
-            return form_input(&self.f_password, false).into_any_element();
+            return form_input(&self.form_inputs.password, false).into_any_element();
         }
         let (sym, hint) = if form.forget_password {
             (IconName::RefreshCw, "撤销清除原密码")
@@ -651,7 +651,7 @@ impl SqlWorkbenchView {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        Input::new(&self.f_password)
+                        Input::new(&self.form_inputs.password)
                             .h(px(32.0))
                             .px_0()
                             .text_size(text_ui())
@@ -678,7 +678,7 @@ impl SqlWorkbenchView {
                             } else {
                                 "已保存密码（留空保持不变）"
                             };
-                            this.f_password
+                            this.form_inputs.password
                                 .update(cx, |st, cx| st.set_placeholder(msg, window, cx));
                             cx.notify();
                         }
@@ -704,7 +704,7 @@ impl SqlWorkbenchView {
             "sql-choose-tag",
             &form.tags,
             known,
-            &self.f_tag_input,
+            &self.form_inputs.tag_input,
             |this, tag, cx| {
                 if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
                     f.tags.retain(|name| name != &tag);

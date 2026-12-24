@@ -58,11 +58,15 @@ pub struct VaultView {
     pub(super) wiki_search_hits: Vec<WikiSearchHit>,
     pub(super) selected_doc_path: Option<String>,
     pub(super) active_doc: Option<WikiDocument>,
+    wiki_reload_seq: u64,
+    wiki_search_seq: u64,
+    wiki_doc_seq: u64,
     pub(super) doc_editing: bool,
     pub(super) doc_editor_input: Entity<EditorState>,
     pub(super) doc_editor_mode: MarkdownEditorMode,
     pub(super) doc_dirty: bool,
     pub(super) confirm_delete_doc: Option<String>,
+    pub(super) markdown_cache: crate::views::markdown::MarkdownTextViewCache,
 
     // Quick Raw Capture (Inbox) composer state
     pub(super) capture_open: bool,
@@ -115,16 +119,6 @@ impl VaultView {
         let selected_id = entries.first().map(|e| e.id.clone());
 
         let wiki_root = service.wiki_root();
-        let _ = ensure_wiki_layout(&wiki_root);
-        let wiki_docs = list_wiki_documents(&wiki_root).unwrap_or_default();
-        let initial_doc_path = wiki_docs
-            .iter()
-            .find(|d| d.rel_path == "index.md")
-            .or_else(|| wiki_docs.first())
-            .map(|d| d.rel_path.clone());
-        let active_doc = initial_doc_path
-            .as_deref()
-            .and_then(|p| read_wiki_document(&wiki_root, p, &wiki_docs).ok());
 
         let wiki_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索文档、标签…"));
@@ -230,19 +224,23 @@ impl VaultView {
             }
         });
 
-        Self {
+        let mut view = Self {
             service,
             wiki_root,
-            wiki_docs,
+            wiki_docs: Vec::new(),
             wiki_search_input,
             wiki_search_hits: Vec::new(),
-            selected_doc_path: initial_doc_path,
-            active_doc,
+            selected_doc_path: None,
+            active_doc: None,
+            wiki_reload_seq: 0,
+            wiki_search_seq: 0,
+            wiki_doc_seq: 0,
             doc_editing: false,
             doc_editor_input,
             doc_editor_mode: MarkdownEditorMode::Split,
             doc_dirty: false,
             confirm_delete_doc: None,
+            markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
             capture_open: false,
             capture_title_input,
             capture_body_input,
@@ -281,7 +279,10 @@ impl VaultView {
                 sub_body,
                 sub_tags,
             ],
-        }
+        };
+        // Load Wiki layout, index, and initial document off the UI thread so window startup never stalls.
+        view.reload_wiki(cx);
+        view
     }
 
     pub fn raw_doc_count(&self) -> usize {
@@ -333,45 +334,87 @@ impl VaultView {
 
     pub fn reload_wiki(&mut self, cx: &mut Context<Self>) {
         self.wiki_root = self.service.wiki_root();
-        let _ = ensure_wiki_layout(&self.wiki_root);
-        self.wiki_docs = list_wiki_documents(&self.wiki_root).unwrap_or_default();
-        if let Some(path) = self.selected_doc_path.clone() {
-            if self.wiki_docs.iter().any(|d| d.rel_path == path) {
-                self.active_doc =
-                    read_wiki_document(&self.wiki_root, &path, &self.wiki_docs).ok();
-            } else {
-                self.selected_doc_path = self
-                    .wiki_docs
-                    .iter()
-                    .find(|d| d.rel_path == "index.md")
-                    .or_else(|| self.wiki_docs.first())
-                    .map(|d| d.rel_path.clone());
-                self.active_doc = self
-                    .selected_doc_path
-                    .as_deref()
-                    .and_then(|p| read_wiki_document(&self.wiki_root, p, &self.wiki_docs).ok());
-            }
-        } else if let Some(first) = self
-            .wiki_docs
-            .iter()
-            .find(|d| d.rel_path == "index.md")
-            .or_else(|| self.wiki_docs.first())
-        {
-            self.selected_doc_path = Some(first.rel_path.clone());
-            self.active_doc =
-                read_wiki_document(&self.wiki_root, &first.rel_path, &self.wiki_docs).ok();
-        }
-        self.refresh_wiki_search(cx);
-        cx.notify();
+        self.wiki_reload_seq = self.wiki_reload_seq.wrapping_add(1);
+        let seq = self.wiki_reload_seq;
+        let wiki_root = self.wiki_root.clone();
+        let prev_selected = self.selected_doc_path.clone();
+        let runtime = self.service.runtime().clone();
+
+        cx.spawn(async move |this, cx| {
+            let loaded = runtime
+                .spawn_blocking(move || {
+                    let _ = ensure_wiki_layout(&wiki_root);
+                    let docs = list_wiki_documents(&wiki_root).unwrap_or_default();
+                    let next_selected = prev_selected
+                        .filter(|path| docs.iter().any(|d| &d.rel_path == path))
+                        .or_else(|| {
+                            docs.iter()
+                                .find(|d| d.rel_path == "index.md")
+                                .or_else(|| docs.first())
+                                .map(|d| d.rel_path.clone())
+                        });
+                    let doc = next_selected
+                        .as_deref()
+                        .and_then(|p| read_wiki_document(&wiki_root, p, &docs).ok());
+                    (docs, next_selected, doc)
+                })
+                .await;
+
+            let Ok((docs, next_selected, doc)) = loaded else {
+                return;
+            };
+            let _ = this.update(cx, |view, cx| {
+                if view.wiki_reload_seq != seq {
+                    return;
+                }
+                view.wiki_docs = docs;
+                // Only update active_doc if the user didn't navigate to a different doc mid-reload.
+                let user_changed_selection =
+                    view.selected_doc_path.is_some() && view.selected_doc_path != next_selected;
+                if !user_changed_selection {
+                    view.selected_doc_path = next_selected;
+                    view.active_doc = doc;
+                }
+                view.refresh_wiki_search(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub(super) fn refresh_wiki_search(&mut self, cx: &Context<Self>) {
+    pub(super) fn refresh_wiki_search(&mut self, cx: &mut Context<Self>) {
+        self.wiki_search_seq = self.wiki_search_seq.wrapping_add(1);
+        let seq = self.wiki_search_seq;
         let q = self.wiki_search_input.read(cx).value().trim().to_owned();
         if q.is_empty() {
             self.wiki_search_hits.clear();
-        } else {
-            self.wiki_search_hits = search_wiki(&self.wiki_root, &q, 24).unwrap_or_default();
+            return;
         }
+        let wiki_root = self.wiki_root.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            // Debounce typing bursts so FTS5/LIKE queries never run on every keystroke.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let still_latest = this
+                .read_with(cx, |view, _| view.wiki_search_seq == seq)
+                .unwrap_or(false);
+            if !still_latest {
+                return;
+            }
+            let hits = runtime
+                .spawn_blocking(move || search_wiki(&wiki_root, &q, 24).unwrap_or_default())
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.wiki_search_seq == seq {
+                    view.wiki_search_hits = hits;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_wiki_doc(&mut self, rel_path: String, cx: &mut Context<Self>) {
@@ -380,8 +423,27 @@ impl VaultView {
         self.doc_dirty = false;
         self.confirm_delete_doc = None;
         self.selected_doc_path = Some(rel_path.clone());
-        self.active_doc = read_wiki_document(&self.wiki_root, &rel_path, &self.wiki_docs).ok();
+        self.wiki_doc_seq = self.wiki_doc_seq.wrapping_add(1);
+        let seq = self.wiki_doc_seq;
+        let wiki_root = self.wiki_root.clone();
+        let docs_snapshot = self.wiki_docs.clone();
+        let runtime = self.service.runtime().clone();
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let loaded = runtime
+                .spawn_blocking(move || read_wiki_document(&wiki_root, &rel_path, &docs_snapshot).ok())
+                .await
+                .ok()
+                .flatten();
+            let _ = this.update(cx, |view, cx| {
+                if view.wiki_doc_seq == seq {
+                    view.active_doc = loaded;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_wikilink(&mut self, target: &str, cx: &mut Context<Self>) {

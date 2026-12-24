@@ -276,12 +276,16 @@ impl AioApp {
                                     .gap_2()
                                     .children(image_paths.iter().enumerate().map(|(img_i, p)| {
                                         let click_p = p.clone();
-                                        let img_src = self.resolve_attachment_host_path(p);
+                                        let img_src =
+                                            crate::app_view::resolve_attachment_host_path_for_env(
+                                                rctx.env, p,
+                                            );
                                         // Fixed thumbnail height keeps ListState's cached block
                                         // height identical before and after async image decode.
                                         div()
                                             .id(SharedString::from(format!(
-                                                "user-msg-img-{idx}-{img_i}"
+                                                "{}-user-msg-img-{idx}-{img_i}",
+                                                slot.id_prefix()
                                             )))
                                             .h(px(140.0))
                                             .cursor_pointer()

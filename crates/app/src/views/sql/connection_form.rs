@@ -23,10 +23,13 @@ impl SqlWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         self.refresh_aio_hosts();
-        self.f_name.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_host
+        self.form_inputs
+            .name
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_inputs
+            .host
             .update(cx, |s, cx| s.set_value("127.0.0.1", window, cx));
-        self.f_port.update(cx, |s, cx| {
+        self.form_inputs.port.update(cx, |s, cx| {
             s.set_value(
                 preset
                     .default_port()
@@ -36,10 +39,10 @@ impl SqlWorkbenchView {
                 cx,
             )
         });
-        self.f_database.update(cx, |s, cx| {
+        self.form_inputs.database.update(cx, |s, cx| {
             s.set_value(if preset.is_redis() { "0" } else { "" }, window, cx)
         });
-        self.f_user.update(cx, |s, cx| {
+        self.form_inputs.user.update(cx, |s, cx| {
             let def = match preset {
                 DbPreset::Mysql | DbPreset::Tidb => "root",
                 DbPreset::Postgres => "postgres",
@@ -48,23 +51,26 @@ impl SqlWorkbenchView {
             };
             s.set_value(def, window, cx);
         });
-        self.f_password.update(cx, |s, cx| {
+        self.form_inputs.password.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder("留空表示免密", window, cx);
         });
-        self.f_file.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_url.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_socket.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_cluster_nodes
+        self.form_inputs
+            .file
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_tag_input
+        self.form_inputs
+            .url
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_ssh_host.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_ssh_port.update(cx, |s, cx| s.set_value("22", window, cx));
-        self.f_ssh_user.update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_ssh_key
-            .update(cx, |s, cx| s.set_value("~/.ssh/id_ed25519", window, cx));
-        self.f_ssh_secret.update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_inputs
+            .socket
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_inputs
+            .cluster_nodes
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_inputs
+            .tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_inputs.reset_ssh(window, cx);
 
         let default_aio_host = self.aio_hosts.first().map(|h| h.id);
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
@@ -84,7 +90,9 @@ impl SqlWorkbenchView {
             testing: false,
             test_feedback: None,
         }));
-        self.f_name.update(cx, |s, cx| s.focus(window, cx));
+        self.form_inputs
+            .name
+            .update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -110,9 +118,10 @@ impl SqlWorkbenchView {
             ConnectionType::Default
         };
 
-        self.f_name
+        self.form_inputs
+            .name
             .update(cx, |s, cx| s.set_value(src.name.clone(), window, cx));
-        self.f_host.update(cx, |s, cx| {
+        self.form_inputs.host.update(cx, |s, cx| {
             s.set_value(
                 if conn_type == ConnectionType::UnixSocket {
                     "127.0.0.1".to_owned()
@@ -123,7 +132,7 @@ impl SqlWorkbenchView {
                 cx,
             )
         });
-        self.f_socket.update(cx, |s, cx| {
+        self.form_inputs.socket.update(cx, |s, cx| {
             s.set_value(
                 if conn_type == ConnectionType::UnixSocket {
                     src.host.clone()
@@ -134,13 +143,16 @@ impl SqlWorkbenchView {
                 cx,
             )
         });
-        self.f_url
+        self.form_inputs
+            .url
             .update(cx, |s, cx| s.set_value(src.url.clone(), window, cx));
-        self.f_cluster_nodes
+        self.form_inputs
+            .cluster_nodes
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_tag_input
+        self.form_inputs
+            .tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.f_port.update(cx, |s, cx| {
+        self.form_inputs.port.update(cx, |s, cx| {
             let p = src
                 .port
                 .or_else(|| preset.default_port())
@@ -148,11 +160,13 @@ impl SqlWorkbenchView {
                 .unwrap_or_default();
             s.set_value(p, window, cx);
         });
-        self.f_database
+        self.form_inputs
+            .database
             .update(cx, |s, cx| s.set_value(src.database.clone(), window, cx));
-        self.f_user
+        self.form_inputs
+            .user
             .update(cx, |s, cx| s.set_value(src.user.clone(), window, cx));
-        self.f_password.update(cx, |s, cx| {
+        self.form_inputs.password.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder(
                 if has_saved_pw {
@@ -164,7 +178,7 @@ impl SqlWorkbenchView {
                 cx,
             );
         });
-        self.f_file.update(cx, |s, cx| {
+        self.form_inputs.file.update(cx, |s, cx| {
             let f = src
                 .file
                 .as_ref()
@@ -175,13 +189,7 @@ impl SqlWorkbenchView {
 
         let (ssh_mode, selected_aio_host_id, ssh_auth, ssh_save_secret) =
             if let Some(host_id) = linked_host {
-                self.f_ssh_host.update(cx, |s, cx| s.set_value("", window, cx));
-                self.f_ssh_port.update(cx, |s, cx| s.set_value("22", window, cx));
-                self.f_ssh_user.update(cx, |s, cx| s.set_value("", window, cx));
-                self.f_ssh_key
-                    .update(cx, |s, cx| s.set_value("~/.ssh/id_ed25519", window, cx));
-                self.f_ssh_secret
-                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.form_inputs.reset_ssh(window, cx);
                 (
                     SshTunnelMode::AioHost,
                     Some(host_id),
@@ -191,17 +199,14 @@ impl SqlWorkbenchView {
             } else if let Some(ssh) = &src.ssh
                 && ssh.enabled
             {
-                self.f_ssh_host
-                    .update(cx, |s, cx| s.set_value(ssh.host.clone(), window, cx));
-                self.f_ssh_port.update(cx, |s, cx| {
-                    s.set_value(ssh.port.unwrap_or(22).to_string(), window, cx)
-                });
-                self.f_ssh_user
-                    .update(cx, |s, cx| s.set_value(ssh.user.clone(), window, cx));
-                self.f_ssh_key
-                    .update(cx, |s, cx| s.set_value(ssh.key_file.clone(), window, cx));
-                self.f_ssh_secret
-                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.form_inputs.set_ssh(
+                    ssh.host.clone(),
+                    ssh.port.unwrap_or(22).to_string(),
+                    ssh.user.clone(),
+                    ssh.key_file.clone(),
+                    window,
+                    cx,
+                );
                 (
                     SshTunnelMode::Custom,
                     self.aio_hosts.first().map(|h| h.id),
@@ -209,13 +214,7 @@ impl SqlWorkbenchView {
                     ssh.save_secret,
                 )
             } else {
-                self.f_ssh_host.update(cx, |s, cx| s.set_value("", window, cx));
-                self.f_ssh_port.update(cx, |s, cx| s.set_value("22", window, cx));
-                self.f_ssh_user.update(cx, |s, cx| s.set_value("", window, cx));
-                self.f_ssh_key
-                    .update(cx, |s, cx| s.set_value("~/.ssh/id_ed25519", window, cx));
-                self.f_ssh_secret
-                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.form_inputs.reset_ssh(window, cx);
                 (
                     SshTunnelMode::Disabled,
                     self.aio_hosts.first().map(|h| h.id),
@@ -256,17 +255,22 @@ impl SqlWorkbenchView {
         self.refresh_aio_hosts();
         let has_saved_pw = self.has_saved_password(&src.id);
 
-        self.f_name
+        self.form_inputs
+            .name
             .update(cx, |s, cx| s.set_value(src.name.clone(), window, cx));
-        self.f_host
+        self.form_inputs
+            .host
             .update(cx, |s, cx| s.set_value(src.host.clone(), window, cx));
-        self.f_port
+        self.form_inputs
+            .port
             .update(cx, |s, cx| s.set_value(src.port.to_string(), window, cx));
-        self.f_database
+        self.form_inputs
+            .database
             .update(cx, |s, cx| s.set_value(src.db.to_string(), window, cx));
-        self.f_user
+        self.form_inputs
+            .user
             .update(cx, |s, cx| s.set_value(src.username.clone(), window, cx));
-        self.f_password.update(cx, |s, cx| {
+        self.form_inputs.password.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder(
                 if has_saved_pw {
@@ -278,14 +282,17 @@ impl SqlWorkbenchView {
                 cx,
             );
         });
-        self.f_url
+        self.form_inputs
+            .url
             .update(cx, |s, cx| s.set_value(src.url.clone(), window, cx));
-        self.f_socket
+        self.form_inputs
+            .socket
             .update(cx, |s, cx| s.set_value(src.socket_path.clone(), window, cx));
-        self.f_cluster_nodes.update(cx, |s, cx| {
+        self.form_inputs.cluster_nodes.update(cx, |s, cx| {
             s.set_value(src.cluster_nodes.clone(), window, cx)
         });
-        self.f_tag_input
+        self.form_inputs
+            .tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
 
         let (ssh_mode, selected_aio_host_id) = match src.aio_ssh_host_id {
@@ -324,9 +331,9 @@ impl SqlWorkbenchView {
             let prev_was_redis = form.preset.is_redis();
             form.preset = preset;
             form.test_feedback = None;
-            let cur_port = self.f_port.read(cx).value().trim().to_owned();
+            let cur_port = self.form_inputs.port.read(cx).value().trim().to_owned();
             if cur_port.is_empty() || prev_default_port.as_deref() == Some(cur_port.as_str()) {
-                self.f_port.update(cx, |s, cx| {
+                self.form_inputs.port.update(cx, |s, cx| {
                     s.set_value(
                         preset
                             .default_port()
@@ -338,15 +345,17 @@ impl SqlWorkbenchView {
                 });
             }
             if preset.is_redis() && !prev_was_redis {
-                let cur_db = self.f_database.read(cx).value().trim().to_owned();
+                let cur_db = self.form_inputs.database.read(cx).value().trim().to_owned();
                 if cur_db.is_empty() {
-                    self.f_database
+                    self.form_inputs
+                        .database
                         .update(cx, |s, cx| s.set_value("0", window, cx));
                 }
             } else if !preset.is_redis() && prev_was_redis {
-                let cur_db = self.f_database.read(cx).value().trim().to_owned();
+                let cur_db = self.form_inputs.database.read(cx).value().trim().to_owned();
                 if cur_db == "0" {
-                    self.f_database
+                    self.form_inputs
+                        .database
                         .update(cx, |s, cx| s.set_value("", window, cx));
                 }
             }
@@ -356,7 +365,7 @@ impl SqlWorkbenchView {
 
     fn collect_form_tags(&self, form: &ConnectionFormState, cx: &App) -> Vec<String> {
         let mut tags = form.tags.clone();
-        let pending = self.f_tag_input.read(cx).value().to_string();
+        let pending = self.form_inputs.tag_input.read(cx).value().to_string();
         append_tags(&mut tags, &pending);
         tags
     }
@@ -370,9 +379,9 @@ impl SqlWorkbenchView {
             .editing_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let raw_name = self.f_name.read(cx).value().trim().to_owned();
-        let host = self.f_host.read(cx).value().trim().to_owned();
-        let port_raw = self.f_port.read(cx).value().trim().to_owned();
+        let raw_name = self.form_inputs.name.read(cx).value().trim().to_owned();
+        let host = self.form_inputs.host.read(cx).value().trim().to_owned();
+        let port_raw = self.form_inputs.port.read(cx).value().trim().to_owned();
         let port = if port_raw.is_empty() {
             6379
         } else {
@@ -380,7 +389,7 @@ impl SqlWorkbenchView {
                 .parse::<u16>()
                 .map_err(|_| "端口必须是 1-65535 的数字".to_owned())?
         };
-        let db_raw = self.f_database.read(cx).value().trim().to_owned();
+        let db_raw = self.form_inputs.database.read(cx).value().trim().to_owned();
         let db = if db_raw.is_empty() {
             0
         } else {
@@ -388,11 +397,17 @@ impl SqlWorkbenchView {
                 .parse::<u8>()
                 .map_err(|_| "Redis DB 索引必须是 0-15 的数字".to_owned())?
         };
-        let cluster_nodes = self.f_cluster_nodes.read(cx).value().trim().to_owned();
-        let socket_path = self.f_socket.read(cx).value().trim().to_owned();
-        let url = self.f_url.read(cx).value().trim().to_owned();
-        let username = self.f_user.read(cx).value().trim().to_owned();
-        let password_raw = self.f_password.read(cx).value().to_string();
+        let cluster_nodes = self
+            .form_inputs
+            .cluster_nodes
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let socket_path = self.form_inputs.socket.read(cx).value().trim().to_owned();
+        let url = self.form_inputs.url.read(cx).value().trim().to_owned();
+        let username = self.form_inputs.user.read(cx).value().trim().to_owned();
+        let password_raw = self.form_inputs.password.read(cx).value().to_string();
         let tags = self.collect_form_tags(form, cx);
 
         match form.connection_type {
@@ -465,15 +480,15 @@ impl SqlWorkbenchView {
             .editing_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let raw_name = self.f_name.read(cx).value().trim().to_owned();
-        let host = self.f_host.read(cx).value().trim().to_owned();
-        let port_raw = self.f_port.read(cx).value().trim().to_owned();
-        let database = self.f_database.read(cx).value().trim().to_owned();
-        let user = self.f_user.read(cx).value().trim().to_owned();
-        let password_raw = self.f_password.read(cx).value().to_string();
-        let file_raw = self.f_file.read(cx).value().trim().to_owned();
-        let url_raw = self.f_url.read(cx).value().trim().to_owned();
-        let socket_raw = self.f_socket.read(cx).value().trim().to_owned();
+        let raw_name = self.form_inputs.name.read(cx).value().trim().to_owned();
+        let host = self.form_inputs.host.read(cx).value().trim().to_owned();
+        let port_raw = self.form_inputs.port.read(cx).value().trim().to_owned();
+        let database = self.form_inputs.database.read(cx).value().trim().to_owned();
+        let user = self.form_inputs.user.read(cx).value().trim().to_owned();
+        let password_raw = self.form_inputs.password.read(cx).value().to_string();
+        let file_raw = self.form_inputs.file.read(cx).value().trim().to_owned();
+        let url_raw = self.form_inputs.url.read(cx).value().trim().to_owned();
+        let socket_raw = self.form_inputs.socket.read(cx).value().trim().to_owned();
         let tags = self.collect_form_tags(form, cx);
 
         let (effective_host, port, file, url_only, url) = if preset.is_file_based() {
@@ -569,11 +584,11 @@ impl SqlWorkbenchView {
                 (Some(mapped.ssh), mapped.secret, Some(host_id))
             }
             SshTunnelMode::Custom => {
-                let ssh_host = self.f_ssh_host.read(cx).value().trim().to_owned();
+                let ssh_host = self.form_inputs.ssh_host.read(cx).value().trim().to_owned();
                 if ssh_host.is_empty() {
                     return Err("请填写 SSH 跳板机地址".into());
                 }
-                let ssh_port_raw = self.f_ssh_port.read(cx).value().trim().to_owned();
+                let ssh_port_raw = self.form_inputs.ssh_port.read(cx).value().trim().to_owned();
                 let ssh_port = if ssh_port_raw.is_empty() {
                     Some(22)
                 } else {
@@ -583,9 +598,9 @@ impl SqlWorkbenchView {
                             .map_err(|_| "SSH 端口必须是有效数字".to_owned())?,
                     )
                 };
-                let ssh_user = self.f_ssh_user.read(cx).value().trim().to_owned();
-                let ssh_key = self.f_ssh_key.read(cx).value().trim().to_owned();
-                let secret_val = self.f_ssh_secret.read(cx).value().to_string();
+                let ssh_user = self.form_inputs.ssh_user.read(cx).value().trim().to_owned();
+                let ssh_key = self.form_inputs.ssh_key.read(cx).value().trim().to_owned();
+                let secret_val = self.form_inputs.ssh_secret.read(cx).value().to_string();
                 let secret = (!secret_val.is_empty()).then_some(secret_val);
                 (
                     Some(DbSsh {

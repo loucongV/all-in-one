@@ -1,10 +1,79 @@
-//! Markdown preprocessing helpers for GPUI `TextView::markdown`.
+//! Markdown preprocessing helpers and retained `TextViewState` cache for GPUI `TextView`.
 //!
 //! CommonMark 6.2 rejects emphasis/strong delimiters whose inner boundary touches Unicode
 //! punctuation while the outer boundary touches a non-whitespace non-punctuation character
 //! (very common in Chinese prose, e.g. `仅对**快速检测（`fn()`）**的图片`).
 //! `gpui-base` natively supports inline `<strong>...</strong>` tags with identical styling and
 //! zero extra invisible characters, while still parsing inner Markdown (such as inline code).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
+
+use gpui::{AppContext as _, Context, Entity};
+use gpui_component::text::TextViewState;
+
+struct CachedMarkdownTextView {
+    raw_len: usize,
+    raw_hash: u64,
+    state: Entity<TextViewState>,
+}
+
+/// Retains parsed GPUI [`TextViewState`] entities across render frames keyed by a stable view ID
+/// plus `(raw_len, raw_hash)`, eliminating per-frame CJK emphasis normalization and Markdown
+/// re-parsing when static previews repaint alongside a streaming AI pane.
+#[derive(Default)]
+pub struct MarkdownTextViewCache {
+    entries: RefCell<HashMap<String, CachedMarkdownTextView>>,
+}
+
+impl MarkdownTextViewCache {
+    pub fn get_or_update<V: 'static>(
+        &self,
+        key: &str,
+        raw_markdown: &str,
+        cx: &mut Context<V>,
+    ) -> Entity<TextViewState> {
+        let raw_len = raw_markdown.len();
+        let raw_hash = hash_str(raw_markdown);
+        {
+            let mut map = self.entries.borrow_mut();
+            if let Some(entry) = map.get_mut(key) {
+                if entry.raw_len != raw_len || entry.raw_hash != raw_hash {
+                    let normalized = normalize_cjk_markdown_emphasis(raw_markdown);
+                    entry.state.update(cx, |state, cx| {
+                        state.set_text(&normalized, cx);
+                    });
+                    entry.raw_len = raw_len;
+                    entry.raw_hash = raw_hash;
+                }
+                return entry.state.clone();
+            }
+            if map.len() >= 32 {
+                map.clear();
+            }
+        }
+
+        let normalized = normalize_cjk_markdown_emphasis(raw_markdown);
+        let state = cx.new(move |cx| TextViewState::markdown(&normalized, cx));
+        self.entries.borrow_mut().insert(
+            key.to_owned(),
+            CachedMarkdownTextView {
+                raw_len,
+                raw_hash,
+                state: state.clone(),
+            },
+        );
+        state
+    }
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Rewrites `**...**` pairs that would fail CommonMark's flanking delimiter rules into
 /// inline `<strong>...</strong>` tags, leaving valid Markdown, inline code spans, and

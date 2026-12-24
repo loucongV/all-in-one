@@ -6,14 +6,14 @@ pub mod output_panel;
 pub mod panel;
 pub mod settings_modal;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use aio_code::{
     BuildCommandSpec, BuildConfigStore, BuildErrorLoc, BuildKind, BuildProject,
     NodePackageManager, ToolchainCandidate, WorkspaceBuildConfig, WorkspaceToolchainProbe,
 };
 use aio_platform::Database;
-use gpui::{App, AppContext as _, Entity, Window};
+use gpui::{App, AppContext as _, Entity, UniformListScrollHandle, Window};
 use gpui_component::input::InputState;
 
 use crate::theme::{
@@ -85,7 +85,8 @@ pub struct BuildState {
     pub run_status: BuildRunStatus,
     pub run_seq: u64,
     pub cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    pub output_lines: Vec<BuildOutputLine>,
+    pub output_lines: VecDeque<BuildOutputLine>,
+    pub output_scroll: UniformListScrollHandle,
 
     // Build Tools settings modal inputs (draft state while dialog is open)
     pub maven_exec_input: Entity<InputState>,
@@ -156,7 +157,8 @@ impl BuildState {
             run_status: BuildRunStatus::Idle,
             run_seq: 0,
             cancel_tx: None,
-            output_lines: Vec::new(),
+            output_lines: VecDeque::new(),
+            output_scroll: UniformListScrollHandle::new(),
             maven_exec_input,
             maven_settings_input,
             maven_repo_input,

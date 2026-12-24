@@ -107,6 +107,7 @@ pub fn render_markdown_code_canvas<V: 'static>(
     id_prefix: &'static str,
     state: &Entity<EditorState>,
     mode: MarkdownEditorMode,
+    md_cache: &crate::views::markdown::MarkdownTextViewCache,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let preview_md = if mode == MarkdownEditorMode::Edit {
@@ -142,7 +143,7 @@ pub fn render_markdown_code_canvas<V: 'static>(
             )
         })
         .when(mode != MarkdownEditorMode::Edit, |d| {
-            let normalized = crate::views::markdown::normalize_cjk_markdown_emphasis(&preview_md);
+            let preview_key = format!("{id_prefix}-preview");
             d.child(
                 div()
                     .id(SharedString::from(format!("{id_prefix}-preview-scroll")))
@@ -160,12 +161,10 @@ pub fn render_markdown_code_canvas<V: 'static>(
                             .child("暂无内容，开始输入即可实时预览...")
                             .into_any_element()
                     } else {
-                        TextView::markdown(
-                            SharedString::from(format!("{id_prefix}-preview")),
-                            normalized,
-                        )
-                        .selectable(true)
-                        .into_any_element()
+                        let tv_state = md_cache.get_or_update(&preview_key, &preview_md, cx);
+                        TextView::new(&tv_state)
+                            .selectable(true)
+                            .into_any_element()
                     }),
             )
         })

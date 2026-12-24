@@ -64,6 +64,75 @@ struct LiveSession {
     native_session_id: String,
 }
 
+/// Structured prompt dispatch payload replacing telescoping multi-argument helpers.
+#[derive(Debug, Clone)]
+pub struct PromptRequest {
+    pub session_id: String,
+    pub display_text: String,
+    pub wire_text: String,
+    pub vault_refs: Vec<String>,
+    pub referenced_session_ids: Vec<String>,
+    pub image_paths: Vec<String>,
+    pub delivery: PromptDelivery,
+}
+
+impl PromptRequest {
+    pub fn text(session_id: impl Into<String>, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            session_id: session_id.into(),
+            wire_text: text.clone(),
+            display_text: text,
+            vault_refs: Vec::new(),
+            referenced_session_ids: Vec::new(),
+            image_paths: Vec::new(),
+            delivery: PromptDelivery::QueueIfBusy,
+        }
+    }
+
+    pub fn from_queued(
+        session_id: impl Into<String>,
+        queued: QueuedPrompt,
+        delivery: PromptDelivery,
+    ) -> Self {
+        let wire_text = queued.wire_text.unwrap_or_else(|| queued.text.clone());
+        Self {
+            session_id: session_id.into(),
+            display_text: queued.text,
+            wire_text,
+            vault_refs: queued.vault_refs,
+            referenced_session_ids: queued.referenced_session_ids,
+            image_paths: queued.image_paths,
+            delivery,
+        }
+    }
+
+    pub fn with_masked_wire(
+        mut self,
+        wire_text: impl Into<String>,
+        vault_refs: Vec<String>,
+    ) -> Self {
+        self.wire_text = wire_text.into();
+        self.vault_refs = vault_refs;
+        self
+    }
+
+    pub fn with_referenced_sessions(mut self, ids: Vec<String>) -> Self {
+        self.referenced_session_ids = ids;
+        self
+    }
+
+    pub fn with_images(mut self, image_paths: Vec<String>) -> Self {
+        self.image_paths = image_paths;
+        self
+    }
+
+    pub fn with_delivery(mut self, delivery: PromptDelivery) -> Self {
+        self.delivery = delivery;
+        self
+    }
+}
+
 /// Mutually exclusive working-directory specification for a newly created session.
 /// Makes contradictory states (such as `use_worktree = false` paired with a stale
 /// `reuse_worktree` path) unrepresentable at the type level.
@@ -1204,16 +1273,11 @@ impl WorkbenchService {
                     }
                 }
                 if let Some(queued) = next_queued {
-                    let wire = queued.wire_text.unwrap_or_else(|| queued.text.clone());
-                    this.spawn_send_prompt_with_sessions(
+                    this.dispatch_prompt(PromptRequest::from_queued(
                         sid.clone(),
-                        queued.text,
-                        wire,
-                        queued.vault_refs,
-                        queued.referenced_session_ids,
-                        queued.image_paths,
+                        queued,
                         PromptDelivery::QueueIfBusy,
-                    );
+                    ));
                 }
                 if exited {
                     break;
@@ -1233,12 +1297,7 @@ impl WorkbenchService {
         image_paths: Vec<String>,
     ) -> bool {
         matches!(
-            self.spawn_send_prompt_with_delivery(
-                session_id,
-                text,
-                image_paths,
-                PromptDelivery::QueueIfBusy,
-            ),
+            self.dispatch_prompt(PromptRequest::text(session_id, text).with_images(image_paths)),
             PromptDispatchOutcome::Queued | PromptDispatchOutcome::PrioritizedInQueue
         )
     }
@@ -1251,13 +1310,10 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
-        self.spawn_send_prompt_masked(
-            session_id,
-            text.clone(),
-            text,
-            Vec::new(),
-            image_paths,
-            delivery,
+        self.dispatch_prompt(
+            PromptRequest::text(session_id, text)
+                .with_images(image_paths)
+                .with_delivery(delivery),
         )
     }
 
@@ -1273,14 +1329,11 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
-        self.spawn_send_prompt_with_sessions(
-            session_id,
-            display_text,
-            wire_text,
-            vault_refs,
-            Vec::new(),
-            image_paths,
-            delivery,
+        self.dispatch_prompt(
+            PromptRequest::text(session_id, display_text)
+                .with_masked_wire(wire_text, vault_refs)
+                .with_images(image_paths)
+                .with_delivery(delivery),
         )
     }
 
@@ -1297,6 +1350,27 @@ impl WorkbenchService {
         image_paths: Vec<String>,
         delivery: PromptDelivery,
     ) -> PromptDispatchOutcome {
+        self.dispatch_prompt(
+            PromptRequest::text(session_id, display_text)
+                .with_masked_wire(wire_text, vault_refs)
+                .with_referenced_sessions(referenced_session_ids)
+                .with_images(image_paths)
+                .with_delivery(delivery),
+        )
+    }
+
+    /// Canonical single entry point for dispatching a [`PromptRequest`] (idle send, live steer,
+    /// or follow-up queueing with optional masked wire text and `@会话` hydration).
+    pub fn dispatch_prompt(self: &Arc<Self>, req: PromptRequest) -> PromptDispatchOutcome {
+        let PromptRequest {
+            session_id,
+            display_text,
+            wire_text,
+            vault_refs,
+            referenced_session_ids,
+            image_paths,
+            delivery,
+        } = req;
         let (supports_steer, active_status) = self
             .with_session(&session_id, |s| {
                 (
@@ -1449,16 +1523,11 @@ impl WorkbenchService {
 
     pub fn flush_next_queued_prompt(self: &Arc<Self>, session_id: &str) {
         if let Some(next) = self.pop_next_queued_prompt(session_id) {
-            let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
-            self.spawn_send_prompt_with_sessions(
-                session_id.to_string(),
-                next.text,
-                wire,
-                next.vault_refs,
-                next.referenced_session_ids,
-                next.image_paths,
+            self.dispatch_prompt(PromptRequest::from_queued(
+                session_id,
+                next,
                 PromptDelivery::QueueIfBusy,
-            );
+            ));
         }
     }
 

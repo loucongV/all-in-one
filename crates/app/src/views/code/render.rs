@@ -73,7 +73,7 @@ impl CodeWorkbenchView {
             .max(0.0);
         self.git.diff_mode =
             crate::views::code::git::effective_diff_mode(stage_w, self.git.diff_mode_override);
-        let has_split = !self.split_tabs.is_empty();
+        let has_split = !self.split_pane.tabs.is_empty();
         let workbench_origin_slot = self.workbench_origin_x.clone();
         div()
             .relative()
@@ -899,10 +899,7 @@ impl CodeWorkbenchView {
         agent_sessions: &QuoteSessionLoader,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tabs = match pane {
-            EditorPane::Primary => &self.primary_tabs,
-            EditorPane::Split => &self.split_tabs,
-        };
+        let tabs = &self.pane(pane).tabs;
         let active_path = self.active_file_in_pane(pane).cloned();
         let pane_focused = self.active_pane == pane;
 
@@ -1496,40 +1493,38 @@ impl CodeWorkbenchView {
                         div()
                             .w_full()
                             .max_w(px(880.0))
-                            .child(
-                                TextView::markdown(
-                                    md_id,
-                                    crate::views::markdown::normalize_cjk_markdown_emphasis(
-                                        content,
-                                    ),
-                                )
-                                .selectable(true)
-                                .on_link_click(move |href, _ev, window, cx| {
-                                    let target = href.to_string();
-                                    if target.starts_with("http://")
-                                        || target.starts_with("https://")
-                                    {
-                                        cx.open_url(&target);
-                                    } else if let Some(dir) = &base_dir {
-                                        let clean = target.split('#').next().unwrap_or(&target);
-                                        if !clean.is_empty() {
-                                            let candidate = dir.join(clean);
-                                            if candidate.is_file() {
-                                                let _ = view.update(cx, |this, cx| {
-                                                    this.open_file(
-                                                        candidate,
-                                                        pane,
-                                                        None,
-                                                        true,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
+                            .child({
+                                let tv_state =
+                                    self.markdown_cache
+                                        .get_or_update(md_id.as_ref(), content, cx);
+                                TextView::new(&tv_state)
+                                    .selectable(true)
+                                    .on_link_click(move |href, _ev, window, cx| {
+                                        let target = href.to_string();
+                                        if target.starts_with("http://")
+                                            || target.starts_with("https://")
+                                        {
+                                            cx.open_url(&target);
+                                        } else if let Some(dir) = &base_dir {
+                                            let clean = target.split('#').next().unwrap_or(&target);
+                                            if !clean.is_empty() {
+                                                let candidate = dir.join(clean);
+                                                if candidate.is_file() {
+                                                    let _ = view.update(cx, |this, cx| {
+                                                        this.open_file(
+                                                            candidate,
+                                                            pane,
+                                                            None,
+                                                            true,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
                                             }
                                         }
-                                    }
-                                }),
-                            ),
+                                    })
+                            }),
                     ),
             )
             // Reuse the exact same floating "✨ 引用到会话 ▾" bubble as Code Editor & Terminal.

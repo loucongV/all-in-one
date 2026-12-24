@@ -32,9 +32,9 @@ pub use remote::{
     RemoteDirection, WeixinRemoteConfig, WeixinRemoteSnapshot, is_internal_project_id,
 };
 pub use service::{
-    CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, SessionCommand,
-    SessionWorkdirSpec, SwitchAgentOutcome, WorkbenchService, is_image_path, list_workspace_files,
-    normalize_image_payload,
+    CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, PromptRequest,
+    SessionCommand, SessionWorkdirSpec, SwitchAgentOutcome, WorkbenchService, is_image_path,
+    list_workspace_files, normalize_image_payload,
 };
 pub use vault::{
     VaultEntry, VaultEntryDraft, VaultEntryKind, VaultEnv, VaultSecretField, VaultSecretPayload,

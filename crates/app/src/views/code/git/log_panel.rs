@@ -8,7 +8,7 @@ use aio_code::GitBranchItem;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -809,156 +809,166 @@ impl CodeWorkbenchView {
                             ),
                     ),
             )
-            // Scrollable Commit Graph + Rows
-            .child(
+            // Scrollable Commit Graph + Rows (virtualized via uniform_list)
+            .child(if self.git.log_commits.is_empty() {
                 div()
-                    .id("code-git-log-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .py_0p5()
-                    .when(self.git.log_commits.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_6()
-                                .text_size(fs(12.0))
-                                .text_color(c(TEXT_MUTED))
-                                .child(if self.git.log_loading {
-                                    "正在加载提交历史..."
-                                } else {
-                                    "暂无匹配的提交记录"
-                                }),
-                        )
+                    .p_6()
+                    .text_size(fs(12.0))
+                    .text_color(c(TEXT_MUTED))
+                    .child(if self.git.log_loading {
+                        "正在加载提交历史..."
+                    } else {
+                        "暂无匹配的提交记录"
                     })
-                    .children(self.git.log_commits.iter().enumerate().map(|(ix, commit)| {
-                        let is_selected = self.git.selected_commit_hash.as_deref()
-                            == Some(commit.hash.as_str());
-                        let is_merge = commit.parents.len() > 1;
-                        let is_head = commit.refs.iter().any(|r| r.contains("HEAD"));
-                        let node_color = if is_head {
-                            ACCENT_GREEN
-                        } else if is_merge {
-                            ACCENT_AMBER
-                        } else {
-                            ACCENT_BLUE
-                        };
-                        let hash = commit.hash.clone();
-                        div()
-                            .id(SharedString::from(format!("code-git-commit-{ix}")))
-                            .h(px(26.0))
-                            .px_2()
-                            .cursor_pointer()
-                            .bg(if is_selected {
-                                c(TREE_ROW_SELECTED_BG)
-                            } else {
-                                c(BG_PANEL)
-                            })
-                            .hover(|s| {
-                                s.bg(if is_selected {
-                                    c(TREE_ROW_SELECTED_BG)
+                    .into_any_element()
+            } else {
+                uniform_list(
+                    "code-git-log-list",
+                    self.git.log_commits.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                        range
+                            .filter_map(|ix| {
+                                let commit = this.git.log_commits.get(ix)?;
+                                let is_selected = this.git.selected_commit_hash.as_deref()
+                                    == Some(commit.hash.as_str());
+                                let is_merge = commit.parents.len() > 1;
+                                let is_head = commit.refs.iter().any(|r| r.contains("HEAD"));
+                                let node_color = if is_head {
+                                    ACCENT_GREEN
+                                } else if is_merge {
+                                    ACCENT_AMBER
                                 } else {
-                                    c(TREE_ROW_HOVER_BG)
-                                })
-                            })
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_git_log_commit(hash.clone(), cx);
-                            }))
-                            // Minimal IDEA graph rail lane
-                            .child(
-                                div()
-                                    .relative()
-                                    .w(px(16.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .w(px(1.5))
-                                            .bg(c(BORDER_STRONG)),
-                                    )
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .w(px(7.0))
-                                            .h(px(7.0))
-                                            .rounded_full()
-                                            .bg(c(node_color)),
-                                    ),
-                            )
-                            // Commit message + ref pills (right-aligned ref tags like IDEA)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(fs(12.0))
-                                            .text_color(if is_merge {
-                                                c(TEXT_MUTED)
+                                    ACCENT_BLUE
+                                };
+                                let hash = commit.hash.clone();
+                                Some(
+                                    div()
+                                        .id(SharedString::from(format!("code-git-commit-{ix}")))
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .cursor_pointer()
+                                        .bg(if is_selected {
+                                            c(TREE_ROW_SELECTED_BG)
+                                        } else {
+                                            c(BG_PANEL)
+                                        })
+                                        .hover(|s| {
+                                            s.bg(if is_selected {
+                                                c(TREE_ROW_SELECTED_BG)
                                             } else {
-                                                c(TEXT_PRIMARY)
+                                                c(TREE_ROW_HOVER_BG)
                                             })
-                                            .child(commit.subject.clone()),
-                                    )
-                                    .when(!commit.refs.is_empty(), |row| {
-                                        row.child(
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_git_log_commit(hash.clone(), cx);
+                                        }))
+                                        // Minimal IDEA graph rail lane
+                                        .child(
                                             div()
+                                                .relative()
+                                                .w(px(16.0))
+                                                .h_full()
                                                 .flex_shrink_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap_1()
-                                                .children(commit.refs.iter().take(2).map(|r| {
-                                                    let rc = ref_badge_color(r);
+                                                .justify_center()
+                                                .child(
                                                     div()
-                                                        .px_1p5()
-                                                        .py(px(0.5))
-                                                        .rounded_sm()
-                                                        .bg(c(BG_CARD))
-                                                        .border_1()
-                                                        .border_color(c(rc))
-                                                        .text_size(fs(10.0))
-                                                        .text_color(c(rc))
-                                                        .child(r.clone())
-                                                })),
+                                                        .absolute()
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .w(px(1.5))
+                                                        .bg(c(BORDER_STRONG)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .relative()
+                                                        .w(px(7.0))
+                                                        .h(px(7.0))
+                                                        .rounded_full()
+                                                        .bg(c(node_color)),
+                                                ),
                                         )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(86.0))
-                                    .flex_shrink_0()
-                                    .truncate()
-                                    .text_size(fs(11.0))
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(commit.author.clone()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(86.0))
-                                    .flex_shrink_0()
-                                    .text_right()
-                                    .truncate()
-                                    .text_size(fs(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(commit.relative_time.clone()),
-                            )
-                    })),
-            )
+                                        // Commit message + ref pills (right-aligned ref tags like IDEA)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(fs(12.0))
+                                                        .text_color(if is_merge {
+                                                            c(TEXT_MUTED)
+                                                        } else {
+                                                            c(TEXT_PRIMARY)
+                                                        })
+                                                        .child(commit.subject.clone()),
+                                                )
+                                                .when(!commit.refs.is_empty(), |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .children(commit.refs.iter().take(2).map(|r| {
+                                                                let rc = ref_badge_color(r);
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py(px(0.5))
+                                                                    .rounded_sm()
+                                                                    .bg(c(BG_CARD))
+                                                                    .border_1()
+                                                                    .border_color(c(rc))
+                                                                    .text_size(fs(10.0))
+                                                                    .text_color(c(rc))
+                                                                    .child(r.clone())
+                                                            })),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(86.0))
+                                                .flex_shrink_0()
+                                                .truncate()
+                                                .text_size(fs(11.0))
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .child(commit.author.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(86.0))
+                                                .flex_shrink_0()
+                                                .text_right()
+                                                .truncate()
+                                                .text_size(fs(11.0))
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(commit.relative_time.clone()),
+                                        ),
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .flex_1()
+                .min_h_0()
+                .py_0p5()
+                .track_scroll(&self.git.log_scroll)
+                .into_any_element()
+            })
     }
 
     fn render_git_log_details_column(

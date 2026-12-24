@@ -277,6 +277,7 @@ pub struct AioApp {
     /// so streaming `MessageDelta` updates avoid re-scanning historical replies.
     pub assistant_reply_cache:
         std::cell::RefCell<HashMap<ReplyCacheKey, std::rc::Rc<CachedReplyMeta>>>,
+    pub preview_markdown_cache: crate::views::markdown::MarkdownTextViewCache,
 
     pub inspector_open: bool,
     pub inspector_seam_hovered: bool,
@@ -975,6 +976,7 @@ impl AioApp {
             timeline_show_scroll_to_bottom: false,
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
+            preview_markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
             inspector_open: false,
             inspector_seam_hovered: false,
             resizing: None,

@@ -185,6 +185,96 @@ pub struct SqlTab {
     pub kind: SqlTabKind,
 }
 
+/// Reusable GPUI `InputState` handles for the SQL / Redis connection modal.
+pub(super) struct ConnectionFormInputs {
+    pub name: Entity<InputState>,
+    pub host: Entity<InputState>,
+    pub port: Entity<InputState>,
+    pub database: Entity<InputState>,
+    pub user: Entity<InputState>,
+    pub password: Entity<InputState>,
+    pub file: Entity<InputState>,
+    pub url: Entity<InputState>,
+    pub socket: Entity<InputState>,
+    pub cluster_nodes: Entity<InputState>,
+    pub tag_input: Entity<InputState>,
+    pub ssh_host: Entity<InputState>,
+    pub ssh_port: Entity<InputState>,
+    pub ssh_user: Entity<InputState>,
+    pub ssh_key: Entity<InputState>,
+    pub ssh_secret: Entity<InputState>,
+}
+
+impl ConnectionFormInputs {
+    pub fn new(window: &mut Window, cx: &mut Context<SqlWorkbenchView>) -> Self {
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("例如：生产订单库")),
+            host: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
+            port: cx.new(|cx| InputState::new(window, cx).placeholder("3306")),
+            database: cx.new(|cx| InputState::new(window, cx).placeholder("可选")),
+            user: cx.new(|cx| InputState::new(window, cx).placeholder("root")),
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("留空表示保持原密码或免密")
+                    .masked(true)
+            }),
+            file: cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/database.sqlite")),
+            url: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    "例如 mysql://root@127.0.0.1:3306/db 或 redis://127.0.0.1:6379/0",
+                )
+            }),
+            socket: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("/var/run/postgresql 或 /var/run/redis/redis-server.sock")
+            }),
+            cluster_nodes: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
+            }),
+            tag_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，回车添加")),
+            ssh_host: cx.new(|cx| InputState::new(window, cx).placeholder("跳板机地址")),
+            ssh_port: cx.new(|cx| InputState::new(window, cx).placeholder("22")),
+            ssh_user: cx.new(|cx| InputState::new(window, cx).placeholder("SSH 用户名")),
+            ssh_key: cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519")),
+            ssh_secret: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("SSH 密码或私钥口令（可选）")
+                    .masked(true)
+            }),
+        }
+    }
+
+    pub fn reset_ssh(&self, window: &mut Window, cx: &mut Context<SqlWorkbenchView>) {
+        self.set_ssh("", "22", "", "~/.ssh/id_ed25519", window, cx);
+    }
+
+    pub fn set_ssh(
+        &self,
+        host: impl Into<gpui::SharedString>,
+        port: impl Into<gpui::SharedString>,
+        user: impl Into<gpui::SharedString>,
+        key: impl Into<gpui::SharedString>,
+        window: &mut Window,
+        cx: &mut Context<SqlWorkbenchView>,
+    ) {
+        let host = host.into();
+        let port = port.into();
+        let user = user.into();
+        let key = key.into();
+        self.ssh_host
+            .update(cx, |s, cx| s.set_value(host, window, cx));
+        self.ssh_port
+            .update(cx, |s, cx| s.set_value(port, window, cx));
+        self.ssh_user
+            .update(cx, |s, cx| s.set_value(user, window, cx));
+        self.ssh_key
+            .update(cx, |s, cx| s.set_value(key, window, cx));
+        self.ssh_secret
+            .update(cx, |s, cx| s.set_value("", window, cx));
+    }
+}
+
 pub struct SqlWorkbenchView {
     db: Database,
     service: Arc<WorkbenchService>,
@@ -222,23 +312,7 @@ pub struct SqlWorkbenchView {
     pub(super) f_history_filter: Entity<InputState>,
 
     pub(super) overlay: Option<SqlOverlay>,
-    // Connection modal inputs (created once and reused cleanly across modal opens).
-    pub(super) f_name: Entity<InputState>,
-    pub(super) f_host: Entity<InputState>,
-    pub(super) f_port: Entity<InputState>,
-    pub(super) f_database: Entity<InputState>,
-    pub(super) f_user: Entity<InputState>,
-    pub(super) f_password: Entity<InputState>,
-    pub(super) f_file: Entity<InputState>,
-    pub(super) f_url: Entity<InputState>,
-    pub(super) f_socket: Entity<InputState>,
-    pub(super) f_cluster_nodes: Entity<InputState>,
-    pub(super) f_tag_input: Entity<InputState>,
-    pub(super) f_ssh_host: Entity<InputState>,
-    pub(super) f_ssh_port: Entity<InputState>,
-    pub(super) f_ssh_user: Entity<InputState>,
-    pub(super) f_ssh_key: Entity<InputState>,
-    pub(super) f_ssh_secret: Entity<InputState>,
+    pub(super) form_inputs: ConnectionFormInputs,
 
     pub(super) notice: Option<(String, bool)>,
     notice_seq: u64,
@@ -281,30 +355,9 @@ impl SqlWorkbenchView {
             },
         );
 
-        let f_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：生产订单库"));
-        let f_host = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
-        let f_port = cx.new(|cx| InputState::new(window, cx).placeholder("3306"));
-        let f_database = cx.new(|cx| InputState::new(window, cx).placeholder("可选"));
-        let f_user = cx.new(|cx| InputState::new(window, cx).placeholder("root"));
-        let f_password = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("留空表示保持原密码或免密")
-                .masked(true)
-        });
-        let f_file =
-            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/database.sqlite"));
-        let f_url = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如 mysql://root@127.0.0.1:3306/db 或 redis://127.0.0.1:6379/0")
-        });
-        let f_socket = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("/var/run/postgresql 或 /var/run/redis/redis-server.sock")
-        });
-        let f_cluster_nodes = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
-        });
-        let f_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，回车添加"));
+        let form_inputs = ConnectionFormInputs::new(window, cx);
         let sub_tag = cx.subscribe_in(
-            &f_tag_input,
+            &form_inputs.tag_input,
             window,
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -312,15 +365,6 @@ impl SqlWorkbenchView {
                 }
             },
         );
-        let f_ssh_host = cx.new(|cx| InputState::new(window, cx).placeholder("跳板机地址"));
-        let f_ssh_port = cx.new(|cx| InputState::new(window, cx).placeholder("22"));
-        let f_ssh_user = cx.new(|cx| InputState::new(window, cx).placeholder("SSH 用户名"));
-        let f_ssh_key = cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519"));
-        let f_ssh_secret = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("SSH 密码或私钥口令（可选）")
-                .masked(true)
-        });
 
         let mut view = Self {
             db,
@@ -353,22 +397,7 @@ impl SqlWorkbenchView {
             history_drawer: None,
             f_history_filter,
             overlay: None,
-            f_name,
-            f_host,
-            f_port,
-            f_database,
-            f_user,
-            f_password,
-            f_file,
-            f_url,
-            f_socket,
-            f_cluster_nodes,
-            f_tag_input,
-            f_ssh_host,
-            f_ssh_port,
-            f_ssh_user,
-            f_ssh_key,
-            f_ssh_secret,
+            form_inputs,
             notice: None,
             notice_seq: 0,
             _subscriptions: vec![sub_filter, sub_hist_filter, sub_tag],
@@ -495,11 +524,12 @@ impl SqlWorkbenchView {
     }
 
     pub(super) fn commit_form_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.f_tag_input.read(cx).value().to_string();
+        let raw = self.form_inputs.tag_input.read(cx).value().to_string();
         if let Some(SqlOverlay::ConnectionForm(form)) = &mut self.overlay {
             append_tags(&mut form.tags, &raw);
         }
-        self.f_tag_input
+        self.form_inputs
+            .tag_input
             .update(cx, |st, cx| st.set_value("", window, cx));
         cx.notify();
     }

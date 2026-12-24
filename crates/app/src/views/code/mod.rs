@@ -259,6 +259,51 @@ pub(super) struct DirBrowseItem {
 
 pub type SharedEndpointIndex = Arc<RwLock<Option<Arc<EndpointIndex>>>>;
 
+pub(super) struct EditorPaneState {
+    pub tabs: Vec<PathBuf>,
+    pub active: Option<PathBuf>,
+    pub tab_scroll: gpui::ScrollHandle,
+}
+
+impl EditorPaneState {
+    pub fn new() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: None,
+            tab_scroll: gpui::ScrollHandle::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.tabs.clear();
+        self.active = None;
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.tabs.iter().any(|p| p == path)
+    }
+
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|p| p == path)
+    }
+
+    pub fn activate_or_append(&mut self, path: &Path) -> usize {
+        let ix = if let Some(existing) = self.index_of(path) {
+            existing
+        } else {
+            self.tabs.push(path.to_path_buf());
+            self.tabs.len() - 1
+        };
+        self.active = Some(path.to_path_buf());
+        ix
+    }
+
+    pub fn promote_from(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.tabs, &mut other.tabs);
+        self.active = other.active.take();
+    }
+}
+
 pub struct CodeWorkbenchView {
     pub(super) db: Database,
     pub(super) runtime: tokio::runtime::Handle,
@@ -276,12 +321,9 @@ pub struct CodeWorkbenchView {
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
     pub(super) soft_wrap: bool,
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
-    pub(super) primary_tabs: Vec<PathBuf>,
-    pub(super) active_primary: Option<PathBuf>,
-    pub(super) primary_tab_scroll: gpui::ScrollHandle,
-    pub(super) split_tabs: Vec<PathBuf>,
-    pub(super) active_split: Option<PathBuf>,
-    pub(super) split_tab_scroll: gpui::ScrollHandle,
+    pub(super) markdown_cache: crate::views::markdown::MarkdownTextViewCache,
+    pub(super) primary_pane: EditorPaneState,
+    pub(super) split_pane: EditorPaneState,
     pub(super) split_direction: SplitDirection,
     pub(super) active_pane: EditorPane,
     pub(super) histories: HashMap<String, NavHistory>,
@@ -522,12 +564,9 @@ impl CodeWorkbenchView {
             buffers: HashMap::new(),
             soft_wrap: true,
             markdown_modes: HashMap::new(),
-            primary_tabs: Vec::new(),
-            active_primary: None,
-            primary_tab_scroll: gpui::ScrollHandle::new(),
-            split_tabs: Vec::new(),
-            active_split: None,
-            split_tab_scroll: gpui::ScrollHandle::new(),
+            markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
+            primary_pane: EditorPaneState::new(),
+            split_pane: EditorPaneState::new(),
             split_direction: SplitDirection::Right,
             active_pane: EditorPane::Primary,
             histories: HashMap::new(),
@@ -927,17 +966,28 @@ impl CodeWorkbenchView {
         self.store.workspaces.iter_mut().find(|w| w.id == id)
     }
 
-    pub fn active_file_in_pane(&self, pane: EditorPane) -> Option<&PathBuf> {
+    pub(super) fn pane(&self, pane: EditorPane) -> &EditorPaneState {
         match pane {
-            EditorPane::Primary => self.active_primary.as_ref(),
-            EditorPane::Split => self.active_split.as_ref(),
+            EditorPane::Primary => &self.primary_pane,
+            EditorPane::Split => &self.split_pane,
         }
+    }
+
+    pub(super) fn pane_mut(&mut self, pane: EditorPane) -> &mut EditorPaneState {
+        match pane {
+            EditorPane::Primary => &mut self.primary_pane,
+            EditorPane::Split => &mut self.split_pane,
+        }
+    }
+
+    pub fn active_file_in_pane(&self, pane: EditorPane) -> Option<&PathBuf> {
+        self.pane(pane).active.as_ref()
     }
 
     pub fn active_file(&self) -> Option<&PathBuf> {
         self.active_file_in_pane(self.active_pane)
-            .or(self.active_primary.as_ref())
-            .or(self.active_split.as_ref())
+            .or(self.primary_pane.active.as_ref())
+            .or(self.split_pane.active.as_ref())
     }
 
     pub fn has_overlay(&self) -> bool {
@@ -1026,24 +1076,28 @@ impl CodeWorkbenchView {
         }
 
         let open_files: Vec<String> = self
-            .primary_tabs
+            .primary_pane
+            .tabs
             .iter()
             .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let active_file = self
-            .active_primary
+            .primary_pane
+            .active
             .as_ref()
             .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned());
         let split_files: Vec<String> = self
-            .split_tabs
+            .split_pane
+            .tabs
             .iter()
             .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let active_split_file = self
-            .active_split
+            .split_pane
+            .active
             .as_ref()
             .filter(|p| self.buffers.get(*p).is_none_or(|b| b.virtual_uri.is_none()))
             .map(|p| p.to_string_lossy().into_owned());
@@ -1069,10 +1123,8 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         self.buffers.clear();
-        self.primary_tabs.clear();
-        self.active_primary = None;
-        self.split_tabs.clear();
-        self.active_split = None;
+        self.primary_pane.clear();
+        self.split_pane.clear();
         self.active_pane = EditorPane::Primary;
         self.notice = None;
 
@@ -1102,37 +1154,47 @@ impl CodeWorkbenchView {
         self.build.clear_for_workspace();
         self.refresh_build_projects(cx);
 
-        for raw in &ws.open_files {
-            let path = PathBuf::from(raw);
-            if path.is_file() {
-                let _ = self.ensure_buffer(&path, ws.cursors.get(raw).cloned(), window, cx);
-                if self.buffers.contains_key(&path) && !self.primary_tabs.contains(&path) {
-                    self.primary_tabs.push(path);
-                }
-            }
-        }
-        self.active_primary = ws
-            .active_file
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| self.primary_tabs.contains(p))
-            .or_else(|| self.primary_tabs.first().cloned());
+        self.restore_pane_tabs(
+            EditorPane::Primary,
+            &ws.open_files,
+            ws.active_file.as_deref(),
+            &ws.cursors,
+            window,
+            cx,
+        );
+        self.restore_pane_tabs(
+            EditorPane::Split,
+            &ws.split_files,
+            ws.active_split_file.as_deref(),
+            &ws.cursors,
+            window,
+            cx,
+        );
+    }
 
-        for raw in &ws.split_files {
+    fn restore_pane_tabs(
+        &mut self,
+        pane: EditorPane,
+        files: &[String],
+        active_file: Option<&str>,
+        cursors: &HashMap<String, SavedCursor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for raw in files {
             let path = PathBuf::from(raw);
             if path.is_file() {
-                let _ = self.ensure_buffer(&path, ws.cursors.get(raw).cloned(), window, cx);
-                if self.buffers.contains_key(&path) && !self.split_tabs.contains(&path) {
-                    self.split_tabs.push(path);
+                let _ = self.ensure_buffer(&path, cursors.get(raw).cloned(), window, cx);
+                if self.buffers.contains_key(&path) && !self.pane(pane).contains(&path) {
+                    self.pane_mut(pane).tabs.push(path);
                 }
             }
         }
-        self.active_split = ws
-            .active_split_file
-            .as_deref()
+        let target = self.pane_mut(pane);
+        target.active = active_file
             .map(PathBuf::from)
-            .filter(|p| self.split_tabs.contains(p))
-            .or_else(|| self.split_tabs.first().cloned());
+            .filter(|p| target.contains(p))
+            .or_else(|| target.tabs.first().cloned());
     }
 
     fn spawn_endpoint_index_scan(
@@ -1237,10 +1299,8 @@ impl CodeWorkbenchView {
                 self.load_workspace_session(&next_id, window, cx);
             } else {
                 self.buffers.clear();
-                self.primary_tabs.clear();
-                self.active_primary = None;
-                self.split_tabs.clear();
-                self.active_split = None;
+                self.primary_pane.clear();
+                self.split_pane.clear();
                 self.tree_rows.clear();
                 self.git.clear_for_workspace();
                 self.build.clear_for_workspace();

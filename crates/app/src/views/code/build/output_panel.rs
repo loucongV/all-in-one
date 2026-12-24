@@ -3,7 +3,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 
 use super::{BuildRunStatus, output_line_color};
@@ -239,59 +239,86 @@ impl CodeWorkbenchView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_scroll()
                     .bg(c(EDITOR_BG))
                     .px_3()
                     .py_1p5()
                     .font_family("JetBrains Mono")
                     .text_size(fs(11.5))
-                    .when(self.build.output_lines.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_color(c(TEXT_MUTED))
-                                .child(if running {
-                                    "正在启动构建进程..."
-                                } else {
-                                    "点击右侧构建面板中的任意 Maven Lifecycle 或脚本即可运行"
-                                }),
+                    .flex()
+                    .flex_col()
+                    .child(if self.build.output_lines.is_empty() {
+                        div()
+                            .text_color(c(TEXT_MUTED))
+                            .child(if running {
+                                "正在启动构建进程..."
+                            } else {
+                                "点击右侧构建面板中的任意 Maven Lifecycle 或脚本即可运行"
+                            })
+                            .into_any_element()
+                    } else {
+                        uniform_list(
+                            "code-build-output-list",
+                            self.build.output_lines.len(),
+                            cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                                range
+                                    .filter_map(|ix| {
+                                        let line = this.build.output_lines.get(ix)?;
+                                        let color = output_line_color(line);
+                                        if let Some(ref loc) = line.error_loc {
+                                            let jump_path = loc.host_path.clone();
+                                            let jump_line = loc.line;
+                                            let jump_col = loc.col;
+                                            Some(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "code-build-err-{ix}"
+                                                    )))
+                                                    .h(px(19.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .text_color(c(color))
+                                                    .underline()
+                                                    .whitespace_nowrap()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.git.active_diff = None;
+                                                            this.open_file(
+                                                                jump_path.clone(),
+                                                                EditorPane::Primary,
+                                                                Some((jump_line, jump_col)),
+                                                                true,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(line.text.clone())
+                                                    .into_any_element(),
+                                            )
+                                        } else {
+                                            Some(
+                                                div()
+                                                    .h(px(19.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_color(c(color))
+                                                    .whitespace_nowrap()
+                                                    .child(line.text.clone())
+                                                    .into_any_element(),
+                                            )
+                                        }
+                                    })
+                                    .collect()
+                            }),
                         )
-                    })
-                    .children(self.build.output_lines.iter().enumerate().map(|(ix, line)| {
-                        let color = output_line_color(line);
-                        if let Some(ref loc) = line.error_loc {
-                            let jump_path = loc.host_path.clone();
-                            let jump_line = loc.line;
-                            let jump_col = loc.col;
-                            div()
-                                .id(SharedString::from(format!("code-build-err-{ix}")))
-                                .py(px(1.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .text_color(c(color))
-                                .underline()
-                                .whitespace_nowrap()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.git.active_diff = None;
-                                    this.open_file(
-                                        jump_path.clone(),
-                                        EditorPane::Primary,
-                                        Some((jump_line, jump_col)),
-                                        true,
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                                .child(line.text.clone())
-                                .into_any_element()
-                        } else {
-                            div()
-                                .py(px(1.0))
-                                .text_color(c(color))
-                                .whitespace_nowrap()
-                                .child(line.text.clone())
-                                .into_any_element()
-                        }
-                    })),
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .track_scroll(&self.build.output_scroll)
+                        .into_any_element()
+                    }),
             )
     }
 }

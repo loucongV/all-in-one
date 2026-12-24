@@ -36,6 +36,7 @@ pub struct RedisBrowserState {
     pub new_val_input: Entity<InputState>,
     pub creating_key: bool,
     pub keys: Vec<RedisKeySummary>,
+    pub cached_tree: Vec<RedisKeyTreeNode>,
     pub next_cursor: u64,
     pub scan_done: bool,
     pub expanded_prefixes: HashSet<String>,
@@ -45,6 +46,12 @@ pub struct RedisBrowserState {
     pub show_cli: bool,
     pub last_error: Option<String>,
     pub _subs: Vec<Subscription>,
+}
+
+impl RedisBrowserState {
+    pub fn rebuild_key_tree(&mut self) {
+        self.cached_tree = build_key_tree(&self.keys);
+    }
 }
 
 impl SqlWorkbenchView {
@@ -122,6 +129,7 @@ impl SqlWorkbenchView {
                 new_val_input,
                 creating_key: false,
                 keys: Vec::new(),
+                cached_tree: Vec::new(),
                 next_cursor: 0,
                 scan_done: false,
                 expanded_prefixes: HashSet::new(),
@@ -207,6 +215,7 @@ impl SqlWorkbenchView {
                                 }
                                 rb.keys.sort_by(|a, b| a.key.cmp(&b.key));
                             }
+                            rb.rebuild_key_tree();
                             rb.next_cursor = page.next_cursor;
                             rb.scan_done = page.done;
                         }
@@ -475,6 +484,7 @@ impl SqlWorkbenchView {
                         && let SqlTabKind::RedisBrowser(rb) = &mut t.kind
                     {
                         rb.keys.retain(|item| item.key != key);
+                        rb.rebuild_key_tree();
                         rb.selected_key = None;
                         rb.detail = None;
                     }
@@ -674,9 +684,8 @@ impl SqlWorkbenchView {
         let tid_del = tab_id.to_owned();
         let next_db = (rb.db + 1) % 16;
 
-        let tree = build_key_tree(&rb.keys);
         let mut tree_elements = Vec::new();
-        self.render_redis_tree_nodes(tab_id, rb, &tree, 0, &mut tree_elements, cx);
+        self.render_redis_tree_nodes(tab_id, rb, &rb.cached_tree, 0, &mut tree_elements, cx);
 
         div()
             .flex_1()

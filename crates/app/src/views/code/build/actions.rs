@@ -360,7 +360,7 @@ impl CodeWorkbenchView {
         if let Some(tx) = self.build.cancel_tx.take() {
             let _ = tx.send(());
             self.build.run_status = BuildRunStatus::Cancelled;
-            self.build.output_lines.push(BuildOutputLine {
+            self.build.output_lines.push_back(BuildOutputLine {
                 text: ">>> 构建已手动停止".to_owned(),
                 is_stderr: true,
                 error_loc: None,
@@ -522,6 +522,10 @@ impl CodeWorkbenchView {
                         if ok.is_err() {
                             return;
                         }
+                        // Coalesce high-volume Maven/Cargo log bursts to <=30 FPS.
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(32))
+                            .await;
                     }
                     BuildStreamEvent::Finished(status) => {
                         let _ = this.update(cx, |this, cx| {
@@ -546,11 +550,13 @@ enum BuildStreamEvent {
     Finished(BuildRunStatus),
 }
 
-fn append_output_lines(buf: &mut Vec<BuildOutputLine>, lines: Vec<BuildOutputLine>) {
+fn append_output_lines(
+    buf: &mut std::collections::VecDeque<BuildOutputLine>,
+    lines: Vec<BuildOutputLine>,
+) {
     buf.extend(lines);
-    if buf.len() > MAX_BUILD_OUTPUT_LINES {
-        let excess = buf.len() - MAX_BUILD_OUTPUT_LINES;
-        buf.drain(0..excess);
+    while buf.len() > MAX_BUILD_OUTPUT_LINES {
+        buf.pop_front();
     }
 }
 

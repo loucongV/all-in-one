@@ -321,18 +321,7 @@ impl CodeWorkbenchView {
     }
 
     fn activate_or_append_tab(&mut self, pane: EditorPane, path: &Path) -> usize {
-        let (tabs, active_slot) = match pane {
-            EditorPane::Primary => (&mut self.primary_tabs, &mut self.active_primary),
-            EditorPane::Split => (&mut self.split_tabs, &mut self.active_split),
-        };
-        let ix = if let Some(existing) = tabs.iter().position(|p| p == path) {
-            existing
-        } else {
-            tabs.push(path.to_path_buf());
-            tabs.len() - 1
-        };
-        *active_slot = Some(path.to_path_buf());
-        ix
+        self.pane_mut(pane).activate_or_append(path)
     }
 
     fn focus_buffer_at(
@@ -361,10 +350,7 @@ impl CodeWorkbenchView {
     }
 
     pub(super) fn tab_scroll_handle(&self, pane: EditorPane) -> &gpui::ScrollHandle {
-        match pane {
-            EditorPane::Primary => &self.primary_tab_scroll,
-            EditorPane::Split => &self.split_tab_scroll,
-        }
+        &self.pane(pane).tab_scroll
     }
 
     pub(super) fn scroll_tab_into_view(
@@ -462,14 +448,8 @@ impl CodeWorkbenchView {
             EditorPane::Primary => EditorPane::Split,
             EditorPane::Split => EditorPane::Primary,
         };
-        let source_tab_count = match source_pane {
-            EditorPane::Primary => self.primary_tabs.len(),
-            EditorPane::Split => self.split_tabs.len(),
-        };
-        let target_had_tabs = match target_pane {
-            EditorPane::Primary => !self.primary_tabs.is_empty(),
-            EditorPane::Split => !self.split_tabs.is_empty(),
-        };
+        let source_tab_count = self.pane(source_pane).tabs.len();
+        let target_had_tabs = !self.pane(target_pane).tabs.is_empty();
 
         self.open_file(path.clone(), target_pane, None, true, window, cx);
 
@@ -477,7 +457,7 @@ impl CodeWorkbenchView {
         // right back into a single pane.
         if move_tab && (source_tab_count > 1 || target_had_tabs) {
             self.close_tab(&path, source_pane, window, cx);
-            self.active_pane = if self.split_tabs.is_empty() {
+            self.active_pane = if self.split_pane.tabs.is_empty() {
                 EditorPane::Primary
             } else {
                 target_pane
@@ -522,11 +502,7 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let anchor_idx = match pane {
-            EditorPane::Primary => self.primary_tabs.iter().position(|p| p == anchor_path),
-            EditorPane::Split => self.split_tabs.iter().position(|p| p == anchor_path),
-        };
-        let Some(anchor_idx) = anchor_idx else {
+        let Some(anchor_idx) = self.pane(pane).index_of(anchor_path) else {
             return;
         };
         self.close_tabs_matching(pane, |_, ix| ix < anchor_idx, window, cx);
@@ -539,11 +515,7 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let anchor_idx = match pane {
-            EditorPane::Primary => self.primary_tabs.iter().position(|p| p == anchor_path),
-            EditorPane::Split => self.split_tabs.iter().position(|p| p == anchor_path),
-        };
-        let Some(anchor_idx) = anchor_idx else {
+        let Some(anchor_idx) = self.pane(pane).index_of(anchor_path) else {
             return;
         };
         self.close_tabs_matching(pane, |_, ix| ix > anchor_idx, window, cx);
@@ -559,24 +531,23 @@ impl CodeWorkbenchView {
         let removed = match pane {
             EditorPane::Primary => {
                 let removed = prune_pane_tabs(
-                    &mut self.primary_tabs,
-                    &mut self.active_primary,
+                    &mut self.primary_pane.tabs,
+                    &mut self.primary_pane.active,
                     &should_close,
                 );
-                if self.primary_tabs.is_empty() && !self.split_tabs.is_empty() {
-                    std::mem::swap(&mut self.primary_tabs, &mut self.split_tabs);
-                    self.active_primary = self.active_split.take();
+                if self.primary_pane.tabs.is_empty() && !self.split_pane.tabs.is_empty() {
+                    self.primary_pane.promote_from(&mut self.split_pane);
                     self.active_pane = EditorPane::Primary;
                 }
                 removed
             }
             EditorPane::Split => {
                 let removed = prune_pane_tabs(
-                    &mut self.split_tabs,
-                    &mut self.active_split,
+                    &mut self.split_pane.tabs,
+                    &mut self.split_pane.active,
                     &should_close,
                 );
-                if self.split_tabs.is_empty() {
+                if self.split_pane.tabs.is_empty() {
                     self.active_pane = EditorPane::Primary;
                 }
                 removed
@@ -589,8 +560,7 @@ impl CodeWorkbenchView {
 
         // Drop buffers no longer referenced by either pane and notify LSP.
         for path in removed {
-            let still_open = self.primary_tabs.iter().any(|p| p == &path)
-                || self.split_tabs.iter().any(|p| p == &path);
+            let still_open = self.primary_pane.contains(&path) || self.split_pane.contains(&path);
             if !still_open
                 && let Some(buf) = self.buffers.remove(&path)
                 && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").clone()

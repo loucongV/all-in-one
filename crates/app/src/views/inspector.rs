@@ -470,11 +470,13 @@ impl AioApp {
                         render_diff_block(content).into_any_element()
                     } else {
                         let base_dir = parent_dir;
-                        TextView::markdown(
-                            SharedString::from(format!("preview-md-{path}")),
-                            crate::views::markdown::normalize_cjk_markdown_emphasis(content),
-                        )
-                        .selectable(true)
+                        let tv_state = self.preview_markdown_cache.get_or_update(
+                            &format!("preview-md-{path}"),
+                            content,
+                            cx,
+                        );
+                        TextView::new(&tv_state)
+                            .selectable(true)
                         .on_link_click(move |href, _ev, window, cx| {
                             let target = href.to_string();
                             if target.starts_with("http://") || target.starts_with("https://") {

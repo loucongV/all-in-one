@@ -216,11 +216,16 @@ impl AioApp {
                         .pt_1()
                         .children(meta.inline_images.iter().enumerate().map(|(i, p)| {
                             let click_p = p.clone();
-                            let img_src = self.resolve_attachment_host_path(p);
+                            let img_src = crate::app_view::resolve_attachment_host_path_for_env(
+                                rctx.env, p,
+                            );
                             // Fixed thumbnail height prevents async image decode from
                             // shifting cached ListState block heights while scrolling.
                             div()
-                                .id(SharedString::from(format!("inline-img-{idx}-{i}")))
+                                .id(SharedString::from(format!(
+                                    "{}-inline-img-{idx}-{i}",
+                                    rctx.slot.id_prefix()
+                                )))
                                 .h(px(180.0))
                                 .cursor_pointer()
                                 .rounded_lg()
@@ -257,7 +262,10 @@ impl AioApp {
                         })
                         .child(
                             crate::ui::ghost_pill_trigger(
-                                SharedString::from(format!("copy-btn-{idx}")),
+                                SharedString::from(format!(
+                                    "{}-copy-btn-{idx}",
+                                    rctx.slot.id_prefix()
+                                )),
                                 false,
                             )
                             .h(px(26.0))

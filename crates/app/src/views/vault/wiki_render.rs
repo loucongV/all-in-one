@@ -781,6 +781,7 @@ impl VaultView {
                 "wiki-capture-editor",
                 &self.capture_body_input,
                 self.capture_editor_mode,
+                &self.markdown_cache,
                 cx,
             ))
             .into_any_element()
@@ -956,11 +957,15 @@ impl VaultView {
                     "wiki-doc-editor",
                     &self.doc_editor_input,
                     self.doc_editor_mode,
+                    &self.markdown_cache,
                     cx,
                 )
             } else {
-                let normalized =
-                    crate::views::markdown::normalize_cjk_markdown_emphasis(&doc.content);
+                let tv_state = self.markdown_cache.get_or_update(
+                    &format!("wiki-md-{rel_path}"),
+                    &doc.content,
+                    cx,
+                );
                 div()
                     .id("wiki-doc-reader-scroll")
                     .flex_1()
@@ -1050,13 +1055,7 @@ impl VaultView {
                         div()
                             .w_full()
                             .max_w(gpui::rems(58.0))
-                            .child(
-                                TextView::markdown(
-                                    SharedString::from(format!("wiki-md-{rel_path}")),
-                                    normalized,
-                                )
-                                .selectable(true),
-                            ),
+                            .child(TextView::new(&tv_state).selectable(true)),
                     )
                     .when(
                         !doc.resolved_outgoing.is_empty() || !doc.backlinks.is_empty(),
