@@ -82,7 +82,7 @@ impl TerminalView {
             && !m.shift
             && key.eq_ignore_ascii_case("l")
         {
-            self.trigger_ai_for_selection(false, cx);
+            self.trigger_quote_selection_to_ai(cx);
         } else if m.control
             && m.shift
             && matches!(

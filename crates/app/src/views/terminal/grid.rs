@@ -55,8 +55,8 @@ fn compute_selection_bubble_position(
     if grid_w <= 40.0 || grid_h <= 20.0 || cell_w <= 0.0 || cell_h <= 0.0 {
         return None;
     }
-    const PILL_W: f32 = 228.0;
-    const PILL_H: f32 = 34.0;
+    const PILL_W: f32 = 104.0;
+    const PILL_H: f32 = 28.0;
     const GAP: f32 = 6.0;
 
     let sel_x = SURFACE_PAD_LEFT + anchor_col as f32 * cell_w;
@@ -513,16 +513,11 @@ impl TerminalView {
             })
             .context_menu(move |menu, _, _| {
                 menu.item(
-                    menu_item(&weak, "让 AI 排查选中内容", |this, _, cx| {
-                        this.trigger_ai_for_selection(true, cx);
+                    menu_item(&weak, "引用到 AI 对话   Ctrl+L", |this, _, cx| {
+                        this.trigger_quote_selection_to_ai(cx);
                     })
                     .icon(IconName::Sparkles),
                 )
-                .item(menu_item(
-                    &weak,
-                    "引用到 AI 对话   Ctrl+L",
-                    |this, _, cx| this.trigger_ai_for_selection(false, cx),
-                ))
                 .separator()
                 .item(menu_item(
                     &weak,
@@ -725,8 +720,8 @@ mod tests {
         let (x_mid, y_mid) =
             compute_selection_bubble_position(4, 5, 6, 8.0, 20.0, 800.0, 400.0).unwrap();
         assert_eq!(x_mid, 22.0 + 32.0);
-        // sel_top = 8 + 5*20 = 108; y = 108 - 34 - 6 = 68.
-        assert_eq!(y_mid, 68.0);
+        // sel_top = 8 + 5*20 = 108; y = 108 - 28 - 6 = 74.
+        assert_eq!(y_mid, 74.0);
 
         // Top row (row 0): not enough room above -> flips right below row 0.
         let (_, y_top) =
@@ -737,6 +732,6 @@ mod tests {
         // Near right edge: clamps cleanly inside surface width.
         let (x_right, _) =
             compute_selection_bubble_position(95, 5, 5, 8.0, 20.0, 800.0, 400.0).unwrap();
-        assert_eq!(x_right, 832.0 - 228.0 - 10.0);
+        assert_eq!(x_right, 832.0 - 104.0 - 10.0);
     }
 }

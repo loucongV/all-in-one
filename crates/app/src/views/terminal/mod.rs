@@ -96,10 +96,7 @@ pub enum TerminalEvent {
         submit_enter: bool,
     },
     ToggleAiSplit,
-    AskAiSelection {
-        payload: Option<Box<TerminalSelectionPayload>>,
-        auto_send: bool,
-    },
+    QuoteSelectionToAi(Option<Box<TerminalSelectionPayload>>),
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -157,17 +154,14 @@ impl TerminalView {
         })
     }
 
-    pub(super) fn trigger_ai_for_selection(&mut self, auto_send: bool, cx: &mut Context<Self>) {
+    pub(super) fn trigger_quote_selection_to_ai(&mut self, cx: &mut Context<Self>) {
         let payload = self.extract_selection_payload();
         if payload.is_some()
             && let Some(term) = self.workspace.terminal()
         {
             term.clear_selection();
         }
-        cx.emit(TerminalEvent::AskAiSelection {
-            payload: payload.map(Box::new),
-            auto_send,
-        });
+        cx.emit(TerminalEvent::QuoteSelectionToAi(payload.map(Box::new)));
         cx.notify();
     }
 
@@ -182,70 +176,30 @@ impl TerminalView {
             .absolute()
             .left(px(left_px))
             .top(px(top_px))
-            .cursor_default()
-            .bg(c(BG_CARD))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
+            .h(px(28.0))
+            .px(px(10.0))
             .rounded(px(RADIUS_MD))
+            .bg(c(BG_CARD))
+            .hover(|s| s.bg(c(BG_HOVER)))
+            .border_1()
+            .border_color(c(ACCENT_BLUE))
             .shadow(crate::ui::popover_shadow())
-            .p_1()
+            .cursor_pointer()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_1p5()
+            .text_size(text_caption())
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(TEXT_PRIMARY))
+            .tooltip(tip("引用选中终端输出到右侧 AI 对话 (Ctrl+L)"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("tty-sel-ask-ai")
-                    .h(px(26.0))
-                    .px_2p5()
-                    .rounded(px(RADIUS_SM))
-                    .bg(c(ACCENT_BLUE_BG))
-                    .hover(|s| s.bg(c(BG_HOVER)))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_size(text_caption())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(ACCENT_BLUE_TEXT))
-                    .tooltip(tip("打开右侧 AI 并立即发送选中内容进行排查"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.trigger_ai_for_selection(true, cx);
-                    }))
-                    .child(icon(IconName::Sparkles, 12.0).text_color(c(ACCENT_BLUE)))
-                    .child("问 AI 排查"),
-            )
-            .child(
-                crate::ui::ghost_pill_trigger("tty-sel-quote-ai", false)
-                    .h(px(26.0))
-                    .px_2()
-                    .rounded(px(RADIUS_SM))
-                    .text_size(text_caption())
-                    .tooltip(tip("引用选中输出到右侧 AI 输入框 (Ctrl+L)"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.trigger_ai_for_selection(false, cx);
-                    }))
-                    .child("引用到对话"),
-            )
-            .child(crate::ui::toolbar_group_divider())
-            .child(
-                crate::ui::ghost_pill_trigger("tty-sel-copy", false)
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .rounded(px(RADIUS_SM))
-                    .justify_center()
-                    .tooltip(tip("复制选中内容"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy(cx);
-                        if let Some(term) = this.workspace.terminal() {
-                            term.clear_selection();
-                        }
-                        cx.notify();
-                    }))
-                    .child(icon(IconName::Copy, 14.0)),
-            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.trigger_quote_selection_to_ai(cx);
+            }))
+            .child(icon(IconName::Sparkles, 12.0).text_color(c(ACCENT_BLUE)))
+            .child("引用到对话")
             .into_any_element()
     }
 
@@ -985,12 +939,9 @@ impl TerminalView {
     }
 }
 
-/// Formats a captured terminal text selection into a structured Markdown prompt
+/// Formats a captured terminal text selection into a structured Markdown quote block
 /// with runtime context and safe dynamic code fencing.
-pub fn format_terminal_selection_prompt(
-    payload: &TerminalSelectionPayload,
-    auto_troubleshoot: bool,
-) -> String {
+pub fn format_terminal_selection_prompt(payload: &TerminalSelectionPayload) -> String {
     const MAX_SELECTION_CHARS: usize = 8_000;
     let mut clipped = String::new();
     let mut truncated = false;
@@ -1021,9 +972,6 @@ pub fn format_terminal_selection_prompt(
         out.push_str(&format!("\n工作目录：`{cwd}`"));
     }
     out.push_str(&format!("\n{fence}text\n{clipped}\n{fence}"));
-    if auto_troubleshoot {
-        out.push_str("\n\n请帮我分析上述终端输出中的问题原因，并给出具体的排查步骤或修复建议。");
-    }
     out
 }
 
@@ -1261,14 +1209,10 @@ mod tests {
             cwd: Some("/home/liqin/app".to_string()),
             ssh_host: None,
         };
-        let prompt = format_terminal_selection_prompt(&payload, true);
-        assert!(prompt.contains("终端环境：`WSL · Ubuntu-24.04`"));
-        assert!(prompt.contains("工作目录：`/home/liqin/app`"));
-        assert!(prompt.contains("````text\nerror: ```panic``` in 进程\n````"));
-        assert!(prompt.contains("请帮我分析上述终端输出中的问题原因"));
-
-        let quote_only = format_terminal_selection_prompt(&payload, false);
-        assert!(!quote_only.contains("请帮我分析上述终端输出中的问题原因"));
+        let quote = format_terminal_selection_prompt(&payload);
+        assert!(quote.contains("终端环境：`WSL · Ubuntu-24.04`"));
+        assert!(quote.contains("工作目录：`/home/liqin/app`"));
+        assert!(quote.contains("````text\nerror: ```panic``` in 进程\n````"));
 
         let huge = TerminalSelectionPayload {
             text: "错".repeat(8_100),
@@ -1276,7 +1220,7 @@ mod tests {
             cwd: None,
             ssh_host: None,
         };
-        let clipped = format_terminal_selection_prompt(&huge, false);
+        let clipped = format_terminal_selection_prompt(&huge);
         assert!(!clipped.contains("工作目录"));
         assert!(clipped.contains("…[内容过长已截断]"));
     }

@@ -168,13 +168,8 @@ impl AioApp {
             TerminalEvent::ToggleAiSplit => {
                 self.toggle_terminal_ai_split(window, cx);
             }
-            TerminalEvent::AskAiSelection { payload, auto_send } => {
-                self.ask_ai_for_terminal_selection(
-                    payload.as_deref().cloned(),
-                    *auto_send,
-                    window,
-                    cx,
-                );
+            TerminalEvent::QuoteSelectionToAi(payload) => {
+                self.quote_terminal_selection_to_ai(payload.as_deref().cloned(), window, cx);
             }
         }
         cx.notify();
@@ -219,10 +214,9 @@ impl AioApp {
         }
     }
 
-    pub fn ask_ai_for_terminal_selection(
+    pub fn quote_terminal_selection_to_ai(
         &mut self,
         payload: Option<TerminalSelectionPayload>,
-        auto_send: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -251,34 +245,22 @@ impl AioApp {
             }
         }
 
-        let formatted = format_terminal_selection_prompt(&payload, auto_send);
-        let has_session = self.current_snapshot().is_some();
-
-        if auto_send && has_session {
-            self.code_split_awaiting_session = false;
-            self.composer.update(cx, |st, cx| {
-                st.set_value(formatted, window, cx);
-            });
-            self.submit_prompt(window, cx);
-            self.scroll_timeline_to_bottom(cx);
-            self.show_toast("已发送选中终端输出给 AI 排查", cx);
+        let formatted = format_terminal_selection_prompt(&payload);
+        let existing = self.composer.read(cx).value().to_string();
+        let merged = if existing.trim().is_empty() {
+            format!("{formatted}\n")
         } else {
-            let existing = self.composer.read(cx).value().to_string();
-            let merged = if existing.trim().is_empty() {
-                formatted
-            } else {
-                format!("{}\n\n{formatted}", existing.trim_end())
-            };
-            self.composer.update(cx, |st, cx| {
-                st.set_value(merged, window, cx);
-                st.focus(window, cx);
-            });
-            if has_session {
-                self.scroll_timeline_to_bottom(cx);
-                self.show_toast("已引用终端输出到 AI 输入框", cx);
-            } else {
-                self.show_toast("已填入排查内容，请先选择或新建会话后发送", cx);
-            }
+            format!("{}\n\n{formatted}\n", existing.trim_end())
+        };
+        self.composer.update(cx, |st, cx| {
+            st.set_value(merged, window, cx);
+            st.focus(window, cx);
+        });
+        if self.current_snapshot().is_some() {
+            self.scroll_timeline_to_bottom(cx);
+            self.show_toast("已引用终端输出到 AI 输入框", cx);
+        } else {
+            self.show_toast("已引用终端输出，请先选择或新建会话后发送", cx);
         }
         cx.notify();
     }
