@@ -228,23 +228,6 @@ pub fn sidebar_selectable_row(id: impl Into<ElementId>, selected: bool) -> State
         .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
 }
 
-/// Recessed borderless search capsule (Raycast / Linear style) for global titlebar search.
-pub fn search_pill_trigger(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(28.0))
-        .px_2p5()
-        .rounded(px(RADIUS_MD))
-        .bg(c(BG_HOVER))
-        .hover(|s| s.bg(c(BG_ACTIVE)))
-        .cursor_pointer()
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-}
-
 /// Recessed Segmented Control track (macOS / Linear / Vercel Geist style).
 /// Pair with [`segmented_item`] for concentric floating active thumbs.
 pub fn segmented_track() -> Div {

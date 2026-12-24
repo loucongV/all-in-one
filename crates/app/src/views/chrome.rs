@@ -12,7 +12,7 @@ use crate::theme::{
     BG_CHROME, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, RAIL_WIDTH, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, TITLEBAR_HEIGHT, c, icon, tip,
 };
-use crate::ui::{ghost_pill_trigger, kbd_hint, rail_icon_button, search_pill_trigger};
+use crate::ui::{ghost_pill_trigger, rail_icon_button};
 
 impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -86,44 +86,8 @@ impl AioApp {
                             }),
                     ),
             )
-            .when(!self.onboarding.visible, |d| {
-                d.child(
-                    // Center global command/search trigger (Ctrl+K) — recessed borderless capsule
-                    search_pill_trigger("global-search-trigger")
-                        .w(px(
-                            (f32::from(window.viewport_size().width) - 560.).clamp(160., 360.)
-                        ))
-                        .min_w(px(160.0))
-                        .max_w(px(360.0))
-                        .flex_shrink(1.0)
-                        .mx_3()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_command_palette(window, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_size(crate::theme::text_ui())
-                                .text_color(c(TEXT_MUTED))
-                                .child(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child("搜索会话、项目、斜杠命令、设置..."),
-                                ),
-                        )
-                        .child(kbd_hint("Ctrl K")),
-                )
-            })
             .child(
-                // Right wing balanced with left flex-1 wing: global Orchestrator Bot trigger + window controls
+                // Right wing balanced with left flex-1 wing: theme toggle, global Bot trigger, and window controls
                 div()
                     .flex_1()
                     .min_w_0()
