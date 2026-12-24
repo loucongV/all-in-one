@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agent",
+    "crates/agent-codex",
+    "crates/platform",
+    "crates/terminal",
+    "crates/agent-agy",
+    "crates/workbench",
+    "crates/code",
+    "crates/db",
+    "crates/app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/loucongV/all-in-one"
+description = "Native AI engineering workbench unifying multi-agent collaboration, code intelligence, terminals, SSH/SFTP, SQL/Redis, and a local encrypted vault."
+
+[workspace.dependencies]
+async-trait = "0.1"
+aio-agent = { path = "crates/agent" }
+aio-agent-codex = { path = "crates/agent-codex" }
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6.0"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.45", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui-component = "1.0.0"
+gpui-base = "1.0.0"
+gpui-kit-assets = "1.0.0"
+
+aio-platform = { path = "crates/platform" }
+aio-terminal = { path = "crates/terminal" }
+aio-agent-agy = { path = "crates/agent-agy" }
+aio-workbench = { path = "crates/workbench" }
+aio-code = { path = "crates/code" }
+aio-db = { path = "crates/db" }
+
+# Pinned OpenIDEA core kernel crates (Apache-2.0, excluding ide-host / ide-workspace)
+ide-core = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-vfs = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-text = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-language = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-syntax = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-index = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-search = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-lsp = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-tools = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-db = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+ide-ssh = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49d785ecd360cb45c11be5c5d2" }
+
+# Optimize third-party crates (GPUI, Taffy layout, D3D11 renderer, tree-sitter) in Debug builds
+# so `All-in-One · DEV` runs at near-Release responsiveness while workspace crates stay fast to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

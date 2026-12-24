@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new capability or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: What workflow friction or missing capability are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired behavior or UX.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Workbench Area
+      options:
+        - Agent Workbench
+        - Code Workbench / Git / Build
+        - Terminal / SSH / SFTP
+        - SQL / Redis Database
+        - Vault / Wiki
+        - UI / Theme / Packaging

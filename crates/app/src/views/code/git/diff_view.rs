@@ -1,0 +1,1806 @@
+//! IntelliJ IDEA-grade Diff viewer for `CodeWorkbenchView`.
+//!
+//! Features:
+//! - Side-by-Side (default) with IDEA's center-spine layout (`Left Code | Left Line# |
+//!   Connector & `>>` Revert Hunk | Right Line# | Right Code`) plus Unified mode toggle.
+//! - Full-file context by default (matching IDEA) with optional Collapse Unchanged folding
+//!   and Ignore Whitespace (`-w`).
+//! - Background Tree-sitter syntax highlighting (`aio-code::HighlightEngine` + Islands Dark)
+//!   merged with word/token-level inline diff highlights (IDEA calm blue for Modified, rich
+//!   blue word accent, calm green for Added, muted rose for Deleted).
+//! - Virtualized `uniform_list` scrolling + auto-focus on first difference + `↑`/`↓` (`F7`/
+//!   `Shift+F7`) navigation + clickable right-edge proportional Diff Overview Minimap.
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+use aio_code::{
+    CodeKernel, DiffHunk, DiffHunkKind, DiffLineKind, GitFileKind, HighlightSpan, ParsedDiff,
+    SideBySideCell, SideBySideRow, theme_token_name,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Anchor, AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div,
+    px, relative, uniform_list,
+};
+use gpui_base::input::HighlightStyleResolver;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::highlighter::HighlightTheme;
+use gpui_component::popover::Popover;
+
+use super::{ActiveDiffView, DiffSource, DiffViewMode};
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_HOVER, BG_PANEL, BORDER_SUBTLE,
+    DIFF_ADD_ACCENT, DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT,
+    DIFF_DEL_GUTTER_BG, DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG,
+    DIFF_MOD_ACCENT, DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG,
+    EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, text_caption, tip,
+};
+use crate::views::code::{CodeWorkbenchView, EditorPane, editing};
+
+// IDEA Diff layout constants (colors are dynamically resolved via theme::DIFF_* semantic tokens)
+const DIFF_ROW_HEIGHT: f32 = 22.0;
+const DIFF_FOLD_CONTEXT_LINES: usize = 3;
+
+/// Precomputed syntax + inline word-diff highlighted line ready for zero-cost `StyledText`.
+#[derive(Debug, Clone)]
+pub struct RenderedCodeLine {
+    pub text: SharedString,
+    pub highlights: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedSbsCell {
+    pub line_no: Option<u32>,
+    pub kind: DiffLineKind,
+    pub code: RenderedCodeLine,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedSbsRow {
+    pub left: Option<RenderedSbsCell>,
+    pub right: Option<RenderedSbsCell>,
+    pub hunk_id: Option<usize>,
+    pub is_hunk_start: bool,
+    pub hunk_kind: Option<DiffHunkKind>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedUniRow {
+    pub kind: DiffLineKind,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub code: RenderedCodeLine,
+    pub hunk_id: Option<usize>,
+    pub is_hunk_start: bool,
+    pub hunk_kind: Option<DiffHunkKind>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedHunkMeta {
+    pub id: usize,
+    pub kind: DiffHunkKind,
+    pub sbs_range: Range<usize>,
+    pub uni_range: Range<usize>,
+    pub new_start_line: u32,
+}
+
+/// Complete precomputed diff payload built on a background worker thread.
+#[derive(Debug, Clone)]
+pub struct RenderedDiffData {
+    pub sbs_rows: Vec<RenderedSbsRow>,
+    pub uni_rows: Vec<RenderedUniRow>,
+    pub hunks: Vec<RenderedHunkMeta>,
+}
+
+#[derive(Debug, Clone)]
+enum DisplayRow {
+    Content(usize),
+    Folded {
+        fold_id: usize,
+        hidden_count: usize,
+        first_line: Option<u32>,
+        last_line: Option<u32>,
+    },
+}
+
+/// Runs Tree-sitter syntax highlighting on both full file sides, expands tabs cleanly,
+/// and merges per-line syntax styles with word-level inline diff highlights off the UI thread.
+pub(crate) fn build_rendered_diff(
+    diff: &ParsedDiff,
+    rel_path: &str,
+    kernel: &CodeKernel,
+    theme: &HighlightTheme,
+) -> Arc<RenderedDiffData> {
+    // 1. Collect clean Side-by-Side pairs (skipping raw `@@ ... @@` headers for IDEA continuity).
+    let mut raw_pairs: Vec<(Option<&SideBySideCell>, Option<&SideBySideCell>, Option<usize>)> =
+        Vec::with_capacity(diff.side_by_side.len());
+    for row in &diff.side_by_side {
+        if let SideBySideRow::Pair {
+            left,
+            right,
+            hunk_id,
+        } = row
+        {
+            raw_pairs.push((left.as_ref(), right.as_ref(), *hunk_id));
+        }
+    }
+
+    // 2. Reconstruct full left & right document strings so tree-sitter parses complete syntax
+    //    (multi-line comments, generics, strings, annotations) accurately across lines.
+    let mut left_doc = String::new();
+    let mut left_offsets: Vec<Option<(usize, usize)>> = Vec::with_capacity(raw_pairs.len());
+    let mut right_doc = String::new();
+    let mut right_offsets: Vec<Option<(usize, usize)>> = Vec::with_capacity(raw_pairs.len());
+
+    for (left, right, _) in &raw_pairs {
+        if let Some(cell) = left {
+            let start = left_doc.len();
+            left_doc.push_str(&cell.text);
+            let end = left_doc.len();
+            left_doc.push('\n');
+            left_offsets.push(Some((start, end)));
+        } else {
+            left_offsets.push(None);
+        }
+        if let Some(cell) = right {
+            let start = right_doc.len();
+            right_doc.push_str(&cell.text);
+            let end = right_doc.len();
+            right_doc.push('\n');
+            right_offsets.push(Some((start, end)));
+        } else {
+            right_offsets.push(None);
+        }
+    }
+
+    let first_line = right_doc
+        .lines()
+        .next()
+        .or_else(|| left_doc.lines().next());
+    let lang = kernel.detect_language(Path::new(rel_path), first_line);
+    let tab_size = editing::tab_size_for_language(&lang).tab_size.max(2);
+
+    let left_spans = if !left_doc.is_empty() {
+        kernel.highlight_document(&lang, &left_doc)
+    } else {
+        Vec::new()
+    };
+    let right_spans = if !right_doc.is_empty() {
+        kernel.highlight_document(&lang, &right_doc)
+    } else {
+        Vec::new()
+    };
+
+    // Map old/new line numbers -> syntax span slices for Unified mode reuse.
+    let mut old_line_spans: std::collections::HashMap<u32, (usize, usize)> =
+        std::collections::HashMap::with_capacity(raw_pairs.len());
+    let mut new_line_spans: std::collections::HashMap<u32, (usize, usize)> =
+        std::collections::HashMap::with_capacity(raw_pairs.len());
+    for (idx, (left, right, _)) in raw_pairs.iter().enumerate() {
+        if let (Some(cell), Some(off)) = (left, left_offsets[idx])
+            && let Some(ln) = cell.line_no
+        {
+            old_line_spans.insert(ln, off);
+        }
+        if let (Some(cell), Some(off)) = (right, right_offsets[idx])
+            && let Some(ln) = cell.line_no
+        {
+            new_line_spans.insert(ln, off);
+        }
+    }
+
+    // 3. Build rendered Side-by-Side rows + hunk row ranges.
+    let hunk_kinds: Vec<DiffHunkKind> = diff.hunks.iter().map(|h| h.kind).collect();
+    let mut sbs_hunk_ranges: Vec<Option<Range<usize>>> = vec![None; diff.hunks.len()];
+    let mut sbs_rows = Vec::with_capacity(raw_pairs.len());
+    let mut seen_sbs_hunks = HashSet::new();
+
+    for (idx, (left, right, hunk_id)) in raw_pairs.iter().enumerate() {
+        let is_hunk_start = hunk_id.is_some_and(|hid| seen_sbs_hunks.insert(hid));
+        let hunk_kind = hunk_id.and_then(|hid| hunk_kinds.get(hid).copied());
+        if let Some(hid) = *hunk_id
+            && let Some(slot) = sbs_hunk_ranges.get_mut(hid)
+        {
+            match slot {
+                Some(r) => r.end = idx + 1,
+                None => *slot = Some(idx..idx + 1),
+            }
+        }
+
+        let r_left = left.map(|cell| {
+            let line_syntax = left_offsets[idx]
+                .map(|(s, e)| slice_spans_for_line(&left_spans, s, e))
+                .unwrap_or_default();
+            let inline_bg = inline_bg_for(cell.kind, true);
+            RenderedSbsCell {
+                line_no: cell.line_no,
+                kind: cell.kind,
+                code: render_highlighted_line(
+                    &cell.text,
+                    tab_size,
+                    &line_syntax,
+                    &cell.inline_highlights,
+                    inline_bg,
+                    theme,
+                ),
+            }
+        });
+        let r_right = right.map(|cell| {
+            let line_syntax = right_offsets[idx]
+                .map(|(s, e)| slice_spans_for_line(&right_spans, s, e))
+                .unwrap_or_default();
+            let inline_bg = inline_bg_for(cell.kind, false);
+            RenderedSbsCell {
+                line_no: cell.line_no,
+                kind: cell.kind,
+                code: render_highlighted_line(
+                    &cell.text,
+                    tab_size,
+                    &line_syntax,
+                    &cell.inline_highlights,
+                    inline_bg,
+                    theme,
+                ),
+            }
+        });
+
+        sbs_rows.push(RenderedSbsRow {
+            left: r_left,
+            right: r_right,
+            hunk_id: *hunk_id,
+            is_hunk_start,
+            hunk_kind,
+        });
+    }
+
+    // 4. Build rendered Unified rows (skipping raw `@@` headers) + hunk row ranges.
+    let mut uni_hunk_ranges: Vec<Option<Range<usize>>> = vec![None; diff.hunks.len()];
+    let mut uni_rows = Vec::with_capacity(diff.unified.len());
+    let mut seen_uni_hunks = HashSet::new();
+
+    for row in &diff.unified {
+        if row.kind == DiffLineKind::Header {
+            continue;
+        }
+        let uni_idx = uni_rows.len();
+        let is_hunk_start = row.hunk_id.is_some_and(|hid| seen_uni_hunks.insert(hid));
+        let hunk_kind = row.hunk_id.and_then(|hid| hunk_kinds.get(hid).copied());
+        if let Some(hid) = row.hunk_id
+            && let Some(slot) = uni_hunk_ranges.get_mut(hid)
+        {
+            match slot {
+                Some(r) => r.end = uni_idx + 1,
+                None => *slot = Some(uni_idx..uni_idx + 1),
+            }
+        }
+
+        let line_syntax = match row.kind {
+            DiffLineKind::Deleted => row
+                .old_line
+                .and_then(|ln| old_line_spans.get(&ln).copied())
+                .map(|(s, e)| slice_spans_for_line(&left_spans, s, e))
+                .unwrap_or_default(),
+            _ => row
+                .new_line
+                .and_then(|ln| new_line_spans.get(&ln).copied())
+                .map(|(s, e)| slice_spans_for_line(&right_spans, s, e))
+                .unwrap_or_default(),
+        };
+        let inline_bg = match row.kind {
+            DiffLineKind::Deleted => Some(DIFF_DEL_INLINE_BG),
+            DiffLineKind::Added => Some(DIFF_ADD_INLINE_BG),
+            DiffLineKind::Modified => Some(DIFF_MOD_INLINE_BG),
+            _ => None,
+        };
+        uni_rows.push(RenderedUniRow {
+            kind: row.kind,
+            old_line: row.old_line,
+            new_line: row.new_line,
+            code: render_highlighted_line(
+                &row.text,
+                tab_size,
+                &line_syntax,
+                &row.inline_highlights,
+                inline_bg,
+                theme,
+            ),
+            hunk_id: row.hunk_id,
+            is_hunk_start,
+            hunk_kind,
+        });
+    }
+
+    let hunks = diff
+        .hunks
+        .iter()
+        .enumerate()
+        .map(|(id, h)| RenderedHunkMeta {
+            id,
+            kind: h.kind,
+            sbs_range: sbs_hunk_ranges[id].clone().unwrap_or(0..0),
+            uni_range: uni_hunk_ranges[id].clone().unwrap_or(0..0),
+            new_start_line: h.new_start_line.max(1),
+        })
+        .collect();
+
+    Arc::new(RenderedDiffData {
+        sbs_rows,
+        uni_rows,
+        hunks,
+    })
+}
+
+fn inline_bg_for(kind: DiffLineKind, is_left: bool) -> Option<u32> {
+    match kind {
+        DiffLineKind::Modified => Some(DIFF_MOD_INLINE_BG),
+        DiffLineKind::Added => Some(DIFF_ADD_INLINE_BG),
+        DiffLineKind::Deleted => Some(DIFF_DEL_INLINE_BG),
+        DiffLineKind::Context | DiffLineKind::Header => {
+            let _ = is_left;
+            None
+        }
+    }
+}
+
+/// Extracts syntax highlight spans overlapping `[line_start, line_end)`, shifted to 0-based line offsets.
+fn slice_spans_for_line(
+    spans: &[HighlightSpan],
+    line_start: usize,
+    line_end: usize,
+) -> Vec<(Range<usize>, &'static str)> {
+    if line_start >= line_end || spans.is_empty() {
+        return Vec::new();
+    }
+    let first = spans.partition_point(|sp| sp.bytes.end <= line_start);
+    let mut out = Vec::new();
+    for sp in &spans[first..] {
+        if sp.bytes.start >= line_end {
+            break;
+        }
+        let s = sp.bytes.start.max(line_start) - line_start;
+        let e = sp.bytes.end.min(line_end) - line_start;
+        if e > s {
+            out.push((s..e, theme_token_name(sp.kind)));
+        }
+    }
+    out
+}
+
+/// Expands `\t` to spaces aligned on `tab_size` columns and returns `(expanded_text, offset_map)`
+/// where `offset_map[raw_byte]` gives the corresponding byte index in `expanded_text`.
+fn expand_tabs_with_map(raw: &str, tab_size: usize) -> (String, Vec<usize>) {
+    if !raw.contains('\t') {
+        let mut map = Vec::with_capacity(raw.len() + 1);
+        for i in 0..=raw.len() {
+            map.push(i);
+        }
+        return (raw.to_owned(), map);
+    }
+    let mut expanded = String::with_capacity(raw.len() + 16);
+    let mut map = vec![0usize; raw.len() + 1];
+    let mut col = 0usize;
+    for (byte_idx, ch) in raw.char_indices() {
+        let exp_start = expanded.len();
+        let ch_len = ch.len_utf8();
+        map[byte_idx..byte_idx + ch_len].fill(exp_start);
+        if ch == '\t' {
+            let spaces = tab_size - (col % tab_size);
+            for _ in 0..spaces {
+                expanded.push(' ');
+            }
+            col += spaces;
+        } else {
+            expanded.push(ch);
+            col += 1;
+        }
+    }
+    map[raw.len()] = expanded.len();
+    (expanded, map)
+}
+
+/// Builds a `RenderedCodeLine` by expanding tabs and merging syntax foreground styles
+/// with optional inline word-diff background highlights across exact byte boundaries.
+fn render_highlighted_line(
+    raw_text: &str,
+    tab_size: usize,
+    syntax_spans: &[(Range<usize>, &'static str)],
+    inline_ranges: &[Range<usize>],
+    inline_bg: Option<u32>,
+    theme: &HighlightTheme,
+) -> RenderedCodeLine {
+    let (expanded, offset_map) = expand_tabs_with_map(raw_text, tab_size);
+    if expanded.is_empty() {
+        return RenderedCodeLine {
+            text: SharedString::from(" "),
+            highlights: Vec::new(),
+        };
+    }
+
+    let map_range = |r: &Range<usize>| -> Option<Range<usize>> {
+        let s = *offset_map.get(r.start)?;
+        let e = *offset_map.get(r.end)?;
+        (e > s && e <= expanded.len()).then_some(s..e)
+    };
+
+    let mapped_syntax: Vec<(Range<usize>, HighlightStyle)> = syntax_spans
+        .iter()
+        .filter_map(|(r, token)| {
+            let mr = map_range(r)?;
+            let style = theme.style(token)?;
+            Some((mr, style))
+        })
+        .collect();
+
+    let mapped_inline: Vec<Range<usize>> = if inline_bg.is_some() {
+        inline_ranges.iter().filter_map(map_range).collect()
+    } else {
+        Vec::new()
+    };
+
+    if mapped_syntax.is_empty() && mapped_inline.is_empty() {
+        return RenderedCodeLine {
+            text: SharedString::from(expanded),
+            highlights: Vec::new(),
+        };
+    }
+
+    // Collect all boundary breakpoints so every output segment has a single merged HighlightStyle.
+    let mut bounds: Vec<usize> = Vec::with_capacity(
+        (mapped_syntax.len() + mapped_inline.len()) * 2 + 2,
+    );
+    for (r, _) in &mapped_syntax {
+        bounds.push(r.start);
+        bounds.push(r.end);
+    }
+    for r in &mapped_inline {
+        bounds.push(r.start);
+        bounds.push(r.end);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+
+    let inline_bg_hsla = inline_bg.map(c);
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut syn_idx = 0usize;
+    let mut inl_idx = 0usize;
+
+    for win in bounds.windows(2) {
+        let (seg_start, seg_end) = (win[0], win[1]);
+        if seg_start >= seg_end {
+            continue;
+        }
+        while syn_idx < mapped_syntax.len() && mapped_syntax[syn_idx].0.end <= seg_start {
+            syn_idx += 1;
+        }
+        while inl_idx < mapped_inline.len() && mapped_inline[inl_idx].end <= seg_start {
+            inl_idx += 1;
+        }
+        let syn_style = mapped_syntax
+            .get(syn_idx)
+            .filter(|(r, _)| r.start <= seg_start && r.end >= seg_end)
+            .map(|(_, st)| *st);
+        let has_inline = mapped_inline
+            .get(inl_idx)
+            .is_some_and(|r| r.start <= seg_start && r.end >= seg_end);
+
+        if syn_style.is_none() && !has_inline {
+            continue;
+        }
+        let mut style = syn_style.unwrap_or_default();
+        if has_inline {
+            style.background_color = inline_bg_hsla;
+        }
+        highlights.push((seg_start..seg_end, style));
+    }
+
+    RenderedCodeLine {
+        text: SharedString::from(expanded),
+        highlights,
+    }
+}
+
+/// Builds the visible display row index list, folding long unchanged blocks when enabled.
+fn build_display_rows(
+    total_rows: usize,
+    hunk_ranges: &[Range<usize>],
+    collapse_unchanged: bool,
+    expanded_folds: &HashSet<usize>,
+    line_no_at: impl Fn(usize) -> Option<u32>,
+) -> Vec<DisplayRow> {
+    if !collapse_unchanged || hunk_ranges.is_empty() {
+        return (0..total_rows).map(DisplayRow::Content).collect();
+    }
+
+    // Build merged visible intervals: `[hunk.start - ctx, hunk.end + ctx)`.
+    let mut visible: Vec<Range<usize>> = Vec::with_capacity(hunk_ranges.len());
+    for hr in hunk_ranges {
+        if hr.is_empty() {
+            continue;
+        }
+        let s = hr.start.saturating_sub(DIFF_FOLD_CONTEXT_LINES);
+        let e = (hr.end + DIFF_FOLD_CONTEXT_LINES).min(total_rows);
+        if let Some(last) = visible.last_mut()
+            && s <= last.end
+        {
+            last.end = last.end.max(e);
+        } else {
+            visible.push(s..e);
+        }
+    }
+
+    let mut out = Vec::with_capacity(total_rows.min(512));
+    let mut cursor = 0usize;
+    let mut fold_id = 0usize;
+
+    for vis in visible {
+        if vis.start > cursor {
+            let hidden = vis.start - cursor;
+            if hidden <= 3 || expanded_folds.contains(&fold_id) {
+                for ix in cursor..vis.start {
+                    out.push(DisplayRow::Content(ix));
+                }
+            } else {
+                out.push(DisplayRow::Folded {
+                    fold_id,
+                    hidden_count: hidden,
+                    first_line: line_no_at(cursor),
+                    last_line: line_no_at(vis.start.saturating_sub(1)),
+                });
+            }
+            fold_id += 1;
+        }
+        for ix in vis.start..vis.end {
+            out.push(DisplayRow::Content(ix));
+        }
+        cursor = vis.end;
+    }
+
+    if cursor < total_rows {
+        let hidden = total_rows - cursor;
+        if hidden <= 3 || expanded_folds.contains(&fold_id) {
+            for ix in cursor..total_rows {
+                out.push(DisplayRow::Content(ix));
+            }
+        } else {
+            out.push(DisplayRow::Folded {
+                fold_id,
+                hidden_count: hidden,
+                first_line: line_no_at(cursor),
+                last_line: line_no_at(total_rows.saturating_sub(1)),
+            });
+        }
+    }
+
+    out
+}
+
+/// Resolves the display-list index corresponding to a hunk's first row so `scroll_to_item`
+/// lands accurately in both Full-File and Collapse-Unchanged modes.
+pub(crate) fn display_row_index_for_hunk(
+    rendered: &RenderedDiffData,
+    mode: DiffViewMode,
+    collapse_unchanged: bool,
+    expanded_folds: &HashSet<usize>,
+    hunk_idx: usize,
+) -> Option<usize> {
+    let h = rendered.hunks.get(hunk_idx)?;
+    let target_content_row = match mode {
+        DiffViewMode::SideBySide => h.sbs_range.start,
+        DiffViewMode::Unified => h.uni_range.start,
+    };
+    if !collapse_unchanged {
+        return Some(target_content_row);
+    }
+    let hunk_ranges: Vec<Range<usize>> = rendered
+        .hunks
+        .iter()
+        .map(|hm| match mode {
+            DiffViewMode::SideBySide => hm.sbs_range.clone(),
+            DiffViewMode::Unified => hm.uni_range.clone(),
+        })
+        .collect();
+    let total = match mode {
+        DiffViewMode::SideBySide => rendered.sbs_rows.len(),
+        DiffViewMode::Unified => rendered.uni_rows.len(),
+    };
+    let rows = build_display_rows(total, &hunk_ranges, true, expanded_folds, |_| None);
+    rows.iter().position(|r| matches!(r, DisplayRow::Content(ix) if *ix == target_content_row))
+}
+
+impl CodeWorkbenchView {
+    pub(crate) fn render_git_diff_view(
+        &self,
+        active: &ActiveDiffView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mode = self.git.diff_mode;
+        let collapse_unchanged = self.git.diff_collapse_unchanged;
+        let ignore_ws = self.git.diff_ignore_whitespace;
+        let hunk_count = active
+            .rendered
+            .as_ref()
+            .map(|r| r.hunks.len())
+            .unwrap_or(active.diff.hunks.len());
+        let active_hunk = active.active_hunk.filter(|&i| i < hunk_count);
+        let diff_counter_text = if hunk_count == 0 {
+            "无差异".to_owned()
+        } else if let Some(idx) = active_hunk {
+            format!("{} / {}", idx + 1, hunk_count)
+        } else {
+            format!("{hunk_count} 处")
+        };
+
+        let multi_repo = self.git.repos.len() > 1;
+        let display_path = if multi_repo {
+            format!("{} / {}", active.repo_name, active.rel_path)
+        } else {
+            active.rel_path.clone()
+        };
+        let can_revert_hunk = matches!(
+            active.source,
+            DiffSource::WorkingTree {
+                kind: GitFileKind::Modified | GitFileKind::Added | GitFileKind::Deleted | GitFileKind::Renamed | GitFileKind::Copied
+            }
+        );
+        let is_deleted = matches!(
+            active.source,
+            DiffSource::WorkingTree {
+                kind: GitFileKind::Deleted
+            }
+        );
+        let open_path = self
+            .git
+            .repo_by_root(&active.repo_root)
+            .map(|r| r.host_file_path(&active.rel_path))
+            .unwrap_or_else(|| active.repo_root.join(&active.rel_path));
+        let jump_source_line = active_hunk
+            .and_then(|idx| active.rendered.as_ref()?.hunks.get(idx))
+            .map(|h| h.new_start_line);
+        let rollback_entry = matches!(active.source, DiffSource::WorkingTree { .. })
+            .then(|| self.git.find_change(&active.repo_root, &active.rel_path).cloned())
+            .flatten();
+        let rollback_repo = active.repo_root.clone();
+
+        let left_rev_label = if !active.diff.left_label.is_empty() {
+            active.diff.left_label.clone()
+        } else {
+            match &active.source {
+                DiffSource::WorkingTree { .. } => "HEAD".to_owned(),
+                DiffSource::Stash { stash_ref } => format!("{stash_ref} 基准"),
+                DiffSource::Commit { .. } => "父提交".to_owned(),
+            }
+        };
+        let right_rev_label = if !active.diff.right_label.is_empty() {
+            active.diff.right_label.clone()
+        } else {
+            match &active.source {
+                DiffSource::WorkingTree { .. } => "当前工作区".to_owned(),
+                DiffSource::Stash { stash_ref } => stash_ref.clone(),
+                DiffSource::Commit { short_hash, .. } => short_hash.clone(),
+            }
+        };
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .bg(c(EDITOR_BG))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Row 1: Calm, streamlined Diff Toolbar (transparent inside island_surface, never overflows)
+            .child({
+                let weak_view = cx.entity().downgrade();
+                let rollback_entry_menu = rollback_entry.clone();
+                let rollback_repo_menu = rollback_repo.clone();
+                div()
+                    .h(px(36.0))
+                    .w_full()
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        // Left: Prev/Next Difference + compact monospace counter
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                crate::ui::ghost_pill_trigger("code-diff-prev-hunk", false)
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .justify_center()
+                                    .tooltip(tip("上一处差异 (Shift+F7 / Alt+↑)"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_jump_hunk(-1, cx);
+                                    }))
+                                    .child(icon(IconName::ArrowUp, 14.0).text_color(c(
+                                        if hunk_count > 0 {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        },
+                                    ))),
+                            )
+                            .child(
+                                crate::ui::ghost_pill_trigger("code-diff-next-hunk", false)
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .justify_center()
+                                    .tooltip(tip("下一处差异 (F7 / Alt+↓)"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_jump_hunk(1, cx);
+                                    }))
+                                    .child(icon(IconName::ArrowDown, 14.0).text_color(c(
+                                        if hunk_count > 0 {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        },
+                                    ))),
+                            )
+                            .when(!active.loading && active.error.is_none(), |row| {
+                                row.child(
+                                    div()
+                                        .px_1p5()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(text_caption())
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .whitespace_nowrap()
+                                        .child(diff_counter_text),
+                                )
+                            }),
+                    )
+                    .child(
+                        // Right: +A -D stats + unified compact action capsule + Close
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when(!active.loading && active.error.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(text_caption())
+                                        .child(
+                                            div()
+                                                .text_color(c(ACCENT_GREEN))
+                                                .child(format!("+{}", active.diff.additions)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(c(ACCENT_RED))
+                                                .child(format!("-{}", active.diff.deletions)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                crate::ui::toolbar_group()
+                                    .when(!is_deleted, |g| {
+                                        g.child(
+                                            crate::ui::toolbar_group_item(
+                                                "code-diff-open-source",
+                                                false,
+                                            )
+                                            .w(px(26.0))
+                                            .tooltip(tip("在编辑器中打开源文件并定位到当前差异行"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.git.active_diff = None;
+                                                this.git.diff_mode_override = None;
+                                                this.open_file(
+                                                    open_path.clone(),
+                                                    EditorPane::Primary,
+                                                    jump_source_line.map(|ln| (ln, 1)),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(icon(IconName::FileCode, 14.0)),
+                                        )
+                                        .child(crate::ui::toolbar_group_divider())
+                                    })
+                                    .child(
+                                        Popover::new("code-diff-more-popover")
+                                            .anchor(Anchor::TopRight)
+                                            .appearance(false)
+                                            .trigger(
+                                                Button::new("code-diff-more-btn")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .compact()
+                                                    .w(px(26.0))
+                                                    .h(px(22.0))
+                                                    .tooltip("视图与操作")
+                                                    .child(
+                                                        icon(IconName::Ellipsis, 14.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
+                                            .content(move |_, _window, cx| {
+                                                let pop = cx.entity();
+                                                let v_sbs = weak_view.clone();
+                                                let v_uni = weak_view.clone();
+                                                let v_fold = weak_view.clone();
+                                                let v_ws = weak_view.clone();
+                                                let v_rb = weak_view.clone();
+                                                let pop_sbs = pop.clone();
+                                                let pop_uni = pop.clone();
+                                                let pop_fold = pop.clone();
+                                                let pop_ws = pop.clone();
+                                                let pop_rb = pop;
+                                                let rb_entry = rollback_entry_menu.clone();
+                                                let rb_repo = rollback_repo_menu.clone();
+
+                                                crate::ui::menu_panel()
+                                                    .min_w(px(210.0))
+                                                    .mt_1()
+                                                    .child(crate::ui::menu_section_header(
+                                                        "对比布局",
+                                                        None,
+                                                    ))
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-sbs",
+                                                            mode == DiffViewMode::SideBySide,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_sbs.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_sbs.update(cx, |this, cx| {
+                                                                this.set_diff_view_mode(
+                                                                    DiffViewMode::SideBySide,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Columns2,
+                                                            TEXT_SECONDARY,
+                                                            "并排对比",
+                                                        ))
+                                                        .when(
+                                                            mode == DiffViewMode::SideBySide,
+                                                            |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 14.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-uni",
+                                                            mode == DiffViewMode::Unified,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_uni.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_uni.update(cx, |this, cx| {
+                                                                this.set_diff_view_mode(
+                                                                    DiffViewMode::Unified,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Rows2,
+                                                            TEXT_SECONDARY,
+                                                            "单栏对照",
+                                                        ))
+                                                        .when(
+                                                            mode == DiffViewMode::Unified,
+                                                            |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 14.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(crate::ui::menu_divider())
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-fold",
+                                                            false,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_fold.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_fold.update(cx, |this, cx| {
+                                                                this.toggle_diff_collapse_unchanged(
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::ChevronsDownUp,
+                                                            TEXT_SECONDARY,
+                                                            "仅看变更上下文",
+                                                        ))
+                                                        .when(collapse_unchanged, |d| {
+                                                            d.child(
+                                                                icon(IconName::Check, 14.0)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-ws",
+                                                            false,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_ws.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_ws.update(cx, |this, cx| {
+                                                                this.toggle_diff_ignore_whitespace(
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Space,
+                                                            TEXT_SECONDARY,
+                                                            "忽略空白差异",
+                                                        ))
+                                                        .when(ignore_ws, |d| {
+                                                            d.child(
+                                                                icon(IconName::Check, 14.0)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                        }),
+                                                    )
+                                                    .when_some(rb_entry, |menu, entry| {
+                                                        menu.child(crate::ui::menu_divider()).child(
+                                                            crate::ui::menu_danger_row(
+                                                                "code-diff-menu-rollback",
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop_rb.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                let _ = v_rb.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.git_rollback_entries(
+                                                                            rb_repo.clone(),
+                                                                            vec![entry.clone()],
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            })
+                                                            .child(crate::ui::menu_label(
+                                                                IconName::Undo2,
+                                                                ACCENT_RED,
+                                                                "回滚整个文件改动",
+                                                            )),
+                                                        )
+                                                    })
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                crate::ui::icon_action_trigger("code-diff-close-btn", false)
+                                    .tooltip(tip("关闭 Diff 视图 (Esc)"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_diff_view(cx);
+                                    }))
+                                    .child(icon(IconName::X, 14.0)),
+                            ),
+                    )
+            })
+            // Row 2: IDEA Revision / File Sub-header bar
+            .child(self.render_revision_subbar(
+                mode,
+                &left_rev_label,
+                &right_rev_label,
+                &display_path,
+            ))
+            // Main Diff Canvas
+            .child(if active.loading {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(fs(12.5))
+                    .text_color(c(TEXT_MUTED))
+                    .child("正在加载并解析语法高亮 Diff...")
+                    .into_any_element()
+            } else if let Some(ref err) = active.error {
+                div()
+                    .flex_1()
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(icon(IconName::TriangleAlert, 20.0).text_color(c(ACCENT_AMBER)))
+                    .child(
+                        div()
+                            .text_size(fs(12.5))
+                            .text_color(c(TEXT_SECONDARY))
+                            .child(err.clone()),
+                    )
+                    .into_any_element()
+            } else if active.diff.is_binary {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(fs(12.5))
+                    .text_color(c(TEXT_MUTED))
+                    .child("二进制文件，暂不支持文本 Diff 对比")
+                    .into_any_element()
+            } else if active.diff.is_empty() {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(fs(12.5))
+                    .text_color(c(TEXT_MUTED))
+                    .child("文件内容无文本差异")
+                    .into_any_element()
+            } else if let Some(ref rendered) = active.rendered {
+                match mode {
+                    DiffViewMode::SideBySide => self.render_side_by_side_body(
+                        active,
+                        Arc::clone(rendered),
+                        can_revert_hunk,
+                        collapse_unchanged,
+                        active_hunk,
+                        cx,
+                    ),
+                    DiffViewMode::Unified => self.render_unified_body(
+                        active,
+                        Arc::clone(rendered),
+                        can_revert_hunk,
+                        collapse_unchanged,
+                        active_hunk,
+                        cx,
+                    ),
+                }
+            } else {
+                div().flex_1().into_any_element()
+            })
+    }
+
+    fn render_revision_subbar(
+        &self,
+        mode: DiffViewMode,
+        left_label: &str,
+        right_label: &str,
+        display_path: &str,
+    ) -> AnyElement {
+        match mode {
+            DiffViewMode::SideBySide => div()
+                .h(px(26.0))
+                .w_full()
+                .flex_shrink_0()
+                .bg(c(BG_PANEL))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon(IconName::GitCommitHorizontal, 12.0).text_color(c(TEXT_MUTED)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(fs(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(left_label.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fs(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(display_path.to_owned()),
+                        ),
+                )
+                // Center spine spacer matching `36px + 16px + 36px = 88px`
+                .child(
+                    div()
+                        .w(px(88.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(c(DIFF_SPINE_BG))
+                        .border_x_1()
+                        .border_color(c(BORDER_SUBTLE)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon(IconName::FileDiff, 12.0).text_color(c(ACCENT_BLUE)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(fs(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(right_label.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fs(11.0))
+                                .text_color(c(TEXT_MUTED))
+                                .child(display_path.to_owned()),
+                        ),
+                )
+                // Minimap spacer (`10px`)
+                .child(div().w(px(10.0)).flex_shrink_0())
+                .into_any_element(),
+            DiffViewMode::Unified => div()
+                .h(px(26.0))
+                .w_full()
+                .flex_shrink_0()
+                .bg(c(BG_PANEL))
+                .border_b_1()
+                .border_color(c(BORDER_SUBTLE))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon(IconName::FileDiff, 12.0).text_color(c(ACCENT_BLUE)))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(fs(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(display_path.to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(fs(11.0))
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("{left_label}  →  {right_label}")),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn render_side_by_side_body(
+        &self,
+        active: &ActiveDiffView,
+        rendered: Arc<RenderedDiffData>,
+        can_revert_hunk: bool,
+        collapse_unchanged: bool,
+        active_hunk: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let display_rows = collapse_unchanged.then(|| {
+            let hunk_ranges: Vec<Range<usize>> =
+                rendered.hunks.iter().map(|h| h.sbs_range.clone()).collect();
+            Arc::new(build_display_rows(
+                rendered.sbs_rows.len(),
+                &hunk_ranges,
+                true,
+                &active.expanded_folds,
+                |ix| {
+                    rendered.sbs_rows.get(ix).and_then(|r| {
+                        r.right
+                            .as_ref()
+                            .and_then(|c| c.line_no)
+                            .or_else(|| r.left.as_ref().and_then(|c| c.line_no))
+                    })
+                },
+            ))
+        });
+        let row_count = display_rows
+            .as_ref()
+            .map_or(rendered.sbs_rows.len(), |r| r.len());
+        let rendered_for_list = Arc::clone(&rendered);
+        let minimap = self.render_diff_minimap(
+            &rendered.hunks,
+            rendered.sbs_rows.len(),
+            true,
+            active_hunk,
+            cx,
+        );
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .child(
+                uniform_list(
+                    "code-git-diff-sbs-list",
+                    row_count,
+                    cx.processor(move |_this, range: Range<usize>, _window, cx| {
+                        range
+                            .map(|disp_ix| {
+                                let content_ix = match display_rows.as_deref() {
+                                    Some(rows) => match &rows[disp_ix] {
+                                        DisplayRow::Folded {
+                                            fold_id,
+                                            hidden_count,
+                                            first_line,
+                                            last_line,
+                                        } => {
+                                            return render_folded_row(
+                                                "sbs",
+                                                *fold_id,
+                                                *hidden_count,
+                                                *first_line,
+                                                *last_line,
+                                                cx,
+                                            );
+                                        }
+                                        DisplayRow::Content(ix) => *ix,
+                                    },
+                                    None => disp_ix,
+                                };
+                                let row = &rendered_for_list.sbs_rows[content_ix];
+                                let is_active_hunk =
+                                    row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                                render_idea_sbs_row(
+                                    content_ix,
+                                    row,
+                                    can_revert_hunk,
+                                    is_active_hunk,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&active.sbs_scroll)
+                .flex_1()
+                .h_full(),
+            )
+            .child(minimap)
+            .into_any_element()
+    }
+
+    fn render_unified_body(
+        &self,
+        active: &ActiveDiffView,
+        rendered: Arc<RenderedDiffData>,
+        can_revert_hunk: bool,
+        collapse_unchanged: bool,
+        active_hunk: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let display_rows = collapse_unchanged.then(|| {
+            let hunk_ranges: Vec<Range<usize>> =
+                rendered.hunks.iter().map(|h| h.uni_range.clone()).collect();
+            Arc::new(build_display_rows(
+                rendered.uni_rows.len(),
+                &hunk_ranges,
+                true,
+                &active.expanded_folds,
+                |ix| {
+                    rendered
+                        .uni_rows
+                        .get(ix)
+                        .and_then(|r| r.new_line.or(r.old_line))
+                },
+            ))
+        });
+        let row_count = display_rows
+            .as_ref()
+            .map_or(rendered.uni_rows.len(), |r| r.len());
+        let rendered_for_list = Arc::clone(&rendered);
+        let minimap = self.render_diff_minimap(
+            &rendered.hunks,
+            rendered.uni_rows.len(),
+            false,
+            active_hunk,
+            cx,
+        );
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .child(
+                uniform_list(
+                    "code-git-diff-uni-list",
+                    row_count,
+                    cx.processor(move |_this, range: Range<usize>, _window, cx| {
+                        range
+                            .map(|disp_ix| {
+                                let content_ix = match display_rows.as_deref() {
+                                    Some(rows) => match &rows[disp_ix] {
+                                        DisplayRow::Folded {
+                                            fold_id,
+                                            hidden_count,
+                                            first_line,
+                                            last_line,
+                                        } => {
+                                            return render_folded_row(
+                                                "uni",
+                                                *fold_id,
+                                                *hidden_count,
+                                                *first_line,
+                                                *last_line,
+                                                cx,
+                                            );
+                                        }
+                                        DisplayRow::Content(ix) => *ix,
+                                    },
+                                    None => disp_ix,
+                                };
+                                let row = &rendered_for_list.uni_rows[content_ix];
+                                let is_active_hunk =
+                                    row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                                render_idea_uni_row(
+                                    content_ix,
+                                    row,
+                                    can_revert_hunk,
+                                    is_active_hunk,
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&active.uni_scroll)
+                .flex_1()
+                .h_full(),
+            )
+            .child(minimap)
+            .into_any_element()
+    }
+
+    /// Right-edge proportional Diff Overview Minimap (IDEA signature scrollbar markers).
+    fn render_diff_minimap(
+        &self,
+        hunks: &[RenderedHunkMeta],
+        total_rows: usize,
+        is_sbs: bool,
+        active_hunk: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let total = total_rows.max(1) as f32;
+        div()
+            .w(px(10.0))
+            .h_full()
+            .flex_shrink_0()
+            .relative()
+            .bg(c(BG_PANEL))
+            .border_l_1()
+            .border_color(c(BORDER_SUBTLE))
+            .children(hunks.iter().map(|h| {
+                let range = if is_sbs { &h.sbs_range } else { &h.uni_range };
+                let top_frac = (range.start as f32 / total).clamp(0.0, 0.98);
+                let height_frac = ((range.len().max(1) as f32) / total).clamp(0.008, 1.0 - top_frac);
+                let color = match h.kind {
+                    DiffHunkKind::Modified => DIFF_MOD_ACCENT,
+                    DiffHunkKind::Added => DIFF_ADD_ACCENT,
+                    DiffHunkKind::Deleted => DIFF_DEL_ACCENT,
+                };
+                let is_active = active_hunk == Some(h.id);
+                let hid = h.id;
+                div()
+                    .id(SharedString::from(format!("diff-minimap-hunk-{hid}")))
+                    .absolute()
+                    .left(px(1.0))
+                    .right(px(1.0))
+                    .top(relative(top_frac))
+                    .h(relative(height_frac))
+                    .min_h(px(4.0))
+                    .rounded(px(1.0))
+                    .bg(c(color))
+                    .when(!is_active, |d| d.opacity(0.75))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(1.0))
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(format!(
+                            "跳转到第 {} 处差异",
+                            hid + 1
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.diff_scroll_to_hunk(hid, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+}
+
+fn line_bg_and_gutter(kind: DiffLineKind) -> (u32, u32) {
+    match kind {
+        DiffLineKind::Modified => (DIFF_MOD_LINE_BG, DIFF_MOD_GUTTER_BG),
+        DiffLineKind::Added => (DIFF_ADD_LINE_BG, DIFF_ADD_GUTTER_BG),
+        DiffLineKind::Deleted => (DIFF_DEL_LINE_BG, DIFF_DEL_GUTTER_BG),
+        DiffLineKind::Context | DiffLineKind::Header => (EDITOR_BG, DIFF_SPINE_BG),
+    }
+}
+
+fn hunk_accent_color(kind: DiffHunkKind) -> u32 {
+    match kind {
+        DiffHunkKind::Modified => DIFF_MOD_ACCENT,
+        DiffHunkKind::Added => DIFF_ADD_ACCENT,
+        DiffHunkKind::Deleted => DIFF_DEL_ACCENT,
+    }
+}
+
+/// Renders one IntelliJ IDEA-style Side-by-Side row with the signature center line-number spine:
+/// `[ Left Code ] | [ Left Line# ] [ Center Connector / >> Revert ] [ Right Line# ] | [ Right Code ]`.
+fn render_idea_sbs_row(
+    ix: usize,
+    row: &RenderedSbsRow,
+    can_revert_hunk: bool,
+    is_active_hunk: bool,
+    cx: &mut Context<CodeWorkbenchView>,
+) -> AnyElement {
+    let (left_bg, left_gutter_bg, left_line_no, left_el) = match &row.left {
+        Some(cell) => {
+            let (bg, gbg) = line_bg_and_gutter(cell.kind);
+            let styled = StyledText::new(cell.code.text.clone())
+                .with_highlights(cell.code.highlights.clone());
+            (
+                bg,
+                gbg,
+                cell.line_no.map(|n| n.to_string()).unwrap_or_default(),
+                styled.into_any_element(),
+            )
+        }
+        None => (
+            DIFF_EMPTY_SLOT_BG,
+            DIFF_SPINE_BG,
+            String::new(),
+            div().into_any_element(),
+        ),
+    };
+
+    let (right_bg, right_gutter_bg, right_line_no, right_el) = match &row.right {
+        Some(cell) => {
+            let (bg, gbg) = line_bg_and_gutter(cell.kind);
+            let styled = StyledText::new(cell.code.text.clone())
+                .with_highlights(cell.code.highlights.clone());
+            (
+                bg,
+                gbg,
+                cell.line_no.map(|n| n.to_string()).unwrap_or_default(),
+                styled.into_any_element(),
+            )
+        }
+        None => (
+            DIFF_EMPTY_SLOT_BG,
+            DIFF_SPINE_BG,
+            String::new(),
+            div().into_any_element(),
+        ),
+    };
+
+    let center_accent = row.hunk_kind.map(hunk_accent_color);
+    let show_revert = can_revert_hunk && row.is_hunk_start && row.hunk_id.is_some();
+    let revert_hunk_id = row.hunk_id;
+
+    div()
+        .id(SharedString::from(format!("diff-sbs-row-{ix}")))
+        .w_full()
+        .h(px(DIFF_ROW_HEIGHT))
+        .font_family("JetBrains Mono")
+        .text_size(fs(12.0))
+        .flex()
+        .items_center()
+        // Left code pane
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(c(left_bg))
+                .px_3()
+                .flex()
+                .items_center()
+                .text_color(c(TEXT_PRIMARY))
+                .whitespace_nowrap()
+                .overflow_x_hidden()
+                .child(left_el),
+        )
+        // Center spine: [Left Line# (36px)] [Action/Connector (16px)] [Right Line# (36px)]
+        .child(
+            div()
+                .w(px(88.0))
+                .h_full()
+                .flex_shrink_0()
+                .border_x_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .h_full()
+                        .bg(c(left_gutter_bg))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_size(fs(11.0))
+                        .text_color(c(if is_active_hunk && row.left.is_some() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_MUTED
+                        }))
+                        .child(left_line_no),
+                )
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .h_full()
+                        .bg(c(DIFF_SPINE_BG))
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when_some(center_accent, |strip, accent| {
+                            strip.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(if is_active_hunk { 2.5 } else { 1.5 }))
+                                    .bg(c(accent)),
+                            )
+                        })
+                        .when(show_revert, |strip| {
+                            let hid = revert_hunk_id.unwrap_or(0);
+                            strip.child(
+                                div()
+                                    .id(SharedString::from(format!("diff-sbs-revert-hunk-{hid}")))
+                                    .w(px(14.0))
+                                    .h(px(18.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("撤销此差异块（还原为左侧版本）"))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(fs(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(center_accent.unwrap_or(ACCENT_BLUE)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.diff_revert_hunk(hid, window, cx);
+                                    }))
+                                    .child("»"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .h_full()
+                        .bg(c(right_gutter_bg))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_size(fs(11.0))
+                        .text_color(c(if is_active_hunk && row.right.is_some() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_MUTED
+                        }))
+                        .child(right_line_no),
+                ),
+        )
+        // Right code pane
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(c(right_bg))
+                .px_3()
+                .flex()
+                .items_center()
+                .text_color(c(TEXT_PRIMARY))
+                .whitespace_nowrap()
+                .overflow_x_hidden()
+                .child(right_el),
+        )
+        .into_any_element()
+}
+
+fn render_idea_uni_row(
+    ix: usize,
+    row: &RenderedUniRow,
+    can_revert_hunk: bool,
+    is_active_hunk: bool,
+    cx: &mut Context<CodeWorkbenchView>,
+) -> AnyElement {
+    let (bg, gutter_bg) = line_bg_and_gutter(row.kind);
+    let (sign, sign_color) = match row.kind {
+        DiffLineKind::Added => ("+", DIFF_ADD_ACCENT),
+        DiffLineKind::Deleted => ("-", DIFF_DEL_ACCENT),
+        DiffLineKind::Modified => ("~", DIFF_MOD_ACCENT),
+        DiffLineKind::Context | DiffLineKind::Header => (" ", TEXT_MUTED),
+    };
+    let show_revert = can_revert_hunk && row.is_hunk_start && row.hunk_id.is_some();
+    let styled = StyledText::new(row.code.text.clone()).with_highlights(row.code.highlights.clone());
+
+    div()
+        .id(SharedString::from(format!("diff-uni-row-{ix}")))
+        .w_full()
+        .h(px(DIFF_ROW_HEIGHT))
+        .bg(c(bg))
+        .font_family("JetBrains Mono")
+        .text_size(fs(12.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w(px(44.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(c(gutter_bg))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(fs(11.0))
+                .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
+                .child(row.old_line.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(
+            div()
+                .w(px(44.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(c(gutter_bg))
+                .px_1p5()
+                .border_r_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_end()
+                .text_size(fs(11.0))
+                .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
+                .child(row.new_line.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(
+            div()
+                .w(px(24.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(c(gutter_bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(if show_revert {
+                    let hid = row.hunk_id.unwrap_or(0);
+                    div()
+                        .id(SharedString::from(format!("diff-uni-revert-hunk-{hid}")))
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(BG_HOVER)))
+                        .tooltip(tip("撤销此差异块（还原为旧版本）"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(fs(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(row.hunk_kind.map(hunk_accent_color).unwrap_or(ACCENT_BLUE)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.diff_revert_hunk(hid, window, cx);
+                        }))
+                        .child("»")
+                        .into_any_element()
+                } else {
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(sign_color))
+                        .child(sign)
+                        .into_any_element()
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .text_color(c(TEXT_PRIMARY))
+                .whitespace_nowrap()
+                .overflow_x_hidden()
+                .child(styled),
+        )
+        .into_any_element()
+}
+
+fn render_folded_row(
+    prefix: &'static str,
+    fold_id: usize,
+    hidden_count: usize,
+    first_line: Option<u32>,
+    last_line: Option<u32>,
+    cx: &mut Context<CodeWorkbenchView>,
+) -> AnyElement {
+    let range_hint = match (first_line, last_line) {
+        (Some(a), Some(b)) => format!("第 {a}–{b} 行 · "),
+        _ => String::new(),
+    };
+    div()
+        .id(SharedString::from(format!("diff-{prefix}-fold-{fold_id}")))
+        .w_full()
+        .h(px(DIFF_ROW_HEIGHT))
+        .bg(c(DIFF_FOLD_ROW_BG))
+        .border_y_1()
+        .border_color(c(BORDER_SUBTLE))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(BG_HOVER)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .text_size(fs(11.0))
+        .text_color(c(TEXT_MUTED))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.expand_diff_fold(fold_id, cx);
+        }))
+        .child(icon(IconName::ChevronsUpDown, 11.0).text_color(c(TEXT_MUTED)))
+        .child(format!(
+            "··· {range_hint}折叠了 {hidden_count} 行未改动代码（点击展开）···"
+        ))
+        .into_any_element()
+}
+
+/// Helper to read a `DiffHunk` from the active diff for single-hunk revert.
+pub(crate) fn find_active_hunk(active: &ActiveDiffView, hunk_id: usize) -> Option<DiffHunk> {
+    active.diff.hunks.get(hunk_id).cloned()
+}

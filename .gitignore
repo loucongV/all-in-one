@@ -1,15 +1,21 @@
-# Binaries & release artifacts
-/aio
-/bin/
-/dist/
-*.exe
-*.test
-*.out
-coverage.out
+# Rust build artifacts
+/target/
+**/*.rs.bk
 
-# Local configs / env
+# Dependencies & build artifacts
+node_modules/
+dist/
+/build/
+*.log
+
+# Local configs & env
 .env
 .env.local
+
+# Local runtime DB / scratch
+*.db
+*.db-shm
+*.db-wal
 
 # IDE & OS metadata
 .idea/

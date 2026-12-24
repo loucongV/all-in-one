@@ -1,0 +1,15 @@
+[package]
+name = "aio-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aio-platform.workspace = true
+alacritty_terminal = "0.26"
+anyhow.workspace = true
+portable-pty = "0.9"
+serde.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

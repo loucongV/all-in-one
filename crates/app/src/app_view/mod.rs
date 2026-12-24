@@ -1,0 +1,3074 @@
+mod code_split;
+mod keystrokes;
+mod preview;
+mod prompt_dispatch;
+mod types;
+mod wiki_bridge;
+
+pub use types::{
+    ActiveModal, AtMentionsMemo, CachedReplyMeta, CachedTimelineTextView, DomainTab, InspectorTab,
+    ModalError, ModalErrorField, NewSessionWorkdir, ReplyCacheKey, ResizeTarget, SettingsSection,
+    TimelineListSync, command_text, is_ui_meta_command, parse_preview_target,
+};
+pub(crate) use preview::resolve_attachment_host_path_for_env;
+pub(crate) use types::default_meta_commands;
+use code_split::code_agent_split_bounds;
+use keystrokes::ComposerHistoryState;
+use types::PreviewHighlightProvider;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aio_agent::{AgentKind, AgentReport, NativeSessionSummary};
+use aio_platform::ExecutionEnv;
+use aio_platform::worktree::{ChangedFile, RepoKind};
+use aio_workbench::{
+    BOT_PROJECT_ID, PreviewContent, SessionStatus, SessionViewSnapshot, UiPrefs, VaultEntry,
+    WIKI_PROJECT_ID, WikiAiTaskKind, WorkbenchEvent, WorkbenchService,
+};
+use gpui::{
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, FollowMode, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseMoveEvent,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_base::input::LineDecorationCollection;
+use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
+use gpui_component::{window_corner_radii, window_paddings};
+
+use crate::theme::{
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, IconName, RAIL_WIDTH, RightPaneSize,
+    SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
+};
+use crate::views::agent_stage::PendingContextRef;
+use crate::views::code::{
+    CodeAgentSplitProps, CodeSnippetRef, CodeWorkbenchEvent, CodeWorkbenchView,
+};
+use crate::views::hosts::{Connect, CredentialsChanged, HostsView};
+use crate::views::modals::vault_picker::VaultPickerContext;
+use crate::views::modals::ListSelection;
+use crate::views::shortcuts::ShortcutCategory;
+use crate::views::sql::SqlWorkbenchView;
+use crate::views::terminal::{TerminalEvent, TerminalView};
+use crate::views::vault::{VaultEvent, VaultView};
+use crate::views::workspace_sidebar::{InspectorLayout, RightPanes, Sidebars};
+
+/// Encapsulates all per-slot conversation state shared between the primary Agent stage
+/// (`TimelineSlot::Main`) and the persistent right-side Bot drawer (`TimelineSlot::Bot`).
+pub(crate) struct ConversationSlotState {
+    pub input: Entity<TextareaState>,
+    history: ComposerHistoryState,
+    pub slash_selection: ListSelection,
+    pub pending_images: Vec<String>,
+    pub pending_vault_refs: Vec<VaultEntry>,
+    pub pending_context_refs: Vec<PendingContextRef>,
+    pub at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
+    /// Virtualized variable-height list for the conversation timeline so long-context
+    /// sessions only lay out and paint visible viewport blocks (+ overdraw).
+    pub timeline_list_state: ListState,
+    pub timeline_list_sync: std::cell::RefCell<TimelineListSync>,
+    pub timeline_text_views:
+        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
+}
+
+impl ConversationSlotState {
+    fn new(
+        slot: crate::views::agent_stage::TimelineSlot,
+        placeholder: &'static str,
+        max_rows: usize,
+        track_scroll_to_bottom: bool,
+        window: &mut Window,
+        cx: &mut Context<AioApp>,
+    ) -> (Self, Subscription) {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, max_rows)
+                .submit_on_enter(true)
+                .placeholder(placeholder)
+        });
+        let sub_input = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let s = this.slot_mut(slot);
+                    if !s.history.applying {
+                        s.history.reset();
+                    }
+                    s.slash_selection.reset();
+                    if this.active_at_query_for(slot, cx).is_some() {
+                        this.ensure_at_file_cache_for(slot, cx);
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { shift: false, .. } => match slot {
+                    crate::views::agent_stage::TimelineSlot::Main => {
+                        this.submit_prompt(window, cx);
+                    }
+                    crate::views::agent_stage::TimelineSlot::Bot => {
+                        this.submit_prompt_for(
+                            slot,
+                            aio_workbench::PromptDelivery::QueueIfBusy,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+                _ => {}
+            },
+        );
+
+        let timeline_text_views: std::rc::Rc<
+            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+        // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
+        // short conversations start naturally at the top, long conversations follow the tail
+        // until the user scrolls up, and shrinking/collapsing tail items never clears
+        // `scroll_anchor` back to bottom.
+        let timeline_list_state = ListState::new(0, ListAlignment::Top, px(1200.0));
+        timeline_list_state.set_follow_mode(FollowMode::Tail);
+        let tv_ready = std::rc::Rc::clone(&timeline_text_views);
+        timeline_list_state.set_item_measurement_readiness(move |block_ix, cx| {
+            tv_ready
+                .borrow()
+                .get(&block_ix)
+                .is_none_or(|entry| !entry.state.read(cx).is_parsing())
+        });
+        if track_scroll_to_bottom {
+            let weak_app = cx.entity().downgrade();
+            timeline_list_state.set_scroll_handler(move |ev, _window, cx| {
+                // Never borrow `timeline_list_state` inside `scroll_handler` — GPUI
+                // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
+                let show = !ev.is_following_tail;
+                let _ = weak_app.update(cx, |app, cx| {
+                    if app.timeline_show_scroll_to_bottom != show {
+                        app.timeline_show_scroll_to_bottom = show;
+                        cx.notify();
+                    }
+                });
+            });
+        }
+
+        let state = Self {
+            input,
+            history: ComposerHistoryState::default(),
+            slash_selection: ListSelection::new(),
+            pending_images: Vec::new(),
+            pending_vault_refs: Vec::new(),
+            pending_context_refs: Vec::new(),
+            at_mentions_cache: std::cell::RefCell::new(None),
+            timeline_list_state,
+            timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
+            timeline_text_views,
+        };
+        (state, sub_input)
+    }
+
+    pub fn clear_pending_attachments(&mut self) {
+        self.pending_images.clear();
+        self.pending_vault_refs.clear();
+        self.pending_context_refs.clear();
+    }
+}
+
+pub struct AioApp {
+    pub service: Arc<WorkbenchService>,
+    pub domain: DomainTab,
+    pub code: Entity<CodeWorkbenchView>,
+    pub sql: Entity<SqlWorkbenchView>,
+    pub vault: Entity<VaultView>,
+    pub hosts: Entity<HostsView>,
+    pub terminal: Entity<TerminalView>,
+    pub terminal_prefs: aio_terminal::TerminalSettings,
+    pub theme_mode: aio_workbench::UiThemeMode,
+    pub ui_font_size: Option<u8>,
+    pub last_auto_ui_font_size: Option<u8>,
+    pub settings_section: SettingsSection,
+    pub dock_open: bool,
+    pub dock_height: f32,
+    pub selected_project_id: Option<String>,
+    pub selected_session_id: Option<String>,
+    pub expanded_projects: HashSet<String>,
+
+    pub(crate) main_slot: ConversationSlotState,
+    pub(crate) bot_slot: ConversationSlotState,
+    pub project_path_input: Entity<InputState>,
+    pub project_name_input: Entity<InputState>,
+    pub session_title_input: Entity<InputState>,
+    pub worktree_branch_input: Entity<InputState>,
+    pub worktree_base_ref_input: Entity<InputState>,
+    pub search_input: Entity<InputState>,
+    pub shortcuts_search_input: Entity<InputState>,
+    pub shortcuts_category: ShortcutCategory,
+    pub rename_input: Entity<InputState>,
+    pub feedback_input: Entity<InputState>,
+    pub bot_dock_open: bool,
+    pub bot_session_id: Option<String>,
+    pub attach_target_slot: crate::views::agent_stage::TimelineSlot,
+    pub bot_dock_seen_timeline_len: usize,
+    pub command_busy: HashSet<String>,
+    pub side_parents: HashMap<String, String>,
+    _subscriptions: Vec<Subscription>,
+
+    pub sidebars: Sidebars,
+    pub right_panes: RightPanes,
+    pub show_archived_sessions: bool,
+    pub sidebar_context_menu: Option<crate::views::sidebar::SidebarContextMenu>,
+    pub active_modal: Option<ActiveModal>,
+    pub modal_error: Option<ModalError>,
+    pub new_project_env: ExecutionEnv,
+    pub show_hidden_dirs: bool,
+    pub project_browse_entries: Vec<(String, String, RepoKind)>,
+    pub project_browse_loading: bool,
+    project_browse_seq: u64,
+    pub wsl_distros: Vec<String>,
+    pub new_session_workdir: NewSessionWorkdir,
+    pub worktree_fetch_remote: bool,
+    pub worktree_base_refs: Vec<String>,
+    pub worktree_base_refs_loading: bool,
+    pub worktree_base_collapsed_groups: HashSet<String>,
+    pub worktree_base_ref_width: std::rc::Rc<std::cell::Cell<f32>>,
+    pub worktree_busy_repo: Option<String>,
+    pub multi_wt_status_cache: Option<(String, Option<aio_platform::worktree::MultiWorktreeStatus>)>,
+    multi_wt_status_seq: u64,
+    pub selected_worktree_repos: HashSet<String>,
+    pub delete_worktree_on_remove: bool,
+    pub native_sessions: Vec<NativeSessionSummary>,
+    pub native_loading: bool,
+    pub session_agent: AgentKind,
+    native_query: u64,
+    pub editor: crate::views::settings::AgentEditor,
+    pub onboarding: crate::views::onboarding::OnboardingState,
+    pub onboarding_completed: bool,
+    pub creating_session: bool,
+
+    pub pending_code_refs: Vec<CodeSnippetRef>,
+    pub vault_picker_ctx: VaultPickerContext,
+    pub code_agent_split_open: bool,
+    pub code_split_awaiting_session: bool,
+    pub terminal_ai_open: bool,
+    pub wiki_ai_open: bool,
+    pub wiki_session_id: Option<String>,
+    pub wiki_composer_mode: Option<WikiAiTaskKind>,
+    wiki_root_pref: Option<String>,
+    pub agent_last_project_id: Option<String>,
+    pub agent_last_session_id: Option<String>,
+    pub image_browse_dir: String,
+    pub image_browse_entries: Vec<(String, String, bool)>,
+    image_browse_seq: u64,
+    pub cached_mono_fonts: Vec<(String, String)>,
+    pub at_file_cache: Option<(String, Vec<String>)>,
+    at_file_cache_inflight_cwd: Option<String>,
+    at_file_cache_seq: u64,
+    at_mentions_revision: u64,
+
+    pub expanded_thoughts: HashSet<String>,
+    pub expanded_tools: HashSet<String>,
+    pub expanded_tool_groups: HashSet<String>,
+    /// Draft selections for multi-question interactive choice prompts (`"{session_id}:{idx}"` -> option number per question).
+    pub pending_choice_selections: HashMap<String, Vec<Option<usize>>>,
+    pub timeline_show_scroll_to_bottom: bool,
+    /// Memoizes existence checks for inline image paths referenced inside Markdown replies
+    /// so `render()` does not repeat `stat` syscalls on every paint frame.
+    pub inline_image_exists: std::cell::RefCell<HashMap<String, bool>>,
+    /// Memoizes parsed shell blocks and inline image paths per `(message_id, text_len)`
+    /// so streaming `MessageDelta` updates avoid re-scanning historical replies.
+    pub assistant_reply_cache:
+        std::cell::RefCell<HashMap<ReplyCacheKey, std::rc::Rc<CachedReplyMeta>>>,
+    pub preview_markdown_cache: crate::views::markdown::MarkdownTextViewCache,
+
+    pub inspector_open: bool,
+    pub inspector_seam_hovered: bool,
+    pub resizing: Option<ResizeTarget>,
+    pub inspector_tab: InspectorTab,
+    pub preview: Option<PreviewContent>,
+    pub preview_raw: bool,
+    pub preview_soft_wrap: bool,
+    pub preview_editor: Entity<EditorState>,
+    pub preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>>,
+    _preview_line_decorations: LineDecorationCollection,
+    pub preview_target_range: Option<(u32, u32)>,
+    pub preview_load_seq: u64,
+    pub changed_files: Vec<ChangedFile>,
+    pub banner_message: Option<String>,
+    pub toast_message: Option<String>,
+    pub copied_key: Option<String>,
+}
+
+impl AioApp {
+    pub fn new(
+        service: Arc<WorkbenchService>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let projects = service.list_projects();
+        let prefs = service.load_ui_prefs();
+        let sidebars = Sidebars::from_prefs(&prefs);
+        let terminal = cx.new(|cx| {
+            TerminalView::new(prefs.terminal.clone(), service.clone(), window, cx)
+        });
+        let hosts = cx.new(|cx| HostsView::new(service.clone(), window, cx));
+        let code_db = service.database().clone();
+        let code_rt = service.runtime().clone();
+        let code = cx.new(|cx| CodeWorkbenchView::new(code_db, code_rt, window, cx));
+        let observe_code = cx.observe(&code, |this, _, cx| {
+            if this.domain == DomainTab::Code {
+                cx.notify();
+            }
+        });
+        let sub_code_events = cx.subscribe_in(
+            &code,
+            window,
+            |this, _, ev: &CodeWorkbenchEvent, window, cx| match ev {
+                CodeWorkbenchEvent::ToggleSidebar => {
+                    this.toggle_sidebar(cx);
+                }
+                CodeWorkbenchEvent::EnsureSidebarOpen => {
+                    if !this.sidebars.code_open {
+                        this.sidebars.code_open = true;
+                        this.save_ui_prefs();
+                        cx.notify();
+                    }
+                }
+                CodeWorkbenchEvent::ToggleAgentSplit => {
+                    this.toggle_code_agent_split(window, cx);
+                }
+                CodeWorkbenchEvent::CloseAgentSplit => {
+                    if this.code_agent_split_open {
+                        this.code_agent_split_open = false;
+                        cx.notify();
+                    }
+                }
+                CodeWorkbenchEvent::QuoteCodeToSession {
+                    snippet,
+                    session_id,
+                } => {
+                    this.quote_code_to_session(snippet.clone(), session_id.clone(), window, cx);
+                }
+                CodeWorkbenchEvent::QuoteCodeToNewSession(snippet) => {
+                    this.quote_code_to_new_session(snippet.clone(), window, cx);
+                }
+                CodeWorkbenchEvent::QuoteCodePromptSession(snippet) => {
+                    this.quote_code_prompt_session(snippet.clone(), window, cx);
+                }
+            },
+        );
+        let preview_factory = code.read(cx).preview_highlighter_factory();
+        let vault_highlighter_factory = preview_factory.clone();
+        let preview_highlight_lines: Arc<std::sync::RwLock<Option<(u32, u32)>>> =
+            Arc::new(std::sync::RwLock::new(None));
+        let preview_editor = cx.new(|cx| {
+            let mut st = EditorState::new(window, cx)
+                .line_number(true)
+                .folding(true)
+                .searchable(true)
+                .soft_wrap(true)
+                .indent_guides(true);
+            st.set_highlighter_factory(preview_factory, cx);
+            st.set_readonly(true, cx);
+            st
+        });
+        let preview_line_decorations = preview_editor.update(cx, |st, cx| {
+            st.create_line_decorations_collection(
+                std::rc::Rc::new(PreviewHighlightProvider {
+                    range: Arc::clone(&preview_highlight_lines),
+                }),
+                cx,
+            )
+        });
+        let sql_db = service.database().clone();
+        let sql_rt = service.runtime().clone();
+        let sql_svc = service.clone();
+        let sql = cx.new(|cx| SqlWorkbenchView::new(sql_db, sql_svc, sql_rt, window, cx));
+        let observe_sql = cx.observe(&sql, |this, _, cx| {
+            if this.domain == DomainTab::Sql {
+                cx.notify();
+            }
+        });
+        let vault = cx.new(|cx| {
+            VaultView::new(service.clone(), vault_highlighter_factory, window, cx)
+        });
+        let observe_vault = cx.observe(&vault, |this, _, cx| {
+            if this.domain == DomainTab::Vault
+                || matches!(this.active_modal, Some(ActiveModal::VaultPicker))
+            {
+                cx.notify();
+            }
+        });
+        let sub_vault = cx.subscribe_in(
+            &vault,
+            window,
+            |this, _, ev: &VaultEvent, window, cx| match ev {
+                VaultEvent::FillSecretToTerminal {
+                    entry_id,
+                    submit_enter,
+                } => {
+                    this.fill_vault_secret_to_terminal(entry_id, *submit_enter, window, cx);
+                }
+                VaultEvent::AttachEntryToAgent { entry } => {
+                    this.attach_vault_entry_to_agent((**entry).clone(), window, cx);
+                }
+                VaultEvent::OpenSecretsModal { ref_name } => {
+                    this.open_secrets_modal(ref_name.as_deref(), window, cx);
+                }
+                VaultEvent::CloseSecretsModal => {
+                    this.close_modal(cx);
+                }
+                VaultEvent::TriggerWikiIngest { raw_paths } => {
+                    this.trigger_wiki_ingest(raw_paths.clone(), window, cx);
+                }
+                VaultEvent::ToggleWikiAiPanel => {
+                    this.set_wiki_ai_open(!this.wiki_ai_open, cx);
+                }
+                VaultEvent::WikiRootChanged => {
+                    this.handle_wiki_root_changed(cx);
+                }
+                VaultEvent::Toast(msg) => {
+                    this.show_toast(msg.clone(), cx);
+                }
+            },
+        );
+        let observe_hosts = cx.observe(&hosts, |this, _, cx| {
+            if this.domain == DomainTab::Ssh {
+                cx.notify();
+            }
+        });
+        let sub_hosts =
+            cx.subscribe_in(&hosts, window, |this, _, request: &Connect, window, cx| {
+                this.connect_host(request, window, cx);
+            });
+        let sub_credentials = cx.subscribe(&hosts, |this, _, change: &CredentialsChanged, cx| {
+            this.at_mentions_revision = this.at_mentions_revision.wrapping_add(1);
+            this.terminal.update(cx, |view, _| {
+                view.refresh_ssh_credentials(&change.0);
+                view.refresh_hosts();
+            });
+        });
+        let sub_terminal = cx.subscribe_in(
+            &terminal,
+            window,
+            |this, _, event: &TerminalEvent, window, cx| {
+                this.handle_terminal_event(event, window, cx);
+            },
+        );
+        let right_panes = RightPanes::from_prefs(&prefs);
+        let expanded_projects: HashSet<String> = projects.iter().map(|p| p.id.clone()).collect();
+        let selected_project_id = prefs
+            .selected_project_id
+            .filter(|pid| projects.iter().any(|p| &p.id == pid))
+            .or_else(|| projects.first().map(|p| p.id.clone()));
+        let selected_session_id = prefs
+            .selected_session_id
+            .filter(|sid| {
+                service
+                    .session_snapshot(sid)
+                    .is_some_and(|s| !s.record.archived)
+            })
+            .or_else(|| {
+                selected_project_id
+                    .as_deref()
+                    .and_then(|pid| {
+                        service
+                            .list_sessions(Some(pid))
+                            .into_iter()
+                            .find(|s| !s.archived)
+                    })
+                    .map(|s| s.id)
+            });
+
+        let (main_slot, sub_composer) = ConversationSlotState::new(
+            crate::views::agent_stage::TimelineSlot::Main,
+            "输入任务、/ 命令或 @ 引用主机/数据库/凭据/文件，Enter 发送 · Shift+Enter 换行",
+            7,
+            true,
+            window,
+            cx,
+        );
+        let (bot_slot, sub_bot_dock_input) = ConversationSlotState::new(
+            crate::views::agent_stage::TimelineSlot::Bot,
+            "向 Bot 提问、记待办、查知识库或跨项目派活… (Enter 发送 · Shift+Enter 换行)",
+            6,
+            false,
+            window,
+            cx,
+        );
+        let project_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("/home/user/repo")
+        });
+        let project_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如 all-in-one")
+        });
+        let session_title_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("自动生成")
+        });
+        let worktree_branch_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("feat/auth-refactor")
+        });
+        let worktree_base_ref_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索或输入自定义分支 / Tag...")
+        });
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索会话或快速操作...")
+        });
+        let shortcuts_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索快捷键名称、说明或按键...")
+        });
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
+
+        let sub_project_path = cx.subscribe_in(
+            &project_path_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.modal_error = None;
+                    this.refresh_project_browse_entries(cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_add_project(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_project_name = cx.subscribe_in(
+            &project_name_input,
+            window,
+            |this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.modal_error = None;
+                    cx.notify();
+                }
+            },
+        );
+        let sub_worktree_base_ref = cx.subscribe_in(
+            &worktree_base_ref_input,
+            window,
+            |_this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let sub_search = cx.subscribe_in(
+            &search_input,
+            window,
+            |_this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let sub_shortcuts_search = cx.subscribe_in(
+            &shortcuts_search_input,
+            window,
+            |_this, _state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+
+        let sub_rename = cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.modal_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_active_rename(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let weak_keys = cx.entity().downgrade();
+        let sub_keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            let Some(app) = weak_keys.upgrade() else {
+                return;
+            };
+            let handled = app.update(cx, |this, cx| {
+                this.handle_composer_keystroke(&ev.keystroke, window, cx)
+            });
+            if handled {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+
+        // Discover WSL distros asynchronously for the Add Workspace modal, and on a fresh
+        // workspace check whether any Agent CLI (agy / codex) is installed so we only show
+        // the first-run onboarding guide when neither is present.
+        let svc_wsl = Arc::clone(&service);
+        let needs_onboarding_check = !prefs.onboarding_completed && projects.is_empty();
+        cx.spawn(async move |this, cx| {
+            let rt = svc_wsl.runtime().clone();
+            let distros = rt
+                .spawn(async move { ExecutionEnv::discover_wsl_distros().await })
+                .await
+                .unwrap_or_default();
+            if !distros.is_empty() {
+                let distros_ui = distros.clone();
+                let _ = this.update(cx, |app, cx| {
+                    app.wsl_distros = distros_ui;
+                    app.terminal.update(cx, |view, cx| {
+                        view.profiles.extend(
+                            app.wsl_distros
+                                .iter()
+                                .cloned()
+                                .map(aio_terminal::Shell::Wsl),
+                        );
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+            }
+
+            if needs_onboarding_check {
+                let mut envs_to_probe = vec![ExecutionEnv::Local];
+                for distro in &distros {
+                    envs_to_probe.push(ExecutionEnv::Wsl {
+                        distro: distro.clone(),
+                    });
+                }
+                let mut handles = Vec::new();
+                for env in envs_to_probe {
+                    for kind in AgentKind::ALL {
+                        let e = env.clone();
+                        handles.push(rt.spawn(async move {
+                            let probe = aio_workbench::quick_probe_agent(kind, &e).await;
+                            (e, probe)
+                        }));
+                    }
+                }
+                let mut results = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    if let Ok(item) = handle.await {
+                        results.push(item);
+                    }
+                }
+                let any_installed = results.iter().any(|(_, probe)| probe.installed);
+                let _ = this.update(cx, |app, cx| {
+                    if aio_workbench::should_auto_show_onboarding(
+                        app.onboarding_completed,
+                        !app.service.list_projects().is_empty(),
+                        any_installed,
+                    ) {
+                        for (env, probe) in results {
+                            if env == ExecutionEnv::Local {
+                                app.onboarding.apply_quick_probe(&env, probe);
+                            }
+                        }
+                        app.onboarding.env = ExecutionEnv::Local;
+                        app.onboarding.visible = true;
+                        cx.notify();
+                    } else if any_installed {
+                        // Existing CLI detected: skip onboarding silently and ensure a detected
+                        // CLI is enabled if the default Agy binary is absent.
+                        let agy_installed = results
+                            .iter()
+                            .any(|(_, p)| p.kind == AgentKind::Agy && p.installed);
+                        if !agy_installed
+                            && let Some((_, first_ok)) = results.iter().find(|(_, p)| p.installed)
+                        {
+                            let mut s = app.service.agent_settings();
+                            if let Some(cfg) = s.agents.get_mut(&first_ok.kind) {
+                                cfg.enabled = true;
+                            }
+                            s.default = first_ok.kind;
+                            let _ = app.service.save_agent_settings(s);
+                        }
+                        app.onboarding_completed = true;
+                        app.save_ui_prefs();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+
+        let mut rx = service.subscribe();
+        cx.spawn_in(window, async move |this, cx| {
+            let apply_ev = |ev: WorkbenchEvent,
+                                vault_changed: &mut bool,
+                                sessions_changed: &mut bool,
+                                updated_sessions: &mut HashSet<String>,
+                                auto_switched: &mut Vec<(String, AgentKind, usize, bool)>| {
+                match ev {
+                    WorkbenchEvent::SessionUpdated { session_id } => {
+                        updated_sessions.insert(session_id);
+                    }
+                    WorkbenchEvent::SessionsChanged => {
+                        *sessions_changed = true;
+                    }
+                    WorkbenchEvent::AgentAutoSwitched {
+                        session_id,
+                        to,
+                        inherited_turns,
+                        fallback,
+                    } => {
+                        *sessions_changed = true;
+                        updated_sessions.insert(session_id.clone());
+                        auto_switched.push((session_id, to, inherited_turns, fallback));
+                    }
+                    WorkbenchEvent::VaultChanged => {
+                        *vault_changed = true;
+                    }
+                    _ => {}
+                }
+            };
+
+            loop {
+                let mut vault_changed = false;
+                let mut sessions_changed = false;
+                let mut updated_sessions: HashSet<String> = HashSet::new();
+                let mut auto_switched: Vec<(String, AgentKind, usize, bool)> = Vec::new();
+                let mut closed = false;
+
+                // Block with zero CPU wakeups when idle until at least one workbench event arrives.
+                match rx.recv().await {
+                    Ok(ev) => apply_ev(
+                        ev,
+                        &mut vault_changed,
+                        &mut sessions_changed,
+                        &mut updated_sessions,
+                        &mut auto_switched,
+                    ),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        sessions_changed = true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+                // Drain any already-queued events immediately so single actions have 0ms latency.
+                loop {
+                    match rx.try_recv() {
+                        Ok(ev) => apply_ev(
+                            ev,
+                            &mut vault_changed,
+                            &mut sessions_changed,
+                            &mut updated_sessions,
+                            &mut auto_switched,
+                        ),
+                        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                            sessions_changed = true;
+                        }
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if vault_changed || sessions_changed {
+                        app.at_mentions_revision = app.at_mentions_revision.wrapping_add(1);
+                    }
+                    if vault_changed {
+                        app.vault.update(cx, |v, cx| v.reload(cx));
+                    }
+                    for (sid, to, inherited, fallback) in auto_switched {
+                        app.connect_session(sid.clone(), cx);
+                        if app.selected_session_id.as_deref() == Some(sid.as_str()) {
+                            app.refresh_current_agent(false);
+                            let msg = if fallback {
+                                format!(
+                                    "交接摘要未完成，已自动降级切换至 {}（继承 {inherited} 轮）",
+                                    to.name()
+                                )
+                            } else {
+                                format!(
+                                    "交接摘要已完成，已自动切换至 {}（继承 {inherited} 轮）",
+                                    to.name()
+                                )
+                            };
+                            app.show_toast(msg, cx);
+                        }
+                    }
+                    let active_updated = app
+                        .selected_session_id
+                        .as_deref()
+                        .is_some_and(|sid| updated_sessions.contains(sid));
+                    let wiki_settled = updated_sessions.iter().any(|sid| {
+                        app.service.session_record(sid).is_some_and(|r| {
+                            r.project_id == WIKI_PROJECT_ID && r.status == SessionStatus::Idle
+                        })
+                    });
+                    if wiki_settled {
+                        app.vault.update(cx, |v, cx| v.reload_wiki(cx));
+                    }
+                    if active_updated {
+                        // Only refresh `git status` and sync open Code buffers when the turn
+                        // settles to Idle, never on every streaming token chunk.
+                        if app
+                            .selected_session_id
+                            .as_deref()
+                            .and_then(|sid| app.service.session_status(sid))
+                            == Some(SessionStatus::Idle)
+                        {
+                            app.refresh_changed_files(cx);
+                            app.code.update(cx, |view, cx| {
+                                view.sync_open_buffers_from_disk(window, cx);
+                                view.sync_project_index_changes();
+                            });
+                        }
+                    }
+                    if app.bot_dock_open {
+                        app.sync_bot_dock_seen();
+                    }
+                    if app.bot_session_id.is_none()
+                        && let Some(rec) = app
+                            .service
+                            .list_sessions(Some(BOT_PROJECT_ID))
+                            .into_iter()
+                            .find(|s| !s.archived)
+                    {
+                        app.bot_session_id = Some(rec.id);
+                    }
+                    cx.notify();
+                });
+                if closed {
+                    break;
+                }
+                // Pace rapid streaming bursts to <=50 FPS; once quiet, the next `rx.recv().await`
+                // sleeps indefinitely with zero background wakeups.
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+        })
+        .detach();
+
+        let saved_wiki_ai_open = prefs.wiki_ai_open.unwrap_or(true);
+        let saved_wiki_root_pref = prefs.wiki_root.clone();
+        let initial_wiki_session_id = service
+            .list_sessions(Some(WIKI_PROJECT_ID))
+            .into_iter()
+            .find(|s| !s.archived)
+            .map(|s| s.id);
+        let initial_bot_session_id = service
+            .list_sessions(Some(BOT_PROJECT_ID))
+            .into_iter()
+            .find(|s| !s.archived)
+            .map(|s| s.id);
+        let initial_bot_seen_len = initial_bot_session_id
+            .as_deref()
+            .and_then(|sid| service.session_snapshot(sid))
+            .map(|s| s.timeline.len())
+            .unwrap_or(0);
+        let initial_agent_project_id = selected_project_id.clone();
+        let initial_agent_session_id = selected_session_id.clone();
+        let session_agent = service.agent_settings().default;
+        let mut app = Self {
+            editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
+            onboarding: crate::views::onboarding::OnboardingState::default(),
+            onboarding_completed: prefs.onboarding_completed,
+            session_agent,
+            creating_session: false,
+            native_query: 0,
+            service,
+            domain: DomainTab::Agent,
+            code,
+            sql,
+            vault,
+            terminal,
+            hosts,
+            terminal_prefs: prefs.terminal,
+            theme_mode: prefs.theme_mode,
+            ui_font_size: prefs.ui_font_size,
+            last_auto_ui_font_size: None,
+            settings_section: SettingsSection::Agent,
+            dock_open: false,
+            dock_height: 278.,
+            selected_project_id,
+            selected_session_id,
+            expanded_projects,
+            main_slot,
+            bot_slot,
+            project_path_input,
+            project_name_input,
+            session_title_input,
+            worktree_branch_input,
+            worktree_base_ref_input,
+            search_input,
+            shortcuts_search_input,
+            shortcuts_category: ShortcutCategory::All,
+            rename_input,
+            feedback_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
+            bot_dock_open: false,
+            bot_session_id: initial_bot_session_id,
+            attach_target_slot: crate::views::agent_stage::TimelineSlot::Main,
+            bot_dock_seen_timeline_len: initial_bot_seen_len,
+            command_busy: HashSet::new(),
+            side_parents: prefs.side_parents,
+            _subscriptions: vec![
+                observe_code,
+                sub_code_events,
+                observe_sql,
+                observe_vault,
+                sub_vault,
+                observe_hosts,
+                sub_hosts,
+                sub_credentials,
+                sub_terminal,
+                sub_composer,
+                sub_project_path,
+                sub_project_name,
+                sub_worktree_base_ref,
+                sub_search,
+                sub_shortcuts_search,
+                sub_rename,
+                sub_bot_dock_input,
+                sub_keys,
+            ],
+            sidebars,
+            right_panes,
+            show_archived_sessions: false,
+            sidebar_context_menu: None,
+            active_modal: None,
+            modal_error: None,
+            new_project_env: ExecutionEnv::Local,
+            show_hidden_dirs: false,
+            project_browse_entries: Vec::new(),
+            project_browse_loading: false,
+            project_browse_seq: 0,
+            wsl_distros: Vec::new(),
+            new_session_workdir: NewSessionWorkdir::ProjectRoot,
+            worktree_fetch_remote: false,
+            worktree_base_refs: Vec::new(),
+            worktree_base_refs_loading: false,
+            worktree_base_collapsed_groups: HashSet::new(),
+            worktree_base_ref_width: std::rc::Rc::new(std::cell::Cell::new(0.0_f32)),
+            worktree_busy_repo: None,
+            multi_wt_status_cache: None,
+            multi_wt_status_seq: 0,
+            selected_worktree_repos: HashSet::new(),
+            delete_worktree_on_remove: false,
+            native_sessions: Vec::new(),
+            native_loading: false,
+            pending_code_refs: Vec::new(),
+            vault_picker_ctx: VaultPickerContext::General,
+            code_agent_split_open: false,
+            code_split_awaiting_session: false,
+            terminal_ai_open: false,
+            wiki_ai_open: saved_wiki_ai_open,
+            wiki_session_id: initial_wiki_session_id,
+            wiki_composer_mode: None,
+            wiki_root_pref: saved_wiki_root_pref,
+            agent_last_project_id: initial_agent_project_id,
+            agent_last_session_id: initial_agent_session_id,
+            image_browse_dir: dirs::home_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string()),
+            image_browse_entries: Vec::new(),
+            image_browse_seq: 0,
+            cached_mono_fonts: crate::views::terminal::collect_mono_fonts(cx),
+            at_file_cache: None,
+            at_file_cache_inflight_cwd: None,
+            at_file_cache_seq: 0,
+            at_mentions_revision: 0,
+            expanded_thoughts: HashSet::new(),
+            expanded_tools: HashSet::new(),
+            expanded_tool_groups: HashSet::new(),
+            pending_choice_selections: HashMap::new(),
+            timeline_show_scroll_to_bottom: false,
+            inline_image_exists: std::cell::RefCell::new(HashMap::new()),
+            assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
+            preview_markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
+            inspector_open: false,
+            inspector_seam_hovered: false,
+            resizing: None,
+            inspector_tab: InspectorTab::Changes,
+            preview: None,
+            preview_raw: false,
+            preview_soft_wrap: true,
+            preview_editor,
+            preview_highlight_lines,
+            _preview_line_decorations: preview_line_decorations,
+            preview_target_range: None,
+            preview_load_seq: 0,
+            changed_files: Vec::new(),
+            banner_message: None,
+            toast_message: None,
+            copied_key: None,
+        };
+
+        app.refresh_current_agent(false);
+        if let Some(sid) = app.selected_session_id.clone() {
+            app.main_slot.timeline_list_state.scroll_to_end();
+            app.connect_session(sid, cx);
+            app.refresh_changed_files(cx);
+            app.refresh_multi_worktree_status(cx);
+        }
+        app
+    }
+
+    pub(crate) fn slot(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ConversationSlotState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.main_slot,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_slot,
+        }
+    }
+
+    pub(crate) fn slot_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ConversationSlotState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.main_slot,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_slot,
+        }
+    }
+
+    pub(crate) fn timeline_list_state_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ListState {
+        &self.slot(slot).timeline_list_state
+    }
+
+    pub(crate) fn timeline_list_sync_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::cell::RefCell<TimelineListSync> {
+        &self.slot(slot).timeline_list_sync
+    }
+
+    pub(crate) fn timeline_text_views_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>> {
+        &self.slot(slot).timeline_text_views
+    }
+
+    pub(crate) fn composer_input_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &Entity<TextareaState> {
+        &self.slot(slot).input
+    }
+
+    pub(crate) fn pending_images_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[String] {
+        &self.slot(slot).pending_images
+    }
+
+    pub(crate) fn pending_images_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<String> {
+        &mut self.slot_mut(slot).pending_images
+    }
+
+    pub(crate) fn pending_code_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[CodeSnippetRef] {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.pending_code_refs,
+            crate::views::agent_stage::TimelineSlot::Bot => &[],
+        }
+    }
+
+    pub(crate) fn pending_vault_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[VaultEntry] {
+        &self.slot(slot).pending_vault_refs
+    }
+
+    pub(crate) fn pending_vault_refs_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<VaultEntry> {
+        &mut self.slot_mut(slot).pending_vault_refs
+    }
+
+    pub(crate) fn pending_context_refs_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &[PendingContextRef] {
+        &self.slot(slot).pending_context_refs
+    }
+
+    pub(crate) fn pending_context_refs_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut Vec<PendingContextRef> {
+        &mut self.slot_mut(slot).pending_context_refs
+    }
+
+    fn composer_history_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ComposerHistoryState {
+        &self.slot(slot).history
+    }
+
+    fn composer_history_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ComposerHistoryState {
+        &mut self.slot_mut(slot).history
+    }
+
+    pub(crate) fn slash_selection_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ListSelection {
+        &self.slot(slot).slash_selection
+    }
+
+    pub(crate) fn slash_selection_for_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ListSelection {
+        &mut self.slot_mut(slot).slash_selection
+    }
+
+    pub(super) fn at_mentions_cache_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &std::cell::RefCell<Option<AtMentionsMemo>> {
+        &self.slot(slot).at_mentions_cache
+    }
+
+    pub(crate) fn session_id_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> Option<String> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.selected_session_id.clone(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                self.active_bot_session_snapshot().map(|s| s.record.id)
+            }
+        }
+    }
+
+    pub(crate) fn project_id_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> Option<String> {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.selected_project_id.clone(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                Some(aio_workbench::BOT_PROJECT_ID.to_owned())
+            }
+        }
+    }
+
+    pub(crate) fn scope_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> (AgentKind, Option<String>) {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_scope(),
+            crate::views::agent_stage::TimelineSlot::Bot => {
+                let kind = self
+                    .active_bot_session_snapshot()
+                    .map(|s| s.record.agent_kind)
+                    .unwrap_or_else(|| self.service.agent_settings().default);
+                (kind, Some(aio_workbench::BOT_PROJECT_ID.to_owned()))
+            }
+        }
+    }
+
+    pub(crate) fn env_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> ExecutionEnv {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_project_env(),
+            crate::views::agent_stage::TimelineSlot::Bot => self
+                .service
+                .get_project(aio_workbench::BOT_PROJECT_ID)
+                .map(|p| p.env)
+                .unwrap_or(ExecutionEnv::Local),
+        }
+    }
+
+    pub fn current_scope(&self) -> (AgentKind, Option<String>) {
+        if let Some((kind, project)) = self
+            .selected_session_id
+            .as_deref()
+            .and_then(|sid| self.service.session_agent(sid))
+        {
+            return (kind, Some(project));
+        }
+        (
+            self.service.agent_settings().default,
+            self.selected_project_id.clone(),
+        )
+    }
+
+    pub fn current_report(&self) -> AgentReport {
+        let (kind, project) = self.current_scope();
+        self.service.agent_report(kind, project.as_deref())
+    }
+
+    pub fn refresh_current_agent(&self, force: bool) {
+        let (kind, project) = self.current_scope();
+        self.service.refresh_agent(kind, project, force);
+    }
+
+    pub fn current_project_env(&self) -> ExecutionEnv {
+        self.current_scope()
+            .1
+            .as_deref()
+            .and_then(|pid| self.service.get_project(pid))
+            .map(|p| p.env)
+            .unwrap_or(ExecutionEnv::Local)
+    }
+
+    pub fn current_snapshot(&self) -> Option<SessionViewSnapshot> {
+        self.selected_session_id
+            .as_deref()
+            .and_then(|sid| self.service.session_snapshot(sid))
+    }
+
+    pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.editor.close_picker();
+        self.active_modal = None;
+        self.modal_error = None;
+        cx.notify();
+    }
+
+    pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::CommandPalette);
+        self.search_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_shortcuts_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, Some(ActiveModal::Shortcuts)) {
+            self.close_modal(cx);
+            return;
+        }
+        self.modal_error = None;
+        self.shortcuts_category = ShortcutCategory::All;
+        self.active_modal = Some(ActiveModal::Shortcuts);
+        self.shortcuts_search_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_usage_modal(&mut self, cx: &mut Context<Self>) {
+        self.open_usage_modal_for(crate::views::agent_stage::TimelineSlot::Main, cx);
+    }
+
+    pub(crate) fn open_usage_modal_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let (kind, project_id) = self.scope_for(slot);
+        self.service
+            .refresh_quota_for_scope(kind, project_id.as_deref(), false);
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::Usage { slot });
+        cx.notify();
+    }
+
+    pub fn open_mcp_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.refresh_current_agent(true);
+        self.active_modal = Some(ActiveModal::Mcp);
+        cx.notify();
+    }
+
+    pub(crate) fn open_attach_image_modal_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_target_slot = slot;
+        let snap = match slot {
+            crate::views::agent_stage::TimelineSlot::Main => self.current_snapshot(),
+            crate::views::agent_stage::TimelineSlot::Bot => self.active_bot_session_snapshot(),
+        };
+        let project = snap
+            .as_ref()
+            .and_then(|s| self.service.get_project(&s.record.project_id))
+            .or_else(|| {
+                self.project_id_for(slot)
+                    .as_deref()
+                    .and_then(|pid| self.service.get_project(pid))
+            });
+        let raw_start = snap
+            .map(|s| s.record.cwd)
+            .or_else(|| project.as_ref().map(|p| p.root_path.clone()));
+        let start = raw_start
+            .map(|dir| {
+                project
+                    .as_ref()
+                    .map(|p| p.env.to_host_path(&dir).to_string_lossy().into_owned())
+                    .unwrap_or(dir)
+            })
+            .or_else(|| dirs::home_dir().map(|d| d.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "/".to_string());
+        self.image_browse_dir = start;
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::AttachImage);
+        self.refresh_image_browse_entries(cx);
+        cx.notify();
+    }
+
+    /// Resolves a stored image/attachment path to a host `PathBuf` without filesystem syscalls,
+    /// safe to call during every render frame.
+    pub fn resolve_attachment_host_path(&self, raw_path: &str) -> PathBuf {
+        resolve_attachment_host_path_for_env(&self.current_project_env(), raw_path)
+    }
+
+    pub(crate) fn resolve_attachment_host_path_for(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        raw_path: &str,
+    ) -> PathBuf {
+        resolve_attachment_host_path_for_env(&self.env_for(slot), raw_path)
+    }
+
+    pub fn open_image_preview(&mut self, path: String, cx: &mut Context<Self>) {
+        let host_path = self.resolve_attachment_host_path(&path);
+        let title = host_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "图片预览".to_owned());
+        self.active_modal = Some(ActiveModal::ImagePreview {
+            host_path,
+            title,
+            display_path: path,
+            zoom_percent: 100,
+        });
+        cx.notify();
+    }
+
+    pub fn adjust_image_preview_zoom(&mut self, delta: i16, reset: bool, cx: &mut Context<Self>) {
+        if let Some(ActiveModal::ImagePreview { zoom_percent, .. }) = self.active_modal.as_mut() {
+            if reset {
+                *zoom_percent = 100;
+            } else {
+                let next = (*zoom_percent as i16 + delta).clamp(50, 300) as u16;
+                *zoom_percent = next;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn refresh_image_browse_entries(&mut self, cx: &mut Context<Self>) {
+        self.image_browse_seq = self.image_browse_seq.wrapping_add(1);
+        let seq = self.image_browse_seq;
+        let dir = self.image_browse_dir.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let entries = runtime
+                .spawn_blocking(move || crate::views::dir_browser::list_dirs_and_images(&dir))
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.image_browse_seq == seq {
+                    app.image_browse_entries = entries;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_project_browse_entries(&mut self, cx: &mut Context<Self>) {
+        self.project_browse_seq = self.project_browse_seq.wrapping_add(1);
+        let seq = self.project_browse_seq;
+        let env = self.new_project_env.clone();
+        let dir = self.project_path_input.read(cx).value().to_string();
+        let include_hidden = self.show_hidden_dirs;
+        self.project_browse_loading = true;
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let entries = runtime
+                .spawn_blocking(move || {
+                    crate::views::dir_browser::list_subdirectories(&env, &dir, include_hidden)
+                        .into_iter()
+                        .map(|d| (d.name, d.env_path, d.repo_kind))
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                if app.project_browse_seq == seq {
+                    app.project_browse_entries = entries;
+                    app.project_browse_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_rename_project_modal(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .service
+            .get_project(&project_id)
+            .map(|p| p.name)
+            .unwrap_or_default();
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::RenameProject { project_id });
+        self.rename_input.update(cx, |st, cx| {
+            st.set_value(current, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_rename_session_modal(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| s.record.title)
+            .unwrap_or_default();
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::RenameSession { session_id });
+        self.rename_input.update(cx, |st, cx| {
+            st.set_value(current, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn open_confirm_delete_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::ConfirmDeleteProject { project_id });
+        cx.notify();
+    }
+
+    pub fn open_confirm_delete_session(
+        &mut self,
+        session_id: String,
+        has_worktree: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal_error = None;
+        self.delete_worktree_on_remove = false;
+        self.active_modal = Some(ActiveModal::ConfirmDeleteSession {
+            session_id,
+            has_worktree,
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_active_rename(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.rename_input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::RenameValue,
+                message: "名称不能为空".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        let res = match self.active_modal.clone() {
+            Some(ActiveModal::RenameProject { project_id }) => {
+                self.service.rename_project(&project_id, value).map(|_| ())
+            }
+            Some(ActiveModal::RenameSession { session_id }) => {
+                self.service.rename_session(&session_id, value).map(|_| ())
+            }
+            _ => return,
+        };
+        match res {
+            Ok(()) => {
+                self.active_modal = None;
+                self.modal_error = None;
+            }
+            Err(err) => {
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::RenameValue,
+                    message: err.to_string(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_pin_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let next = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| !s.record.pinned)
+            .unwrap_or(true);
+        if let Err(err) = self.service.set_session_pinned(&session_id, next) {
+            self.banner_message = Some(format!("置顶操作失败: {err}"));
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_archive_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let next = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| !s.record.archived)
+            .unwrap_or(true);
+        self.run_command(session_id, aio_workbench::SessionCommand::Archive(next), cx);
+    }
+
+    pub fn export_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        match self.service.export_session_markdown(&session_id) {
+            Ok(path) => {
+                let p_str = path.to_string_lossy().into_owned();
+                cx.write_to_clipboard(ClipboardItem::new_string(p_str.clone()));
+                self.show_toast(format!("已导出 Markdown（路径已复制）: {p_str}"), cx);
+            }
+            Err(err) => {
+                self.banner_message = Some(format!("导出 Markdown 失败: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn copy_text_with_feedback(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        toast: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let key_s = key.into();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied_key = Some(key_s.clone());
+        if let Some(msg) = toast {
+            self.show_toast(msg, cx);
+        } else {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.copied_key.as_deref() == Some(&key_s) {
+                    app.copied_key = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let text = msg.into();
+        self.toast_message = Some(text.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(3))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast_message.as_deref() == Some(&text) {
+                    app.toast_message = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn attach_image_path(&mut self, path: String, cx: &mut Context<Self>) {
+        let slot = self.attach_target_slot;
+        let imgs = self.pending_images_for_mut(slot);
+        if !imgs.contains(&path) {
+            imgs.push(path);
+        }
+        self.active_modal = None;
+        self.show_toast("已添加图片附件", cx);
+    }
+
+    pub(crate) fn remove_pending_image_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let imgs = self.pending_images_for_mut(slot);
+        if idx < imgs.len() {
+            imgs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn remove_pending_code_ref(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.pending_code_refs.len() {
+            self.pending_code_refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub fn clear_pending_code_refs(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_code_refs.is_empty() {
+            self.pending_code_refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn remove_pending_vault_ref_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_vault_refs_for_mut(slot);
+        if idx < refs.len() {
+            refs.remove(idx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_pending_vault_refs_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let refs = self.pending_vault_refs_for_mut(slot);
+        if !refs.is_empty() {
+            refs.clear();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn paste_clipboard_image_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(img) = entry {
+                let raw_bytes = img.bytes().to_vec();
+                let seq_hint = self.pending_images_for(slot).len();
+                let runtime = self.service.runtime().clone();
+                // Offload BMP/TIFF -> PNG transcoding & disk write so large 4K Windows
+                // clipboard screenshots never block the UI thread on Ctrl+V.
+                cx.spawn(async move |this, cx| {
+                    let result = runtime
+                        .spawn_blocking(move || -> anyhow::Result<String> {
+                            let (bytes, mime) =
+                                aio_workbench::normalize_image_payload(raw_bytes, "clipboard")?;
+                            let ext = match mime {
+                                "image/jpeg" => "jpg",
+                                "image/webp" => "webp",
+                                "image/gif" => "gif",
+                                _ => "png",
+                            };
+                            let dir = aio_platform::env::clipboard_temp_dir();
+                            std::fs::create_dir_all(&dir)?;
+                            let ts = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0);
+                            let file = dir.join(format!("paste-{ts}-{seq_hint}.{ext}"));
+                            std::fs::write(&file, &bytes)?;
+                            Ok(file.to_string_lossy().into_owned())
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match result {
+                        Ok(Ok(path)) => {
+                            app.pending_images_for_mut(slot).push(path);
+                            app.show_toast("已粘贴剪贴板图片", cx);
+                        }
+                        Ok(Err(err)) => {
+                            app.show_toast(format!("粘贴图片失败: {err}"), cx);
+                        }
+                        Err(err) => {
+                            app.show_toast(format!("粘贴图片任务异常: {err}"), cx);
+                        }
+                    });
+                })
+                .detach();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn open_add_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected_proj = self
+            .selected_project_id
+            .as_deref()
+            .and_then(|pid| self.service.get_project(pid));
+        let env = selected_proj
+            .as_ref()
+            .map(|p| p.env.clone())
+            .unwrap_or(ExecutionEnv::Local);
+        let start_dir = selected_proj
+            .as_ref()
+            .and_then(|p| env.parent_directory(&p.root_path))
+            .unwrap_or_else(|| {
+                if env.is_wsl() {
+                    "/home".to_string()
+                } else {
+                    dirs::home_dir()
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "/".to_string())
+                }
+            });
+
+        self.modal_error = None;
+        self.new_project_env = env;
+        self.active_modal = Some(ActiveModal::AddProject);
+        self.project_path_input.update(cx, |st, cx| {
+            st.set_value(start_dir, window, cx);
+        });
+        self.project_name_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.refresh_project_browse_entries(cx);
+        cx.notify();
+    }
+
+    pub fn select_new_project_env(
+        &mut self,
+        env: ExecutionEnv,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.new_project_env == env {
+            return;
+        }
+        self.new_project_env = env.clone();
+        self.modal_error = None;
+        let fallback = crate::views::dir_browser::initial_env_browse_dir(&env);
+        self.set_browse_dir(fallback, window, cx);
+        if env.is_wsl() {
+            self.browse_home_dir(window, cx);
+        }
+    }
+
+    pub fn set_browse_dir(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        self.project_path_input.update(cx, |st, cx| {
+            st.set_value(path, window, cx);
+        });
+        self.refresh_project_browse_entries(cx);
+        cx.notify();
+    }
+
+    pub fn browse_home_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let env = self.new_project_env.clone();
+        if !env.is_wsl() {
+            let home = dirs::home_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "/".to_string());
+            self.set_browse_dir(home, window, cx);
+            return;
+        }
+        let runtime = self.service.runtime().clone();
+        let target_env = env.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let home = runtime
+                .spawn(async move { target_env.home_directory().await })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_else(|| "/home".to_string());
+            let _ = this.update_in(cx, |view, window, cx| {
+                if view.new_project_env == env {
+                    view.set_browse_dir(home, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn browse_parent_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.project_path_input.read(cx).value().to_string();
+        let fallback = if self.new_project_env.is_wsl() {
+            "/".to_string()
+        } else {
+            cur.trim().to_string()
+        };
+        let parent = self
+            .new_project_env
+            .parent_directory(cur.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback);
+        self.set_browse_dir(parent, window, cx);
+    }
+
+    pub fn open_new_session_modal(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_project_id = Some(project_id.clone());
+        self.expanded_projects.insert(project_id.clone());
+        self.modal_error = None;
+        self.selected_worktree_repos.clear();
+        if matches!(self.new_session_workdir, NewSessionWorkdir::ReuseWorktree { .. }) {
+            self.new_session_workdir = NewSessionWorkdir::CreateWorktree;
+        }
+        self.worktree_fetch_remote = false;
+        self.worktree_base_refs.clear();
+        self.worktree_base_collapsed_groups.clear();
+        self.session_agent = self.service.agent_settings().default;
+        for kind in self.service.agent_settings().enabled() {
+            self.service
+                .refresh_agent(kind, Some(project_id.clone()), false);
+        }
+        let pid_refs = project_id.clone();
+        self.active_modal = Some(ActiveModal::NewSession { project_id });
+        self.session_title_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.worktree_branch_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.worktree_base_ref_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        self.refresh_worktree_base_refs(pid_refs, cx);
+        cx.notify();
+    }
+
+    pub fn refresh_worktree_base_refs(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let selected: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
+        self.worktree_base_refs_loading = true;
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let pid = project_id.clone();
+            let refs = rt
+                .spawn(async move { svc.list_worktree_base_refs(&pid, selected).await })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_base_refs_loading = false;
+                if matches!(&app.active_modal, Some(ActiveModal::NewSession { project_id: cur }) if cur == &project_id) {
+                    app.worktree_base_refs = refs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn switch_active_session_agent(
+        &mut self,
+        target: AgentKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            return;
+        };
+        match self.service.request_switch_session_agent(&sid, target) {
+            Ok(aio_workbench::SwitchAgentOutcome::Switched { inherited_turns }) => {
+                self.refresh_current_agent(false);
+                self.connect_session(sid, cx);
+                self.focus_composer(window, cx);
+                let msg = if inherited_turns > 0 {
+                    format!(
+                        "已切换至 {}（下条消息自动继承前序 {inherited_turns} 轮上下文）",
+                        target.name()
+                    )
+                } else {
+                    format!("已切换至 {}", target.name())
+                };
+                self.show_toast(msg, cx);
+                cx.notify();
+            }
+            Ok(aio_workbench::SwitchAgentOutcome::SummarizingBeforeSwitch { from, to, .. }) => {
+                self.scroll_timeline_to_bottom(cx);
+                self.show_toast(
+                    format!("正在由 {} 自动生成交接摘要，完成后切换至 {}…", from.name(), to.name()),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("切换 Agent 失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn promote_worktree_repo(
+        &mut self,
+        session_id: String,
+        repo_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_busy_repo.is_some() {
+            return;
+        }
+        let fetch_remote = self.worktree_fetch_remote;
+        self.worktree_busy_repo = Some(repo_name.clone());
+        let svc = Arc::clone(&self.service);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid = session_id.clone();
+            let rname = repo_name.clone();
+            let res = rt
+                .spawn(async move {
+                    svc.promote_session_worktree_repo(&sid, &rname, None, fetch_remote)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_busy_repo = None;
+                match res {
+                    Ok(Ok(status)) => {
+                        app.multi_wt_status_cache = Some((session_id, Some(status)));
+                        app.show_toast(
+                            format!("已将子仓库「{repo_name}」纳入当前 Worktree 隔离"),
+                            cx,
+                        );
+                        app.refresh_changed_files(cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.show_toast(format!("纳入子仓库失败：{err}"), cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(format!("纳入子仓库异常：{err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn demote_worktree_repo(
+        &mut self,
+        session_id: String,
+        repo_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_busy_repo.is_some() {
+            return;
+        }
+        self.worktree_busy_repo = Some(repo_name.clone());
+        let svc = Arc::clone(&self.service);
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid = session_id.clone();
+            let rname = repo_name.clone();
+            let res = rt
+                .spawn(async move { svc.demote_session_worktree_repo(&sid, &rname).await })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.worktree_busy_repo = None;
+                match res {
+                    Ok(Ok(status)) => {
+                        app.multi_wt_status_cache = Some((session_id, Some(status)));
+                        app.show_toast(
+                            format!("已将子仓库「{repo_name}」移回只读软链"),
+                            cx,
+                        );
+                        app.refresh_changed_files(cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.show_toast(format!("{err}"), cx);
+                    }
+                    Err(err) => {
+                        app.show_toast(format!("移除子仓库隔离异常：{err}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_new_session_modal_for_current(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = self.selected_project_id.clone() {
+            self.open_new_session_modal(pid, window, cx);
+        } else {
+            self.open_add_project_modal(window, cx);
+        }
+    }
+
+    pub fn open_import_native_modal(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.selected_project_id = Some(project_id.clone());
+        self.expanded_projects.insert(project_id.clone());
+        self.modal_error = None;
+        self.active_modal = Some(ActiveModal::ImportNative {
+            project_id: project_id.clone(),
+        });
+        self.session_agent = self.service.agent_settings().default;
+        self.query_history(project_id, cx);
+    }
+
+    pub fn query_history(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.modal_error = None;
+        let kind = self.session_agent;
+        self.native_query += 1;
+        let query = self.native_query;
+        self.native_loading = true;
+        self.native_sessions.clear();
+        cx.notify();
+
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let res = rt
+                .spawn(async move { svc.list_native_sessions(&project_id, kind).await })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if query != app.native_query
+                    || !matches!(app.active_modal, Some(ActiveModal::ImportNative { .. }))
+                {
+                    return;
+                }
+                app.native_loading = false;
+                match res {
+                    Ok(Ok(list)) => app.native_sessions = list,
+                    Ok(Err(err)) => {
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("读取历史对话失败: {err}"),
+                        });
+                    }
+                    Err(err) => {
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("读取历史对话异常: {err}"),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.project_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectName,
+                message: "请输入项目名称".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        let path = self.project_path_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectPath,
+                message: "请选择或输入项目目录".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        if matches!(self.new_project_env, ExecutionEnv::Local) && !Path::new(&path).is_dir() {
+            self.modal_error = Some(ModalError {
+                field: ModalErrorField::ProjectPath,
+                message: "目录不存在或不是有效文件夹".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+
+        match self
+            .service
+            .add_project(name, path, self.new_project_env.clone())
+        {
+            Ok(proj) => {
+                self.selected_project_id = Some(proj.id.clone());
+                self.expanded_projects.insert(proj.id);
+                self.active_modal = None;
+                self.modal_error = None;
+                self.project_name_input.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+            }
+            Err(err) => {
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::General,
+                    message: format!("添加项目失败: {err}"),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_create_session(
+        &mut self,
+        project_id: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title_raw = self.session_title_input.read(cx).value().trim().to_string();
+        let branch_raw = self
+            .worktree_branch_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let base_ref_raw = self
+            .worktree_base_ref_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let title = if title_raw.is_empty() {
+            None
+        } else {
+            Some(title_raw)
+        };
+        let branch = if branch_raw.is_empty() {
+            None
+        } else {
+            Some(branch_raw)
+        };
+        let mut selected_repos: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
+        selected_repos.sort();
+
+        let workdir_spec = match &self.new_session_workdir {
+            NewSessionWorkdir::ProjectRoot => aio_workbench::SessionWorkdirSpec::ProjectRoot,
+            NewSessionWorkdir::ReuseWorktree { cwd, branch } => {
+                aio_workbench::SessionWorkdirSpec::ReuseWorktree {
+                    cwd: cwd.clone(),
+                    branch: branch.clone(),
+                }
+            }
+            NewSessionWorkdir::CreateWorktree => {
+                if matches!(
+                    self.service.project_repo_kind(&project_id),
+                    aio_platform::worktree::RepoKind::MultiRepo(_)
+                ) && selected_repos.is_empty()
+                {
+                    self.modal_error = Some(ModalError {
+                        field: ModalErrorField::WorktreeRepos,
+                        message: "请至少勾选一个子仓库".to_string(),
+                    });
+                    cx.notify();
+                    return;
+                }
+                aio_workbench::SessionWorkdirSpec::CreateWorktree {
+                    branch_name: branch,
+                    selected_repos,
+                    options: aio_platform::worktree::WorktreeCreateOptions {
+                        base_ref: (!base_ref_raw.is_empty()).then_some(base_ref_raw),
+                        fetch_remote: self.worktree_fetch_remote,
+                        reuse_worktree: None,
+                    },
+                }
+            }
+        };
+
+        let svc = Arc::clone(&self.service);
+        self.modal_error = None;
+        if self.creating_session {
+            return;
+        }
+        self.creating_session = true;
+        cx.notify();
+        let kind = self.session_agent;
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let pid_inner = project_id.clone();
+            let handle = rt.spawn(async move {
+                let rec = svc
+                    .create_session_in_workdir(&pid_inner, kind, title, workdir_spec)
+                    .await?;
+                let sid = rec.id.clone();
+                let svc_conn = Arc::clone(&svc);
+                svc.runtime().spawn(async move {
+                    let _ = svc_conn.ensure_connected(&sid).await;
+                });
+                Ok::<_, anyhow::Error>(rec)
+            });
+            let outcome = handle.await;
+            let _ = this.update(cx, |app, _| app.creating_session = false);
+            match outcome {
+                Ok(Ok(rec)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.active_modal = None;
+                        app.modal_error = None;
+                        if !app.is_agent_split_open_in_current_domain() {
+                            app.domain = DomainTab::Agent;
+                        }
+                        app.selected_project_id = Some(project_id);
+                        app.dock_open = false;
+                        app.set_selected_session_id(Some(rec.id), cx);
+                        app.code_split_awaiting_session = false;
+                        app.refresh_current_agent(false);
+                        app.save_ui_prefs();
+                        app.refresh_changed_files(cx);
+                        cx.notify();
+                    });
+                }
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("创建会话失败: {err}"),
+                        });
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.modal_error = Some(ModalError {
+                            field: ModalErrorField::General,
+                            message: format!("创建会话任务异常: {err}"),
+                        });
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_native_session(
+        &mut self,
+        project_id: &str,
+        item: NativeSessionSummary,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .service
+            .import_native_session(project_id, self.session_agent, item)
+        {
+            Ok(rec) => {
+                self.active_modal = None;
+                self.modal_error = None;
+                if !self.is_agent_split_open_in_current_domain() {
+                    self.domain = DomainTab::Agent;
+                }
+                self.selected_project_id = Some(project_id.to_string());
+                self.expanded_projects.insert(project_id.to_string());
+                self.select_session(rec.id, cx);
+            }
+            Err(err) => {
+                self.modal_error = Some(ModalError {
+                    field: ModalErrorField::General,
+                    message: format!("导入历史对话失败: {err}"),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn delete_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        if let Err(err) = self.service.delete_project(&project_id) {
+            self.banner_message = Some(format!("移除工作空间失败: {err}"));
+        } else {
+            self.expanded_projects.remove(&project_id);
+            if self.selected_project_id.as_deref() == Some(&project_id) {
+                self.dock_open = false;
+                self.selected_project_id = self
+                    .service
+                    .list_projects()
+                    .into_iter()
+                    .next()
+                    .map(|p| p.id);
+                let next_sid = self
+                    .selected_project_id
+                    .as_deref()
+                    .and_then(|pid| self.service.list_sessions(Some(pid)).into_iter().next())
+                    .map(|s| s.id);
+                self.set_selected_session_id(next_sid, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn save_ui_prefs(&self) {
+        let (saved_project_id, saved_session_id) = if self.domain == DomainTab::Vault
+            || self.selected_project_id.as_deref() == Some(WIKI_PROJECT_ID)
+        {
+            (
+                self.agent_last_project_id.clone(),
+                self.agent_last_session_id.clone(),
+            )
+        } else {
+            (
+                self.selected_project_id.clone(),
+                self.selected_session_id.clone(),
+            )
+        };
+        self.service.spawn_save_ui_prefs(UiPrefs {
+            terminal: self.terminal_prefs.clone(),
+            side_parents: self.side_parents.clone(),
+            sidebar_open: Some(self.sidebars.agent_open),
+            settings_sidebar_open: Some(self.sidebars.settings_open),
+            ssh_sidebar_open: Some(self.sidebars.ssh_open),
+            code_sidebar_open: Some(self.sidebars.code_open),
+            sql_sidebar_open: Some(self.sidebars.sql_open),
+            vault_sidebar_open: Some(self.sidebars.vault_open),
+            wiki_root: self.wiki_root_pref.clone(),
+            wiki_ai_open: Some(self.wiki_ai_open),
+            sidebar_width: Some(self.sidebars.width),
+            inspector_width: Some(self.right_panes.preview),
+            code_agent_split_width: Some(self.right_panes.conversation),
+            right_compact_width: Some(self.right_panes.compact),
+            right_conversation_width: Some(self.right_panes.conversation),
+            right_preview_width: Some(self.right_panes.preview),
+            bot_dock_width: Some(self.right_panes.bot_dock),
+            theme_mode: self.theme_mode,
+            ui_font_size: self.ui_font_size,
+            selected_project_id: saved_project_id,
+            selected_session_id: saved_session_id,
+            onboarding_completed: self.onboarding_completed,
+        });
+    }
+
+    pub fn set_theme_mode(&mut self, mode: aio_workbench::UiThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode == mode && crate::theme::active_theme_mode() == mode {
+            return;
+        }
+        self.theme_mode = mode;
+        crate::theme::apply_theme_mode(mode, cx);
+        let applied = self.effective_ui_font_size(cx);
+        crate::theme::apply_ui_font_size(applied, cx);
+        self.save_ui_prefs();
+        self.code.update(cx, |view, cx| {
+            view.reload_active_diff(cx);
+            cx.notify();
+        });
+        let label = match mode {
+            aio_workbench::UiThemeMode::Dark => "深色主题 · Graphite Dark",
+            aio_workbench::UiThemeMode::Light => "亮色主题 · Pure Light",
+        };
+        self.show_toast(label, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_theme_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.theme_mode {
+            aio_workbench::UiThemeMode::Dark => aio_workbench::UiThemeMode::Light,
+            aio_workbench::UiThemeMode::Light => aio_workbench::UiThemeMode::Dark,
+        };
+        self.set_theme_mode(next, cx);
+    }
+
+    pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {
+        self.ui_font_size
+            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX))
+            .or(self.last_auto_ui_font_size)
+            .unwrap_or_else(|| {
+                cx.primary_display()
+                    .map(|d| {
+                        crate::theme::recommended_ui_font_size(f32::from(d.bounds().size.width))
+                    })
+                    .unwrap_or(crate::theme::UI_FONT_SIZE_DEFAULT)
+            })
+    }
+
+    pub fn set_ui_font_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
+        self.ui_font_size = size
+            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX));
+        if self.ui_font_size.is_none() {
+            self.last_auto_ui_font_size = None;
+        }
+        let applied = self.effective_ui_font_size(cx);
+        crate::theme::apply_ui_font_size(applied, cx);
+        self.save_ui_prefs();
+        let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
+            .round() as u32;
+        if self.ui_font_size.is_none() {
+            self.show_toast(format!("已恢复分辨率自适应字号 · {applied}px ({pct}%)"), cx);
+        } else {
+            self.show_toast(format!("界面字号 · {applied}px ({pct}%)"), cx);
+        }
+    }
+
+    pub fn step_ui_font_size(&mut self, delta: i8, cx: &mut Context<Self>) {
+        let cur = self.effective_ui_font_size(cx) as i16;
+        let next = (cur + i16::from(delta)).clamp(
+            i16::from(crate::theme::UI_FONT_SIZE_MIN),
+            i16::from(crate::theme::UI_FONT_SIZE_MAX),
+        ) as u8;
+        self.set_ui_font_size(Some(next), cx);
+    }
+
+    pub fn scroll_timeline_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.scroll_timeline_to_bottom_for(crate::views::agent_stage::TimelineSlot::Main, cx);
+    }
+
+    pub(crate) fn scroll_timeline_to_bottom_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        cx: &mut Context<Self>,
+    ) {
+        let list_state = self.timeline_list_state_for(slot);
+        list_state.set_follow_mode(FollowMode::Tail);
+        list_state.scroll_to_end();
+        if slot == crate::views::agent_stage::TimelineSlot::Main {
+            self.timeline_show_scroll_to_bottom = false;
+        }
+        cx.notify();
+    }
+
+    /// Whether the current non-Agent domain currently displays an embedded right-side AI split.
+    pub(crate) fn is_agent_split_open_in_current_domain(&self) -> bool {
+        (self.domain == DomainTab::Code && self.code_agent_split_open)
+            || (self.domain == DomainTab::Terminal && self.terminal_ai_open)
+            || (self.domain == DomainTab::Vault && self.wiki_ai_open)
+    }
+
+    /// Single source of truth for toggling Terminal's right-side AI split and syncing its toolbar state.
+    pub(crate) fn set_terminal_ai_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.terminal_ai_open = open;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(open, cx);
+        });
+    }
+
+    /// Single source of truth for updating the active session ID and keeping child views synchronized.
+    pub(crate) fn set_selected_session_id(&mut self, sid: Option<String>, cx: &mut Context<Self>) {
+        self.selected_session_id = sid.clone();
+        self.terminal.update(cx, |view, _| {
+            view.set_active_session_id(sid);
+        });
+    }
+
+    pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
+        let changed = self.selected_session_id.as_ref() != Some(&sid);
+        if changed {
+            self.dock_open = false;
+        }
+        self.set_selected_session_id(Some(sid.clone()), cx);
+        self.code_split_awaiting_session = false;
+        if let Some(snap) = self.service.session_snapshot(&sid) {
+            self.selected_project_id = Some(snap.record.project_id);
+        }
+        if changed {
+            self.scroll_timeline_to_bottom(cx);
+        }
+        self.save_ui_prefs();
+        self.refresh_current_agent(false);
+        self.connect_session(sid, cx);
+        self.refresh_changed_files(cx);
+        self.refresh_multi_worktree_status(cx);
+        cx.notify();
+    }
+
+    /// Asynchronously refreshes multi-repo worktree status off the GPUI render thread so
+    /// `render_active_session` never performs disk/WSL `stat` syscalls per frame.
+    pub fn refresh_multi_worktree_status(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            self.multi_wt_status_cache = None;
+            return;
+        };
+        let is_wt = self
+            .service
+            .session_record(&sid)
+            .is_some_and(|r| r.worktree_branch.is_some());
+        if !is_wt {
+            self.multi_wt_status_cache = None;
+            return;
+        }
+        self.multi_wt_status_seq = self.multi_wt_status_seq.wrapping_add(1);
+        let seq = self.multi_wt_status_seq;
+        let svc = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let sid_query = sid.clone();
+            let status = rt
+                .spawn_blocking(move || svc.inspect_session_multi_worktree(&sid_query))
+                .await
+                .ok()
+                .flatten();
+            let _ = this.update(cx, |app, cx| {
+                if app.multi_wt_status_seq == seq
+                    && app.selected_session_id.as_deref() == Some(sid.as_str())
+                {
+                    app.multi_wt_status_cache = Some((sid, status));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
+        self.inspector_open = true;
+        self.inspector_tab = tab;
+        if tab == InspectorTab::Changes {
+            self.refresh_changed_files(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn connect_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let svc = Arc::clone(&self.service);
+        self.service.runtime().spawn(async move {
+            let _ = svc.ensure_connected(&session_id).await;
+        });
+        cx.notify();
+    }
+
+    pub fn delete_session(&mut self, sid: String, has_wt: bool, cx: &mut Context<Self>) {
+        let svc = Arc::clone(&self.service);
+        if self.selected_session_id.as_deref() == Some(&sid) {
+            self.dock_open = false;
+            self.set_selected_session_id(None, cx);
+        }
+        cx.spawn(async move |this, cx| {
+            let rt = svc.runtime().clone();
+            let _ = rt
+                .spawn(async move { svc.remove_session(&sid, has_wt).await })
+                .await;
+            let _ = this.update(cx, |_app, cx| cx.notify());
+        })
+        .detach();
+    }
+}
+
+impl Render for AioApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.ui_font_size.is_none() {
+            let viewport_w = f32::from(window.viewport_size().width);
+            let ref_w = if viewport_w > 100.0 {
+                viewport_w
+            } else {
+                window
+                    .display(cx)
+                    .or_else(|| cx.primary_display())
+                    .map(|d| f32::from(d.bounds().size.width))
+                    .unwrap_or(1440.0)
+            };
+            let auto_size = crate::theme::recommended_ui_font_size(ref_w);
+            if self.last_auto_ui_font_size != Some(auto_size) {
+                self.last_auto_ui_font_size = Some(auto_size);
+                crate::theme::apply_ui_font_size(auto_size, cx);
+                window.set_rem_size(px(f32::from(auto_size)));
+            }
+        }
+        let radii = window_corner_radii(window, cx);
+        // Note: `gpui_component::Root` already wraps the window in `window_border()`
+        // outside `TextSelectionLayer`. Adding a second `window_border()` inside `AioApp`
+        // swallows bubble-phase `MouseMoveEvent`s before `TextSelectionLayer` receives them,
+        // breaking drag-selection across all `TextView`s.
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .bg(c(crate::theme::BG_CHROME))
+            .text_color(c(TEXT_PRIMARY))
+            .flex()
+            .flex_col()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                let Some(target) = this.resizing else {
+                    return;
+                };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = None;
+                    this.save_ui_prefs();
+                    cx.notify();
+                    return;
+                }
+                let paddings = window_paddings(window);
+                let left_pad = f32::from(paddings.left);
+                let right_pad = f32::from(paddings.right);
+                let win_w = f32::from(window.viewport_size().width);
+                let full_workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
+                let bot_dock_reserved = if this.bot_dock_open {
+                    let (b_min, b_max) =
+                        RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                    this.right_panes.bot_dock.clamp(b_min, b_max)
+                } else {
+                    0.0
+                };
+                let workspace_width = (full_workspace_width - bot_dock_reserved).max(320.0);
+                let domain_right_edge = win_w - right_pad - bot_dock_reserved;
+                let mx = f32::from(ev.position.x);
+                match target {
+                    ResizeTarget::Terminal => {
+                        let height = f32::from(window.viewport_size().height);
+                        this.dock_height = (height - f32::from(ev.position.y) - 8.0)
+                            .clamp(162., (height - 290.).max(162.));
+                    }
+                    ResizeTarget::Sidebar => {
+                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH)
+                            .round()
+                            .clamp(SIDEBAR_MIN_WIDTH, Sidebars::max_width(workspace_width));
+                    }
+                    ResizeTarget::Inspector => {
+                        let sidebar = this.sidebar_layout(workspace_width);
+                        let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
+                        let tier = RightPanes::tier_for_domain(this.domain);
+                        let (min_w, max_w) = tier.bounds_for_stage(stage_width);
+                        this.right_panes
+                            .set_width(tier, (domain_right_edge - mx).round().clamp(min_w, max_w));
+                    }
+                    ResizeTarget::CodeAgentSplit => {
+                        let (min_w, max_w) = code_agent_split_bounds(workspace_width);
+                        this.right_panes.conversation = (domain_right_edge - mx)
+                            .round()
+                            .clamp(min_w, max_w);
+                    }
+                    ResizeTarget::BotDock => {
+                        let (min_w, max_w) =
+                            RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                        this.right_panes.bot_dock = (win_w - right_pad - mx)
+                            .round()
+                            .clamp(min_w, max_w);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing.is_some() {
+                        this.resizing = None;
+                        this.save_ui_prefs();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.onboarding.visible {
+                    if ev.keystroke.key == "f11" {
+                        window.toggle_fullscreen();
+                    }
+                    return;
+                }
+                if this.active_modal.is_none() && this.domain == DomainTab::Agent
+                    && ev.keystroke.modifiers.control && ev.keystroke.key == "`"
+                {
+                    this.toggle_terminal_dock(window, cx);
+                } else if ev.keystroke.key == "f11" {
+                    window.toggle_fullscreen();
+                } else if ev.keystroke.key == "k"
+                    && (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                    && !(this.domain == DomainTab::Code && this.code.read(cx).has_overlay())
+                    && !(this.domain == DomainTab::Sql && this.sql.read(cx).has_overlay())
+                {
+                    this.open_command_palette(window, cx);
+                } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
+                    this.close_modal(cx);
+                } else if ev.keystroke.key == "escape"
+                    && this
+                        .main_slot
+                        .input
+                        .read(cx)
+                        .value()
+                        .trim_start()
+                        .starts_with('/')
+                {
+                    this.main_slot.input.update(cx, |st, cx| {
+                        st.set_value("", window, cx);
+                    });
+                    cx.notify();
+                }
+            }))
+            .child(self.render_titlebar(window, cx))
+            .when(self.onboarding.visible, |d| {
+                d.child(self.render_onboarding_view(window, cx))
+            })
+            .when(!self.onboarding.visible, |d| {
+                d.child({
+                        let seam_w = 10.0;
+                        let paddings = window_paddings(window);
+                        let full_workspace_width = f32::from(
+                            window.viewport_size().width - paddings.left - paddings.right,
+                        ) - RAIL_WIDTH;
+                        let (bot_min, bot_max) =
+                            RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                        let bot_dock_w = self.right_panes.bot_dock.clamp(bot_min, bot_max);
+                        let workspace_width = if self.bot_dock_open {
+                            (full_workspace_width - bot_dock_w).max(320.0)
+                        } else {
+                            full_workspace_width
+                        };
+                        let (code_split_min, code_split_max) =
+                            code_agent_split_bounds(workspace_width);
+                        let code_split_w = self
+                            .right_panes
+                            .conversation
+                            .clamp(code_split_min, code_split_max);
+                        let sidebar_workspace_width =
+                            if self.domain == DomainTab::Code && self.code_agent_split_open {
+                                (workspace_width - code_split_w - 4.0).max(320.0)
+                            } else {
+                                workspace_width
+                            };
+                        let sidebar = self.sidebar_layout(sidebar_workspace_width);
+                        let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
+                        let inspector_tier = RightPanes::tier_for_domain(self.domain);
+                        let inspector = InspectorLayout::new(
+                            inspector_tier,
+                            stage_width,
+                            self.right_panes.width(inspector_tier),
+                            self.resizing == Some(ResizeTarget::Inspector),
+                        );
+                        let show_right_seam = !inspector.overlay && match self.domain {
+                            DomainTab::Agent => self.inspector_open,
+                            DomainTab::Ssh => self.hosts.read(cx).can_resize_details(cx),
+                            DomainTab::Vault => self.wiki_ai_open,
+                            _ => false,
+                        };
+                        let show_vault_right_expand = self.domain == DomainTab::Vault
+                            && self.active_modal.is_none()
+                            && self.resizing.is_none()
+                            && !self.wiki_ai_open;
+                        let right_seam_r = inspector.width - seam_w / 2.0;
+                        let show_right_btn =
+                            self.inspector_seam_hovered && self.resizing.is_none();
+
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .flex()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .child(self.render_activity_rail(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .child(match self.domain {
+                                        DomainTab::Agent => div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pb_2()
+                                            .flex()
+                                            .when_some(sidebar, |d, layout| {
+                                                d.child(self.render_sidebar(layout, cx))
+                                            })
+                                            .child(
+                                                crate::ui::island_surface()
+                                                    .flex_row()
+                                                    .child(self.agent_with_terminal(window, cx))
+                                                    .when(self.inspector_open, |d| {
+                                                        d.child(self.render_inspector(inspector, cx))
+                                                    }),
+                                            )
+                                            .into_any_element(),
+                                        DomainTab::Code => {
+                                            let agent_split_open = self.code_agent_split_open;
+                                            let agent_running = self.is_active_session_running();
+                                            let weak_app_for_sessions = cx.entity().downgrade();
+                                            let session_loader: crate::views::agent_stage::QuoteSessionLoader =
+                                                std::rc::Rc::new(move |cx| {
+                                                    weak_app_for_sessions
+                                                        .upgrade()
+                                                        .map(|app| {
+                                                            app.read(cx)
+                                                                .build_code_agent_session_options(
+                                                                    cx,
+                                                                )
+                                                        })
+                                                        .unwrap_or_default()
+                                                });
+                                            let split_pane = agent_split_open.then(|| {
+                                                div()
+                                                    .h_full()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .overflow_hidden()
+                                                    .child(self.render_code_agent_split_handle(cx))
+                                                    .child(self.render_code_agent_split_pane(
+                                                        code_split_w,
+                                                        cx,
+                                                    ))
+                                                    .into_any_element()
+                                            });
+                                            self.code.update(cx, |view, cx| {
+                                                view.render_workbench(
+                                                    sidebar,
+                                                    CodeAgentSplitProps {
+                                                        is_open: agent_split_open,
+                                                        is_running: agent_running,
+                                                        split_width: code_split_w,
+                                                        session_loader,
+                                                        split_pane,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                )
+                                                .into_any_element()
+                                            })
+                                        }
+                                        DomainTab::Terminal => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pb_2()
+                                            .flex()
+                                            .child(
+                                                crate::ui::island_surface()
+                                                    .flex_row()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .h_full()
+                                                            .overflow_hidden()
+                                                            .child(self.terminal.clone()),
+                                                    )
+                                                    .when(self.terminal_ai_open, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .h_full()
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .overflow_hidden()
+                                                                .child(
+                                                                    self.render_code_agent_split_handle(
+                                                                        cx,
+                                                                    ),
+                                                                )
+                                                                .child(
+                                                                    self.render_terminal_agent_split_pane(
+                                                                        code_split_w,
+                                                                        cx,
+                                                                    ),
+                                                                ),
+                                                        )
+                                                    }),
+                                            )
+                                            .into_any_element(),
+                                        DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
+                                            view.render_library(sidebar, inspector, workspace_width, window, cx)
+                                                .into_any_element()
+                                        }),
+                                        DomainTab::Sql => self.sql.update(cx, |view, cx| {
+                                            view.render_workbench(sidebar, window, cx)
+                                                .into_any_element()
+                                        }),
+                                        DomainTab::Vault => {
+                                            let ai_split_pane = self.wiki_ai_open.then(|| {
+                                                self.render_wiki_agent_split_pane(inspector, cx)
+                                                    .into_any_element()
+                                            });
+                                            self.vault.update(cx, |view, cx| {
+                                                view.render_workspace(
+                                                    sidebar,
+                                                    ai_split_pane,
+                                                    window,
+                                                    cx,
+                                                )
+                                                .into_any_element()
+                                            })
+                                        }
+                                        DomainTab::Settings => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pb_2()
+                                            .flex()
+                                            .child(self.render_settings_view(sidebar, cx))
+                                            .into_any_element(),
+                                    }),
+                            )
+                            .when(self.can_toggle_sidebar(cx), |d| {
+                                d.child(self.render_sidebar_seam(sidebar, cx))
+                            })
+                            .when(show_right_seam, |d| {
+                                d.child(
+                                    // Unified right seam centered on the inspector's left divider line
+                                    div()
+                                        .id("inspector-seam-trigger")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom(px(if self.domain == DomainTab::Ssh {
+                                            crate::theme::STATUSBAR_HEIGHT
+                                        } else {
+                                            0.
+                                        }))
+                                        .right(px(right_seam_r))
+                                        .w(px(seam_w))
+                                        .cursor_col_resize()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.resizing = Some(ResizeTarget::Inspector);
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_hover(cx.listener(|this, hovered, _, cx| {
+                                            if this.inspector_seam_hovered != *hovered {
+                                                this.inspector_seam_hovered = *hovered;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .when(show_right_btn, |inner| {
+                                            inner.child(
+                                                div()
+                                                    .id("inspector-seam-close-btn")
+                                                    .flex_shrink_0()
+                                                    .w(px(18.0))
+                                                    .h(px(36.0))
+                                                    .rounded_md()
+                                                    .bg(c(BG_CARD))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_STRONG))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .border_color(c(ACCENT_BLUE))
+                                                    })
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .tooltip(tip("收起右侧面板"))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        match this.domain {
+                                                            DomainTab::Ssh => {
+                                                                this.hosts.update(cx, |view, cx| {
+                                                                    view.close_details(cx)
+                                                                });
+                                                            }
+                                                            DomainTab::Vault => {
+                                                                this.set_wiki_ai_open(false, cx);
+                                                            }
+                                                            _ => {
+                                                                this.inspector_open = false;
+                                                            }
+                                                        }
+                                                        this.inspector_seam_hovered = false;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::ChevronRight, 13.0)
+                                                            .text_color(c(TEXT_PRIMARY)),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when(show_vault_right_expand, |d| {
+                                d.child(
+                                    div()
+                                        .id("vault-right-seam-expand")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .w(px(22.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .id("vault-right-seam-expand-btn")
+                                                .flex_shrink_0()
+                                                .w(px(18.0))
+                                                .h(px(36.0))
+                                                .rounded_md()
+                                                .bg(c(BG_CARD))
+                                                .border_1()
+                                                .border_color(c(BORDER_STRONG))
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER))
+                                                        .border_color(c(ACCENT_BLUE))
+                                                })
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .tooltip(tip("展开 AI 知识库管理员"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_wiki_ai_open(true, cx);
+                                                }))
+                                                .child(
+                                                    icon(IconName::ChevronLeft, 13.0)
+                                                        .text_color(c(TEXT_PRIMARY)),
+                                                ),
+                                        ),
+                                )
+                            })
+                            )
+                            .when(self.bot_dock_open, |d| {
+                                d.child(self.render_bot_dock(bot_dock_w, cx))
+                            })
+                    })
+            .when_some(self.toast_message.clone(), |d, msg| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(18.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(460.0))
+                                .px_3()
+                                .py_1p5()
+                                .rounded(px(crate::theme::RADIUS_LG))
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .shadow(crate::ui::popover_shadow())
+                                .text_size(crate::theme::text_caption())
+                                .text_color(c(TEXT_PRIMARY))
+                                .truncate()
+                                .child(msg),
+                        ),
+                )
+            })
+            .when_some(self.sidebar_context_menu.clone(), |d, menu| {
+                d.child(self.render_sidebar_context_menu(menu, cx))
+            })
+            .when(self.active_modal.is_some(), |d| {
+                d.child(self.render_active_modal(cx))
+            })
+            })
+    }
+}

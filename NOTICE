@@ -1,0 +1,63 @@
+All-in-One (aio)
+Copyright (c) 2026 All-in-One (aio) Contributors
+Licensed under the MIT License (see LICENSE).
+
+================================================================================
+Third-Party Software Notices and Attributions
+================================================================================
+
+1. OpenIDEA Core Crates (Apache License 2.0)
+--------------------------------------------------------------------------------
+This product includes core kernel crates from OpenIDEA
+(https://github.com/l0ng-ai/openidea), licensed under the Apache License 2.0.
+The following upstream NOTICE is preserved pursuant to Section 4(d) of the
+Apache License 2.0:
+
+  OpenIDEA
+  Copyright 2026 OpenIDEA contributors
+
+  This product includes software and icons developed by JetBrains s.r.o. and
+  contributors as part of the IntelliJ Platform
+  (https://github.com/JetBrains/intellij-community,
+  https://github.com/JetBrains/intellij-plugins), licensed under the Apache
+  License 2.0. Copyright 2000-2026 JetBrains s.r.o. and contributors.
+
+  The Subversion tests (crates/ide-svn/tests/matrix.rs) take the tree-conflict
+  scenarios, their names and file contents from IntelliJ's svn4idea
+  TreeConflictData (plugins/svn4idea/testSource/org/jetbrains/idea/svn/),
+  Apache License 2.0, Copyright 2000-2026 JetBrains s.r.o. and contributors.
+
+  Some Simplified Chinese UI terms follow the Visual Studio Code Simplified
+  Chinese language pack (https://github.com/microsoft/vscode-loc),
+  Copyright (c) Microsoft Corporation, licensed under the MIT License.
+
+  OpenIDEA is not affiliated with, endorsed by or sponsored by JetBrains s.r.o.
+  IntelliJ and IntelliJ IDEA are trademarks of JetBrains s.r.o.
+
+2. GPUI & GPUI Component Ecosystem (Apache License 2.0)
+--------------------------------------------------------------------------------
+This product builds upon GPUI and `gpui_platform` (Zed Industries, Inc.,
+Apache License 2.0) as well as `gpui-component`, `gpui-base`, and
+`gpui-kit-assets` (Apache License 2.0).
+
+3. Terminal Emulation & Tree-sitter
+--------------------------------------------------------------------------------
+- `alacritty_terminal` (Apache License 2.0)
+- `tree-sitter` and language grammar crates (MIT License)
+
+4. Bundled Terminal Icon Font — Symbols Nerd Font Mono
+--------------------------------------------------------------------------------
+This product embeds `SymbolsNerdFontMono-Regular.ttf` from Nerd Fonts
+(https://github.com/ryanoasis/nerd-fonts), licensed under the MIT License
+(see `crates/app/assets/terminal/LICENSE` and `crates/app/assets/terminal/README.md`
+for the full list of included glyph collections and their respective licenses,
+including MIT, OFL-1.1, Apache-2.0, and CC-BY-4.0).
+
+================================================================================
+Trademark Non-Affiliation Notice
+================================================================================
+All-in-One (aio) is an independent open-source project and is not affiliated
+with, endorsed by, or sponsored by Google LLC (Antigravity / Gemini),
+OpenAI (Codex / ChatGPT), JetBrains s.r.o. (IntelliJ IDEA), or Tencent
+(WeChat / Weixin). Third-party names and icons bundled for agent identification
+remain the property of their respective owners.

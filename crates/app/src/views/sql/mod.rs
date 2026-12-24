@@ -1,0 +1,1529 @@
+//! DataGrip-style SQL Database Workbench (`DomainTab::Sql`).
+//!
+//! Powered by `aio-db` (OpenIDEA's `ide-db` + `ide-ssh`), supporting MySQL, TiDB, PostgreSQL,
+//! ClickHouse, SQLite, SQL Server, and Oracle with virtual-scrolling results, schema-aware
+//! completion, production write guards, and one-click AIO SSH Host tunnel reuse.
+
+mod connection_form;
+mod execution;
+mod grid;
+mod highlight;
+mod redis;
+mod render;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use aio_db::ide_core::CancellationToken;
+use aio_db::ide_db::{
+    DataSource, Databases, DbSshAuth, HistoryEntry, QueryResult, TableDetails, TableInfo,
+};
+use aio_db::{
+    ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, ResultPaneDock,
+    SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, map_aio_host_to_ssh,
+};
+use aio_platform::Database;
+use aio_platform::ssh::Host as SshHost;
+use aio_workbench::WorkbenchService;
+use gpui::{
+    App, AppContext as _, Context, Entity, Pixels, Point, ScrollHandle, Subscription, Window,
+};
+use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::table::TableState;
+use uuid::Uuid;
+
+use self::grid::SqlResultTableDelegate;
+use self::highlight::{SharedSqlCompletion, SqlCompletionProvider, SqlInputHighlighter};
+
+/// Closed-domain SQL result copy/export formats (replacing bare string discriminators).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultCopyFormat {
+    Cell,
+    RowTsv,
+    Csv,
+    Json,
+    SqlInsert,
+}
+
+impl ResultCopyFormat {
+    pub fn copied_notice(self) -> &'static str {
+        match self {
+            Self::Cell => "已复制单元格内容",
+            Self::RowTsv => "已复制当前行 (TSV)",
+            Self::Csv => "已复制结果集 (CSV)",
+            Self::Json => "已复制结果集 (JSON)",
+            Self::SqlInsert => "已复制 SQL INSERT 语句",
+        }
+    }
+}
+
+struct ConsoleTabSpec {
+    id: String,
+    title: String,
+    source_id: Option<String>,
+    database: Option<String>,
+    initial_sql: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlKeyOutcome {
+    Handled,
+    Ignored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomPaneTab {
+    Result(usize),
+    Message,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryDrawerState {
+    pub source_id: String,
+    pub source_name: String,
+    pub entries: Vec<HistoryEntry>,
+    pub loading: bool,
+}
+
+/// One independent result set produced by a statement in a SQL Console execution.
+pub struct ConsoleResultSet {
+    pub id: String,
+    pub title: String,
+    pub table_hint: Option<String>,
+    pub sql: String,
+    pub result: QueryResult,
+    pub table: Entity<TableState<SqlResultTableDelegate>>,
+    pub selected_cell: Option<(usize, usize)>,
+    pub _table_sub: Subscription,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshTunnelMode {
+    Disabled,
+    AioHost,
+    Custom,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConnectionFormState {
+    pub editing_id: Option<String>,
+    pub editing_is_redis: bool,
+    pub preset: DbPreset,
+    pub connection_type: ConnectionType,
+    pub redis_mode: RedisDeployMode,
+    pub redis_tls: bool,
+    pub has_saved_password: bool,
+    pub forget_password: bool,
+    pub tags: Vec<String>,
+    pub ssh_mode: SshTunnelMode,
+    pub selected_aio_host_id: Option<Uuid>,
+    pub ssh_auth: DbSshAuth,
+    pub ssh_save_secret: bool,
+    pub testing: bool,
+    pub test_feedback: Option<Result<String, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SqlOverlay {
+    ConnectionForm(ConnectionFormState),
+    ConfirmDangerousSql {
+        tab_id: String,
+        target_id: String,
+        source_name: String,
+        risk: SqlRisk,
+        statements: Vec<String>,
+    },
+    ConfirmDeleteSource {
+        source_id: String,
+        source_name: String,
+        is_redis: bool,
+    },
+}
+
+pub enum SqlTabKind {
+    Console {
+        editor: Entity<EditorState>,
+        completion: SharedSqlCompletion,
+        result_sets: Vec<ConsoleResultSet>,
+        messages: Vec<String>,
+        last_message: Option<String>,
+        last_error: Option<String>,
+        bottom_tab: BottomPaneTab,
+    },
+    TableData {
+        source_id: String,
+        database: Option<String>,
+        schema: String,
+        table_name: String,
+        filter_input: Entity<InputState>,
+        sort: Option<(String, bool)>,
+        offset: u64,
+        limit: u64,
+        table: Entity<TableState<SqlResultTableDelegate>>,
+        last_result: Option<Box<QueryResult>>,
+        details: Option<Box<TableDetails>>,
+        last_error: Option<String>,
+        selected_cell: Option<(usize, usize)>,
+        _subs: Vec<Subscription>,
+    },
+    Ddl {
+        editor: Entity<EditorState>,
+    },
+    RedisBrowser(Box<redis::RedisBrowserState>),
+}
+
+pub struct SqlTab {
+    pub id: String,
+    pub title: String,
+    pub source_id: Option<String>,
+    pub database: Option<String>,
+    pub running: bool,
+    pub cancel: Option<CancellationToken>,
+    pub kind: SqlTabKind,
+}
+
+/// Reusable GPUI `InputState` handles for the SQL / Redis connection modal.
+pub(super) struct ConnectionFormInputs {
+    pub name: Entity<InputState>,
+    pub host: Entity<InputState>,
+    pub port: Entity<InputState>,
+    pub database: Entity<InputState>,
+    pub user: Entity<InputState>,
+    pub password: Entity<InputState>,
+    pub file: Entity<InputState>,
+    pub url: Entity<InputState>,
+    pub socket: Entity<InputState>,
+    pub cluster_nodes: Entity<InputState>,
+    pub tag_input: Entity<InputState>,
+    pub ssh_host: Entity<InputState>,
+    pub ssh_port: Entity<InputState>,
+    pub ssh_user: Entity<InputState>,
+    pub ssh_key: Entity<InputState>,
+    pub ssh_secret: Entity<InputState>,
+}
+
+impl ConnectionFormInputs {
+    pub fn new(window: &mut Window, cx: &mut Context<SqlWorkbenchView>) -> Self {
+        Self {
+            name: cx.new(|cx| InputState::new(window, cx).placeholder("例如：生产订单库")),
+            host: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
+            port: cx.new(|cx| InputState::new(window, cx).placeholder("3306")),
+            database: cx.new(|cx| InputState::new(window, cx).placeholder("可选")),
+            user: cx.new(|cx| InputState::new(window, cx).placeholder("root")),
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("留空表示保持原密码或免密")
+                    .masked(true)
+            }),
+            file: cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/database.sqlite")),
+            url: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    "例如 mysql://root@127.0.0.1:3306/db 或 redis://127.0.0.1:6379/0",
+                )
+            }),
+            socket: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("/var/run/postgresql 或 /var/run/redis/redis-server.sock")
+            }),
+            cluster_nodes: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
+            }),
+            tag_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，回车添加")),
+            ssh_host: cx.new(|cx| InputState::new(window, cx).placeholder("跳板机地址")),
+            ssh_port: cx.new(|cx| InputState::new(window, cx).placeholder("22")),
+            ssh_user: cx.new(|cx| InputState::new(window, cx).placeholder("SSH 用户名")),
+            ssh_key: cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519")),
+            ssh_secret: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("SSH 密码或私钥口令（可选）")
+                    .masked(true)
+            }),
+        }
+    }
+
+    pub fn reset_ssh(&self, window: &mut Window, cx: &mut Context<SqlWorkbenchView>) {
+        self.set_ssh("", "22", "", "~/.ssh/id_ed25519", window, cx);
+    }
+
+    pub fn set_ssh(
+        &self,
+        host: impl Into<gpui::SharedString>,
+        port: impl Into<gpui::SharedString>,
+        user: impl Into<gpui::SharedString>,
+        key: impl Into<gpui::SharedString>,
+        window: &mut Window,
+        cx: &mut Context<SqlWorkbenchView>,
+    ) {
+        let host = host.into();
+        let port = port.into();
+        let user = user.into();
+        let key = key.into();
+        self.ssh_host
+            .update(cx, |s, cx| s.set_value(host, window, cx));
+        self.ssh_port
+            .update(cx, |s, cx| s.set_value(port, window, cx));
+        self.ssh_user
+            .update(cx, |s, cx| s.set_value(user, window, cx));
+        self.ssh_key
+            .update(cx, |s, cx| s.set_value(key, window, cx));
+        self.ssh_secret
+            .update(cx, |s, cx| s.set_value("", window, cx));
+    }
+}
+
+pub struct SqlWorkbenchView {
+    db: Database,
+    service: Arc<WorkbenchService>,
+    runtime: tokio::runtime::Handle,
+    kernel: Arc<DbKernel>,
+    pub(super) store: SqlWorkbenchStoreState,
+
+    pub(super) sources: Vec<DataSource>,
+    pub(super) aio_hosts: Vec<SshHost>,
+    pub(super) connected_sources: HashSet<String>,
+    pub(super) manual_tx_sources: HashSet<String>,
+    pub(super) expanded_sources: HashSet<String>,
+    pub(super) expanded_databases: HashSet<(String, String)>,
+    pub(super) expanded_schemas: HashSet<(String, String, String)>,
+    pub(super) expanded_tables: HashSet<(String, String, String, String)>,
+    pub(super) databases_by_source: HashMap<String, Databases>,
+    pub(super) schemas_by_db: HashMap<(String, String), Vec<String>>,
+    pub(super) tables_by_schema: HashMap<(String, String, String), Vec<TableInfo>>,
+    pub(super) details_by_table: HashMap<(String, String, String, String), TableDetails>,
+    pub(super) loading_nodes: HashSet<String>,
+    pub(super) source_errors: HashMap<String, String>,
+
+    pub(super) tree_scroll: ScrollHandle,
+    pub(super) tree_filter_input: Entity<InputState>,
+    pub(super) selected_tag: Option<String>,
+
+    pub(super) tabs: Vec<SqlTab>,
+    pub(super) active_tab_id: Option<String>,
+    next_console_num: usize,
+
+    pub(super) result_maximized: bool,
+    pub(super) result_resize: Option<(ResultPaneDock, Point<Pixels>, f32)>,
+
+    pub(super) history_drawer: Option<HistoryDrawerState>,
+    pub(super) f_history_filter: Entity<InputState>,
+
+    pub(super) overlay: Option<SqlOverlay>,
+    pub(super) form_inputs: ConnectionFormInputs,
+
+    pub(super) notice: Option<(String, bool)>,
+    notice_seq: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SqlWorkbenchView {
+    pub fn new(
+        db: Database,
+        service: Arc<WorkbenchService>,
+        runtime: tokio::runtime::Handle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kernel = Arc::new(DbKernel::new(DbKernel::default_data_dir()));
+        let store = SqlWorkbenchStoreState::load(&db);
+        let sources = kernel.manager().sources().unwrap_or_default();
+        let aio_hosts = service.load_hosts().unwrap_or_default();
+
+        let tree_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("过滤数据源 / 表名..."));
+        let sub_filter = cx.subscribe_in(
+            &tree_filter_input,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let f_history_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("过滤历史 SQL..."));
+        let sub_hist_filter = cx.subscribe_in(
+            &f_history_filter,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+
+        let form_inputs = ConnectionFormInputs::new(window, cx);
+        let sub_tag = cx.subscribe_in(
+            &form_inputs.tag_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.commit_form_tags(window, cx);
+                }
+            },
+        );
+
+        let mut view = Self {
+            db,
+            service,
+            runtime,
+            kernel,
+            store,
+            sources,
+            aio_hosts,
+            connected_sources: HashSet::new(),
+            manual_tx_sources: HashSet::new(),
+            expanded_sources: HashSet::new(),
+            expanded_databases: HashSet::new(),
+            expanded_schemas: HashSet::new(),
+            expanded_tables: HashSet::new(),
+            databases_by_source: HashMap::new(),
+            schemas_by_db: HashMap::new(),
+            tables_by_schema: HashMap::new(),
+            details_by_table: HashMap::new(),
+            loading_nodes: HashSet::new(),
+            source_errors: HashMap::new(),
+            tree_scroll: ScrollHandle::new(),
+            tree_filter_input,
+            selected_tag: None,
+            tabs: Vec::new(),
+            active_tab_id: None,
+            next_console_num: 1,
+            result_maximized: false,
+            result_resize: None,
+            history_drawer: None,
+            f_history_filter,
+            overlay: None,
+            form_inputs,
+            notice: None,
+            notice_seq: 0,
+            _subscriptions: vec![sub_filter, sub_hist_filter, sub_tag],
+        };
+
+        // Restore saved SQL console tabs when present.
+        let saved_tabs = view.store.console_tabs.clone();
+        let saved_active = view.store.active_tab_id.clone();
+        for saved in saved_tabs {
+            view.next_console_num += 1;
+            view.spawn_console_tab(
+                ConsoleTabSpec {
+                    id: saved.id,
+                    title: saved.title,
+                    source_id: saved.source_id,
+                    database: saved.database,
+                    initial_sql: saved.sql,
+                },
+                window,
+                cx,
+            );
+        }
+        if let Some(active) = saved_active
+            && view.tabs.iter().any(|t| t.id == active)
+        {
+            view.active_tab_id = Some(active);
+        } else {
+            view.active_tab_id = view.tabs.first().map(|t| t.id.clone());
+        }
+
+        view
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    pub(super) fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        self.notice = Some((msg.into(), is_error));
+    }
+
+    pub(super) fn set_transient_notice(
+        &mut self,
+        msg: impl Into<String>,
+        secs: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let seq = self.notice_seq;
+        self.notice = Some((msg.into(), false));
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.notice_seq == seq {
+                    view.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn persist_state(&mut self, cx: &App) {
+        self.store.console_tabs = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                SqlTabKind::Console { editor, .. } => Some(SavedConsoleTab {
+                    id: tab.id.clone(),
+                    title: tab.title.clone(),
+                    source_id: tab.source_id.clone(),
+                    database: tab.database.clone(),
+                    sql: editor.read(cx).value().to_string(),
+                }),
+                _ => None,
+            })
+            .collect();
+        self.store.active_tab_id = self.active_tab_id.clone();
+        let _ = self.store.save(&self.db);
+    }
+
+    pub(super) fn active_tab(&self) -> Option<&SqlTab> {
+        let id = self.active_tab_id.as_deref()?;
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub(super) fn active_tab_mut(&mut self) -> Option<&mut SqlTab> {
+        let id = self.active_tab_id.clone()?;
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub(super) fn source_by_id(&self, id: &str) -> Option<&DataSource> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    pub(super) fn redis_source_by_id(&self, id: &str) -> Option<&RedisSource> {
+        self.store.redis_sources.iter().find(|s| s.id == id)
+    }
+
+    pub(super) fn tags_for_sql_source(&self, id: &str) -> Vec<String> {
+        self.store
+            .tags_by_source
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn is_prod_tagged(tags: &[String]) -> bool {
+        tags.iter().any(|t| {
+            let lower = t.to_ascii_lowercase();
+            lower.contains("生产") || lower == "prod" || lower == "production" || lower == "prd"
+        })
+    }
+
+    pub(super) fn has_saved_password(&self, source_id: &str) -> bool {
+        self.store.saved_password_ids.contains(source_id)
+            || self.kernel.secrets().has_saved(source_id)
+    }
+
+    pub(super) fn commit_form_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.form_inputs.tag_input.read(cx).value().to_string();
+        if let Some(SqlOverlay::ConnectionForm(form)) = &mut self.overlay {
+            append_tags(&mut form.tags, &raw);
+        }
+        self.form_inputs
+            .tag_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn refresh_aio_hosts(&mut self) {
+        if let Ok(hosts) = self.service.load_hosts() {
+            self.aio_hosts = hosts;
+        }
+    }
+
+    pub(super) fn resolve_aio_ssh_secret(&self, source_id: &str) -> Option<String> {
+        let host_id = self.store.ssh_host_links.get(source_id)?;
+        let host = self.aio_hosts.iter().find(|h| &h.id == host_id)?;
+        map_aio_host_to_ssh(host).secret
+    }
+
+    /// Returns a snapshot of all configured SQL and Redis connections for `@数据库` composer mentions.
+    pub fn list_mention_targets(&self) -> Vec<crate::views::agent_stage::DbMentionTarget> {
+        let mut out = Vec::with_capacity(self.sources.len() + self.store.redis_sources.len());
+        for src in &self.sources {
+            let preset = DbPreset::from_source(src);
+            let engine_label = preset
+                .map(DbPreset::label)
+                .unwrap_or_else(|| src.driver.display_name())
+                .to_owned();
+            let file_path = src
+                .file
+                .as_ref()
+                .map(|p| p.to_path_buf().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let socket_path = if !src.url_only && src.host.starts_with('/') {
+                src.host.clone()
+            } else {
+                String::new()
+            };
+            let host = if socket_path.is_empty() {
+                src.host.clone()
+            } else {
+                String::new()
+            };
+            let port = src.port.or_else(|| preset.and_then(DbPreset::default_port));
+            let endpoint = if !file_path.is_empty() {
+                file_path.clone()
+            } else if src.url_only && !src.url.is_empty() {
+                src.url.clone()
+            } else if !socket_path.is_empty() {
+                socket_path.clone()
+            } else {
+                let hp = match port {
+                    Some(p) if !host.is_empty() => format!("{host}:{p}"),
+                    _ => host.clone(),
+                };
+                if src.database.trim().is_empty() {
+                    hp
+                } else {
+                    format!("{hp}/{}", src.database.trim())
+                }
+            };
+            let ssh_host_id = self.store.ssh_host_links.get(&src.id).copied();
+            let custom_ssh_endpoint = if ssh_host_id.is_none() {
+                src.ssh.as_ref().filter(|s| s.enabled).map(|s| {
+                    let user_prefix = if s.user.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}@", s.user.trim())
+                    };
+                    format!("{user_prefix}{}:{}", s.host, s.port.unwrap_or(22))
+                })
+            } else {
+                None
+            };
+            out.push(crate::views::agent_stage::DbMentionTarget {
+                id: src.id.clone(),
+                name: src.name.clone(),
+                engine_label,
+                endpoint,
+                host,
+                port,
+                database: src.database.clone(),
+                username: src.user.clone(),
+                file_path,
+                url: if src.url_only {
+                    src.url.clone()
+                } else {
+                    String::new()
+                },
+                socket_path,
+                cluster_nodes: String::new(),
+                is_redis: false,
+                redis_cluster: false,
+                read_only: src.read_only,
+                tls: false,
+                tags: self.tags_for_sql_source(&src.id),
+                ssh_host_id,
+                custom_ssh_endpoint,
+            });
+        }
+        for r in &self.store.redis_sources {
+            let redis_cluster = r.mode == RedisDeployMode::Cluster;
+            let endpoint = match r.connection_type {
+                ConnectionType::UrlOnly if !r.url.trim().is_empty() => r.url.trim().to_owned(),
+                ConnectionType::UnixSocket if !r.socket_path.trim().is_empty() => {
+                    r.socket_path.trim().to_owned()
+                }
+                _ if redis_cluster && !r.cluster_nodes.trim().is_empty() => {
+                    r.cluster_nodes.trim().to_owned()
+                }
+                _ => format!("{}:{}/db{}", r.host, r.port, r.db),
+            };
+            out.push(crate::views::agent_stage::DbMentionTarget {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                engine_label: if redis_cluster {
+                    "Redis Cluster".to_owned()
+                } else {
+                    "Redis".to_owned()
+                },
+                endpoint,
+                host: r.host.clone(),
+                port: Some(r.port),
+                database: if redis_cluster {
+                    String::new()
+                } else {
+                    r.db.to_string()
+                },
+                username: r.username.clone(),
+                file_path: String::new(),
+                url: if r.connection_type == ConnectionType::UrlOnly {
+                    r.url.clone()
+                } else {
+                    String::new()
+                },
+                socket_path: if r.connection_type == ConnectionType::UnixSocket {
+                    r.socket_path.clone()
+                } else {
+                    String::new()
+                },
+                cluster_nodes: r.cluster_nodes.clone(),
+                is_redis: true,
+                redis_cluster,
+                read_only: r.read_only,
+                tls: r.tls,
+                tags: r.tags.clone(),
+                ssh_host_id: r.aio_ssh_host_id,
+                custom_ssh_endpoint: None,
+            });
+        }
+        out
+    }
+
+    /// Reads a database connection's saved password strictly in-memory for Agent wire injection.
+    pub fn load_source_password(&self, source_id: &str) -> Option<String> {
+        self.kernel
+            .secrets()
+            .load(source_id)
+            .ok()
+            .flatten()
+            .map(|pw| pw.to_string())
+    }
+
+    /// Hydrates both AIO's WSL-safe saved DB password and any linked AIO SSH Host secret
+    /// strictly in-memory into `DbManager` before connecting or querying.
+    async fn sync_linked_ssh_secret(
+        kernel: &DbKernel,
+        source_id: &str,
+        ssh_secret: Option<String>,
+    ) {
+        if let Ok(Some(pw)) = kernel.secrets().load(source_id) {
+            let _ = kernel
+                .manager()
+                .set_password(source_id, Some(pw.to_string()), false)
+                .await;
+        }
+        if let Some(secret) = ssh_secret {
+            let _ = kernel
+                .manager()
+                .set_ssh_secret(source_id, Some(secret), false)
+                .await;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Console / Table / DDL Tab Management
+    // -------------------------------------------------------------------------
+
+    pub fn open_new_console(
+        &mut self,
+        source_id: Option<String>,
+        database: Option<String>,
+        initial_sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen_source = source_id.or_else(|| self.sources.first().map(|s| s.id.clone()));
+        let chosen_db = database.or_else(|| {
+            chosen_source
+                .as_deref()
+                .and_then(|id| self.source_by_id(id))
+                .map(|s| s.database.clone())
+                .filter(|d| !d.is_empty())
+        });
+        let id = Uuid::new_v4().to_string();
+        let title = format!("console-{}.sql", self.next_console_num);
+        self.next_console_num += 1;
+
+        self.spawn_console_tab(
+            ConsoleTabSpec {
+                id: id.clone(),
+                title,
+                source_id: chosen_source.clone(),
+                database: chosen_db.clone(),
+                initial_sql,
+            },
+            window,
+            cx,
+        );
+        self.active_tab_id = Some(id.clone());
+        if let Some(src_id) = chosen_source {
+            self.load_completion_for_tab(id, src_id, chosen_db, window, cx);
+        }
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    fn spawn_console_tab(
+        &mut self,
+        spec: ConsoleTabSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ConsoleTabSpec {
+            id,
+            title,
+            source_id,
+            database,
+            initial_sql,
+        } = spec;
+        let completion: SharedSqlCompletion = Arc::new(Mutex::new(None));
+        let completion_provider = Rc::new(SqlCompletionProvider::new(Arc::clone(&completion)));
+        let factory: InputHighlighterFactory =
+            Rc::new(|_| Some(Box::new(SqlInputHighlighter::new()) as Box<dyn InputHighlighter>));
+        let editor = cx.new(|cx| {
+            let mut st = EditorState::new(window, cx)
+                .line_number(true)
+                .searchable(true)
+                .indent_guides(true)
+                .soft_wrap(false)
+                .default_value(initial_sql);
+            st.set_highlighter_factory(factory, cx);
+            st.set_highlighter("sql", cx);
+            st.lsp_mut().completion_provider = Some(completion_provider);
+            st
+        });
+
+        self.tabs.push(SqlTab {
+            id,
+            title,
+            source_id,
+            database,
+            running: false,
+            cancel: None,
+            kind: SqlTabKind::Console {
+                editor,
+                completion,
+                result_sets: Vec::new(),
+                messages: Vec::new(),
+                last_message: None,
+                last_error: None,
+                bottom_tab: BottomPaneTab::Result(0),
+            },
+        });
+    }
+
+    pub(super) fn toggle_result_dock(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        self.result_maximized = false;
+        self.store.result_collapsed = false;
+        self.store.result_dock = match self.store.result_dock {
+            ResultPaneDock::Bottom => ResultPaneDock::Right,
+            ResultPaneDock::Right => ResultPaneDock::Bottom,
+        };
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_result_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        self.result_maximized = false;
+        self.store.result_collapsed = !self.store.result_collapsed;
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_result_maximized(&mut self, cx: &mut Context<Self>) {
+        self.result_resize = None;
+        if self.store.result_collapsed {
+            self.store.result_collapsed = false;
+            self.result_maximized = true;
+        } else {
+            self.result_maximized = !self.result_maximized;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn resize_result_pane(&mut self, position: Point<Pixels>, window: &Window) {
+        let viewport = window.viewport_size();
+        match self.result_resize {
+            Some((ResultPaneDock::Bottom, start, start_h)) => {
+                let max_h = (f32::from(viewport.height) - 220.0).max(160.0);
+                self.store.result_height =
+                    (start_h + f32::from(start.y - position.y)).clamp(120.0, max_h);
+            }
+            Some((ResultPaneDock::Right, start, start_w)) => {
+                let (min_w, max_w) = crate::theme::RightPaneSize::Preview
+                    .bounds_for_stage(f32::from(viewport.width));
+                self.store.result_width =
+                    (start_w + f32::from(start.x - position.x)).clamp(min_w, max_w);
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn finish_result_resize(&mut self, cx: &mut Context<Self>) {
+        if self.result_resize.take().is_some() {
+            self.persist_state(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_console_result_set(
+        &mut self,
+        tab_id: &str,
+        result_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let SqlTabKind::Console {
+                result_sets,
+                bottom_tab,
+                ..
+            } = &mut tab.kind
+            && let Some(pos) = result_sets.iter().position(|r| r.id == result_id)
+        {
+            result_sets.remove(pos);
+            if let BottomPaneTab::Result(cur) = *bottom_tab {
+                if result_sets.is_empty() {
+                    *bottom_tab = BottomPaneTab::Result(0);
+                } else if cur >= result_sets.len() {
+                    *bottom_tab = BottomPaneTab::Result(result_sets.len() - 1);
+                } else if pos < cur {
+                    *bottom_tab = BottomPaneTab::Result(cur - 1);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn close_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) {
+            if let Some(cancel) = &self.tabs[idx].cancel {
+                cancel.cancel();
+            }
+            self.tabs.remove(idx);
+            if self.active_tab_id.as_deref() == Some(tab_id) {
+                let next_idx = idx.min(self.tabs.len().saturating_sub(1));
+                self.active_tab_id = self.tabs.get(next_idx).map(|t| t.id.clone());
+            }
+            self.persist_state(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn select_tab(&mut self, tab_id: String, cx: &mut Context<Self>) {
+        self.active_tab_id = Some(tab_id);
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub fn set_active_tab_source(
+        &mut self,
+        source_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let default_db = self
+            .source_by_id(&source_id)
+            .map(|s| s.database.clone())
+            .filter(|d| !d.is_empty());
+        let tab_id = if let Some(tab) = self.active_tab_mut() {
+            tab.source_id = Some(source_id.clone());
+            tab.database = default_db.clone();
+            Some(tab.id.clone())
+        } else {
+            None
+        };
+        if let Some(tid) = tab_id {
+            self.load_completion_for_tab(tid, source_id.clone(), default_db, window, cx);
+        }
+        if !self.databases_by_source.contains_key(&source_id) {
+            self.expand_and_introspect_source(source_id, false, window, cx);
+        }
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    /// Returns `(tag_name, source_count)` across both SQL and Redis sources, sorted alphabetically.
+    pub(super) fn tag_counts(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for src in &self.sources {
+            for tag in self.tags_for_sql_source(&src.id) {
+                *counts.entry(tag).or_insert(0) += 1;
+            }
+        }
+        for rsrc in &self.store.redis_sources {
+            for tag in &rsrc.tags {
+                *counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().collect()
+    }
+
+    pub fn set_active_tab_database(
+        &mut self,
+        database: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pair = if let Some(tab) = self.active_tab_mut() {
+            tab.database = Some(database.clone());
+            tab.source_id.clone().map(|s| (tab.id.clone(), s))
+        } else {
+            None
+        };
+        if let Some((tid, sid)) = pair {
+            self.load_completion_for_tab(tid, sid, Some(database), window, cx);
+        }
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    fn load_completion_for_tab(
+        &mut self,
+        tab_id: String,
+        source_id: String,
+        database: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(completion_slot) = self.tabs.iter().find_map(|t| {
+            if t.id == tab_id
+                && let SqlTabKind::Console { completion, .. } = &t.kind
+            {
+                Some(Arc::clone(completion))
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let target = DbKernel::target_id(&source_id, database.as_deref());
+        let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
+
+        cx.spawn_in(window, async move |_this, _cx| {
+            let model = runtime
+                .spawn(async move {
+                    Self::sync_linked_ssh_secret(&kernel, &source_id, ssh_secret).await;
+                    kernel.manager().completion(&target).await
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            if let Some(model) = model {
+                *completion_slot.lock().expect("completion lock") = Some(Arc::new(model));
+            }
+        })
+        .detach();
+    }
+
+    // -------------------------------------------------------------------------
+    // Connection Modal (Add / Edit / Test / Save / Delete)
+    // -------------------------------------------------------------------------
+
+    pub fn toggle_source_node(
+        &mut self,
+        source_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.expanded_sources.contains(&source_id) {
+            self.expanded_sources.remove(&source_id);
+            cx.notify();
+            return;
+        }
+        self.expand_and_introspect_source(source_id, false, window, cx);
+    }
+
+    pub fn expand_and_introspect_source(
+        &mut self,
+        source_id: String,
+        force_refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.expanded_sources.insert(source_id.clone());
+        if !force_refresh && self.databases_by_source.contains_key(&source_id) {
+            cx.notify();
+            return;
+        }
+        let load_key = format!("src:{source_id}");
+        if !self.loading_nodes.insert(load_key.clone()) {
+            return;
+        }
+        self.source_errors.remove(&source_id);
+        cx.notify();
+
+        let Some(src) = self.source_by_id(&source_id).cloned() else {
+            return;
+        };
+        let has_db_level = DbKernel::has_database_level(src.driver);
+        let configured_db = src.database.clone();
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
+        let sid = source_id.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    Self::sync_linked_ssh_secret(&kernel, &sid, ssh_secret).await;
+                    if has_db_level {
+                        // 3-level engines (PostgreSQL / SQL Server / Snowflake):
+                        // databases() -> schemas() -> tables().
+                        let dbs = kernel.manager().databases(&sid).await?;
+                        let current_db = dbs.current.clone();
+                        let target = DbKernel::target_id(
+                            &sid,
+                            (!current_db.is_empty()).then_some(current_db.as_str()),
+                        );
+                        let schemas = kernel.manager().schemas(&target).await.unwrap_or_default();
+                        let first_tables = if schemas.len() == 1 {
+                            let s = schemas[0].clone();
+                            let tables = kernel
+                                .manager()
+                                .tables(&target, &s)
+                                .await
+                                .unwrap_or_default();
+                            Some((current_db.clone(), s, tables))
+                        } else {
+                            None
+                        };
+                        Ok::<_, aio_db::ide_core::IdeError>((dbs, Some((current_db, schemas)), first_tables))
+                    } else {
+                        // 2-level engines (MySQL / TiDB / ClickHouse / SQLite / Oracle):
+                        // schemas() directly returns the visible databases/schemas.
+                        let names = kernel.manager().schemas(&sid).await?;
+                        let current = if !configured_db.is_empty()
+                            && names.iter().any(|n| n == &configured_db)
+                        {
+                            configured_db
+                        } else {
+                            names.first().cloned().unwrap_or_default()
+                        };
+                        let dbs = Databases {
+                            current: current.clone(),
+                            names: names.clone(),
+                        };
+                        // Eagerly load tables for the active/only database so 1 click reveals tables.
+                        let auto_tables = if !current.is_empty()
+                            && (names.len() == 1 || !src.database.is_empty())
+                        {
+                            let tables = kernel
+                                .manager()
+                                .tables(&sid, &current)
+                                .await
+                                .unwrap_or_default();
+                            Some((current.clone(), current.clone(), tables))
+                        } else {
+                            None
+                        };
+                        let pre_schema = auto_tables
+                            .as_ref()
+                            .map(|(db, sc, _)| (db.clone(), vec![sc.clone()]));
+                        Ok((dbs, pre_schema, auto_tables))
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.loading_nodes.remove(&load_key);
+                match res {
+                    Ok(Ok((dbs, initial_schemas, first_tables))) => {
+                        view.connected_sources.insert(source_id.clone());
+                        view.databases_by_source.insert(source_id.clone(), dbs);
+                        if let Some((db, schemas)) = initial_schemas
+                            && (!db.is_empty() || !schemas.is_empty())
+                        {
+                            view.expanded_databases
+                                .insert((source_id.clone(), db.clone()));
+                            view.schemas_by_db
+                                .insert((source_id.clone(), db), schemas);
+                        }
+                        if let Some((db, schema, tables)) = first_tables {
+                            view.expanded_schemas.insert((
+                                source_id.clone(),
+                                db.clone(),
+                                schema.clone(),
+                            ));
+                            view.tables_by_schema
+                                .insert((source_id.clone(), db, schema), tables);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        view.source_errors.insert(source_id.clone(), err.message.clone());
+                        view.set_notice(format!("连接失败: {}", err.message), true);
+                    }
+                    Err(err) => {
+                        view.source_errors
+                            .insert(source_id.clone(), err.to_string());
+                        view.set_notice(format!("元数据拉取异常: {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_database_node(
+        &mut self,
+        source_id: String,
+        database: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (source_id.clone(), database.clone());
+        if self.expanded_databases.contains(&key) {
+            self.expanded_databases.remove(&key);
+            cx.notify();
+            return;
+        }
+        self.expanded_databases.insert(key.clone());
+        if self.schemas_by_db.contains_key(&key) {
+            cx.notify();
+            return;
+        }
+        let load_key = format!("db:{source_id}:{database}");
+        if !self.loading_nodes.insert(load_key.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let has_db_level = self
+            .source_by_id(&source_id)
+            .is_some_and(|s| DbKernel::has_database_level(s.driver));
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let target = if has_db_level {
+            DbKernel::target_id(&source_id, (!database.is_empty()).then_some(database.as_str()))
+        } else {
+            source_id.clone()
+        };
+        let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
+        let sid = source_id.clone();
+        let db_for_task = database.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    Self::sync_linked_ssh_secret(&kernel, &sid, ssh_secret).await;
+                    if has_db_level {
+                        let schemas = kernel.manager().schemas(&target).await?;
+                        let auto_tables = if schemas.len() == 1 {
+                            let s = schemas[0].clone();
+                            let tables = kernel
+                                .manager()
+                                .tables(&target, &s)
+                                .await
+                                .unwrap_or_default();
+                            Some((s, tables))
+                        } else {
+                            None
+                        };
+                        Ok::<_, aio_db::ide_core::IdeError>((schemas, auto_tables))
+                    } else {
+                        // 2-level engine (MySQL / TiDB / ClickHouse / SQLite / Oracle):
+                        // `database` IS the schema name — load its tables directly.
+                        let tables = kernel.manager().tables(&target, &db_for_task).await?;
+                        Ok((vec![db_for_task.clone()], Some((db_for_task, tables))))
+                    }
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.loading_nodes.remove(&load_key);
+                match res {
+                    Ok(Ok((schemas, auto_tables))) => {
+                        view.schemas_by_db.insert(key.clone(), schemas);
+                        if let Some((schema, tables)) = auto_tables {
+                            view.expanded_schemas.insert((
+                                source_id.clone(),
+                                database.clone(),
+                                schema.clone(),
+                            ));
+                            view.tables_by_schema
+                                .insert((source_id, database, schema), tables);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        view.set_notice(format!("读取 Schema 失败: {}", err.message), true);
+                    }
+                    Err(err) => {
+                        view.set_notice(format!("读取 Schema 异常: {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_schema_node(
+        &mut self,
+        source_id: String,
+        database: String,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (source_id.clone(), database.clone(), schema.clone());
+        if self.expanded_schemas.contains(&key) {
+            self.expanded_schemas.remove(&key);
+            cx.notify();
+            return;
+        }
+        self.expanded_schemas.insert(key.clone());
+        if self.tables_by_schema.contains_key(&key) {
+            cx.notify();
+            return;
+        }
+        let load_key = format!("schema:{source_id}:{database}:{schema}");
+        if !self.loading_nodes.insert(load_key.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let target = DbKernel::target_id(&source_id, (!database.is_empty()).then_some(database.as_str()));
+        let sc = schema.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { kernel.manager().tables(&target, &sc).await })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loading_nodes.remove(&load_key);
+                match res {
+                    Ok(Ok(tables)) => {
+                        view.tables_by_schema.insert(key, tables);
+                    }
+                    Ok(Err(err)) => {
+                        view.set_notice(format!("读取表列表失败: {}", err.message), true);
+                    }
+                    Err(err) => {
+                        view.set_notice(format!("读取表列表异常: {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_table_node(
+        &mut self,
+        source_id: String,
+        database: String,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (
+            source_id.clone(),
+            database.clone(),
+            schema.clone(),
+            table.clone(),
+        );
+        if self.expanded_tables.contains(&key) {
+            self.expanded_tables.remove(&key);
+            cx.notify();
+            return;
+        }
+        self.expanded_tables.insert(key.clone());
+        if self.details_by_table.contains_key(&key) {
+            cx.notify();
+            return;
+        }
+        let load_key = format!("table:{source_id}:{database}:{schema}:{table}");
+        if !self.loading_nodes.insert(load_key.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let kernel = Arc::clone(&self.kernel);
+        let runtime = self.runtime.clone();
+        let target = DbKernel::target_id(&source_id, (!database.is_empty()).then_some(database.as_str()));
+        let sc = schema.clone();
+        let tb = table.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { kernel.manager().table_details(&target, &sc, &tb).await })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loading_nodes.remove(&load_key);
+                match res {
+                    Ok(Ok(details)) => {
+                        view.details_by_table.insert(key, details);
+                    }
+                    Ok(Err(err)) => {
+                        view.set_notice(format!("读取表结构失败: {}", err.message), true);
+                    }
+                    Err(err) => {
+                        view.set_notice(format!("读取表结构异常: {err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // -------------------------------------------------------------------------
+    // SQL Execution, Production Safety Guard, EXPLAIN, History, Transactions
+    // -------------------------------------------------------------------------
+
+    pub fn handle_key_down(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SqlKeyOutcome {
+        if self.overlay.is_some() {
+            if !ctrl && !alt && !shift && key == "escape" {
+                self.overlay = None;
+                cx.notify();
+                return SqlKeyOutcome::Handled;
+            }
+            return SqlKeyOutcome::Ignored;
+        }
+
+        // Ctrl+Enter / Ctrl+Shift+Enter: Run selected SQL or all statements
+        if ctrl && !alt && key == "enter" {
+            self.run_active_console(window, cx);
+            return SqlKeyOutcome::Handled;
+        }
+        // Ctrl+N: New SQL Console
+        if ctrl && !alt && !shift && key.eq_ignore_ascii_case("n") {
+            let sid = self.active_tab().and_then(|t| t.source_id.clone());
+            let db = self.active_tab().and_then(|t| t.database.clone());
+            self.open_new_console(sid, db, String::new(), window, cx);
+            return SqlKeyOutcome::Handled;
+        }
+        // Ctrl+F4: Close active tab
+        if ctrl
+            && !alt
+            && !shift
+            && key.eq_ignore_ascii_case("f4")
+            && let Some(id) = self.active_tab_id.clone()
+        {
+            self.close_tab(&id, cx);
+            return SqlKeyOutcome::Handled;
+        }
+        // Esc: Cancel running query if any
+        if !ctrl
+            && !alt
+            && !shift
+            && key == "escape"
+            && self.active_tab().is_some_and(|t| t.running)
+        {
+            self.cancel_active_query(cx);
+            return SqlKeyOutcome::Handled;
+        }
+
+        SqlKeyOutcome::Ignored
+    }
+}
+
+struct BuiltConnectionForm {
+    source: DataSource,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+    linked_aio_host: Option<Uuid>,
+    tags: Vec<String>,
+}
+
+struct BuiltRedisForm {
+    source: RedisSource,
+    password: Option<String>,
+}
+
+/// Splits comma/space-separated tags and deduplicates while preserving order (matches SSH Hosts).
+pub(super) fn append_tags(target: &mut Vec<String>, raw: &str) {
+    for part in raw.split([',', '，', ';', '；']) {
+        let tag = part.trim();
+        if !tag.is_empty() && !target.iter().any(|t| t == tag) {
+            target.push(tag.to_owned());
+        }
+    }
+}
+
+pub(super) fn expand_tilde(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(path)
+}
+
+/// Extracts a concise table name hint from a SQL statement (e.g. `SELECT * FROM db.users` -> `users`).
+pub(super) fn extract_sql_table_hint(sql: &str) -> Option<String> {
+    let tokens: Vec<&str> = sql
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for pair in tokens.windows(2) {
+        if pair[0].eq_ignore_ascii_case("from") {
+            let raw = pair[1]
+                .rsplit('.')
+                .next()
+                .unwrap_or(pair[1])
+                .trim_matches(|c| matches!(c, '`' | '"' | '\'' | '[' | ']'));
+            if !raw.is_empty()
+                && raw
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            {
+                return Some(raw.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn result_tab_title(stmt_no: usize, table_hint: Option<&str>) -> String {
+    match table_hint {
+        Some(t) => {
+            let short: String = t.chars().take(18).collect();
+            format!("结果 {stmt_no} · {short}")
+        }
+        None => format!("结果 {stmt_no}"),
+    }
+}
+
+pub(super) fn sql_log_snippet(sql: &str) -> String {
+    let flat: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = flat.chars();
+    let preview: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_table_hint_and_formats_result_tab_titles() {
+        assert_eq!(
+            extract_sql_table_hint("SELECT * FROM `ai_platform`.`sys_user` WHERE id = 1"),
+            Some("sys_user".to_owned())
+        );
+        assert_eq!(
+            extract_sql_table_hint("SELECT id FROM orders LIMIT 20;"),
+            Some("orders".to_owned())
+        );
+        assert_eq!(extract_sql_table_hint("SHOW TABLES"), None);
+        assert_eq!(
+            result_tab_title(1, Some("sys_user")),
+            "结果 1 · sys_user"
+        );
+        assert_eq!(result_tab_title(2, None), "结果 2");
+    }
+}

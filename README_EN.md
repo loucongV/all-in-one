@@ -1,137 +1,137 @@
 <div align="center">
 
-<img src="assets/icon.svg" alt="AIO Logo" width="96" height="96" />
+<img src="crates/app/assets/icons/aio.png" alt="All-in-One Logo" width="88" height="88" />
 
 # All-in-One (`aio`)
 
-**Unified Terminal Orchestrator for Multi-CLI Coding Agents**
+**Native Rust + GPUI All-in-One AI Engineering Workbench**
+
+Unifying **multi-agent collaboration, code intelligence & Git/build tooling, GPU-accelerated terminals & SSH/SFTP, SQL/Redis databases, and a local encrypted vault + Wiki** in a single native desktop app.
 
 [![CI](https://github.com/loucongV/all-in-one/actions/workflows/ci.yml/badge.svg)](https://github.com/loucongV/all-in-one/actions/workflows/ci.yml)
-[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
+[![Release](https://img.shields.io/github/v/release/loucongV/all-in-one?style=flat-square)](https://github.com/loucongV/all-in-one/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34D399?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20(amd64%20%2F%20arm64)-38BDF8?style=flat-square)](#installation--build)
+[![Rust](https://img.shields.io/badge/Rust-2024%20%7C%20GPUI%200.3-F97316?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-38BDF8?style=flat-square)](#installation)
 
-[简体中文](README.md) · English · [Usage Guide (ZH)](docs/USAGE.md) · [Roadmap (ZH)](docs/ROADMAP.md) · [Architecture (ZH)](docs/DESIGN.md)
+[简体中文](README.md) · English · [Changelog](CHANGELOG.md) · [UI Design System](docs/UI-SYSTEM.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
 ---
 
-`aio` is a single-binary, zero-dependency Go terminal workspace (persistent Background Daemon + Bubble Tea TUI + LAN Mobile Web Bridge) that orchestrates **Claude Code, Codex CLI, Antigravity (`agy`), Cursor CLI, Kimi Code, OpenCode**, and **Magpie** side by side across multiple projects.
-
 ## Key Features
 
-- **Persistent Background Daemon**: Detach from the TUI or drop your SSH connection without killing any running agent. Reopen `aio` anytime to reattach instantly with a 10,000-line VT scrollback buffer.
-- **Multi-Project Live Status Tracking**: Combines native agent hooks, OSC window titles, and screen-state fallbacks to accurately distinguish `running`, `waiting_input`, `done`, and `stopped` runs. Press `w` to jump straight to any run waiting for approval.
-- **Single-Repo & Multi-Repo Git Worktree Isolation**:
-  - Run in local directory mode, **shared worktree handoff** (switch agents on the same branch), or **isolated compare mode** (race multiple agents on the same prompt);
-  - Automatically detects multi-repo workspaces, builds composite worktrees with symlinked shared docs (`CLAUDE.md`, `docs/`), and supports `.aio.toml` copy/symlink/setup hooks;
-  - Built-in side-by-side Diff viewer with GitHub-style adoption (`Squash` / `Merge` / `Rebase`) and automatic cleanup of losing worktrees & temporary branches.
-- **Exact Session Binding & Resume**: Automatically captures CLI session IDs so dormant runs resume seamlessly via `Enter`, with a session manager modal (`r`) to browse, bind, switch, or start fresh sessions.
-- **Unified Control Center (`,`)**:
-  - **CLI Tool Manager**: Automatic binary discovery (including `nvm`/`fnm`/`mise`/`~/.local/bin`), custom path overrides, and interactive background installers;
-  - **Magpie Routing Gateway**: Built-in TUI launch & per-task model routing;
-  - **Per-Agent Network Proxy**: Auto / Manual / Direct modes plus per-agent direct-bypass allowlist;
-  - **Real-Time Multi-Pool Quota Monitor**: Live remaining quota and reset countdowns across active agents.
-- **LAN Mobile QR Sync**: Embedded zero-CDN mobile web app with HTTP/HTTPS (self-signed TLS) toggle, voice input, 800-line native history scrolling, per-device session management (list & revoke individual phones), and fullscreen/PWA home-screen support.
-- **SSH, MobaXterm & `tmux` Ready**: Automatic 256-color profile adaptation & PTY color downsampling, CJK right-margin wrap & `CSI u` VT compatibility fixes, and conflict-free `TERM` keymaps (buffered double-`Esc` without interrupting active generation, `Ctrl+]` to NAV, `Ctrl+\` to toggle workspace Shell directly).
+### 1. Multi-Agent Collaboration Workbench
+- **Native Multi-Protocol Integration**: Supports **Antigravity (`agy` ACP)** and **OpenAI Codex (`codex` App Server)** with live streaming, tool execution timelines, interactive permission approvals, and real-time context & quota telemetry.
+- **In-Place Agent Switching & Context Handoff**: Switch agents inside an active conversation (instant switch or AI-generated handoff summary) with optional **Git Worktree** creation and reuse.
+- **Side-by-Side Bot Dock & WeChat Remote Control**: Toggle the global Bot dock anywhere (`Ctrl+Shift+B` / `⌘⇧B`); pair via QR code for mobile messaging and unambiguous code-targeted permission approvals.
+- **Built-in Local MCP Server**: Exposes workspace capabilities to connected agents locally.
+
+### 2. Code Intelligence Workbench
+- **OpenIDEA Core + Tree-sitter + LSP**: Non-invasive background workspace indexing (cached outside your repository), Tree-sitter syntax highlighting, LSP hover/definition/references, **Search Everywhere (`Shift×2`)**, and **HTTP Endpoint routing (`Ctrl+\`)**.
+- **Split Panes & Unified Markdown**: Independent primary/split tab groups, unified Markdown editor/preview, and selection popovers to quote code or docs directly into any AI session.
+- **Visual Git & Multi-Language Build Runner**: Side-by-side/unified Diff, stage/commit/pull/push, branch switcher, virtualized commit log, and build runner for Maven, Gradle, Cargo, Go, Node, and Python.
+
+### 3. Native Terminal & SSH / SFTP
+- **GPU-Accelerated Terminal**: Built on `alacritty_terminal` + `portable-pty` with multi-tab layouts, arbitrary nested splits, and transparent **Local & Windows/WSL** execution.
+- **SSH Host Library & Dockable SFTP**: Organize SSH hosts with tags, browse/transfer files over SFTP docked to the bottom or right, and quote selected terminal logs straight to AI for troubleshooting.
+
+### 4. SQL & Redis Database Workbench
+- **Multi-Engine Support**: **MySQL, PostgreSQL, TiDB, ClickHouse, SQLite**, and **Redis** (Standalone & Cluster, with TLS).
+- **Engineering Ergonomics**: Virtualized result grids, schema & DDL viewer, SQL execution history, SSH jump-host tunneling, and mandatory write confirmation for connections tagged `prod` / `生产`.
+
+### 5. Encrypted Vault & Local LLM Wiki
+- **OS-Backed Secret Isolation**: Passwords and tokens are persisted exclusively in the OS keyring (macOS Keychain, Windows Credential Manager, Linux Secret Service) or Windows DPAPI on WSL2—never plaintext SQLite.
+- **Quick Launcher & Local Wiki**: Press `Ctrl+Shift+K` (`⌘⇧K`) to search secrets, parameterized command templates, and Markdown Wiki docs with SQLite FTS5 search, backlinks, and plaintext secret linting.
+
+### 6. Dual-Theme Design System
+- Crafted **Graphite Dark** and **Pure Light** floating-island themes with live UI zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`) and a searchable keyboard shortcuts catalog (`Ctrl+/`). See [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md).
 
 ---
 
-## Installation & Build
+## Installation
 
-### Option 1: Prebuilt Static Binaries
+Download pre-built packages from [GitHub Releases](https://github.com/loucongV/all-in-one/releases) (verified with `SHA256SUMS.txt`):
 
-Download the standalone static binary for your OS/architecture from [GitHub Releases](https://github.com/loucongV/all-in-one/releases):
+| Platform | Arch | Package | Notes |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-setup.exe` | Per-user Inno Setup installer (no admin required, in-place upgrades) |
+| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-portable.zip` | Portable zip containing `aio.exe` |
+| **macOS** | Apple Silicon (`arm64`) | `All-in-One-1.0.0-macos-arm64.dmg` | Drag `All-in-One.app` to `Applications` |
+| **macOS** | Intel (`x86_64`) | `All-in-One-1.0.0-macos-x86_64.dmg` | Drag `All-in-One.app` to `Applications` |
+| **Linux** | `x86_64` | `all-in-one_1.0.0_amd64.deb` | Debian / Ubuntu: `sudo apt install ./all-in-one_1.0.0_amd64.deb` |
+| **Linux** | `x86_64` | `All-in-One-1.0.0-linux-x86_64.tar.gz` | Portable archive with `aio`, `.desktop` entry, and icon |
 
+> **macOS Gatekeeper Note**: Community builds are ad-hoc signed and not yet Apple-notarized. On first launch, clear the quarantine attribute if macOS warns about an unidentified developer:
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/All-in-One.app
+> ```
+
+---
+
+## Building from Source
+
+### Prerequisites
+- **Rust**: Stable toolchain (Edition 2024, Rust 1.85+ recommended)
+- **Linux (Ubuntu / Debian)**:
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    pkg-config cmake build-essential \
+    libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+    libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+    libfontconfig1-dev libfreetype6-dev libasound2-dev libvulkan-dev
+  ```
+- **macOS**: Xcode Command Line Tools (`xcode-select --install`)
+- **Windows**: Visual Studio 2022 Build Tools (Desktop development with C++ / MSVC x64)
+
+### Build & Test
 ```bash
-chmod +x aio-v0.1.0-linux-amd64
-mv aio-v0.1.0-linux-amd64 ~/.local/bin/aio
-aio version
-```
-
-### Option 2: `go install` or Build from Source (Go 1.26+)
-
-```bash
-# Install directly via Go
-go install github.com/loucongV/all-in-one/cmd/aio@latest
-
-# Or clone and build with embedded version metadata
 git clone https://github.com/loucongV/all-in-one.git
 cd all-in-one
-make build
 
-# Build all cross-platform static binaries into dist/ with SHA256SUMS
-make dist
+# Run in debug mode
+cargo run -p aio-app
+
+# Build release binary
+cargo build --release --locked -p aio-app
+
+# Run workspace lint & tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
 ---
 
-## Quick Start
+## Workspace Architecture
 
-```bash
-aio version            # Check client & daemon versions
-aio agents             # Inspect detected Agent CLIs
-aio                    # Launch interactive TUI (auto-starts background daemon)
-```
-
-Inside `aio`:
-1. Press **`p`** to add or create a local workspace directory;
-2. Press **`n`** to create a task (select 1 agent for single mode, or multiple agents for parallel compare mode);
-3. Press **`Enter`** to interact with the agent terminal; use **`Ctrl+\`** to toggle the workspace shell directly from inside a conversation, and **double-`Esc`** or **`Ctrl+]`** to return to navigation;
-4. Press **`,`** to open the Control Center, or **`?`** to open the searchable shortcut & command palette.
-
----
-
-## Essential Shortcuts
-
-| Mode | Shortcut | Action |
-| :--- | :--- | :--- |
-| **NAV** | `↑/↓` · `←/→` · `Enter` | Navigate tree · collapse/expand · enter terminal (auto-resumes dormant runs) |
-| **NAV** | `1`~`9` · `w` | Quick-switch runs in current task · jump to next `waiting_input` run |
-| **NAV** | `p` · `n` · `+` | Add directory · new task · add agent to current task |
-| **NAV** | `r` · `d` · `a` | Manage/bind sessions · view Diff · adopt winner branch & clean up |
-| **NAV** | `t` · `s` · `x` | Toggle workspace shell · stop run · delete & clean process tree/session |
-| **NAV** | `,` · `?` · `z` · `q` | Control Center · Help & command palette · fullscreen · quit TUI (keeps daemon running) |
-| **TERM** | `Esc × 2` / `Ctrl+]` | Return to NAV (buffered 220ms double-`Esc` never interrupts an active response) |
-| **TERM** | `Ctrl+\` | Toggle workspace Shell directly while talking to an agent |
-| **TERM** | `F12` | Toggle SSH native mouse / right-click paste mode |
-
----
-
-## CLI Commands
-
-```bash
-aio                    # Launch interactive TUI
-aio --no-mouse         # Launch TUI with native terminal mouse (SSH right-click paste)
-aio version            # Show client & daemon version info (-v, --version)
-aio agents             # List detected local Agent CLIs
-aio status             # Print tasks, run statuses, and live quotas
-aio quota [--probe]    # Display or live-probe agent quotas
-aio stop-daemon [-f]   # Stop background daemon (prompts before interrupting active runs)
+```text
+all-in-one/
+├── crates/
+│   ├── app/          # Native GPUI desktop UI, dual-theme system & workbench views
+│   ├── workbench/    # Session orchestration, persistence, handoff, MCP server, remote & Wiki/Vault
+│   ├── agent/        # Agent trait abstractions & JSON-RPC stdio transport
+│   ├── agent-agy/    # Antigravity CLI (ACP) adapter & quota discovery
+│   ├── agent-codex/  # OpenAI Codex CLI (App Server) adapter & quota discovery
+│   ├── code/         # OpenIDEA-backed indexing, LSP, Git, Build runner & HTTP endpoint scanner
+│   ├── db/           # SQL (MySQL/PG/TiDB/ClickHouse/SQLite) & Redis drivers + secret store
+│   ├── terminal/     # alacritty_terminal + portable-pty terminal & split-pane engine
+│   └── platform/     # SQLite store, OS keyring/DPAPI, WSL path mapping & SSH/SFTP
+├── packaging/        # Linux (.desktop), macOS (Info.plist), Windows (Inno Setup) assets
+├── docs/             # UI design system specification & roadmap
+└── .github/          # Cross-platform CI & multi-OS GitHub Release workflows
 ```
 
 ---
 
-## Roadmap
+## Security & Privacy
 
-See the full roadmap in [docs/ROADMAP.md](docs/ROADMAP.md):
-
-- **v0.1.0 (Released Pre-release)**: Multi-agent background daemon orchestration, single/multi-repo Git worktree comparison & adoption, multi-source live status & quota pools, Control Center, LAN mobile bridge, SSH/`tmux`/MobaXterm compatibility.
-- **v0.2.0 (Planned)**:
-  - [ ] Multi-theme UI (dark / light / high-contrast), SSH wide-char safe mode & `aio doctor` diagnostics
-  - [ ] Visual Magpie setup wizard (provider templates, connectivity test, model dropdown)
-  - [ ] Unified Skill & MCP manager (cross-agent symlink/config sync + base context token estimation)
-  - [ ] Built-in iTerm2-style recursive split panes (Agent + Shell / multi-Shell / side-by-side Agents)
-  - [ ] IDEA-style code change review (file tree + side-by-side Diff + inline review back to Agent + local Web Diff)
-  - [ ] Shared Knowledge Base manager (`--add-dir` / `.git/info/exclude` zero-pollution read-only mount)
-  - [ ] Cross-Agent Handoff summaries, usage analytics dashboard & remote SSH daemon support
-- **v0.3.0+ (Backlog)**: Database integration (`lazysql` / read-only DB MCP), Lark/DingTalk/Slack webhooks, Verify Gate.
+All agent CLIs, terminals, SSH sessions, database connections, and Wiki indexes run locally on your machine. See [SECURITY.md](SECURITY.md) for credential isolation details and vulnerability reporting.
 
 ---
 
-## Contributing & License
-
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting a pull request.
+## License & Acknowledgments
 
 Licensed under the [MIT License](LICENSE).
+
+Built with [OpenIDEA](https://github.com/l0ng-ai/openidea), [GPUI](https://www.gpui.rs/), `gpui-component`, `alacritty_terminal`, `tree-sitter`, and [Nerd Fonts](https://www.nerdfonts.com/). See [NOTICE](NOTICE) for full third-party attributions and trademark notices.
