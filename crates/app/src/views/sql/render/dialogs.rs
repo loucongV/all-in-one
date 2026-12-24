@@ -465,7 +465,7 @@ impl SqlWorkbenchView {
                             .gap_1p5()
                             .child(form_field(
                                 "标签",
-                                Some("回车添加"),
+                                None,
                                 self.render_tag_editor(&form, cx),
                             ))
                             .child(form_helper(

@@ -1010,11 +1010,6 @@ impl VaultView {
         let is_edit = self.editing_id.is_some();
         let encrypted = self.form_encrypted;
         let pinned = self.form_pinned;
-        let mode_hint = if encrypted {
-            "系统密钥链加密，不进入明文索引"
-        } else {
-            "明文保存，适合常用命令与片段"
-        };
 
         div()
             .flex_1()
@@ -1113,7 +1108,7 @@ impl VaultView {
                     ))
                     .child(form_field(
                         "保管方式",
-                        Some(mode_hint),
+                        None,
                         segmented_track()
                             .w(px(236.0))
                             .child(
@@ -1147,16 +1142,12 @@ impl VaultView {
                     ))
                     .child(form_field(
                         "内容",
-                        Some(if encrypted {
-                            "加密存储"
-                        } else {
-                            "支持多行命令或文本"
-                        }),
+                        None,
                         form_textarea(&self.body_input, 124.0, true, false),
                     ))
                     .child(form_field(
                         "标签",
-                        Some("回车添加"),
+                        None,
                         self.render_form_tag_editor(cx),
                     )),
             )
