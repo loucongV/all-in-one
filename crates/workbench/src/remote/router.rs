@@ -237,10 +237,18 @@ fn parse_agent_kind(raw: &str) -> Option<AgentKind> {
         .find(|kind| kind.id() == lower || kind.name().to_ascii_lowercase() == lower)
 }
 
-/// Formats a pending Agent permission request into a concise WeChat message with 1-based choices.
-pub fn format_permission_prompt(session_title: &str, req: &PermissionRequest) -> String {
+/// Formats a pending Agent permission request into a concise WeChat message with 1-based choices
+/// and an optional monotonic approval code (`#1`, `#2`, ...) for disambiguating concurrent requests.
+pub fn format_permission_prompt_with_code(
+    approval_code: Option<u64>,
+    session_title: &str,
+    req: &PermissionRequest,
+) -> String {
     let mut out = String::new();
-    out.push_str(&format!("⚠️ 需要审批（{session_title}）\n"));
+    match approval_code {
+        Some(code) => out.push_str(&format!("⚠️ 需要审批 #{code}（{session_title}）\n")),
+        None => out.push_str(&format!("⚠️ 需要审批（{session_title}）\n")),
+    }
     let heading = req
         .tool_call
         .title
@@ -269,7 +277,17 @@ pub fn format_permission_prompt(session_title: &str, req: &PermissionRequest) ->
     for (idx, opt) in req.options.iter().enumerate() {
         out.push_str(&format!("{}. {}\n", idx + 1, opt.name));
     }
+    if let Some(code) = approval_code {
+        out.push_str(&format!(
+            "\n可直接回复「#{code} 允许」「#{code} 拒绝」或「#{code} 1」（仅 1 条待审批时可省去编号）"
+        ));
+    }
     out.trim_end().to_owned()
+}
+
+/// Formats a pending Agent permission request into a concise WeChat message with 1-based choices.
+pub fn format_permission_prompt(session_title: &str, req: &PermissionRequest) -> String {
+    format_permission_prompt_with_code(None, session_title, req)
 }
 
 /// Builds the concise mobile-first help card returned for `帮助` / `/help`.

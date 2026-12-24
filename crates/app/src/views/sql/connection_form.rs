@@ -773,35 +773,25 @@ impl SqlWorkbenchView {
                 };
             let source_id = source.id.clone();
             let source_name = source.name.clone();
-            let forget_pw = form.forget_password;
+            let mutation = SecretMutation::from_form(password, form.forget_password);
             let kernel = Arc::clone(&self.kernel);
             let runtime = self.runtime.clone();
 
             cx.spawn_in(window, async move |this, cx| {
                 let sid = source_id.clone();
                 let pw_res = runtime
-                    .spawn_blocking(move || -> anyhow::Result<Option<bool>> {
-                        if let Some(pw) = password {
-                            kernel.secrets().save(&sid, &pw)?;
-                            Ok(Some(true))
-                        } else if forget_pw {
-                            kernel.secrets().forget(&sid)?;
-                            Ok(Some(false))
-                        } else {
-                            Ok(None)
-                        }
+                    .spawn_blocking(move || {
+                        apply_secret_mutation(kernel.secrets().as_ref(), &sid, mutation, false)
                     })
                     .await;
 
                 let _ = this.update_in(cx, |view, window, cx| match pw_res {
-                    Ok(Ok(saved_flag)) => {
-                        if let Some(flag) = saved_flag {
-                            if flag {
-                                view.store.saved_password_ids.insert(source_id.clone());
-                            } else {
-                                view.store.saved_password_ids.remove(&source_id);
-                            }
-                        }
+                    Ok(Ok(outcome)) => {
+                        apply_saved_password_flag(
+                            &mut view.store.saved_password_ids,
+                            &source_id,
+                            outcome.saved_flag,
+                        );
                         if let Some(slot) = view
                             .store
                             .redis_sources
@@ -863,7 +853,7 @@ impl SqlWorkbenchView {
 
         let source_id = source.id.clone();
         let source_name = source.name.clone();
-        let forget_pw = form.forget_password;
+        let mutation = SecretMutation::from_form(password, form.forget_password);
         let save_ssh = form.ssh_save_secret && linked_aio_host.is_none();
         let is_editing = form.editing_id.is_some();
         let kernel = Arc::clone(&self.kernel);
@@ -874,57 +864,66 @@ impl SqlWorkbenchView {
             let sid = source_id.clone();
             let res = runtime
                 .spawn(async move {
-                    kernel.manager().save_sources(sources_to_save).await?;
-                    let mut saved_flag: Option<bool> = None;
-                    if let Some(pw) = password {
-                        let k_sec = Arc::clone(&kernel);
-                        let sid_sec = sid.clone();
-                        let pw_sec = pw.clone();
-                        tokio::task::spawn_blocking(move || {
-                            k_sec.secrets().save(&sid_sec, &pw_sec)
-                        })
+                    let k_sec = Arc::clone(&kernel);
+                    let sid_sec = sid.clone();
+                    let secret_outcome = tokio::task::spawn_blocking(move || {
+                        apply_secret_mutation(k_sec.secrets().as_ref(), &sid_sec, mutation, true)
+                    })
+                    .await
+                    .map_err(|err| format!("保存密码任务异常: {err}"))?
+                    .map_err(|err| format!("保存密码失败: {err}"))?;
+
+                    kernel
+                        .manager()
+                        .save_sources(sources_to_save)
                         .await
-                        .ok()
-                        .and_then(Result::ok);
-                        saved_flag = Some(true);
-                        kernel.manager().set_password(&sid, Some(pw), false).await?;
-                    } else if forget_pw {
-                        let _ = kernel.secrets().forget(&sid);
-                        kernel.manager().set_password(&sid, None, false).await?;
-                        saved_flag = Some(false);
-                    } else {
-                        // Editing name/tags without re-entering password: keep & re-hydrate saved password!
-                        let k_sec = Arc::clone(&kernel);
-                        let sid_sec = sid.clone();
-                        if let Ok(Ok(Some(existing))) =
-                            tokio::task::spawn_blocking(move || k_sec.secrets().load(&sid_sec)).await
-                        {
+                        .map_err(|err| format!("保存失败: {}", err.message))?;
+
+                    match secret_outcome.saved_flag {
+                        Some(true) => {
                             kernel
                                 .manager()
-                                .set_password(&sid, Some(existing.to_string()), false)
-                                .await?;
+                                .set_password(&sid, secret_outcome.hydrated_secret, false)
+                                .await
+                                .map_err(|err| format!("更新连接密码失败: {}", err.message))?;
+                        }
+                        Some(false) => {
+                            kernel
+                                .manager()
+                                .set_password(&sid, None, false)
+                                .await
+                                .map_err(|err| format!("清除连接密码失败: {}", err.message))?;
+                        }
+                        None => {
+                            if let Some(existing) = secret_outcome.hydrated_secret {
+                                kernel
+                                    .manager()
+                                    .set_password(&sid, Some(existing), false)
+                                    .await
+                                    .map_err(|err| format!("加载连接密码失败: {}", err.message))?;
+                            }
                         }
                     }
+
                     if let Some(sec) = ssh_secret {
                         kernel
                             .manager()
                             .set_ssh_secret(&sid, Some(sec), save_ssh)
-                            .await?;
+                            .await
+                            .map_err(|err| format!("保存 SSH 凭据失败: {}", err.message))?;
                     }
-                    Ok::<Option<bool>, aio_db::ide_core::IdeError>(saved_flag)
+                    Ok::<Option<bool>, String>(secret_outcome.saved_flag)
                 })
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| match res {
                 Ok(Ok(saved_flag)) => {
                     view.sources = next_sources;
-                    if let Some(flag) = saved_flag {
-                        if flag {
-                            view.store.saved_password_ids.insert(source_id.clone());
-                        } else {
-                            view.store.saved_password_ids.remove(&source_id);
-                        }
-                    }
+                    apply_saved_password_flag(
+                        &mut view.store.saved_password_ids,
+                        &source_id,
+                        saved_flag,
+                    );
                     if tags.is_empty() {
                         view.store.tags_by_source.remove(&source_id);
                     } else {
@@ -949,7 +948,7 @@ impl SqlWorkbenchView {
                 }
                 Ok(Err(err)) => {
                     if let Some(SqlOverlay::ConnectionForm(f)) = &mut view.overlay {
-                        f.test_feedback = Some(Err(format!("保存失败: {}", err.message)));
+                        f.test_feedback = Some(Err(err));
                     }
                     cx.notify();
                 }
@@ -1026,4 +1025,203 @@ impl SqlWorkbenchView {
     // Schema Tree Introspection (Lazy Expand: Source -> Database -> Schema -> Table -> Columns)
     // -------------------------------------------------------------------------
 
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SecretMutation {
+    Save(String),
+    Clear,
+    Preserve,
+}
+
+impl SecretMutation {
+    fn from_form(password: Option<String>, forget: bool) -> Self {
+        if let Some(pw) = password {
+            Self::Save(pw)
+        } else if forget {
+            Self::Clear
+        } else {
+            Self::Preserve
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SecretSyncOutcome {
+    saved_flag: Option<bool>,
+    hydrated_secret: Option<String>,
+}
+
+trait SecretBackend {
+    fn save_secret(&self, key: &str, value: &str) -> anyhow::Result<()>;
+    fn forget_secret(&self, key: &str) -> anyhow::Result<()>;
+    fn load_secret(&self, key: &str) -> anyhow::Result<Option<String>>;
+}
+
+impl SecretBackend for aio_db::DbSecretStore {
+    fn save_secret(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        self.save(key, value)
+    }
+
+    fn forget_secret(&self, key: &str) -> anyhow::Result<()> {
+        self.forget(key)
+    }
+
+    fn load_secret(&self, key: &str) -> anyhow::Result<Option<String>> {
+        Ok(self.load(key)?.map(|z| z.to_string()))
+    }
+}
+
+/// Unified credential persistence helper shared by SQL and Redis connection saves.
+/// Propagates storage errors instead of silently marking passwords as saved.
+fn apply_secret_mutation(
+    secrets: &impl SecretBackend,
+    key: &str,
+    mutation: SecretMutation,
+    hydrate_existing: bool,
+) -> anyhow::Result<SecretSyncOutcome> {
+    match mutation {
+        SecretMutation::Save(pw) => {
+            secrets.save_secret(key, &pw)?;
+            Ok(SecretSyncOutcome {
+                saved_flag: Some(true),
+                hydrated_secret: Some(pw),
+            })
+        }
+        SecretMutation::Clear => {
+            secrets.forget_secret(key)?;
+            Ok(SecretSyncOutcome {
+                saved_flag: Some(false),
+                hydrated_secret: None,
+            })
+        }
+        SecretMutation::Preserve => {
+            let hydrated_secret = if hydrate_existing {
+                secrets.load_secret(key)?
+            } else {
+                None
+            };
+            Ok(SecretSyncOutcome {
+                saved_flag: None,
+                hydrated_secret,
+            })
+        }
+    }
+}
+
+fn apply_saved_password_flag(
+    saved_ids: &mut std::collections::HashSet<String>,
+    source_id: &str,
+    saved_flag: Option<bool>,
+) {
+    if let Some(flag) = saved_flag {
+        if flag {
+            saved_ids.insert(source_id.to_owned());
+        } else {
+            saved_ids.remove(source_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod secret_persistence_tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use super::*;
+
+    struct MockSecretStore {
+        entries: RefCell<HashMap<String, String>>,
+        fail_save: bool,
+    }
+
+    impl SecretBackend for MockSecretStore {
+        fn save_secret(&self, key: &str, value: &str) -> anyhow::Result<()> {
+            if self.fail_save {
+                anyhow::bail!("keychain locked");
+            }
+            self.entries
+                .borrow_mut()
+                .insert(key.to_owned(), value.to_owned());
+            Ok(())
+        }
+
+        fn forget_secret(&self, key: &str) -> anyhow::Result<()> {
+            self.entries.borrow_mut().remove(key);
+            Ok(())
+        }
+
+        fn load_secret(&self, key: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.entries.borrow().get(key).cloned())
+        }
+    }
+
+    #[test]
+    fn save_preserve_and_clear_secret_mutations_track_saved_flag_accurately() {
+        let store = MockSecretStore {
+            entries: RefCell::new(HashMap::new()),
+            fail_save: false,
+        };
+        let mut saved_ids = std::collections::HashSet::new();
+
+        // Save
+        let out = apply_secret_mutation(
+            &store,
+            "src-1",
+            SecretMutation::from_form(Some("s3cr3t".into()), false),
+            true,
+        )
+        .unwrap();
+        assert_eq!(out.saved_flag, Some(true));
+        assert_eq!(out.hydrated_secret.as_deref(), Some("s3cr3t"));
+        apply_saved_password_flag(&mut saved_ids, "src-1", out.saved_flag);
+        assert!(saved_ids.contains("src-1"));
+
+        // Preserve with hydration (SQL edit without re-entering password)
+        let out = apply_secret_mutation(
+            &store,
+            "src-1",
+            SecretMutation::from_form(None, false),
+            true,
+        )
+        .unwrap();
+        assert_eq!(out.saved_flag, None);
+        assert_eq!(out.hydrated_secret.as_deref(), Some("s3cr3t"));
+        apply_saved_password_flag(&mut saved_ids, "src-1", out.saved_flag);
+        assert!(saved_ids.contains("src-1"));
+
+        // Clear
+        let out = apply_secret_mutation(
+            &store,
+            "src-1",
+            SecretMutation::from_form(None, true),
+            true,
+        )
+        .unwrap();
+        assert_eq!(out.saved_flag, Some(false));
+        assert_eq!(out.hydrated_secret, None);
+        apply_saved_password_flag(&mut saved_ids, "src-1", out.saved_flag);
+        assert!(!saved_ids.contains("src-1"));
+        assert!(store.load_secret("src-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn failed_secret_save_propagates_error_and_never_marks_saved() {
+        let store = MockSecretStore {
+            entries: RefCell::new(HashMap::new()),
+            fail_save: true,
+        };
+        let mut saved_ids = std::collections::HashSet::new();
+        let res = apply_secret_mutation(
+            &store,
+            "src-err",
+            SecretMutation::from_form(Some("s3cr3t".into()), false),
+            true,
+        );
+        assert!(res.is_err());
+        assert!(!saved_ids.contains("src-err"));
+        // Guard against accidental mutation
+        apply_saved_password_flag(&mut saved_ids, "src-err", None);
+        assert!(!saved_ids.contains("src-err"));
+    }
 }

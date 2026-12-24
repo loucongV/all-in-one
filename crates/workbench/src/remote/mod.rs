@@ -10,6 +10,7 @@
 //! - Personal WeChat (ClawBot / iLink) acts purely as a mobile voice/text I/O transport adapter
 //!   connected to the active Bot session (plus forwarding child-session replies & approvals).
 
+mod approvals;
 pub mod ilink;
 pub mod mcp_server;
 pub mod orchestrator;
@@ -41,7 +42,7 @@ pub use orchestrator::{
     extract_session_content_for_bot,
 };
 pub use router::{
-    WECHAT_MAX_REPLY_CHARS, format_permission_prompt, mask_user_id, split_wechat_chunks,
+    WECHAT_MAX_REPLY_CHARS, format_permission_prompt_with_code, mask_user_id, split_wechat_chunks,
 };
 
 /// Reserved internal project ID for the persistent global Bot workspace (`bot-workspace`).
@@ -192,6 +193,7 @@ pub(crate) struct RemoteBridge {
     state: RwLock<RemoteConnectionState>,
     activities: RwLock<Vec<RemoteActivityEntry>>,
     watched: Mutex<HashMap<String, WatchedSession>>,
+    approvals: Mutex<approvals::ApprovalRegistry>,
     last_full_reply: Mutex<Option<(String, String)>>,
     pub(crate) mcp_hub: mcp_server::BotMcpHub,
     qr_task: Mutex<Option<JoinHandle<()>>>,
@@ -214,6 +216,7 @@ impl RemoteBridge {
             state: RwLock::new(initial_state),
             activities: RwLock::new(Vec::new()),
             watched: Mutex::new(HashMap::new()),
+            approvals: Mutex::new(approvals::ApprovalRegistry::new()),
             last_full_reply: Mutex::new(None),
             mcp_hub: mcp_server::BotMcpHub::new(),
             qr_task: Mutex::new(None),
@@ -505,10 +508,7 @@ impl WorkbenchService {
                 generation_speed: crate::models::GenerationSpeed::default(),
             },
         );
-        self.persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .insert(record.id.clone(), 0);
+        self.persistence.register_new(&record.id, 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -1024,7 +1024,16 @@ impl WorkbenchService {
             for perm in &snap.pending_permissions {
                 let key = rpc_id_key(&perm.request_id);
                 if !watch.sent_permission_ids.contains(&key) {
-                    newly_sent_perms.push((key, format_permission_prompt(&snap.record.title, perm)));
+                    let code = self
+                        .remote
+                        .approvals
+                        .lock()
+                        .unwrap()
+                        .ensure_code(&session_id, &perm.request_id);
+                    newly_sent_perms.push((
+                        key,
+                        format_permission_prompt_with_code(Some(code), &snap.record.title, perm),
+                    ));
                 }
             }
             if !newly_sent_perms.is_empty() {
@@ -1192,9 +1201,10 @@ impl WorkbenchService {
             return;
         }
 
-        // 2. Fast-path 1-word approval reply when any session (Bot or child) is waiting approval.
-        if let Some(decision) = aio_agent::PermissionDecision::parse(&normalized)
-            && let Some(msg) = self.try_resolve_any_pending_permission(decision)
+        // 2. Deterministic approval reply handling (bare `允许`/`拒绝`/`1` when unambiguous,
+        //    or explicitly targeted `#2 允许` / `允许 #2` when multiple sessions await approval).
+        if let Some(targeted) = approvals::parse_targeted_approval_reply(trimmed)
+            && let Some(msg) = self.try_resolve_targeted_permission(targeted)
         {
             self.send_weixin_reply(client, base_url, token, from_user_id, context_token, &msg)
                 .await;
@@ -1271,31 +1281,78 @@ impl WorkbenchService {
         }
     }
 
-    fn try_resolve_any_pending_permission(
+    fn try_resolve_targeted_permission(
         &self,
-        decision: aio_agent::PermissionDecision,
+        reply: approvals::TargetedApprovalReply,
     ) -> Option<String> {
-        // Prioritize Bot's own session first, then any coding session awaiting approval.
-        let waiting: Option<(String, String, aio_agent::PermissionRequest)> = {
+        let live_items: Vec<approvals::LivePendingApproval> = {
             let guard = self.sessions.read().expect("sessions lock");
             guard
                 .values()
-                .filter(|s| !s.pending_permissions.is_empty())
-                .min_by_key(|s| s.record.project_id != BOT_PROJECT_ID)
-                .and_then(|s| {
+                .flat_map(|s| {
                     s.pending_permissions
-                        .first()
-                        .map(|p| (s.record.id.clone(), s.record.title.clone(), p.clone()))
+                        .iter()
+                        .map(|perm| approvals::LivePendingApproval {
+                            session_id: s.record.id.clone(),
+                            session_title: s.record.title.clone(),
+                            request: perm.clone(),
+                        })
                 })
+                .collect()
         };
-        let (sid, title, perm) = waiting?;
-        let opt_id = decision.resolve_option_id(&perm)?;
-        match self.respond_permission(&sid, perm.request_id, &opt_id) {
-            Ok(()) => Some(format!(
-                "已处理「{title}」的审批请求（{}）。",
-                decision.display_label()
-            )),
-            Err(err) => Some(format!("处理审批失败：{err}")),
+
+        let outcome = self
+            .remote
+            .approvals
+            .lock()
+            .unwrap()
+            .resolve(reply, &live_items);
+
+        match outcome {
+            approvals::ApprovalLookupOutcome::NotApplicable => None,
+            approvals::ApprovalLookupOutcome::Ambiguous(items) => {
+                Some(approvals::format_ambiguous_approvals(&items))
+            }
+            approvals::ApprovalLookupOutcome::ExpiredOrResolved(code) => {
+                Some(format!("审批 #{code} 已处理或已过期，无需重复操作。"))
+            }
+            approvals::ApprovalLookupOutcome::UnknownCode { code, live } => {
+                if live.is_empty() {
+                    Some(format!("未找到待审批编号 #{code}，当前没有待审批请求。"))
+                } else {
+                    Some(format!(
+                        "未找到待审批编号 #{code}。\n\n{}",
+                        approvals::format_ambiguous_approvals(&live)
+                    ))
+                }
+            }
+            approvals::ApprovalLookupOutcome::Matched {
+                code,
+                session_id,
+                session_title,
+                request,
+            } => {
+                let Some(opt_id) = reply.decision.resolve_option_id(&request) else {
+                    return Some(format!(
+                        "审批 #{code}（「{session_title}」）不支持选项「{}」，请核对可选序号后重试。",
+                        reply.decision.display_label()
+                    ));
+                };
+                match self.respond_permission(&session_id, request.request_id.clone(), &opt_id) {
+                    Ok(()) => {
+                        self.remote
+                            .approvals
+                            .lock()
+                            .unwrap()
+                            .mark_completed(&session_id, &request.request_id);
+                        Some(format!(
+                            "已处理审批 #{code}「{session_title}」（{}）。",
+                            reply.decision.display_label()
+                        ))
+                    }
+                    Err(err) => Some(format!("处理审批 #{code} 失败：{err}")),
+                }
+            }
         }
     }
 }

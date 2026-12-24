@@ -8,12 +8,52 @@ use gpui_base::input::{LineDecoration, LineDecorationProvider};
 use crate::views::agent_stage::AtMentionSuggestion;
 use crate::views::commands::CommandDialog;
 
+/// Mutually exclusive working-directory choice in the New Session modal.
+/// Prevents stale `ReuseWorktree` selections from surviving after switching back to `ProjectRoot`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum NewSessionWorkdir {
+    #[default]
+    ProjectRoot,
+    CreateWorktree,
+    ReuseWorktree {
+        cwd: String,
+        branch: String,
+    },
+}
+
+impl NewSessionWorkdir {
+    pub fn is_worktree(&self) -> bool {
+        !matches!(self, Self::ProjectRoot)
+    }
+
+    pub fn reused(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::ReuseWorktree { cwd, branch } => Some((cwd.as_str(), branch.as_str())),
+            _ => None,
+        }
+    }
+}
+
+/// Strongly-typed cache key for [`CachedReplyMeta`].
+/// Scopes entries by session, timeline position, message ID, working directory, and execution
+/// environment so agents that omit `message_id` (defaulting to `"msg"`) or reuse equal-length
+/// text across sessions/worktrees can never collide or leak stale paths.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReplyCacheKey {
+    pub session_id: String,
+    pub item_idx: usize,
+    pub message_id: String,
+    pub cwd: String,
+    pub env: aio_platform::ExecutionEnv,
+}
+
 /// Cached derived metadata for a rendered `AssistantMessage` so streaming updates
 /// and scrolling never re-parse Markdown CJK emphasis, shell code fences, interactive
 /// choice cards, or image paths for unchanged historical messages.
 #[derive(Clone)]
 pub struct CachedReplyMeta {
     pub text_len: usize,
+    pub text_hash: u64,
     pub inline_images: Vec<String>,
     pub shell_blocks: Vec<String>,
     pub normalized_markdown: String,

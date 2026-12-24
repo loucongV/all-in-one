@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use aio_agent::AgentKind;
@@ -9,25 +11,45 @@ use gpui_component::text::TextView;
 
 use super::choices::{InteractiveChoicePrompt, parse_interactive_choices};
 use super::{TimelineBlockContext, extract_existing_image_paths};
-use crate::app_view::{AioApp, CachedReplyMeta};
+use crate::app_view::{AioApp, CachedReplyMeta, ReplyCacheKey};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
     tip,
 };
 
+fn hash_reply_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn reply_cache_matches(entry: &CachedReplyMeta, text_len: usize, text_hash: u64) -> bool {
+    entry.text_len == text_len && entry.text_hash == text_hash
+}
+
 impl AioApp {
     fn resolve_reply_meta(
         &self,
+        rctx: TimelineBlockContext<'_>,
+        idx: usize,
         id: &str,
         text: &str,
-        cwd: &str,
-        env: &aio_platform::ExecutionEnv,
         allow_interactive_choices: bool,
     ) -> Rc<CachedReplyMeta> {
+        let key = ReplyCacheKey {
+            session_id: rctx.session_id.to_owned(),
+            item_idx: idx,
+            message_id: id.to_owned(),
+            cwd: rctx.cwd.to_owned(),
+            env: rctx.env.clone(),
+        };
+        let text_len = text.len();
+        let text_hash = hash_reply_text(text);
+
         let mut cache = self.assistant_reply_cache.borrow_mut();
-        if let Some(hit) = cache.get(id).and_then(|entry| {
-            (entry.text_len == text.len()
+        if let Some(hit) = cache.get(&key).and_then(|entry| {
+            (reply_cache_matches(entry, text_len, text_hash)
                 && (!allow_interactive_choices || entry.interactive_checked))
                 .then(|| Rc::clone(entry))
         }) {
@@ -36,23 +58,29 @@ impl AioApp {
         if cache.len() >= 512 {
             cache.clear();
         }
-        let prev_same_len = cache
-            .get(id)
-            .filter(|entry| entry.text_len == text.len())
+        let prev_same_content = cache
+            .get(&key)
+            .filter(|entry| reply_cache_matches(entry, text_len, text_hash))
             .cloned();
-        let (inline_images, shell_blocks, normalized_markdown) = if let Some(prev) = prev_same_len {
-            (
-                prev.inline_images.clone(),
-                prev.shell_blocks.clone(),
-                prev.normalized_markdown.clone(),
-            )
-        } else {
-            (
-                extract_existing_image_paths(text, cwd, env, &self.inline_image_exists),
-                crate::views::terminal::shell_blocks(text),
-                crate::views::markdown::normalize_cjk_markdown_emphasis(text),
-            )
-        };
+        let (inline_images, shell_blocks, normalized_markdown) =
+            if let Some(prev) = prev_same_content {
+                (
+                    prev.inline_images.clone(),
+                    prev.shell_blocks.clone(),
+                    prev.normalized_markdown.clone(),
+                )
+            } else {
+                (
+                    extract_existing_image_paths(
+                        text,
+                        rctx.cwd,
+                        rctx.env,
+                        &self.inline_image_exists,
+                    ),
+                    crate::views::terminal::shell_blocks(text),
+                    crate::views::markdown::normalize_cjk_markdown_emphasis(text),
+                )
+            };
         // Skip interactive-choice parsing while streaming or on historical turns.
         let (interactive_prompt, interactive_markdown) = if allow_interactive_choices {
             let parsed_prompt = parse_interactive_choices(text);
@@ -73,7 +101,8 @@ impl AioApp {
             (None, None)
         };
         let entry = Rc::new(CachedReplyMeta {
-            text_len: text.len(),
+            text_len,
+            text_hash,
             inline_images,
             shell_blocks,
             normalized_markdown,
@@ -81,7 +110,7 @@ impl AioApp {
             interactive_prompt,
             interactive_markdown,
         });
-        cache.insert(id.to_owned(), Rc::clone(&entry));
+        cache.insert(key, Rc::clone(&entry));
         entry
     }
 
@@ -98,7 +127,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let session_id = rctx.session_id;
-        let meta = self.resolve_reply_meta(id, text, rctx.cwd, rctx.env, allow_interactive_choices);
+        let meta = self.resolve_reply_meta(rctx, idx, id, text, allow_interactive_choices);
 
         let weak_app = cx.entity().downgrade();
         let copy_key = format!("msg-{idx}");
@@ -772,5 +801,66 @@ impl AioApp {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aio_platform::ExecutionEnv;
+
+    #[test]
+    fn equal_length_replies_and_distinct_scopes_do_not_collide() {
+        let a = "hello world";
+        let b = "world hello";
+        assert_eq!(a.len(), b.len());
+        assert_ne!(hash_reply_text(a), hash_reply_text(b));
+
+        let meta_a = CachedReplyMeta {
+            text_len: a.len(),
+            text_hash: hash_reply_text(a),
+            inline_images: Vec::new(),
+            shell_blocks: Vec::new(),
+            normalized_markdown: a.to_owned(),
+            interactive_checked: false,
+            interactive_prompt: None,
+            interactive_markdown: None,
+        };
+        assert!(reply_cache_matches(&meta_a, a.len(), hash_reply_text(a)));
+        assert!(!reply_cache_matches(&meta_a, b.len(), hash_reply_text(b)));
+
+        let k1 = ReplyCacheKey {
+            session_id: "s1".into(),
+            item_idx: 1,
+            message_id: "msg".into(),
+            cwd: "/repo-a".into(),
+            env: ExecutionEnv::Local,
+        };
+        let k2 = ReplyCacheKey {
+            session_id: "s2".into(),
+            item_idx: 1,
+            message_id: "msg".into(),
+            cwd: "/repo-a".into(),
+            env: ExecutionEnv::Local,
+        };
+        let k3 = ReplyCacheKey {
+            session_id: "s1".into(),
+            item_idx: 3,
+            message_id: "msg".into(),
+            cwd: "/repo-a".into(),
+            env: ExecutionEnv::Local,
+        };
+        let k4 = ReplyCacheKey {
+            session_id: "s1".into(),
+            item_idx: 1,
+            message_id: "msg".into(),
+            cwd: "/repo-b".into(),
+            env: ExecutionEnv::Wsl {
+                distro: "Ubuntu".into(),
+            },
+        };
+        assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
     }
 }

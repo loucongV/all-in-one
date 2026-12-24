@@ -1,6 +1,7 @@
 mod commands;
 mod handoff_flow;
 mod media;
+mod persistence;
 mod vault;
 mod workspace;
 
@@ -8,7 +9,7 @@ pub use commands::{CommandOutcome, SessionCommand};
 pub use media::{is_image_path, normalize_image_payload};
 pub use workspace::list_workspace_files;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -63,6 +64,27 @@ struct LiveSession {
     native_session_id: String,
 }
 
+/// Mutually exclusive working-directory specification for a newly created session.
+/// Makes contradictory states (such as `use_worktree = false` paired with a stale
+/// `reuse_worktree` path) unrepresentable at the type level.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionWorkdirSpec {
+    /// Run directly inside the project's root directory.
+    #[default]
+    ProjectRoot,
+    /// Allocate a fresh isolated Git worktree (single-repo or selected multi-repo).
+    CreateWorktree {
+        branch_name: Option<String>,
+        selected_repos: Vec<String>,
+        options: worktree::WorktreeCreateOptions,
+    },
+    /// Reuse an existing Git worktree directory and branch.
+    ReuseWorktree {
+        cwd: String,
+        branch: String,
+    },
+}
+
 /// Outcome returned by [`WorkbenchService::request_switch_session_agent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchAgentOutcome {
@@ -93,8 +115,7 @@ pub struct WorkbenchService {
     vault_secrets: OsSecretStore,
     pub(crate) remote: crate::remote::RemoteBridge,
     hosts_cache: RwLock<Option<Vec<aio_platform::ssh::Host>>>,
-    pub(crate) persisted_timeline_revisions: std::sync::Mutex<HashMap<String, u64>>,
-    pending_timeline_persists: std::sync::Mutex<HashSet<String>>,
+    pub(crate) persistence: persistence::SessionPersistence,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
     pending_handoff_switches: std::sync::Mutex<HashMap<String, AgentKind>>,
@@ -188,8 +209,7 @@ impl WorkbenchService {
             vault_secrets,
             remote,
             hosts_cache: RwLock::new(None),
-            persisted_timeline_revisions: std::sync::Mutex::new(initial_revisions),
-            pending_timeline_persists: Default::default(),
+            persistence: persistence::SessionPersistence::new(initial_revisions),
             connecting: Default::default(),
             in_flight_turns: Default::default(),
             pending_handoff_switches: Default::default(),
@@ -339,7 +359,9 @@ impl WorkbenchService {
             .collect();
         for sid in &session_ids {
             let _ = self.disconnect_session(sid);
-            self.evict_session_state(sid);
+            let _ = self.persistence.delete_serialized(sid, None, || {
+                self.evict_session_state(sid);
+            });
         }
         // `ON DELETE CASCADE` on `sessions` removes `session_agent_threads` & `session_ref_summaries`.
         self.repo.delete_project(project_id)?;
@@ -709,58 +731,82 @@ impl WorkbenchService {
         selected_repos: Vec<String>,
         worktree_opts: worktree::WorktreeCreateOptions,
     ) -> Result<SessionRecord> {
+        let workdir = if !use_worktree {
+            SessionWorkdirSpec::ProjectRoot
+        } else if let Some((cwd, branch)) = worktree_opts.reuse_worktree {
+            SessionWorkdirSpec::ReuseWorktree { cwd, branch }
+        } else {
+            SessionWorkdirSpec::CreateWorktree {
+                branch_name,
+                selected_repos,
+                options: worktree_opts,
+            }
+        };
+        self.create_session_in_workdir(project_id, agent_kind, title, workdir)
+            .await
+    }
+
+    pub async fn create_session_in_workdir(
+        self: &Arc<Self>,
+        project_id: &str,
+        agent_kind: AgentKind,
+        title: Option<String>,
+        workdir: SessionWorkdirSpec,
+    ) -> Result<SessionRecord> {
         let project = self
             .get_project(project_id)
             .ok_or_else(|| anyhow!("project not found: {project_id}"))?;
 
         let defaults = self.require_enabled(agent_kind)?;
-        let (cwd, worktree_branch) = if let Some((reuse_cwd, reuse_branch)) =
-            worktree_opts.reuse_worktree.clone()
-        {
-            (reuse_cwd, Some(reuse_branch))
-        } else if use_worktree {
-            let short_id = &uuid::Uuid::new_v4().to_string()[..6];
-            let branch = branch_name
-                .filter(|b| !b.trim().is_empty())
-                .unwrap_or_else(|| format!("aio/session-{short_id}"));
-            let target_str = worktree::resolve_worktree_target_dir(
-                &project.env,
-                &project.root_path,
-                &project.name,
-                &branch,
-            )
-            .await?;
+        let (cwd, worktree_branch) = match workdir {
+            SessionWorkdirSpec::ProjectRoot => (project.root_path.clone(), None),
+            SessionWorkdirSpec::ReuseWorktree { cwd, branch } => (cwd, Some(branch)),
+            SessionWorkdirSpec::CreateWorktree {
+                branch_name,
+                selected_repos,
+                options,
+            } => {
+                let short_id = &uuid::Uuid::new_v4().to_string()[..6];
+                let branch = branch_name
+                    .filter(|b| !b.trim().is_empty())
+                    .unwrap_or_else(|| format!("aio/session-{short_id}"));
+                let target_str = worktree::resolve_worktree_target_dir(
+                    &project.env,
+                    &project.root_path,
+                    &project.name,
+                    &branch,
+                )
+                .await?;
 
-            match worktree::detect_repo_kind(&project.env, &project.root_path) {
-                RepoKind::SingleGit => {
-                    let wt = worktree::create_worktree(
-                        &project.env,
-                        &project.root_path,
-                        &branch,
-                        &target_str,
-                        &worktree_opts,
-                    )
-                    .await?;
-                    (wt.path, wt.branch)
-                }
-                RepoKind::MultiRepo(_) => {
-                    let wt = worktree::create_multi_repo_worktree(
-                        &project.env,
-                        &project.root_path,
-                        &selected_repos,
-                        &branch,
-                        &target_str,
-                        &worktree_opts,
-                    )
-                    .await?;
-                    (wt.path, wt.branch)
-                }
-                RepoKind::Plain => {
-                    bail!("项目目录不是 Git 仓库，也未发现子 Git 仓库，无法创建隔离 Worktree");
+                match worktree::detect_repo_kind(&project.env, &project.root_path) {
+                    RepoKind::SingleGit => {
+                        let wt = worktree::create_worktree(
+                            &project.env,
+                            &project.root_path,
+                            &branch,
+                            &target_str,
+                            &options,
+                        )
+                        .await?;
+                        (wt.path, wt.branch)
+                    }
+                    RepoKind::MultiRepo(_) => {
+                        let wt = worktree::create_multi_repo_worktree(
+                            &project.env,
+                            &project.root_path,
+                            &selected_repos,
+                            &branch,
+                            &target_str,
+                            &options,
+                        )
+                        .await?;
+                        (wt.path, wt.branch)
+                    }
+                    RepoKind::Plain => {
+                        bail!("项目目录不是 Git 仓库，也未发现子 Git 仓库，无法创建隔离 Worktree");
+                    }
                 }
             }
-        } else {
-            (project.root_path.clone(), None)
         };
 
         let custom_title = title.and_then(|t| {
@@ -814,10 +860,7 @@ impl WorkbenchService {
                 generation_speed: GenerationSpeed::default(),
             },
         );
-        self.persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .insert(record.id.clone(), 0);
+        self.persistence.register_new(&record.id, 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -908,10 +951,7 @@ impl WorkbenchService {
             },
         );
         drop(sessions);
-        self.persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .insert(record.id.clone(), 0);
+        self.persistence.register_new(&record.id, 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
@@ -1128,25 +1168,20 @@ impl WorkbenchService {
                         empty_reply,
                         ..
                     } => {
-                        this.in_flight_turns.lock().unwrap().remove(&sid);
-                        this.sync_active_agent_thread_progress(&sid);
-                        this.maybe_refresh_quota_after_turn(&sid);
-                        let fallback = stop_reason == "cancelled" || *empty_reply;
-                        if this.complete_pending_handoff_switch(&sid, fallback) {
-                            None
-                        } else if stop_reason != "cancelled"
-                            && stop_reason != "compacted"
-                            && !*empty_reply
-                        {
-                            this.pop_next_queued_prompt(&sid)
+                        let settlement = if stop_reason == "cancelled" {
+                            TurnSettlement::Cancelled
+                        } else if stop_reason == "compacted" {
+                            TurnSettlement::Compacted
+                        } else if *empty_reply {
+                            TurnSettlement::EmptyReply
                         } else {
-                            None
-                        }
+                            TurnSettlement::Completed
+                        };
+                        this.settle_turn(&sid, settlement)
                     }
+                    AgentEvent::Error { .. } => this.settle_turn(&sid, TurnSettlement::Failed),
                     AgentEvent::ProcessExited { .. } => {
-                        this.in_flight_turns.lock().unwrap().remove(&sid);
-                        this.complete_pending_handoff_switch(&sid, true);
-                        None
+                        this.settle_turn(&sid, TurnSettlement::ProcessExited)
                     }
                     _ => None,
                 };
@@ -1702,8 +1737,10 @@ impl WorkbenchService {
             .await;
         }
         // `ON DELETE CASCADE` on `sessions` removes `session_agent_threads` & `session_ref_summaries`.
-        self.repo.delete_session(session_id)?;
-        self.evict_session_state(session_id);
+        self.persistence
+            .delete_serialized(session_id, Some(&self.repo), || {
+                self.evict_session_state(session_id);
+            })?;
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(())
     }
@@ -1712,14 +1749,6 @@ impl WorkbenchService {
         self.connecting.lock().unwrap().remove(session_id);
         self.in_flight_turns.lock().unwrap().remove(session_id);
         self.pending_handoff_switches
-            .lock()
-            .unwrap()
-            .remove(session_id);
-        self.persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .remove(session_id);
-        self.pending_timeline_persists
             .lock()
             .unwrap()
             .remove(session_id);
@@ -1858,59 +1887,62 @@ impl WorkbenchService {
         .await;
     }
 
-    /// Persists only `sessions` metadata row without touching `session_events`.
-    pub(crate) fn persist_session_record(&self, session_id: &str) {
-        if let Some(record) = self.session_record(session_id)
-            && let Err(err) = self.repo.upsert_session(&record)
-        {
-            tracing::warn!(%err, session_id, "failed to persist session record");
+    /// Unified turn-settlement handler shared by `TurnFinished`, `Error`, and `ProcessExited`.
+    /// Guarantees `in_flight_turns` cleanup and pending handoff fallback on every terminal event.
+    fn settle_turn(
+        self: &Arc<Self>,
+        session_id: &str,
+        settlement: TurnSettlement,
+    ) -> Option<QueuedPrompt> {
+        self.in_flight_turns.lock().unwrap().remove(session_id);
+        match settlement {
+            TurnSettlement::Completed
+            | TurnSettlement::Compacted
+            | TurnSettlement::Cancelled
+            | TurnSettlement::EmptyReply => {
+                self.sync_active_agent_thread_progress(session_id);
+                self.maybe_refresh_quota_after_turn(session_id);
+            }
+            TurnSettlement::Failed => {
+                self.sync_active_agent_thread_progress(session_id);
+            }
+            TurnSettlement::ProcessExited => {}
+        }
+        let fallback = matches!(
+            settlement,
+            TurnSettlement::Cancelled
+                | TurnSettlement::EmptyReply
+                | TurnSettlement::Failed
+                | TurnSettlement::ProcessExited
+        );
+        if self.complete_pending_handoff_switch(session_id, fallback) {
+            return None;
+        }
+        if settlement == TurnSettlement::Completed {
+            self.pop_next_queued_prompt(session_id)
+        } else {
+            None
         }
     }
 
-    /// Persists session metadata and, only when `timeline_revision` advanced, writes `session_events`.
+    /// Persists only `sessions` metadata row through the per-session persistence coordinator.
+    pub(crate) fn persist_session_record(&self, session_id: &str) {
+        self.persistence
+            .persist_latest(session_id, false, &self.sessions, &self.repo);
+    }
+
+    /// Persists session metadata and, only when `timeline_revision` advanced, atomically writes
+    /// `session_events` in the same transaction under the per-session lock.
     fn persist_session(&self, session_id: &str) {
-        let Some((record, timeline, revision)) = self.with_session(session_id, |snap| {
-            (
-                snap.record.clone(),
-                Arc::clone(&snap.timeline),
-                snap.timeline_revision,
-            )
-        }) else {
-            return;
-        };
-        if let Err(err) = self.repo.upsert_session(&record) {
-            tracing::warn!(%err, session_id, "failed to persist session record");
-        }
-        let already_persisted = self
-            .persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .get(session_id)
-            .copied()
-            == Some(revision);
-        if !already_persisted {
-            match self.repo.replace_timeline(session_id, &timeline) {
-                Ok(()) => {
-                    self.persisted_timeline_revisions
-                        .lock()
-                        .unwrap()
-                        .insert(session_id.to_owned(), revision);
-                }
-                Err(err) => {
-                    tracing::warn!(%err, session_id, "failed to persist session timeline");
-                }
-            }
-        }
+        self.persistence
+            .persist_latest(session_id, true, &self.sessions, &self.repo);
     }
 
     /// Debounced background persistence for rapid mid-turn events (`ToolCall`, permissions).
     /// Coalesces bursts over 350ms and offloads SQLite writes onto `spawn_blocking`.
     fn schedule_persist_session(self: &Arc<Self>, session_id: &str) {
-        {
-            let mut pending = self.pending_timeline_persists.lock().unwrap();
-            if !pending.insert(session_id.to_owned()) {
-                return;
-            }
+        if !self.persistence.mark_debounced_pending(session_id) {
+            return;
         }
         let this = Arc::downgrade(self);
         let sid = session_id.to_owned();
@@ -1919,13 +1951,23 @@ impl WorkbenchService {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            this.pending_timeline_persists.lock().unwrap().remove(&sid);
+            this.persistence.clear_debounced_pending(&sid);
             let _ = tokio::task::spawn_blocking(move || {
                 this.persist_session(&sid);
             })
             .await;
         });
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnSettlement {
+    Completed,
+    Compacted,
+    Cancelled,
+    EmptyReply,
+    Failed,
+    ProcessExited,
 }
 
 
@@ -2757,5 +2799,92 @@ mod tests {
         // Non-forced refresh within cooldown must not start a redundant probe.
         svc.refresh_quota_for_scope(AgentKind::Agy, Some(&proj_a.id), false);
         assert!(!svc.quota_state(AgentKind::Agy, &ExecutionEnv::Local).probing);
+    }
+
+    #[tokio::test]
+    async fn failed_turn_settlement_clears_in_flight_turns_and_unblocks_handoff() {
+        let db = Database::open_in_memory().expect("db");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
+        let mut settings = svc.agent_settings();
+        settings.agents.get_mut(&AgentKind::Codex).unwrap().enabled = true;
+        svc.save_agent_settings(settings).unwrap();
+
+        let project = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("project");
+        let session = svc
+            .create_session(&project.id, AgentKind::Codex, None, false, None, Vec::new())
+            .await
+            .expect("session");
+
+        // Simulate an active turn that emits `AgentEvent::Error` (e.g. Codex turn/failed)
+        svc.in_flight_turns
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), 1);
+        svc.mutate_session(&session.id, |snap| {
+            apply_agent_event(
+                snap,
+                &AgentEvent::Error {
+                    message: "model overloaded".into(),
+                },
+            );
+        });
+        let next = svc.settle_turn(&session.id, TurnSettlement::Failed);
+        assert!(next.is_none());
+        assert!(
+            !svc.in_flight_turns.lock().unwrap().contains_key(&session.id),
+            "AgentEvent::Error must clear in_flight_turns so future prompts do not stay queued forever"
+        );
+        assert_eq!(
+            svc.session_snapshot(&session.id).unwrap().record.status,
+            SessionStatus::Error
+        );
+    }
+
+    #[tokio::test]
+    async fn project_root_workdir_ignores_stale_reuse_worktree_and_reuse_spec_uses_target() {
+        let db = Database::open_in_memory().expect("db");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
+        let project = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("project");
+
+        // Legacy wrapper with `use_worktree = false` must NEVER honor a stale `reuse_worktree`.
+        let root_sess = svc
+            .create_session_with_options(
+                &project.id,
+                AgentKind::Agy,
+                Some("root".into()),
+                false,
+                None,
+                Vec::new(),
+                worktree::WorktreeCreateOptions {
+                    reuse_worktree: Some(("/tmp/stale-wt".into(), "feat/stale".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("root session");
+        assert_eq!(root_sess.cwd, "/tmp/demo");
+        assert_eq!(root_sess.worktree_branch, None);
+
+        // Explicit `SessionWorkdirSpec::ReuseWorktree` binds directly to the reused worktree.
+        let reused = svc
+            .create_session_in_workdir(
+                &project.id,
+                AgentKind::Agy,
+                Some("reused".into()),
+                SessionWorkdirSpec::ReuseWorktree {
+                    cwd: "/tmp/demo-wt".into(),
+                    branch: "feat/demo".into(),
+                },
+            )
+            .await
+            .expect("reused session");
+        assert_eq!(reused.cwd, "/tmp/demo-wt");
+        assert_eq!(reused.worktree_branch.as_deref(), Some("feat/demo"));
     }
 }

@@ -33,7 +33,7 @@ pub use remote::{
 };
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, SessionCommand,
-    SwitchAgentOutcome, WorkbenchService, is_image_path, list_workspace_files,
+    SessionWorkdirSpec, SwitchAgentOutcome, WorkbenchService, is_image_path, list_workspace_files,
     normalize_image_payload,
 };
 pub use vault::{

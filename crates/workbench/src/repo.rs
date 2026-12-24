@@ -178,62 +178,46 @@ impl WorkbenchRepo {
     }
 
     pub fn upsert_session(&self, session: &SessionRecord) -> Result<()> {
-        self.db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO sessions (
-                    id, project_id, native_session_id, title, cwd, worktree_branch, status,
-                    model_id, thought_level, mode_id, context_used, context_size,
-                    total_input_tokens, total_output_tokens, total_thought_tokens,
-                    total_cached_tokens, last_error, pinned, archived, title_locked,
-                    created_at, updated_at, agent_kind
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
-                ON CONFLICT(id) DO UPDATE SET
-                    native_session_id = excluded.native_session_id,
-                    title = excluded.title,
-                    cwd = excluded.cwd,
-                    worktree_branch = excluded.worktree_branch,
-                    status = excluded.status,
-                    model_id = excluded.model_id,
-                    thought_level = excluded.thought_level,
-                    mode_id = excluded.mode_id,
-                    context_used = excluded.context_used,
-                    context_size = excluded.context_size,
-                    total_input_tokens = excluded.total_input_tokens,
-                    total_output_tokens = excluded.total_output_tokens,
-                    total_thought_tokens = excluded.total_thought_tokens,
-                    total_cached_tokens = excluded.total_cached_tokens,
-                    last_error = excluded.last_error,
-                    pinned = excluded.pinned,
-                    archived = excluded.archived,
-                    title_locked = excluded.title_locked,
-                    updated_at = excluded.updated_at,
-                    agent_kind = excluded.agent_kind",
-                params![
-                    session.id,
-                    session.project_id,
-                    session.native_session_id,
-                    session.title,
-                    session.cwd,
-                    session.worktree_branch,
-                    session.status.as_str(),
-                    session.model_id,
-                    session.thought_level,
-                    session.mode_id,
-                    session.context_used as i64,
-                    session.context_size as i64,
-                    session.total_input_tokens as i64,
-                    session.total_output_tokens as i64,
-                    session.total_thought_tokens as i64,
-                    session.total_cached_tokens as i64,
-                    session.last_error,
-                    i64::from(session.pinned),
-                    i64::from(session.archived),
-                    i64::from(session.title_locked),
-                    session.created_at,
-                    session.updated_at,
-                    session.agent_kind.id(),
-                ],
-            )?;
+        self.db
+            .with_conn(|conn| upsert_session_on_conn(conn, session))
+    }
+
+    /// Atomically persists the `sessions` metadata row and, when `timeline_items` is `Some`,
+    /// replaces `session_events` inside the same SQLite transaction.
+    pub fn persist_session_atomic<T: AsRef<TimelineItem>>(
+        &self,
+        session: &SessionRecord,
+        timeline_items: Option<&[T]>,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        // Pre-serialize JSON outside the global SQLite connection lock so concurrent reads/writes
+        // are never stalled on serde CPU work during long-session persistence.
+        let payloads: Option<Vec<String>> = match timeline_items {
+            Some(items) => Some(
+                items
+                    .iter()
+                    .map(|item| serde_json::to_string(item.as_ref()))
+                    .collect::<std::result::Result<_, _>>()?,
+            ),
+            None => None,
+        };
+        self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            upsert_session_on_conn(&tx, session)?;
+            if let Some(payloads) = &payloads {
+                tx.execute(
+                    "DELETE FROM session_events WHERE session_id = ?1",
+                    params![session.id],
+                )?;
+                let mut stmt = tx.prepare(
+                    "INSERT INTO session_events (session_id, kind, payload_json, created_at)
+                     VALUES (?1, 'timeline_item', ?2, ?3)",
+                )?;
+                for payload in payloads {
+                    stmt.execute(params![session.id, payload, now])?;
+                }
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -251,8 +235,6 @@ impl WorkbenchRepo {
         items: &[T],
     ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
-        // Pre-serialize JSON outside the global SQLite connection lock so concurrent reads/writes
-        // are never stalled on serde CPU work during long-session persistence.
         let payloads: Vec<String> = items
             .iter()
             .map(|item| serde_json::to_string(item.as_ref()))
@@ -569,6 +551,68 @@ fn validate_hosts(hosts: &[aio_platform::ssh::Host]) -> Result<()> {
         host.validate()?;
         anyhow::ensure!(ids.insert(host.id), "SSH 主机 ID 重复");
     }
+    Ok(())
+}
+
+fn upsert_session_on_conn(
+    conn: &rusqlite::Connection,
+    session: &SessionRecord,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sessions (
+            id, project_id, native_session_id, title, cwd, worktree_branch, status,
+            model_id, thought_level, mode_id, context_used, context_size,
+            total_input_tokens, total_output_tokens, total_thought_tokens,
+            total_cached_tokens, last_error, pinned, archived, title_locked,
+            created_at, updated_at, agent_kind
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+        ON CONFLICT(id) DO UPDATE SET
+            native_session_id = excluded.native_session_id,
+            title = excluded.title,
+            cwd = excluded.cwd,
+            worktree_branch = excluded.worktree_branch,
+            status = excluded.status,
+            model_id = excluded.model_id,
+            thought_level = excluded.thought_level,
+            mode_id = excluded.mode_id,
+            context_used = excluded.context_used,
+            context_size = excluded.context_size,
+            total_input_tokens = excluded.total_input_tokens,
+            total_output_tokens = excluded.total_output_tokens,
+            total_thought_tokens = excluded.total_thought_tokens,
+            total_cached_tokens = excluded.total_cached_tokens,
+            last_error = excluded.last_error,
+            pinned = excluded.pinned,
+            archived = excluded.archived,
+            title_locked = excluded.title_locked,
+            updated_at = excluded.updated_at,
+            agent_kind = excluded.agent_kind",
+        params![
+            session.id,
+            session.project_id,
+            session.native_session_id,
+            session.title,
+            session.cwd,
+            session.worktree_branch,
+            session.status.as_str(),
+            session.model_id,
+            session.thought_level,
+            session.mode_id,
+            session.context_used as i64,
+            session.context_size as i64,
+            session.total_input_tokens as i64,
+            session.total_output_tokens as i64,
+            session.total_thought_tokens as i64,
+            session.total_cached_tokens as i64,
+            session.last_error,
+            i64::from(session.pinned),
+            i64::from(session.archived),
+            i64::from(session.title_locked),
+            session.created_at,
+            session.updated_at,
+            session.agent_kind.id(),
+        ],
+    )?;
     Ok(())
 }
 

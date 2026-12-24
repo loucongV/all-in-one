@@ -46,7 +46,8 @@ impl AioApp {
         let is_multi_repo = !multi_repos.is_empty();
         let repos_err = self.field_error(ModalErrorField::WorktreeRepos);
         let general_err = self.field_error(ModalErrorField::General);
-        let modal_size = if is_multi_repo && self.use_worktree_for_new {
+        let use_worktree = self.new_session_workdir.is_worktree();
+        let modal_size = if is_multi_repo && use_worktree {
             ModalSize::Lg
         } else {
             ModalSize::Md
@@ -104,19 +105,19 @@ impl AioApp {
                                             .py_3()
                                             .rounded_lg()
                                             .cursor_pointer()
-                                            .bg(if !self.use_worktree_for_new {
+                                            .bg(if !use_worktree {
                                                 c(BG_ACTIVE)
                                             } else {
                                                 c(BG_CHROME)
                                             })
                                             .border_1()
-                                            .border_color(if !self.use_worktree_for_new {
+                                            .border_color(if !use_worktree {
                                                 c(TEXT_MUTED)
                                             } else {
                                                 c(BORDER_SUBTLE)
                                             })
                                             .hover(|s| {
-                                                s.bg(if !self.use_worktree_for_new {
+                                                s.bg(if !use_worktree {
                                                     c(BG_ACTIVE)
                                                 } else {
                                                     c(BG_CARD)
@@ -126,7 +127,9 @@ impl AioApp {
                                             .flex_col()
                                             .gap_1()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.use_worktree_for_new = false;
+                                                this.new_session_workdir =
+                                                    crate::app_view::NewSessionWorkdir::ProjectRoot;
+                                                this.modal_error = None;
                                                 cx.notify();
                                             }))
                                             .child(
@@ -142,8 +145,7 @@ impl AioApp {
                                                             .child(
                                                                 icon(IconName::Folder, 13.0)
                                                                     .text_color(
-                                                                        if !self.use_worktree_for_new
-                                                                        {
+                                                                        if !use_worktree {
                                                                             c(TEXT_PRIMARY)
                                                                         } else {
                                                                             c(TEXT_MUTED)
@@ -157,8 +159,7 @@ impl AioApp {
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
                                                                     .text_color(
-                                                                        if !self.use_worktree_for_new
-                                                                        {
+                                                                        if !use_worktree {
                                                                             c(TEXT_PRIMARY)
                                                                         } else {
                                                                             c(TEXT_SECONDARY)
@@ -167,7 +168,7 @@ impl AioApp {
                                                                     .child("项目主目录"),
                                                             ),
                                                     )
-                                                    .when(!self.use_worktree_for_new, |d| {
+                                                    .when(!use_worktree, |d| {
                                                         d.child(
                                                             icon(IconName::Check, 13.0)
                                                                 .text_color(c(TEXT_PRIMARY)),
@@ -189,19 +190,19 @@ impl AioApp {
                                             .py_3()
                                             .rounded_lg()
                                             .cursor_pointer()
-                                            .bg(if self.use_worktree_for_new {
+                                            .bg(if use_worktree {
                                                 c(BG_ACTIVE)
                                             } else {
                                                 c(BG_CHROME)
                                             })
                                             .border_1()
-                                            .border_color(if self.use_worktree_for_new {
+                                            .border_color(if use_worktree {
                                                 c(TEXT_MUTED)
                                             } else {
                                                 c(BORDER_SUBTLE)
                                             })
                                             .hover(|s| {
-                                                s.bg(if self.use_worktree_for_new {
+                                                s.bg(if use_worktree {
                                                     c(BG_ACTIVE)
                                                 } else {
                                                     c(BG_CARD)
@@ -211,7 +212,10 @@ impl AioApp {
                                             .flex_col()
                                             .gap_1()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.use_worktree_for_new = true;
+                                                if !this.new_session_workdir.is_worktree() {
+                                                    this.new_session_workdir =
+                                                        crate::app_view::NewSessionWorkdir::CreateWorktree;
+                                                }
                                                 cx.notify();
                                             }))
                                             .child(
@@ -227,8 +231,7 @@ impl AioApp {
                                                             .child(
                                                                 icon(IconName::GitBranch, 13.0)
                                                                     .text_color(
-                                                                        if self.use_worktree_for_new
-                                                                        {
+                                                                        if use_worktree {
                                                                             c(TEXT_PRIMARY)
                                                                         } else {
                                                                             c(TEXT_MUTED)
@@ -242,8 +245,7 @@ impl AioApp {
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
                                                                     .text_color(
-                                                                        if self.use_worktree_for_new
-                                                                        {
+                                                                        if use_worktree {
                                                                             c(TEXT_PRIMARY)
                                                                         } else {
                                                                             c(TEXT_SECONDARY)
@@ -252,7 +254,7 @@ impl AioApp {
                                                                     .child("Git Worktree"),
                                                             ),
                                                     )
-                                                    .when(self.use_worktree_for_new, |d| {
+                                                    .when(use_worktree, |d| {
                                                         d.child(
                                                             icon(IconName::Check, 13.0)
                                                                 .text_color(c(TEXT_PRIMARY)),
@@ -268,12 +270,15 @@ impl AioApp {
                                     ),
                             ),
                     )
-                    .when(self.use_worktree_for_new, |d| {
+                    .when(use_worktree, |d| {
                         let all_repos_for_select = multi_repos.clone();
                         let selected_count = self.selected_worktree_repos.len();
                         let total_count = multi_repos.len();
                         let existing_wts = self.service.list_project_worktrees(project_id);
-                        let reusing_wt = self.reuse_worktree_for_new.clone();
+                        let reusing_wt: Option<(String, String)> = self
+                            .new_session_workdir
+                            .reused()
+                            .map(|(cwd, br)| (cwd.to_owned(), br.to_owned()));
                         let cur_base = self
                             .worktree_base_ref_input
                             .read(cx)
@@ -341,8 +346,8 @@ impl AioApp {
                                                             })
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
-                                                                    this.reuse_worktree_for_new =
-                                                                        None;
+                                                                    this.new_session_workdir =
+                                                                        crate::app_view::NewSessionWorkdir::CreateWorktree;
                                                                     cx.notify();
                                                                 },
                                                             ))
@@ -386,10 +391,11 @@ impl AioApp {
                                                                     })
                                                                     .on_click(cx.listener(
                                                                         move |this, _, _, cx| {
-                                                                            this.reuse_worktree_for_new = Some((
-                                                                                cwd_c.clone(),
-                                                                                br_c.clone(),
-                                                                            ));
+                                                                            this.new_session_workdir =
+                                                                                crate::app_view::NewSessionWorkdir::ReuseWorktree {
+                                                                                    cwd: cwd_c.clone(),
+                                                                                    branch: br_c.clone(),
+                                                                                };
                                                                             this.modal_error = None;
                                                                             cx.notify();
                                                                         },

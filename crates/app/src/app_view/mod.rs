@@ -7,8 +7,8 @@ mod wiki_bridge;
 
 pub use types::{
     ActiveModal, AtMentionsMemo, CachedReplyMeta, CachedTimelineTextView, DomainTab, InspectorTab,
-    ModalError, ModalErrorField, ResizeTarget, SettingsSection, TimelineListSync, command_text,
-    is_ui_meta_command, parse_preview_target,
+    ModalError, ModalErrorField, NewSessionWorkdir, ReplyCacheKey, ResizeTarget, SettingsSection,
+    TimelineListSync, command_text, is_ui_meta_command, parse_preview_target,
 };
 pub(crate) use preview::resolve_attachment_host_path_for_env;
 pub(crate) use types::default_meta_commands;
@@ -224,8 +224,7 @@ pub struct AioApp {
     pub project_browse_loading: bool,
     project_browse_seq: u64,
     pub wsl_distros: Vec<String>,
-    pub use_worktree_for_new: bool,
-    pub reuse_worktree_for_new: Option<(String, String)>,
+    pub new_session_workdir: NewSessionWorkdir,
     pub worktree_fetch_remote: bool,
     pub worktree_base_refs: Vec<String>,
     pub worktree_base_refs_loading: bool,
@@ -277,7 +276,7 @@ pub struct AioApp {
     /// Memoizes parsed shell blocks and inline image paths per `(message_id, text_len)`
     /// so streaming `MessageDelta` updates avoid re-scanning historical replies.
     pub assistant_reply_cache:
-        std::cell::RefCell<HashMap<String, std::rc::Rc<CachedReplyMeta>>>,
+        std::cell::RefCell<HashMap<ReplyCacheKey, std::rc::Rc<CachedReplyMeta>>>,
 
     pub inspector_open: bool,
     pub inspector_seam_hovered: bool,
@@ -935,8 +934,7 @@ impl AioApp {
             project_browse_loading: false,
             project_browse_seq: 0,
             wsl_distros: Vec::new(),
-            use_worktree_for_new: false,
-            reuse_worktree_for_new: None,
+            new_session_workdir: NewSessionWorkdir::ProjectRoot,
             worktree_fetch_remote: false,
             worktree_base_refs: Vec::new(),
             worktree_base_refs_loading: false,
@@ -1826,7 +1824,9 @@ impl AioApp {
         self.expanded_projects.insert(project_id.clone());
         self.modal_error = None;
         self.selected_worktree_repos.clear();
-        self.reuse_worktree_for_new = None;
+        if matches!(self.new_session_workdir, NewSessionWorkdir::ReuseWorktree { .. }) {
+            self.new_session_workdir = NewSessionWorkdir::CreateWorktree;
+        }
         self.worktree_fetch_remote = false;
         self.worktree_base_refs.clear();
         self.worktree_base_collapsed_groups.clear();
@@ -2149,31 +2149,41 @@ impl AioApp {
         } else {
             Some(branch_raw)
         };
-        let reuse_wt = self.reuse_worktree_for_new.clone();
-        let worktree_opts = aio_platform::worktree::WorktreeCreateOptions {
-            base_ref: (!base_ref_raw.is_empty()).then_some(base_ref_raw),
-            fetch_remote: self.worktree_fetch_remote,
-            reuse_worktree: reuse_wt.clone(),
-        };
-        let use_wt = self.use_worktree_for_new;
         let mut selected_repos: Vec<String> = self.selected_worktree_repos.iter().cloned().collect();
         selected_repos.sort();
 
-        if use_wt
-            && reuse_wt.is_none()
-            && matches!(
-                self.service.project_repo_kind(&project_id),
-                aio_platform::worktree::RepoKind::MultiRepo(_)
-            )
-            && selected_repos.is_empty()
-        {
-            self.modal_error = Some(ModalError {
-                field: ModalErrorField::WorktreeRepos,
-                message: "请至少勾选一个子仓库".to_string(),
-            });
-            cx.notify();
-            return;
-        }
+        let workdir_spec = match &self.new_session_workdir {
+            NewSessionWorkdir::ProjectRoot => aio_workbench::SessionWorkdirSpec::ProjectRoot,
+            NewSessionWorkdir::ReuseWorktree { cwd, branch } => {
+                aio_workbench::SessionWorkdirSpec::ReuseWorktree {
+                    cwd: cwd.clone(),
+                    branch: branch.clone(),
+                }
+            }
+            NewSessionWorkdir::CreateWorktree => {
+                if matches!(
+                    self.service.project_repo_kind(&project_id),
+                    aio_platform::worktree::RepoKind::MultiRepo(_)
+                ) && selected_repos.is_empty()
+                {
+                    self.modal_error = Some(ModalError {
+                        field: ModalErrorField::WorktreeRepos,
+                        message: "请至少勾选一个子仓库".to_string(),
+                    });
+                    cx.notify();
+                    return;
+                }
+                aio_workbench::SessionWorkdirSpec::CreateWorktree {
+                    branch_name: branch,
+                    selected_repos,
+                    options: aio_platform::worktree::WorktreeCreateOptions {
+                        base_ref: (!base_ref_raw.is_empty()).then_some(base_ref_raw),
+                        fetch_remote: self.worktree_fetch_remote,
+                        reuse_worktree: None,
+                    },
+                }
+            }
+        };
 
         let svc = Arc::clone(&self.service);
         self.modal_error = None;
@@ -2188,15 +2198,7 @@ impl AioApp {
             let pid_inner = project_id.clone();
             let handle = rt.spawn(async move {
                 let rec = svc
-                    .create_session_with_options(
-                        &pid_inner,
-                        kind,
-                        title,
-                        use_wt,
-                        branch,
-                        selected_repos,
-                        worktree_opts,
-                    )
+                    .create_session_in_workdir(&pid_inner, kind, title, workdir_spec)
                     .await?;
                 let sid = rec.id.clone();
                 let svc_conn = Arc::clone(&svc);

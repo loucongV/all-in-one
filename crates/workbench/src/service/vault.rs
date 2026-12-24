@@ -336,10 +336,7 @@ impl WorkbenchService {
                 generation_speed: crate::models::GenerationSpeed::default(),
             },
         );
-        self.persisted_timeline_revisions
-            .lock()
-            .unwrap()
-            .insert(record.id.clone(), 0);
+        self.persistence.register_new(&record.id, 0);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(record)
     }
