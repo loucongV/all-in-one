@@ -18,8 +18,7 @@ use crate::theme::{
     matched_dropdown_menu, text_caption, text_subtitle, text_ui, tip, width_probe,
 };
 use crate::ui::{
-    form_field, form_helper, form_section_divider, icon_action_trigger, segmented_item,
-    segmented_track, select_trigger_button,
+    form_field, icon_action_trigger, segmented_item, segmented_track, select_trigger_button,
 };
 use crate::views::modals::{form_input, form_input_frame, modal_backdrop, modal_shadow};
 use crate::views::sql::{ConnectionFormState, SqlOverlay, SqlWorkbenchView};
@@ -152,7 +151,7 @@ impl SqlWorkbenchView {
                     .p_5()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3p5()
                     // Section 1: Engine + Display Name (exact 50% / 50% axis)
                     .child(
                         div()
@@ -176,7 +175,6 @@ impl SqlWorkbenchView {
                                 .flex_1(),
                             ),
                     )
-                    .child(form_section_divider())
                     // Section 2: Connection Parameters & Credentials
                     .child(
                         div()
@@ -311,18 +309,11 @@ impl SqlWorkbenchView {
                             })
                             // File-based (SQLite)
                             .when(is_file, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1p5()
-                                        .child(form_field(
-                                            "SQLite 文件路径",
-                                            None,
-                                            form_input(&self.f_file, false),
-                                        ))
-                                        .child(form_helper("目标文件不存在时将在连接后自动创建")),
-                                )
+                                d.child(form_field(
+                                    "SQLite 文件路径",
+                                    None,
+                                    form_input(&self.f_file, false),
+                                ))
                             })
                             // Network fields driven by ConnectionType
                             .when(
@@ -456,22 +447,12 @@ impl SqlWorkbenchView {
                                 )
                             }),
                     )
-                    .child(form_section_divider())
-                    // Section 3: Tags & Write-Protection Hint
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(form_field(
-                                "标签",
-                                None,
-                                self.render_tag_editor(&form, cx),
-                            ))
-                            .child(form_helper(
-                                "添加「生产」或「prod」标签将自动开启写操作二次确认",
-                            )),
-                    )
+                    // Section 3: Tags
+                    .child(form_field(
+                        "标签",
+                        None,
+                        self.render_tag_editor(&form, cx),
+                    ))
                     // Test feedback banner
                     .when_some(form.test_feedback.clone(), |d, fb| match fb {
                         Ok(msg) => d.child(
@@ -521,6 +502,8 @@ impl SqlWorkbenchView {
                     .child(
                         action_button("sql-conn-test")
                             .secondary()
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .icon(IconName::Activity)
                             .label(if form.testing {
                                 "测试中…"
@@ -759,7 +742,7 @@ impl SqlWorkbenchView {
                     .flex_1()
                     .child(
                         Input::new(&self.f_tag_input)
-                            .h(px(26.0))
+                            .h(px(if form.tags.is_empty() { 32.0 } else { 24.0 }))
                             .px_0()
                             .text_size(text_ui())
                             .appearance(false),
@@ -770,10 +753,11 @@ impl SqlWorkbenchView {
         let probe_slot = std::rc::Rc::clone(&measured);
         form_input_frame(false)
             .relative()
-            .min_h(px(34.0))
-            .py_1()
+            .when(form.tags.is_empty(), |d| d.h(px(34.0)))
+            .when(!form.tags.is_empty(), |d| {
+                d.min_h(px(34.0)).py_1().pl_1p5()
+            })
             .gap_1()
-            .when(!form.tags.is_empty(), |d| d.pl_1p5())
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                 input.update(cx, |st, cx| st.focus(w, cx));

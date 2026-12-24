@@ -594,20 +594,6 @@ pub fn form_field(
         .child(control)
 }
 
-/// Quiet muted helper caption placed below a form control instead of cramming instructions
-/// into the field label.
-pub fn form_helper(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(text_caption())
-        .text_color(c(TEXT_MUTED))
-        .child(text.into())
-}
-
-/// Hairline separator dividing logical sections inside a form modal.
-pub fn form_section_divider() -> Div {
-    div().w_full().h_px().bg(c(BORDER_SUBTLE))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -281,10 +281,10 @@ impl SqlWorkbenchView {
             },
         );
 
-        let f_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：生产订单库 MySQL"));
+        let f_name = cx.new(|cx| InputState::new(window, cx).placeholder("例如：生产订单库"));
         let f_host = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
         let f_port = cx.new(|cx| InputState::new(window, cx).placeholder("3306"));
-        let f_database = cx.new(|cx| InputState::new(window, cx).placeholder("可选，默认库名"));
+        let f_database = cx.new(|cx| InputState::new(window, cx).placeholder("可选"));
         let f_user = cx.new(|cx| InputState::new(window, cx).placeholder("root"));
         let f_password = cx.new(|cx| {
             InputState::new(window, cx)
@@ -302,7 +302,7 @@ impl SqlWorkbenchView {
         let f_cluster_nodes = cx.new(|cx| {
             InputState::new(window, cx).placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
         });
-        let f_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签后按回车"));
+        let f_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，回车添加"));
         let sub_tag = cx.subscribe_in(
             &f_tag_input,
             window,
