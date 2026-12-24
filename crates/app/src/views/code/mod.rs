@@ -209,6 +209,7 @@ pub(super) enum CodePanelResizeTarget {
     GitLogRightPane,
     GitLogMetaPane,
     GitStashFilesPane,
+    GitCommitMessageBox,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -669,6 +670,12 @@ impl CodeWorkbenchView {
                 self.git.stash_files_height =
                     (drag.start_size + f32::from(drag.start_pos.y - position.y))
                         .clamp(110.0, max_h);
+            }
+            CodePanelResizeTarget::GitCommitMessageBox => {
+                let max_h = (f32::from(viewport.height) * 0.55).max(220.0);
+                self.git.commit_box_height =
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y))
+                        .clamp(84.0, max_h);
             }
         }
     }

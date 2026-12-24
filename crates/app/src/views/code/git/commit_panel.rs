@@ -21,7 +21,7 @@ use crate::theme::{
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c,
     fs, icon, tip,
 };
-use crate::views::code::{CodeWorkbenchView, EditorPane};
+use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 impl CodeWorkbenchView {
@@ -777,16 +777,22 @@ impl CodeWorkbenchView {
             )
             // Shared in-flight / feedback status banners
             .children(self.render_git_status_banners(cx))
+            // Draggable horizontal splitter above the Commit message box
+            .child(self.render_panel_resize_handle(
+                "code-resize-git-commit-msg",
+                CodePanelResizeTarget::GitCommitMessageBox,
+                self.git.commit_box_height,
+                false,
+                cx,
+            ))
             // Bottom IDEA-style commit message area (Amend bar -> Textarea -> Commit buttons)
             .child(
                 div()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(c(BORDER_STRONG))
                     .bg(c(BG_CHROME))
                     .flex()
                     .flex_col()
-                    // IDEA Commit mini-toolbar above message box: Amend + selected count + height toggle
+                    // IDEA Commit mini-toolbar above message box: Amend + selected count
                     .child(
                         div()
                             .h(px(30.0))
@@ -825,41 +831,9 @@ impl CodeWorkbenchView {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .text_size(fs(11.0))
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("已选 {checked_count} 个文件")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("code-git-msg-height-toggle")
-                                            .w(px(20.0))
-                                            .h(px(20.0))
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .tooltip(tip("切换提交说明输入框高度"))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.git.commit_box_height =
-                                                    if this.git.commit_box_height < 210.0 {
-                                                        248.0
-                                                    } else {
-                                                        156.0
-                                                    };
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                icon(IconName::ChevronsUpDown, 12.0)
-                                                    .text_color(c(TEXT_MUTED)),
-                                            ),
-                                    ),
+                                    .text_size(fs(12.0))
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("已选 {checked_count} 个文件")),
                             ),
                     )
                     // Full-width flush IDEA commit message Textarea (zero weird left margin)
