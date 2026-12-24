@@ -74,7 +74,7 @@ impl AioApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_PRIMARY))
                         .child(msg)
                         .child(
@@ -159,14 +159,14 @@ impl AioApp {
                     .child(
                         div()
                             .mt_1()
-                            .text_lg()
+                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(subtitle),
                     ),
@@ -363,7 +363,7 @@ impl AioApp {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .max_w(gpui::rems(56.0))
+                                    .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                                     .overflow_x_hidden()
                                     .child(content),
                             )
@@ -387,7 +387,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(gpui::rems(56.0))
+                                    .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                                     .flex()
                                     .justify_end()
                                     .child(
@@ -665,7 +665,7 @@ impl AioApp {
                                                         .gap_0p5()
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                 .font_weight(
                                                                     gpui::FontWeight::SEMIBOLD,
                                                                 )
@@ -674,7 +674,7 @@ impl AioApp {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(crate::theme::fs(10.5))
+                                                                .text_size(crate::theme::text_caption())
                                                                 .text_color(c(TEXT_MUTED))
                                                                 .child(match &st.base_ref {
                                                                     Some(b) => format!(
@@ -695,7 +695,7 @@ impl AioApp {
                                                         .gap_1()
                                                         .child(
                                                             div()
-                                                                .text_size(crate::theme::fs(10.5))
+                                                                .text_size(crate::theme::text_caption())
                                                                 .font_weight(
                                                                     gpui::FontWeight::MEDIUM,
                                                                 )
@@ -737,7 +737,7 @@ impl AioApp {
                                                                             .child(
                                                                                 div()
                                                                                     .truncate()
-                                                                                    .text_xs()
+                                                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                                     .text_color(c(
                                                                                         TEXT_PRIMARY,
                                                                                     ))
@@ -760,9 +760,7 @@ impl AioApp {
                                                                                     s.bg(c(BG_HOVER))
                                                                                 })
                                                                                 .text_size(
-                                                                                    crate::theme::fs(
-                                                                                        10.5,
-                                                                                    ),
+                                                                                    crate::theme::text_caption(),
                                                                                 )
                                                                                 .text_color(c(
                                                                                     TEXT_MUTED,
@@ -816,9 +814,9 @@ impl AioApp {
                                                             .justify_between()
                                                             .child(
                                                                 div()
-                                                                    .text_size(crate::theme::fs(
-                                                                        10.5,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_caption(),
+                                                                    )
                                                                     .font_weight(
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
@@ -832,9 +830,9 @@ impl AioApp {
                                                                 div()
                                                                     .id("wt-pop-fetch-toggle")
                                                                     .cursor_pointer()
-                                                                    .text_size(crate::theme::fs(
-                                                                        10.5,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_caption(),
+                                                                    )
                                                                     .text_color(if wt_fetch_on {
                                                                         c(ACCENT_BLUE)
                                                                     } else {
@@ -903,7 +901,7 @@ impl AioApp {
                                                                                     .child(
                                                                                         div()
                                                                                             .truncate()
-                                                                                            .text_xs()
+                                                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                                             .text_color(c(
                                                                                                 TEXT_SECONDARY,
                                                                                             ))
@@ -926,9 +924,7 @@ impl AioApp {
                                                                                         s.bg(c(BG_HOVER))
                                                                                     })
                                                                                     .text_size(
-                                                                                        crate::theme::fs(
-                                                                                            10.5,
-                                                                                        ),
+                                                                                        crate::theme::text_caption(),
                                                                                     )
                                                                                     .font_weight(
                                                                                         gpui::FontWeight::MEDIUM,

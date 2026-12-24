@@ -54,7 +54,7 @@ impl SqlWorkbenchView {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_SECONDARY))
                             .child("数据库"),
@@ -169,7 +169,7 @@ impl SqlWorkbenchView {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("尚未配置数据库连接"),
                                 )
@@ -213,7 +213,7 @@ impl SqlWorkbenchView {
                 div()
                     .px_1p5()
                     .pb_0p5()
-                    .text_size(crate::theme::fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("标签"),
             )
@@ -229,7 +229,7 @@ impl SqlWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(if all_active {
                         c(TEXT_PRIMARY)
                     } else {
@@ -247,7 +247,7 @@ impl SqlWorkbenchView {
                     .child(div().flex_1().min_w_0().truncate().child("全部数据源"))
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(total.to_string()),
                     ),
@@ -266,7 +266,7 @@ impl SqlWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(if active {
                         c(TEXT_PRIMARY)
                     } else {
@@ -288,7 +288,7 @@ impl SqlWorkbenchView {
                     .child(div().flex_1().min_w_0().truncate().child(tag))
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(count.to_string()),
                     )
@@ -340,7 +340,7 @@ impl SqlWorkbenchView {
                             .pl(px(26.0))
                             .pr_2()
                             .py_1()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(ACCENT_RED))
                             .child(format!("连接失败: {err}"))
                             .into_any_element(),
@@ -400,7 +400,7 @@ impl SqlWorkbenchView {
                                             .flex()
                                             .items_center()
                                             .gap_1p5()
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.toggle_schema_node(
@@ -479,7 +479,7 @@ impl SqlWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.toggle_database_node(
@@ -564,7 +564,7 @@ impl SqlWorkbenchView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(if loading {
@@ -585,7 +585,7 @@ impl SqlWorkbenchView {
                                 .px_1()
                                 .rounded_sm()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::fs(9.5))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(ACCENT_BLUE))
                                 .child(if linked_aio { "SSH*" } else { "SSH" }),
                         )
@@ -595,7 +595,7 @@ impl SqlWorkbenchView {
                             .px_1()
                             .rounded_sm()
                             .bg(c(BG_CARD))
-                            .text_size(crate::theme::fs(9.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_SECONDARY))
                             .child(badge),
                     )
@@ -742,7 +742,7 @@ impl SqlWorkbenchView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(rsrc.name.clone()),
@@ -755,7 +755,7 @@ impl SqlWorkbenchView {
                             .px_1()
                             .rounded_sm()
                             .bg(c(ACCENT_RED_BG))
-                            .text_size(crate::theme::fs(9.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(ACCENT_RED))
                             .child(badge),
                     )
@@ -885,7 +885,7 @@ impl SqlWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_PRIMARY))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
@@ -945,7 +945,7 @@ impl SqlWorkbenchView {
                                     .tooltip(tip("查看表数据（也可双击表名）"))
                                     .flex()
                                     .items_center()
-                                    .text_size(crate::theme::fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_table_data_tab(
@@ -972,7 +972,7 @@ impl SqlWorkbenchView {
                                     .tooltip(tip("查看建表 DDL"))
                                     .flex()
                                     .items_center()
-                                    .text_size(crate::theme::fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_table_ddl_tab(
@@ -1001,7 +1001,7 @@ impl SqlWorkbenchView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .child(
                                 div()
                                     .flex()
@@ -1012,7 +1012,7 @@ impl SqlWorkbenchView {
                                         div()
                                             .w(px(14.0))
                                             .flex_shrink_0()
-                                            .text_size(crate::theme::fs(9.5))
+                                            .text_size(crate::theme::text_micro())
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .text_color(if col.primary_key {
                                                 c(SYN_ANNOTATION)
@@ -1031,7 +1031,7 @@ impl SqlWorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(crate::theme::fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(col.data_type.clone()),
                             )

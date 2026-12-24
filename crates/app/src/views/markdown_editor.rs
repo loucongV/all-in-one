@@ -156,14 +156,24 @@ pub fn render_markdown_code_canvas<V: 'static>(
                     .py_5()
                     .child(if preview_md.trim().is_empty() {
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption())
+                            .line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("暂无内容，开始输入即可实时预览...")
                             .into_any_element()
                     } else {
                         let tv_state = md_cache.get_or_update(&preview_key, &preview_md, cx);
-                        TextView::new(&tv_state)
-                            .selectable(true)
+                        div()
+                            .w_full()
+                            .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
+                            .text_size(crate::theme::text_body())
+                            .line_height(crate::theme::lh_body())
+                            .text_color(c(crate::theme::TEXT_PRIMARY))
+                            .child(
+                                TextView::new(&tv_state)
+                                    .style(crate::theme::markdown_prose_style())
+                                    .selectable(true),
+                            )
                             .into_any_element()
                     }),
             )

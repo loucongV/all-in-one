@@ -24,7 +24,7 @@ use super::{GitStashOp, git_kind_color};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_CHROME,
     BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
+    TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, icon, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
 
@@ -172,7 +172,7 @@ impl CodeWorkbenchView {
                                                                 div()
                                                                     .min_w_0()
                                                                     .truncate()
-                                                                    .text_size(fs(11.5))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(c(TEXT_PRIMARY))
                                                                     .child(active_repo_name),
                                                             ),
@@ -225,7 +225,7 @@ impl CodeWorkbenchView {
                                                                 .flex_1()
                                                                 .min_w_0()
                                                                 .truncate()
-                                                                .text_size(fs(11.5))
+                                                                .text_size(crate::theme::text_caption())
                                                                 .text_color(if is_active {
                                                                     c(ACCENT_BLUE)
                                                                 } else {
@@ -283,7 +283,7 @@ impl CodeWorkbenchView {
                                         ))
                                         .child(
                                             div()
-                                                .text_size(fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .child("含未跟踪文件"),
                                         ),
@@ -312,7 +312,7 @@ impl CodeWorkbenchView {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(ACCENT_BLUE))
                                         .child(
                                             icon(IconName::Archive, 11.5)
@@ -344,7 +344,7 @@ impl CodeWorkbenchView {
                                 .child(icon(IconName::Archive, 18.0).text_color(c(TEXT_MUTED)))
                                 .child(
                                     div()
-                                        .text_size(fs(12.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("暂无 Stash 暂存记录"),
                                 )
@@ -362,7 +362,7 @@ impl CodeWorkbenchView {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_PRIMARY))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.git.show_create_stash_form = true;
@@ -432,7 +432,7 @@ impl CodeWorkbenchView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(fs(12.0))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(snap.repo.name.clone()),
@@ -440,7 +440,7 @@ impl CodeWorkbenchView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(snap.stashes.len().to_string()),
                                     ),
@@ -490,7 +490,7 @@ impl CodeWorkbenchView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(fs(12.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(stash.message.clone()),
                                         )
@@ -502,7 +502,7 @@ impl CodeWorkbenchView {
                                                 .gap_1p5()
                                                 .child(
                                                     div()
-                                                        .text_size(fs(10.5))
+                                                        .text_size(crate::theme::text_micro())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(stash.relative_time.clone()),
                                                 )
@@ -521,7 +521,7 @@ impl CodeWorkbenchView {
                                                                 div()
                                                                     .min_w_0()
                                                                     .truncate()
-                                                                    .text_size(fs(10.5))
+                                                                    .text_size(crate::theme::text_micro())
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child(br),
                                                             ),
@@ -626,7 +626,7 @@ impl CodeWorkbenchView {
                                     div()
                                         .px_3()
                                         .py_4()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("选择上方 Stash 记录查看变更文件"),
                                 )
@@ -640,7 +640,7 @@ impl CodeWorkbenchView {
                                         div()
                                             .px_3()
                                             .py_3()
-                                            .text_size(fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child("正在加载文件列表..."),
                                     )
@@ -695,7 +695,7 @@ impl CodeWorkbenchView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(fs(12.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .font_weight(gpui::FontWeight::MEDIUM)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(repo_name),
@@ -703,7 +703,7 @@ impl CodeWorkbenchView {
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .text_size(fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(count_label),
                                             ),
@@ -743,7 +743,7 @@ impl CodeWorkbenchView {
                                                         div()
                                                             .w(px(14.0))
                                                             .flex_shrink_0()
-                                                            .text_size(fs(10.5))
+                                                            .text_size(crate::theme::text_micro())
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(c(color))
                                                             .child(file.status.short_code()),
@@ -759,7 +759,7 @@ impl CodeWorkbenchView {
                                                             .child(
                                                                 div()
                                                                     .flex_shrink_0()
-                                                                    .text_size(fs(12.0))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(c(color))
                                                                     .child(fname),
                                                             )
@@ -769,7 +769,7 @@ impl CodeWorkbenchView {
                                                                         .flex_1()
                                                                         .min_w_0()
                                                                         .truncate()
-                                                                        .text_size(fs(10.5))
+                                                                        .text_size(crate::theme::text_micro())
                                                                         .text_color(c(TEXT_MUTED))
                                                                         .child(parent),
                                                                 )
@@ -825,7 +825,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(if can_act {
                                         c(TEXT_PRIMARY)
                                     } else {
@@ -855,7 +855,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(if can_act {
                                         c(TEXT_PRIMARY)
                                     } else {

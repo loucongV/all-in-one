@@ -756,7 +756,7 @@ impl SqlWorkbenchView {
                     .child(icon(IconName::TriangleAlert, 16.0).text_color(c(ACCENT_RED)))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("确认在「{source_name}」执行写操作？")),
@@ -768,7 +768,7 @@ impl SqlWorkbenchView {
                     .py_1p5()
                     .rounded_md()
                     .bg(c(ACCENT_RED_BG))
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(ACCENT_RED))
                     .child(risk.summary_zh()),
             )
@@ -782,7 +782,7 @@ impl SqlWorkbenchView {
                     .bg(c(EDITOR_BG))
                     .border_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_PRIMARY))
                     .child(preview),
             )
@@ -839,14 +839,14 @@ impl SqlWorkbenchView {
             .gap_3()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
                     .child(format!("删除数据源「{source_name}」？")),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_SECONDARY))
                     .child("仅移除 AIO 中的连接配置，不会影响远程数据库或 AIO SSH 主机配置。"),
             )

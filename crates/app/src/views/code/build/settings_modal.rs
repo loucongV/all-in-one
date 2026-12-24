@@ -13,7 +13,7 @@ use super::BuildSettingsField;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_ACTIVE, BG_CARD,
     BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 use crate::views::modals::modal_shadow;
@@ -89,7 +89,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(13.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(format!("构建工具配置 · {ws_name}")),
@@ -105,7 +105,7 @@ impl CodeWorkbenchView {
                                     } else {
                                         c(ACCENT_GREEN_BG)
                                     })
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(if self.build.toolchain_probing {
                                         c(ACCENT_BLUE)
                                     } else {
@@ -134,7 +134,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_toolchain_probe(cx);
@@ -186,7 +186,7 @@ impl CodeWorkbenchView {
                             .gap_2p5()
                             .child(
                                 div()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(ACCENT_AMBER))
                                     .child("Maven 与 JDK"),
@@ -255,7 +255,7 @@ impl CodeWorkbenchView {
                             .gap_2p5()
                             .child(
                                 div()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(ACCENT_BLUE))
                                     .child("其他语言工具链"),
@@ -294,7 +294,7 @@ impl CodeWorkbenchView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("配置按工作空间独立保存；下拉直接展示当前环境已探测到的工具链与配置"),
                     )
@@ -316,7 +316,7 @@ impl CodeWorkbenchView {
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_overlay(window, cx);
@@ -334,7 +334,7 @@ impl CodeWorkbenchView {
                                     .hover(|s| s.opacity(0.9))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(0xFFFFFF))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -360,7 +360,7 @@ impl CodeWorkbenchView {
             .gap_1()
             .child(
                 div()
-                    .text_size(fs(11.5))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_SECONDARY))
                     .child("Node 包管理器"),
             )
@@ -400,7 +400,7 @@ impl CodeWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(if active {
                                 c(ACCENT_BLUE)
                             } else if installed {
@@ -465,14 +465,14 @@ impl CodeWorkbenchView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .child(label),
                     )
                     .when(!candidates.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_size(fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(format!("已探测 {} 项", candidates.len())),
                         )
@@ -523,7 +523,7 @@ impl CodeWorkbenchView {
                                         .py_0p5()
                                         .rounded_sm()
                                         .bg(c(ACCENT_BLUE_BG))
-                                        .text_size(fs(10.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(ACCENT_BLUE))
                                         .child("自动"),
                                 )
@@ -532,7 +532,7 @@ impl CodeWorkbenchView {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(fs(12.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_PRIMARY))
                                         .child(display_primary),
                                 )
@@ -543,7 +543,7 @@ impl CodeWorkbenchView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(if is_auto_badge {
                                             c(TEXT_PRIMARY)
                                         } else {
@@ -615,7 +615,7 @@ impl CodeWorkbenchView {
                                         .gap_0p5()
                                         .child(
                                             div()
-                                                .text_size(fs(12.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child("自动探测（推荐）"),
@@ -623,7 +623,7 @@ impl CodeWorkbenchView {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(fs(10.5))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(auto_summary),
                                         ),
@@ -679,7 +679,7 @@ impl CodeWorkbenchView {
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(fs(12.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .child(cand.label),
@@ -691,7 +691,7 @@ impl CodeWorkbenchView {
                                                             .px_1()
                                                             .rounded_sm()
                                                             .bg(c(BG_CHROME))
-                                                            .text_size(fs(10.0))
+                                                            .text_size(crate::theme::text_micro())
                                                             .text_color(c(TEXT_MUTED))
                                                             .child(b),
                                                     )
@@ -700,7 +700,7 @@ impl CodeWorkbenchView {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(fs(10.5))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(cand.value),
                                         ),
@@ -725,7 +725,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.enable_custom_build_settings_field(field, window, cx);
@@ -767,7 +767,7 @@ impl CodeWorkbenchView {
                                 .cursor_pointer()
                                 .bg(c(BG_CARD))
                                 .hover(|s| s.bg(c(BG_HOVER)))
-                                .text_size(fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.build.custom_input_fields.remove(&field);
@@ -814,7 +814,7 @@ impl CodeWorkbenchView {
             )
             .child(
                 div()
-                    .text_size(fs(12.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_PRIMARY))
                     .child(label),
             )
@@ -829,7 +829,7 @@ fn render_plain_field_row(label: &'static str, input: &Entity<InputState>) -> im
         .gap_1()
         .child(
             div()
-                .text_size(fs(11.5))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(TEXT_SECONDARY))
                 .child(label),
         )

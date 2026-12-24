@@ -9,7 +9,7 @@ impl Render for DragTab {
             .py_1()
             .rounded_md()
             .bg(c(BG_ACTIVE))
-            .text_sm()
+            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
             .text_color(c(TEXT_PRIMARY))
             .child(self.1.clone())
     }
@@ -444,7 +444,7 @@ impl TerminalView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_sm()
+                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                             .child(title),
                     )
                     .child(body)
@@ -515,7 +515,7 @@ impl TerminalView {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child("连接 SSH 主机"),
@@ -547,7 +547,7 @@ impl TerminalView {
                                     div()
                                         .py_8()
                                         .text_center()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child(if has_any {
                                             "未找到匹配的 SSH 主机"
@@ -598,7 +598,7 @@ impl TerminalView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .truncate()
@@ -606,7 +606,7 @@ impl TerminalView {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .truncate()
                                                     .child(host.endpoint()),
@@ -620,7 +620,7 @@ impl TerminalView {
                                                 .py(px(1.0))
                                                 .rounded_sm()
                                                 .bg(c(BG_CARD))
-                                                .text_size(crate::theme::fs(10.5))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .child(grp),
                                         )

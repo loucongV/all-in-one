@@ -443,7 +443,7 @@ impl AioApp {
                         c(BORDER_SUBTLE)
                     })
                     .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -475,7 +475,7 @@ impl AioApp {
                     div()
                         .py_10()
                         .text_center()
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("未找到匹配的快捷键"),
                 )
@@ -503,14 +503,14 @@ impl AioApp {
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_size(crate::theme::fs(12.5))
+                                            .text_size(crate::theme::text_ui())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(item.title),
                                     )
                                     .child(
                                         div()
-                                            .text_size(crate::theme::fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(item.description),
                                     ),
@@ -536,7 +536,7 @@ impl AioApp {
                                             .bg(c(BG_CARD))
                                             .border_1()
                                             .border_color(c(BORDER_SUBTLE))
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(display)
@@ -552,7 +552,7 @@ impl AioApp {
                     .child(
                         div()
                             .px_0p5()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_SECONDARY))
                             .child(sec.label()),
@@ -588,14 +588,14 @@ impl AioApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_lg()
+                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("快捷键"),
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(12.))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .child("集中查看所有工作台的键盘快捷键，任意页面也可按 Ctrl+/ 快速打开弹窗预览。"),
                     ),
@@ -643,7 +643,7 @@ impl AioApp {
                             .child(icon(IconName::Keyboard, 17.0).text_color(c(ACCENT_BLUE)))
                             .child(
                                 div()
-                                    .text_base()
+                                    .text_size(crate::theme::text_subtitle()).line_height(crate::theme::lh_subtitle())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("键盘快捷键"),

@@ -298,7 +298,7 @@ impl AioApp {
                     .child(icon(IconName::Sparkles, 14.0).text_color(c(ACCENT_BLUE)))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .whitespace_nowrap()
@@ -434,7 +434,7 @@ impl AioApp {
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(ACCENT_AMBER))
                                             .truncate()
@@ -442,7 +442,7 @@ impl AioApp {
                                     )
                                     .child(
                                         div()
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_PRIMARY))
                                             .truncate()
                                             .child(tool_title),
@@ -594,7 +594,7 @@ impl AioApp {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT_PRIMARY))
                     .child("AIO Bot · 持久化总助（独占 MCP + 微信直通）"),
@@ -603,7 +603,7 @@ impl AioApp {
                 div()
                     .max_w(px(340.0))
                     .text_center()
-                    .text_size(fs(11.5))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("可维护专属空间 MEMORY.md / NOTES.md，也可直接调度所有开发项目、检索知识库与查询非生产环境主机/数据库。"),
             )
@@ -634,7 +634,7 @@ impl AioApp {
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
                                 .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.send_bot_dock_text(prompt_s.clone(), cx);
@@ -659,7 +659,7 @@ impl AioApp {
             .gap_3()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT_PRIMARY))
                     .child("请先在设置中启用至少一个 AI Agent"),

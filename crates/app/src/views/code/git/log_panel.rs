@@ -20,7 +20,7 @@ use super::{git_kind_color, ref_badge_color};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, fs, icon, tip,
+    TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, icon, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
 
@@ -101,7 +101,7 @@ impl CodeWorkbenchView {
                                     .child(icon(IconName::GitGraph, 12.5).text_color(c(ACCENT_BLUE)))
                                     .child(
                                         div()
-                                            .text_size(fs(12.0))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child("Git"),
@@ -150,7 +150,7 @@ impl CodeWorkbenchView {
                                                                         .flex_1()
                                                                         .min_w_0()
                                                                         .truncate()
-                                                                        .text_size(fs(11.0))
+                                                                        .text_size(crate::theme::text_caption())
                                                                         .text_color(c(TEXT_PRIMARY))
                                                                         .child(active_repo_name),
                                                                 ),
@@ -200,7 +200,7 @@ impl CodeWorkbenchView {
                                                                     .flex_1()
                                                                     .min_w_0()
                                                                     .truncate()
-                                                                    .text_size(fs(11.5))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(if is_active {
                                                                         c(ACCENT_BLUE)
                                                                     } else {
@@ -229,7 +229,7 @@ impl CodeWorkbenchView {
                                     .border_color(c(BORDER_SUBTLE))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(branch_tab_label),
@@ -481,7 +481,7 @@ impl CodeWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.git.log_branch_filter = None;
@@ -514,7 +514,7 @@ impl CodeWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.git.log_branch_filter = None;
@@ -589,7 +589,7 @@ impl CodeWorkbenchView {
             )
             .child(
                 div()
-                    .text_size(fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(c(TEXT_SECONDARY))
                     .child(title),
@@ -653,7 +653,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(name.clone()),
                             ),
@@ -705,7 +705,7 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .truncate()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(if branch.is_current || selected {
                                 gpui::FontWeight::MEDIUM
                             } else {
@@ -790,7 +790,7 @@ impl CodeWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.git.log_branch_filter.is_some() {
@@ -815,7 +815,7 @@ impl CodeWorkbenchView {
                     .flex_1()
                     .min_h_0()
                     .p_6()
-                    .text_size(fs(12.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child(if self.git.log_loading {
                         "正在加载提交历史..."
@@ -908,7 +908,7 @@ impl CodeWorkbenchView {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_size(fs(12.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(if is_merge {
                                                             c(TEXT_MUTED)
                                                         } else {
@@ -932,7 +932,7 @@ impl CodeWorkbenchView {
                                                                     .bg(c(BG_CARD))
                                                                     .border_1()
                                                                     .border_color(c(rc))
-                                                                    .text_size(fs(10.0))
+                                                                    .text_size(crate::theme::text_micro())
                                                                     .text_color(c(rc))
                                                                     .child(r.clone())
                                                             })),
@@ -944,7 +944,7 @@ impl CodeWorkbenchView {
                                                 .w(px(86.0))
                                                 .flex_shrink_0()
                                                 .truncate()
-                                                .text_size(fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .child(commit.author.clone()),
                                         )
@@ -954,7 +954,7 @@ impl CodeWorkbenchView {
                                                 .flex_shrink_0()
                                                 .text_right()
                                                 .truncate()
-                                                .text_size(fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(commit.relative_time.clone()),
                                         ),
@@ -999,7 +999,7 @@ impl CodeWorkbenchView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("选择提交以查看变更文件与详情"),
                 )
@@ -1027,7 +1027,7 @@ impl CodeWorkbenchView {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(repo_name),
@@ -1035,7 +1035,7 @@ impl CodeWorkbenchView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(fs(10.5))
+                                            .text_size(crate::theme::text_micro())
                                             .text_color(c(TEXT_MUTED))
                                             .child(format!("{file_count} files")),
                                     ),
@@ -1052,7 +1052,7 @@ impl CodeWorkbenchView {
                                 f.child(
                                     div()
                                         .p_3()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("加载变更文件..."),
                                 )
@@ -1092,7 +1092,7 @@ impl CodeWorkbenchView {
                                             div()
                                                 .w(px(14.0))
                                                 .flex_shrink_0()
-                                                .text_size(fs(10.5))
+                                                .text_size(crate::theme::text_micro())
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(c(kind_color))
                                                 .child(f.status.short_code()),
@@ -1100,7 +1100,7 @@ impl CodeWorkbenchView {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_size(fs(11.5))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(kind_color))
                                                 .child(fname),
                                         )
@@ -1110,7 +1110,7 @@ impl CodeWorkbenchView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(fs(10.5))
+                                                    .text_size(crate::theme::text_micro())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(d),
                                             )
@@ -1140,7 +1140,7 @@ impl CodeWorkbenchView {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
                                     .truncate()
@@ -1151,7 +1151,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(
                                         div()
@@ -1180,7 +1180,7 @@ impl CodeWorkbenchView {
                                                 .bg(c(BG_CARD))
                                                 .border_1()
                                                 .border_color(c(rc))
-                                                .text_size(fs(10.0))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(rc))
                                                 .child(r.clone())
                                         })),

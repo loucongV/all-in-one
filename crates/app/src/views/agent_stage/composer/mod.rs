@@ -149,7 +149,7 @@ impl AioApp {
                     div()
                         .w_full()
                         .min_w_0()
-                        .max_w(gpui::rems(56.0))
+                        .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                         .px_1p5()
                         .flex()
                         .items_center()
@@ -190,7 +190,7 @@ impl AioApp {
             })
             .child(
                 composer_card_shell()
-                    .max_w(gpui::rems(56.0))
+                    .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                     .when(compact, |c| c.px_3().pt_2p5().pb_2())
                     .when(!compact, |c| c.px_4().pt_3().pb_2p5())
                     .children(self.render_pending_attachment_rows(slot, cx))
@@ -453,7 +453,7 @@ impl AioApp {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .text_xs()
+                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                 .font_weight(if active {
                     gpui::FontWeight::MEDIUM
                 } else {
@@ -570,7 +570,7 @@ impl AioApp {
         div()
             .w_full()
             .min_w_0()
-            .max_w(gpui::rems(56.0))
+            .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
             .px_2()
             .flex()
             .items_center()

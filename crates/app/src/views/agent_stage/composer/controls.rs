@@ -146,7 +146,7 @@ pub(crate) fn render_option_picker_popover(
                             div()
                                 .px_2p5()
                                 .py_2()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(empty_msg),
                         )

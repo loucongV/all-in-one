@@ -93,7 +93,7 @@ impl AioApp {
                                             .when_some(path_err.clone(), |d, err| {
                                                 d.child(
                                                     div()
-                                                        .text_size(crate::theme::fs(11.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(ACCENT_RED))
                                                         .child(err),
                                                 )
@@ -214,7 +214,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child(if self.project_browse_loading {
                                             "正在读取目录…"
@@ -266,7 +266,7 @@ impl AioApp {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .child(name),
                                                 ),
@@ -278,7 +278,7 @@ impl AioApp {
                                                     .py_0p5()
                                                     .rounded_sm()
                                                     .bg(c(ACCENT_BLUE_BG))
-                                                    .text_size(crate::theme::fs(10.0))
+                                                    .text_size(crate::theme::text_micro())
                                                     .text_color(c(ACCENT_BLUE))
                                                     .child("Git"),
                                             )
@@ -290,7 +290,7 @@ impl AioApp {
                                                     .py_0p5()
                                                     .rounded_sm()
                                                     .bg(c(ACCENT_AMBER_BG))
-                                                    .text_size(crate::theme::fs(10.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(ACCENT_AMBER))
                                                     .child(format!("多仓 · {count}")),
                                             )
@@ -356,7 +356,7 @@ impl AioApp {
             .flex()
             .items_center()
             .gap_1p5()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(if active {
                 c(TEXT_PRIMARY)
             } else {
@@ -460,13 +460,13 @@ impl AioApp {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("确认从工作台移除「{name}」吗？")),
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(format!(
                                 "不会删除磁盘上的源码目录，仅移除本工作台中的项目记录及关联的 {sess_count} 条会话记录。"
@@ -535,7 +535,7 @@ impl AioApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("确认删除会话「{title}」吗？")),
                     )
@@ -547,7 +547,7 @@ impl AioApp {
                                 .bg(c(BG_CHROME))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(format!(
                                     "当前还有其他 {} 个会话共用此 Worktree，删除本会话将自动保留工作目录与分支。",
@@ -612,7 +612,7 @@ impl AioApp {
                                         .gap_0p5()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(format!(
@@ -625,7 +625,7 @@ impl AioApp {
                                         )
                                         .child(
                                             div()
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child("默认不勾选以防丢失未提交改动；勾选后将强制清理工作目录"),
                                         ),

@@ -19,7 +19,7 @@ use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c,
-    fs, icon, tip,
+    icon, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -407,7 +407,7 @@ impl CodeWorkbenchView {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(fs(11.5))
+            .text_size(crate::theme::text_caption())
             .text_color(if active {
                 c(TEXT_PRIMARY)
             } else {
@@ -420,7 +420,7 @@ impl CodeWorkbenchView {
             .when(count > 0, |d| {
                 d.child(
                     div()
-                        .text_size(fs(10.0))
+                        .text_size(crate::theme::text_micro())
                         .text_color(if active { c(ACCENT_BLUE) } else { c(TEXT_MUTED) })
                         .child(count.to_string()),
                 )
@@ -444,7 +444,7 @@ impl CodeWorkbenchView {
             .child(icon(IconName::GitBranch, 20.0).text_color(c(TEXT_MUTED)))
             .child(
                 div()
-                    .text_size(fs(12.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .text_center()
                     .child(message),
@@ -582,7 +582,7 @@ impl CodeWorkbenchView {
                                     })
                                     .child(
                                         div()
-                                            .text_size(fs(12.0))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child("Changes"),
@@ -590,7 +590,7 @@ impl CodeWorkbenchView {
                                     .when(total_tracked > 0, |row| {
                                         row.child(
                                             div()
-                                                .text_size(fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(format_file_count(total_tracked)),
                                         )
@@ -685,14 +685,14 @@ impl CodeWorkbenchView {
                                         ))
                                         .child(
                                             div()
-                                                .text_size(fs(12.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child("Unversioned Files"),
                                         )
                                         .child(
                                             div()
-                                                .text_size(fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(format_file_count(total_untracked)),
                                         ),
@@ -749,7 +749,7 @@ impl CodeWorkbenchView {
                                     .child(icon(IconName::Check, 15.0).text_color(c(ACCENT_GREEN)))
                                     .child(
                                         div()
-                                            .text_size(fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(if self.git.loading {
                                                 "正在扫描工作区变更..."
@@ -810,14 +810,14 @@ impl CodeWorkbenchView {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(fs(12.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .child("Amend"),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("已选 {checked_count} 个文件")),
                             ),
@@ -831,7 +831,7 @@ impl CodeWorkbenchView {
                             .px_2p5()
                             .py_2()
                             .overflow_hidden()
-                            .text_size(fs(12.5))
+                            .text_size(crate::theme::text_ui())
                             .child(
                                 Textarea::new(&self.git.commit_msg_input)
                                     .h(gpui::relative(1.0))
@@ -871,7 +871,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(if can_commit {
                                         c(0xFFFFFF)
@@ -899,7 +899,7 @@ impl CodeWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .text_color(if can_commit {
                                         c(TEXT_PRIMARY)
                                     } else {
@@ -1031,7 +1031,7 @@ impl CodeWorkbenchView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .child(repo_name.clone()),
@@ -1039,7 +1039,7 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(count_label),
                     )
@@ -1054,7 +1054,7 @@ impl CodeWorkbenchView {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .truncate()
-                            .text_size(fs(10.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_SECONDARY))
                             .child(branch_label),
                     ),
@@ -1155,7 +1155,7 @@ impl CodeWorkbenchView {
                 div()
                     .w(px(14.0))
                     .flex_shrink_0()
-                    .text_size(fs(10.5))
+                    .text_size(crate::theme::text_micro())
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(c(color))
                     .child(kind.short_code()),
@@ -1171,7 +1171,7 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(color))
                             .child(entry.file_name().to_owned()),
                     )
@@ -1181,7 +1181,7 @@ impl CodeWorkbenchView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(fs(10.5))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(TEXT_MUTED))
                                 .child(parent),
                         )
@@ -1259,7 +1259,7 @@ impl CodeWorkbenchView {
                     .bg(c(ACCENT_BLUE_BG))
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .text_size(fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(ACCENT_BLUE))
                     .child(op)
                     .into_any_element(),
@@ -1285,7 +1285,7 @@ impl CodeWorkbenchView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(if is_err {
                                 c(ACCENT_RED)
                             } else {

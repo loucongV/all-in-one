@@ -219,7 +219,7 @@ impl AioApp {
                                                 .hover(|s| {
                                                     s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
                                                 })
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .window_control_area(WindowControlArea::Min)
                                                 .tooltip(tip("最小化"))
@@ -245,7 +245,7 @@ impl AioApp {
                                                 .hover(|s| {
                                                     s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
                                                 })
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .window_control_area(WindowControlArea::Max)
                                                 .tooltip(tip(if is_maximized {
@@ -282,7 +282,7 @@ impl AioApp {
                                                 .hover(|s| {
                                                     s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED))
                                                 })
-                                                .text_sm()
+                                                .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .window_control_area(WindowControlArea::Close)
                                                 .tooltip(tip("关闭"))
@@ -398,7 +398,7 @@ impl AioApp {
                                 }))
                                 .font_family("JetBrains Mono")
                                 .text_color(c(crate::theme::TEXT_ON_PRIMARY))
-                                .text_size(crate::theme::fs(9.5))
+                                .text_size(crate::theme::text_micro())
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child(active_session_count.to_string()),
                         )

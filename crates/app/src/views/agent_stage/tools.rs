@@ -120,7 +120,7 @@ impl AioApp {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_CARD)).text_color(c(TEXT_PRIMARY)))
                                     .tooltip(tip("点击在右侧预览文件"))
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -135,7 +135,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(header_title)
                                     .into_any_element(),
@@ -258,7 +258,7 @@ impl AioApp {
                                             .hover(|s| {
                                                 s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
                                             })
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_preview(
@@ -295,7 +295,7 @@ impl AioApp {
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(10.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(format!(
                                                         "{} · {} 行",
@@ -354,7 +354,7 @@ impl AioApp {
                                             .max_h(px(280.0))
                                             .overflow_y_scroll()
                                             .p_2()
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .child(
                                                 TextView::html(
@@ -369,7 +369,7 @@ impl AioApp {
                         .when(tc.raw_output.is_none() && tc.diff_preview.is_none(), |inner| {
                             inner.child(
                                 div()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("{} · 状态: {}", tc.name, tc.status)),
                             )
@@ -406,7 +406,7 @@ fn render_diff_block_limited(diff: &str, max_lines: usize) -> impl IntoElement {
             div()
                 .px_1p5()
                 .bg(bg)
-                .text_xs()
+                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                 .text_color(fg)
                 .child(line.to_string())
         }))

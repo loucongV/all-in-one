@@ -11,7 +11,7 @@ use super::modal_shadow;
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_BLUE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 
 impl AioApp {
@@ -64,7 +64,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(fs(13.0))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(title),
@@ -74,7 +74,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(display_path),
                             ),
@@ -122,7 +122,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(if zoom_percent == 100 {
                                         c(TEXT_SECONDARY)
                                     } else {
@@ -170,7 +170,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(

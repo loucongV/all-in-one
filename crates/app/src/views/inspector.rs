@@ -10,7 +10,7 @@ use crate::app_view::{AioApp, InspectorTab};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
     BG_CARD, BG_HOVER, BG_PANEL, BORDER_SUBTLE, EDITOR_BG, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 use crate::views::agent_stage::render_diff_block;
 use crate::views::workspace_sidebar::InspectorLayout;
@@ -79,7 +79,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(header_title),
@@ -99,7 +99,7 @@ impl AioApp {
                                             .py(px(1.0))
                                             .rounded_sm()
                                             .bg(c(ACCENT_BLUE_BG))
-                                            .text_size(fs(10.5))
+                                            .text_size(crate::theme::text_micro())
                                             .text_color(c(ACCENT_BLUE))
                                             .child(badge),
                                     )
@@ -121,7 +121,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(if path_copied {
                                             c(ACCENT_GREEN)
                                         } else {
@@ -197,7 +197,7 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if is_changed {
                                                 c(ACCENT_BLUE)
                                             } else {
@@ -236,7 +236,7 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_session_in_code(
@@ -284,7 +284,7 @@ impl AioApp {
                                             }))
                                             .flex()
                                             .items_center()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if self.preview_soft_wrap {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -318,7 +318,7 @@ impl AioApp {
                                         .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
                                         .flex()
                                         .items_center()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_SECONDARY))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.preview_raw = !this.preview_raw;
@@ -340,7 +340,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .gap_1()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(if content_copied {
                                             c(ACCENT_GREEN)
                                         } else {
@@ -442,7 +442,7 @@ impl AioApp {
             .child(match &self.preview {
                 None => div()
                     .py_8()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("点击对话中的文件路径、图片或右侧变更文件，即可在此格式化预览。拖拽左边缘可自由调宽。")
                     .into_any_element(),
@@ -475,33 +475,43 @@ impl AioApp {
                             content,
                             cx,
                         );
-                        TextView::new(&tv_state)
-                            .selectable(true)
-                        .on_link_click(move |href, _ev, window, cx| {
-                            let target = href.to_string();
-                            if target.starts_with("http://") || target.starts_with("https://") {
-                                cx.open_url(&target);
-                                return;
-                            }
-                            let resolved = if target.starts_with('/')
-                                || target.starts_with("file://")
-                                || base_dir.is_empty()
-                            {
-                                target
-                            } else {
-                                format!(
-                                    "{}/{}",
-                                    base_dir.trim_end_matches('/'),
-                                    target.trim_start_matches("./")
-                                )
-                            };
-                            if let Some(app) = weak_app.upgrade() {
-                                app.update(cx, |this, cx| {
-                                    this.open_preview(resolved, false, window, cx);
-                                });
-                            }
-                        })
-                        .into_any_element()
+                        div()
+                            .w_full()
+                            .text_size(crate::theme::text_body())
+                            .line_height(crate::theme::lh_body())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(
+                                TextView::new(&tv_state)
+                                    .style(crate::theme::markdown_prose_style())
+                                    .selectable(true)
+                                    .on_link_click(move |href, _ev, window, cx| {
+                                        let target = href.to_string();
+                                        if target.starts_with("http://")
+                                            || target.starts_with("https://")
+                                        {
+                                            cx.open_url(&target);
+                                            return;
+                                        }
+                                        let resolved = if target.starts_with('/')
+                                            || target.starts_with("file://")
+                                            || base_dir.is_empty()
+                                        {
+                                            target
+                                        } else {
+                                            format!(
+                                                "{}/{}",
+                                                base_dir.trim_end_matches('/'),
+                                                target.trim_start_matches("./")
+                                            )
+                                        };
+                                        if let Some(app) = weak_app.upgrade() {
+                                            app.update(cx, |this, cx| {
+                                                this.open_preview(resolved, false, window, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .into_any_element()
                     }
                 }
                 Some(PreviewContent::Error { path, message }) => div()
@@ -513,10 +523,10 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().text_color(c(ACCENT_RED)).child(path.clone()))
+                    .child(div().text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption()).text_color(c(ACCENT_RED)).child(path.clone()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(message.clone()),
                     )
@@ -542,7 +552,7 @@ impl AioApp {
                         .bg(c(BG_CARD))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("当前工作区暂无未提交变更。"),
                 )
@@ -583,7 +593,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(c(ACCENT_AMBER))
                                     .child(f.status.clone()),
@@ -592,7 +602,7 @@ impl AioApp {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(f.path.clone()),
                             ),
@@ -606,7 +616,7 @@ impl AioApp {
                             .rounded_sm()
                             .hover(|s| s.bg(c(BG_ACTIVE)))
                             .tooltip(tip("在侧栏中快速预览变更"))
-                            .text_size(fs(10.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_MUTED))
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();

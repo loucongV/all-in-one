@@ -12,8 +12,8 @@ use super::{row_divider, setting_row};
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_BLUE, BG_CARD, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_SM,
-    TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, UI_FONT_SIZE_DEFAULT, UI_FONT_SIZE_MAX,
-    UI_FONT_SIZE_MIN, c, fs, icon, text_caption, text_ui,
+    TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TypographyExt as _, UI_FONT_SIZE_DEFAULT,
+    UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN, c, icon, text_caption,
 };
 
 struct ThemeSwatchPalette {
@@ -228,7 +228,7 @@ fn render_theme_card(
                         .gap_1p5()
                         .child(
                             div()
-                                .text_size(fs(13.))
+                                .typo_ui()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(palette.title),
@@ -236,7 +236,7 @@ fn render_theme_card(
                         .child(
                             div()
                                 .font_family("JetBrains Mono")
-                                .text_size(fs(10.5))
+                                .typo_micro()
                                 .text_color(c(TEXT_MUTED))
                                 .child(palette.tag),
                         ),
@@ -258,23 +258,20 @@ fn render_theme_card(
 
 impl AioApp {
     pub(super) fn render_appearance_settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let effective = self.effective_ui_font_size(cx);
-        let is_auto = self.ui_font_size.is_none();
+        let effective = self.effective_ui_font_size();
+        let is_default = effective == UI_FONT_SIZE_DEFAULT;
         let pct = ((f32::from(effective) / f32::from(UI_FONT_SIZE_DEFAULT)) * 100.0).round() as u32;
         let presets: &[(Option<u8>, &str)] = &[
-            (None, "自动"),
             (Some(15), "紧凑"),
-            (Some(16), "标准"),
+            (None, "标准"),
             (Some(17), "舒适"),
             (Some(18), "大号"),
         ];
 
         let preset_switcher = crate::ui::segmented_track().children(
             presets.iter().enumerate().map(|(i, (target, label))| {
-                let selected = match target {
-                    None => is_auto,
-                    Some(v) => !is_auto && *v == effective,
-                };
+                let target_size = target.unwrap_or(UI_FONT_SIZE_DEFAULT);
+                let selected = effective == target_size;
                 let value = *target;
                 crate::ui::segmented_item(
                     SharedString::from(format!("ui-font-preset-{i}")),
@@ -293,12 +290,12 @@ impl AioApp {
             .flex()
             .items_center()
             .gap_2()
-            .when(!is_auto, |row| {
+            .when(!is_default, |row| {
                 row.child(
                     Button::new("ui-font-reset")
                         .xsmall()
                         .ghost()
-                        .label("恢复自动")
+                        .label("恢复默认")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_ui_font_size(None, cx);
                         })),
@@ -399,7 +396,7 @@ impl AioApp {
             .gap_5()
             .child(
                 div()
-                    .text_lg()
+                    .typo_title()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
                     .child("外观"),
@@ -410,7 +407,7 @@ impl AioApp {
                     .gap_3()
                     .child(
                         div()
-                            .text_size(text_ui())
+                            .typo_subtitle()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("界面主题"),

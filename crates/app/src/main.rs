@@ -81,11 +81,9 @@ fn main() -> anyhow::Result<()> {
                 .into_iter()
                 .find(|name| installed.iter().any(|f| f == name));
 
-            let initial_ui_font_size = initial_prefs.ui_font_size.unwrap_or_else(|| {
-                cx.primary_display()
-                    .map(|d| theme::recommended_ui_font_size(f32::from(d.bounds().size.width)))
-                    .unwrap_or(theme::UI_FONT_SIZE_DEFAULT)
-            });
+            let initial_ui_font_size = initial_prefs
+                .ui_font_size
+                .unwrap_or(theme::UI_FONT_SIZE_DEFAULT);
 
             Theme::update(cx, |theme| {
                 if let Some(font) = preferred_ui_font {

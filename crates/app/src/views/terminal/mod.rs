@@ -343,7 +343,7 @@ impl TerminalView {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .child("检测到密码输入"),
@@ -352,7 +352,7 @@ impl TerminalView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(prompt_text),
                     ),
@@ -385,7 +385,7 @@ impl TerminalView {
                                 c(BORDER_SUBTLE)
                             })
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_primary {
                                 c(crate::theme::ACCENT_BLUE_TEXT)
@@ -412,7 +412,7 @@ impl TerminalView {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(TerminalEvent::OpenVaultPicker);
@@ -427,7 +427,7 @@ impl TerminalView {
                             .rounded_md()
                             .cursor_pointer()
                             .hover(|s| s.bg(c(BG_HOVER)))
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.dismissed_pw_prompt =
@@ -1119,7 +1119,7 @@ impl Render for TerminalView {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .track_focus(&self.focus)
             .key_context(if grid_focused {

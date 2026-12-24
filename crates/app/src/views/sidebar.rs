@@ -125,7 +125,7 @@ impl AioApp {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("还没有项目，点击下方添加一个项目。"),
                                 )

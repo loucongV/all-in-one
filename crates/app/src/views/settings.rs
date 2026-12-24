@@ -228,7 +228,7 @@ impl AioApp {
             .h_full()
             .bg(c(BG_CHROME))
             .flex()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .when_some(sidebar, |d, layout| {
                 d.child(self.settings_navigation(layout, cx))

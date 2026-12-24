@@ -20,7 +20,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button,
-    compact_danger_button, compact_ghost_button, compact_primary_button, fs, icon, icon_button,
+    compact_danger_button, compact_ghost_button, compact_primary_button, icon, icon_button,
     primary_button, search_input, tip,
 };
 use crate::ui::{menu_divider, menu_item_row, menu_label, menu_panel};
@@ -152,7 +152,7 @@ impl VaultView {
                             div()
                                 .px_2()
                                 .pt_1()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(format!("全文检索结果 ({})", self.wiki_search_hits.len())),
                         )
@@ -161,7 +161,7 @@ impl VaultView {
                                 div()
                                     .px_2()
                                     .py_4()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child("未找到匹配文档"),
                             )
@@ -194,7 +194,7 @@ impl VaultView {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(fs(12.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(hit.title.clone()),
@@ -202,7 +202,7 @@ impl VaultView {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_size(fs(10.0))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(hit.section.label_zh()),
                                         ),
@@ -211,7 +211,7 @@ impl VaultView {
                                     row.child(
                                         div()
                                             .truncate()
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(hit.snippet.clone()),
                                     )
@@ -270,7 +270,7 @@ impl VaultView {
                                     .child(icon(IconName::KeyRound, 12.0).text_color(c(ACCENT_AMBER)))
                                     .child(
                                         div()
-                                            .text_size(fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(if secret_count > 0 {
@@ -282,7 +282,7 @@ impl VaultView {
                             )
                             .child(
                                 div()
-                                    .text_size(fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child("Ctrl+Shift+K"),
                             ),
@@ -328,7 +328,7 @@ impl VaultView {
                                                         div()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(fs(11.5))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child(root_folder_name),
                                                     ),
@@ -360,7 +360,7 @@ impl VaultView {
                                             .gap_0p5()
                                             .child(
                                                 div()
-                                                    .text_size(fs(10.5))
+                                                    .text_size(crate::theme::text_caption())
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(c(TEXT_MUTED))
                                                     .child("本地知识库目录"),
@@ -368,7 +368,7 @@ impl VaultView {
                                             .child(
                                                 div()
                                                     .font_family("JetBrains Mono")
-                                                    .text_size(fs(10.5))
+                                                    .text_size(crate::theme::text_micro())
                                                     .line_height(px(15.0))
                                                     .text_color(c(TEXT_SECONDARY))
                                                     .whitespace_normal()
@@ -482,7 +482,7 @@ impl VaultView {
                             .child(icon(ic, 12.0).text_color(c(ic_color)))
                             .child(
                                 div()
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(heading),
@@ -495,7 +495,7 @@ impl VaultView {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(docs.len().to_string()),
                             )
@@ -528,7 +528,7 @@ impl VaultView {
                     div()
                         .pl_5()
                         .py_1()
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(empty_hint),
                 )
@@ -580,7 +580,7 @@ impl VaultView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(if active {
                                         FontWeight::MEDIUM
                                     } else {
@@ -599,7 +599,7 @@ impl VaultView {
                             div()
                                 .flex_shrink_0()
                                 .font_family("JetBrains Mono")
-                                .text_size(fs(10.0))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(TEXT_MUTED))
                                 .child(tag),
                         )
@@ -608,7 +608,7 @@ impl VaultView {
                         row.child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(fs(10.0))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(TEXT_MUTED))
                                 .child(format!("↗{backlinks}")),
                         )
@@ -651,7 +651,7 @@ impl VaultView {
             .child(icon(IconName::BookOpen, 28.0).text_color(c(TEXT_MUTED)))
             .child(
                 div()
-                    .text_sm()
+                    .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT_PRIMARY))
                     .child("AI 驱动的本地 Markdown 知识库"),
@@ -660,7 +660,7 @@ impl VaultView {
                 div()
                     .max_w(px(420.0))
                     .text_center()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("把零散笔记、报错日志或文档丢进「收件箱」，在右侧 AI 知识库助手选中「整理收件箱」即可自动归档整理并建立双向链接。"),
             )
@@ -716,7 +716,7 @@ impl VaultView {
                                 div()
                                     .flex_shrink_0()
                                     .font_family("JetBrains Mono")
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child("raw/"),
                             )
@@ -727,7 +727,7 @@ impl VaultView {
                                         .bordered(false)
                                         .h(px(26.0))
                                         .px_0()
-                                        .text_size(fs(12.5))
+                                        .text_size(crate::theme::text_ui())
                                         .font_weight(FontWeight::MEDIUM),
                                 ),
                             ),
@@ -772,7 +772,7 @@ impl VaultView {
                         .bg(c(ACCENT_RED_BG))
                         .border_b_1()
                         .border_color(c(ACCENT_RED))
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(crate::theme::ACCENT_RED_TEXT))
                         .child(err),
                 )
@@ -839,7 +839,7 @@ impl VaultView {
                                     } else {
                                         ACCENT_BLUE_BG
                                     }))
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(if is_raw {
                                         ACCENT_AMBER
@@ -857,7 +857,7 @@ impl VaultView {
                                     .min_w_0()
                                     .truncate()
                                     .font_family("JetBrains Mono")
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(rel_path.clone()),
                             ),
@@ -998,7 +998,7 @@ impl VaultView {
                                             .bg(c(BG_PANEL))
                                             .border_1()
                                             .border_color(c(BORDER_SUBTLE))
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .child(format!("#{tag}"))
                                     }))
@@ -1018,7 +1018,7 @@ impl VaultView {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(ACCENT_AMBER))
                                             .on_click(cx.listener(move |_, _, _, cx| {
                                                 cx.emit(VaultEvent::OpenSecretsModal {
@@ -1041,7 +1041,7 @@ impl VaultView {
                                             .border_color(c(BORDER_SUBTLE))
                                             .hover(|s| s.border_color(c(ACCENT_BLUE)))
                                             .tooltip(tip("溯源到原始素材"))
-                                            .text_size(fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_wikilink(&target, cx);
@@ -1054,8 +1054,15 @@ impl VaultView {
                     .child(
                         div()
                             .w_full()
-                            .max_w(gpui::rems(58.0))
-                            .child(TextView::new(&tv_state).selectable(true)),
+                            .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
+                            .text_size(crate::theme::text_body())
+                            .line_height(crate::theme::lh_body())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(
+                                TextView::new(&tv_state)
+                                    .style(crate::theme::markdown_prose_style())
+                                    .selectable(true),
+                            ),
                     )
                     .when(
                         !doc.resolved_outgoing.is_empty() || !doc.backlinks.is_empty(),
@@ -1078,7 +1085,7 @@ impl VaultView {
                                                 .gap_1p5()
                                                 .child(
                                                     div()
-                                                        .text_size(fs(11.5))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("关联出链："),
                                                 )
@@ -1097,7 +1104,7 @@ impl VaultView {
                                                             .hover(|s| {
                                                                 s.border_color(c(ACCENT_BLUE))
                                                             })
-                                                            .text_size(fs(11.5))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(crate::theme::ACCENT_BLUE_TEXT))
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
@@ -1121,7 +1128,7 @@ impl VaultView {
                                                 .gap_1p5()
                                                 .child(
                                                     div()
-                                                        .text_size(fs(11.5))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(format!(
                                                             "反向链接（被 {} 篇引用）：",
@@ -1144,7 +1151,7 @@ impl VaultView {
                                                                 s.bg(c(BG_HOVER))
                                                                     .border_color(c(ACCENT_BLUE))
                                                             })
-                                                            .text_size(fs(11.5))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(TEXT_PRIMARY))
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {

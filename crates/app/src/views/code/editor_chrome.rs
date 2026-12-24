@@ -50,7 +50,7 @@ pub(super) fn append_copy_path_submenu(
                                 .min_w_0()
                                 .max_w(px(280.0))
                                 .truncate()
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(preview.clone()),
                         )
@@ -205,7 +205,7 @@ pub(super) fn build_tab_context_menu(
                     .child("关闭")
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("Ctrl+F4"),
                     )

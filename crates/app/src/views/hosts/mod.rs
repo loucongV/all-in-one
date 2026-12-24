@@ -323,7 +323,7 @@ impl HostsView {
             .flex()
             .flex_col()
             .bg(c(BG_CHROME))
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
@@ -385,7 +385,7 @@ fn chip(text: impl Into<SharedString>) -> Div {
         .rounded_md()
         .px_1p5()
         .py_0p5()
-        .text_size(crate::theme::fs(11.))
+        .text_size(crate::theme::text_caption())
         .text_color(c(TEXT_SECONDARY))
         .bg(c(BG_ACTIVE))
         .truncate()

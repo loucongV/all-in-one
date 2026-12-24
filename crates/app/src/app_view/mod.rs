@@ -184,7 +184,7 @@ pub struct AioApp {
     pub terminal_prefs: aio_terminal::TerminalSettings,
     pub theme_mode: aio_workbench::UiThemeMode,
     pub ui_font_size: Option<u8>,
-    pub last_auto_ui_font_size: Option<u8>,
+    pub last_applied_rem_size: Option<u8>,
     pub settings_section: SettingsSection,
     pub dock_open: bool,
     pub dock_height: f32,
@@ -877,7 +877,7 @@ impl AioApp {
             terminal_prefs: prefs.terminal,
             theme_mode: prefs.theme_mode,
             ui_font_size: prefs.ui_font_size,
-            last_auto_ui_font_size: None,
+            last_applied_rem_size: None,
             settings_section: SettingsSection::Agent,
             dock_open: false,
             dock_height: 278.,
@@ -2352,7 +2352,7 @@ impl AioApp {
         }
         self.theme_mode = mode;
         crate::theme::apply_theme_mode(mode, cx);
-        let applied = self.effective_ui_font_size(cx);
+        let applied = self.effective_ui_font_size();
         crate::theme::apply_ui_font_size(applied, cx);
         self.save_ui_prefs();
         self.code.update(cx, |view, cx| {
@@ -2375,39 +2375,31 @@ impl AioApp {
         self.set_theme_mode(next, cx);
     }
 
-    pub fn effective_ui_font_size(&self, cx: &gpui::App) -> u8 {
+    pub fn effective_ui_font_size(&self) -> u8 {
         self.ui_font_size
             .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX))
-            .or(self.last_auto_ui_font_size)
-            .unwrap_or_else(|| {
-                cx.primary_display()
-                    .map(|d| {
-                        crate::theme::recommended_ui_font_size(f32::from(d.bounds().size.width))
-                    })
-                    .unwrap_or(crate::theme::UI_FONT_SIZE_DEFAULT)
-            })
+            .unwrap_or(crate::theme::UI_FONT_SIZE_DEFAULT)
     }
 
     pub fn set_ui_font_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
         self.ui_font_size = size
-            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX));
-        if self.ui_font_size.is_none() {
-            self.last_auto_ui_font_size = None;
-        }
-        let applied = self.effective_ui_font_size(cx);
+            .map(|v| v.clamp(crate::theme::UI_FONT_SIZE_MIN, crate::theme::UI_FONT_SIZE_MAX))
+            .filter(|&v| v != crate::theme::UI_FONT_SIZE_DEFAULT);
+        let applied = self.effective_ui_font_size();
         crate::theme::apply_ui_font_size(applied, cx);
+        self.last_applied_rem_size = None;
         self.save_ui_prefs();
         let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
             .round() as u32;
         if self.ui_font_size.is_none() {
-            self.show_toast(format!("已恢复分辨率自适应字号 · {applied}px ({pct}%)"), cx);
+            self.show_toast(format!("已恢复标准字号 · {applied}px ({pct}%)"), cx);
         } else {
             self.show_toast(format!("界面字号 · {applied}px ({pct}%)"), cx);
         }
     }
 
     pub fn step_ui_font_size(&mut self, delta: i8, cx: &mut Context<Self>) {
-        let cur = self.effective_ui_font_size(cx) as i16;
+        let cur = self.effective_ui_font_size() as i16;
         let next = (cur + i16::from(delta)).clamp(
             i16::from(crate::theme::UI_FONT_SIZE_MIN),
             i16::from(crate::theme::UI_FONT_SIZE_MAX),
@@ -2551,23 +2543,13 @@ impl AioApp {
 
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.ui_font_size.is_none() {
-            let viewport_w = f32::from(window.viewport_size().width);
-            let ref_w = if viewport_w > 100.0 {
-                viewport_w
-            } else {
-                window
-                    .display(cx)
-                    .or_else(|| cx.primary_display())
-                    .map(|d| f32::from(d.bounds().size.width))
-                    .unwrap_or(1440.0)
-            };
-            let auto_size = crate::theme::recommended_ui_font_size(ref_w);
-            if self.last_auto_ui_font_size != Some(auto_size) {
-                self.last_auto_ui_font_size = Some(auto_size);
-                crate::theme::apply_ui_font_size(auto_size, cx);
-                window.set_rem_size(px(f32::from(auto_size)));
-            }
+        // Sync GPUI's window rem baseline strictly to the fixed logical root (or explicit user
+        // preference) — never rescale fonts automatically by screen resolution or window width.
+        let effective_rem = self.effective_ui_font_size();
+        if self.last_applied_rem_size != Some(effective_rem) {
+            self.last_applied_rem_size = Some(effective_rem);
+            crate::theme::apply_ui_font_size(effective_rem, cx);
+            window.set_rem_size(px(f32::from(effective_rem)));
         }
         let radii = window_corner_radii(window, cx);
         // Note: `gpui_component::Root` already wraps the window in `window_border()`

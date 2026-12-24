@@ -129,7 +129,7 @@ impl SqlWorkbenchView {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_SECONDARY))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_result_collapsed(cx);
@@ -167,7 +167,7 @@ impl SqlWorkbenchView {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(BG_HOVER)))
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .flex()
                                 .items_center()
@@ -271,7 +271,7 @@ impl SqlWorkbenchView {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(if active {
                             c(TEXT_PRIMARY)
                         } else {
@@ -328,7 +328,7 @@ impl SqlWorkbenchView {
                     .hover(|s| s.bg(c(BG_HOVER)))
                     .flex()
                     .items_center()
-                    .text_size(crate::theme::fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(if last_error.is_some() {
                         c(ACCENT_RED)
                     } else if bottom_tab == BottomPaneTab::Message {
@@ -446,7 +446,7 @@ impl SqlWorkbenchView {
                         .items_center()
                         .justify_center()
                         .px_4()
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("点击运行执行 SQL（选中时执行选中语句，未选中时执行全部并分标签展示）")
                         .into_any_element()
@@ -489,7 +489,7 @@ impl SqlWorkbenchView {
                                         .flex_1()
                                         .min_w_0()
                                         .whitespace_normal()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(ACCENT_RED))
                                         .child(err),
                                 )
@@ -523,7 +523,7 @@ impl SqlWorkbenchView {
                                 .w_full()
                                 .min_w_0()
                                 .whitespace_normal()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(msg),
                         )
@@ -587,7 +587,7 @@ impl SqlWorkbenchView {
                                             .w_full()
                                             .min_w_0()
                                             .whitespace_normal()
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(if is_err {
                                                 c(ACCENT_RED)
                                             } else {
@@ -601,7 +601,7 @@ impl SqlWorkbenchView {
                                                 .w_full()
                                                 .min_w_0()
                                                 .whitespace_normal()
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(sql_str),
                                         )
@@ -754,7 +754,7 @@ impl SqlWorkbenchView {
             .when_some(summary.map(ToOwned::to_owned), |d, text| {
                 d.child(
                     div()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(text),
                 )
@@ -773,7 +773,7 @@ impl SqlWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(icon(IconName::Copy, 11.0).text_color(c(TEXT_SECONDARY)))
                                 .child("导出")
@@ -879,7 +879,7 @@ impl SqlWorkbenchView {
                             .child(icon(IconName::Clock, 13.0).text_color(c(ACCENT_BLUE)))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .truncate()
@@ -962,7 +962,7 @@ impl SqlWorkbenchView {
                             div()
                                 .py_6()
                                 .text_center()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("加载历史记录中..."),
                         )
@@ -972,7 +972,7 @@ impl SqlWorkbenchView {
                             div()
                                 .py_6()
                                 .text_center()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("暂无匹配的 SQL 执行历史"),
                         )
@@ -1009,7 +1009,7 @@ impl SqlWorkbenchView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .truncate()
                                     .child(preview),

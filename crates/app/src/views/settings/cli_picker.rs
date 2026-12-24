@@ -354,7 +354,7 @@ impl AioApp {
             .border_1()
             .border_color(c(BORDER_STRONG))
             .shadow(modal_shadow())
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .flex()
             .flex_col()

@@ -444,7 +444,7 @@ impl AioApp {
             .shadow(modal_shadow())
             .flex()
             .flex_col()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_modal_header(title, None, "close-session-command", cx))

@@ -38,7 +38,7 @@ use crate::theme::{
     DIFF_ADD_ACCENT, DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT,
     DIFF_DEL_GUTTER_BG, DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG,
     DIFF_MOD_ACCENT, DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG,
-    EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, text_caption, tip,
+    EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, text_caption, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane, editing};
 
@@ -1027,7 +1027,7 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(fs(12.5))
+                    .text_size(crate::theme::text_ui())
                     .text_color(c(TEXT_MUTED))
                     .child("正在加载并解析语法高亮 Diff...")
                     .into_any_element()
@@ -1043,7 +1043,7 @@ impl CodeWorkbenchView {
                     .child(icon(IconName::TriangleAlert, 20.0).text_color(c(ACCENT_AMBER)))
                     .child(
                         div()
-                            .text_size(fs(12.5))
+                            .text_size(crate::theme::text_ui())
                             .text_color(c(TEXT_SECONDARY))
                             .child(err.clone()),
                     )
@@ -1054,7 +1054,7 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(fs(12.5))
+                    .text_size(crate::theme::text_ui())
                     .text_color(c(TEXT_MUTED))
                     .child("二进制文件，暂不支持文本 Diff 对比")
                     .into_any_element()
@@ -1064,7 +1064,7 @@ impl CodeWorkbenchView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(fs(12.5))
+                    .text_size(crate::theme::text_ui())
                     .text_color(c(TEXT_MUTED))
                     .child("文件内容无文本差异")
                     .into_any_element()
@@ -1121,7 +1121,7 @@ impl CodeWorkbenchView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(left_label.to_owned()),
@@ -1130,7 +1130,7 @@ impl CodeWorkbenchView {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(display_path.to_owned()),
                         ),
@@ -1157,7 +1157,7 @@ impl CodeWorkbenchView {
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(right_label.to_owned()),
@@ -1166,7 +1166,7 @@ impl CodeWorkbenchView {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(display_path.to_owned()),
                         ),
@@ -1189,7 +1189,7 @@ impl CodeWorkbenchView {
                 .child(
                     div()
                         .truncate()
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT_PRIMARY))
                         .child(display_path.to_owned()),
@@ -1197,7 +1197,7 @@ impl CodeWorkbenchView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(format!("{left_label}  →  {right_label}")),
                 )
@@ -1525,7 +1525,7 @@ fn render_idea_sbs_row(
         .w_full()
         .h(px(DIFF_ROW_HEIGHT))
         .font_family("JetBrains Mono")
-        .text_size(fs(12.0))
+        .text_size(crate::theme::text_caption())
         .flex()
         .items_center()
         // Left code pane
@@ -1562,7 +1562,7 @@ fn render_idea_sbs_row(
                         .flex()
                         .items_center()
                         .justify_end()
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.left.is_some() {
                             TEXT_PRIMARY
                         } else {
@@ -1604,7 +1604,7 @@ fn render_idea_sbs_row(
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(center_accent.unwrap_or(ACCENT_BLUE)))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1626,7 +1626,7 @@ fn render_idea_sbs_row(
                         .flex()
                         .items_center()
                         .justify_end()
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.right.is_some() {
                             TEXT_PRIMARY
                         } else {
@@ -1676,7 +1676,7 @@ fn render_idea_uni_row(
         .h(px(DIFF_ROW_HEIGHT))
         .bg(c(bg))
         .font_family("JetBrains Mono")
-        .text_size(fs(12.0))
+        .text_size(crate::theme::text_caption())
         .flex()
         .items_center()
         .child(
@@ -1689,7 +1689,7 @@ fn render_idea_uni_row(
                 .flex()
                 .items_center()
                 .justify_end()
-                .text_size(fs(11.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
                 .child(row.old_line.map(|n| n.to_string()).unwrap_or_default()),
         )
@@ -1705,7 +1705,7 @@ fn render_idea_uni_row(
                 .flex()
                 .items_center()
                 .justify_end()
-                .text_size(fs(11.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
                 .child(row.new_line.map(|n| n.to_string()).unwrap_or_default()),
         )
@@ -1731,7 +1731,7 @@ fn render_idea_uni_row(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(fs(10.5))
+                        .text_size(crate::theme::text_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(row.hunk_kind.map(hunk_accent_color).unwrap_or(ACCENT_BLUE)))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1788,7 +1788,7 @@ fn render_folded_row(
         .items_center()
         .justify_center()
         .gap_1p5()
-        .text_size(fs(11.0))
+        .text_size(crate::theme::text_caption())
         .text_color(c(TEXT_MUTED))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.expand_diff_fold(fold_id, cx);

@@ -69,14 +69,14 @@ impl AioApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(fs(18.0))
+                            .text_size(crate::theme::text_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("远程控制"),
                     )
                     .child(
                         div()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("通过微信官方 iLink 通道（纯出向 HTTPS 长轮询，免公网 IP）在手机微信中遥控本机 AI 智能体。"),
                     ),
@@ -138,7 +138,7 @@ impl AioApp {
                                                     .gap_2()
                                                     .child(
                                                         div()
-                                                            .text_sm()
+                                                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(c(TEXT_PRIMARY))
                                                             .child("个人微信（ClawBot / iLink）"),
@@ -147,7 +147,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(fs(11.5))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child("单账号白名单校验 · Token 加密存于本机系统凭据库"),
                                             ),
@@ -194,7 +194,7 @@ impl AioApp {
                         .gap_1p5()
                         .child(
                             div()
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(if snap.enabled { "已启用" } else { "已暂停" }),
                         )
@@ -261,7 +261,7 @@ impl AioApp {
                         .flex()
                         .items_start()
                         .gap_2()
-                        .text_size(fs(12.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_SECONDARY))
                         .child(
                             icon(ic, 13.5)
@@ -280,7 +280,7 @@ impl AioApp {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .text_size(fs(12.5))
+                .text_size(crate::theme::text_ui())
                 .text_color(c(TEXT_SECONDARY))
                 .child(icon(IconName::RefreshCw, 14.0).text_color(c(ACCENT_BLUE)))
                 .child("正在向微信 iLink 服务请求绑定二维码…")
@@ -311,7 +311,7 @@ impl AioApp {
                             .gap_3()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(if *scanned { ACCENT_AMBER } else { TEXT_PRIMARY }))
                                     .child(if *scanned {
@@ -325,7 +325,7 @@ impl AioApp {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child("1. 扫码确认后，微信通讯录将出现专属 AI 联系人")
                                     .child("2. 直接向该联系人发消息即可遥控本机 AIO 执行任务")
@@ -383,7 +383,7 @@ impl AioApp {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(fs(12.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(ACCENT_AMBER))
                         .child(message.clone()),
                 )
@@ -411,7 +411,7 @@ impl AioApp {
                         .py_2()
                         .rounded_md()
                         .bg(c(ACCENT_RED_BG))
-                        .text_size(fs(12.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(ACCENT_RED))
                         .child(message.clone()),
                 )
@@ -517,14 +517,14 @@ impl AioApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("微信端快捷指令"),
                     )
                     .child(
                         div()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("直接发自然语言即向当前会话派发任务"),
                     ),
@@ -550,13 +550,13 @@ impl AioApp {
                                     .border_1()
                                     .border_color(c(BORDER_SUBTLE))
                                     .font_family(mono_font.clone())
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(cmd),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .truncate()
                                     .child(desc),
@@ -585,7 +585,7 @@ impl AioApp {
                     .py_2p5()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
                     .child("最近远程动态"),
@@ -609,19 +609,19 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .child(
                                 div()
                                     .flex_shrink_0()
                                     .font_family(mono_font.clone())
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(entry.timestamp.clone()),
                             )
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(c(col))
                                     .child(tag),
@@ -661,13 +661,13 @@ fn remote_meta_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(fs(12.5))
+                        .text_size(crate::theme::text_ui())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT_PRIMARY))
                         .truncate()
@@ -676,7 +676,7 @@ fn remote_meta_row(
                 .when_some(hint, |d, h| {
                     d.child(
                         div()
-                            .text_size(fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(h),
                     )

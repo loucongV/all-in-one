@@ -59,7 +59,7 @@ fn render_pending_ref_chip(
             div()
                 .max_w(px(spec.max_width))
                 .truncate()
-                .text_size(crate::theme::fs(11.0))
+                .text_size(crate::theme::text_caption())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(c(TEXT_PRIMARY))
                 .child(spec.label),
@@ -97,7 +97,7 @@ fn render_clear_all_link(
         .rounded_sm()
         .cursor_pointer()
         .hover(|s| s.bg(c(BG_HOVER)))
-        .text_size(crate::theme::fs(10.5))
+        .text_size(crate::theme::text_caption())
         .text_color(c(TEXT_MUTED))
         .on_click(cx.listener(on_clear))
         .child("清空")
@@ -118,7 +118,7 @@ impl AioApp {
         div()
             .w_full()
             .min_w_0()
-            .max_w(gpui::rems(56.0))
+            .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
             .rounded_xl()
             .bg(c(BG_PANEL))
             .border_1()
@@ -139,7 +139,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(
                                 div()
@@ -167,7 +167,7 @@ impl AioApp {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .tooltip(tip("立即插话到当前执行轮次 (Alt+M)"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -196,7 +196,7 @@ impl AioApp {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.service.flush_next_queued_prompt(&flush_sid);
@@ -520,7 +520,7 @@ impl AioApp {
                                 div()
                                     .max_w(px(140.0))
                                     .truncate()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(fname),
                             )

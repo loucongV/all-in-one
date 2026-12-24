@@ -126,13 +126,13 @@ impl SqlWorkbenchView {
                         .bg(c(BG_CARD))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(crate::theme::fs(10.5))
+                        .text_size(crate::theme::text_micro())
                         .text_color(c(TEXT_SECONDARY))
                         .child(key),
                 )
                 .child(
                     div()
-                        .text_size(crate::theme::fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
@@ -169,14 +169,14 @@ impl SqlWorkbenchView {
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(18.0))
+                            .text_size(crate::theme::text_title())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("SQL 数据库工作台"),
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(12.5))
+                            .text_size(crate::theme::text_ui())
                             .text_color(c(TEXT_MUTED))
                             .child("MySQL · TiDB · PostgreSQL · ClickHouse · Redis · SQLite — 虚拟滚动结果集与一键复用 SSH 隧道"),
                     ),
@@ -268,7 +268,7 @@ impl SqlWorkbenchView {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(if is_active {
                         c(TEXT_PRIMARY)
                     } else {
@@ -421,7 +421,7 @@ impl SqlWorkbenchView {
                                             .rounded_sm()
                                             .cursor_pointer()
                                             .bg(c(ACCENT_RED_BG))
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(c(ACCENT_RED))
                                             .flex()
                                             .items_center()
@@ -442,7 +442,7 @@ impl SqlWorkbenchView {
                                             .bg(c(ACCENT_GREEN_BG))
                                             .hover(|s| s.bg(c(crate::theme::ACCENT_GREEN_BORDER)))
                                             .tooltip(tip("选中时执行选中 SQL，未选中时执行全部 SQL (Ctrl+Enter)"))
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(c(ACCENT_GREEN))
                                             .flex()
                                             .items_center()
@@ -472,7 +472,7 @@ impl SqlWorkbenchView {
                                             .flex()
                                             .items_center()
                                             .gap_1()
-                                            .text_size(crate::theme::fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if history_open {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -501,7 +501,7 @@ impl SqlWorkbenchView {
                                             .tooltip(tip("切换自动提交 / 手动事务模式"))
                                             .flex()
                                             .items_center()
-                                            .text_size(crate::theme::fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if is_manual_tx {
                                                 c(ACCENT_AMBER)
                                             } else {
@@ -525,7 +525,7 @@ impl SqlWorkbenchView {
                                                 .rounded_sm()
                                                 .cursor_pointer()
                                                 .bg(c(ACCENT_GREEN_BG))
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(ACCENT_GREEN))
                                                 .flex()
                                                 .items_center()
@@ -542,7 +542,7 @@ impl SqlWorkbenchView {
                                                 .rounded_sm()
                                                 .cursor_pointer()
                                                 .bg(c(ACCENT_RED_BG))
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(ACCENT_RED))
                                                 .flex()
                                                 .items_center()
@@ -578,7 +578,7 @@ impl SqlWorkbenchView {
                                                     .items_center()
                                                     .justify_between()
                                                     .gap_1p5()
-                                                    .text_xs()
+                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(
                                                         div()
@@ -660,7 +660,7 @@ impl SqlWorkbenchView {
                                                         .items_center()
                                                         .justify_between()
                                                         .gap_1()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .text_color(c(TEXT_SECONDARY))
                                                         .child(div().truncate().child(db_label))
                                                         .child(
@@ -817,7 +817,7 @@ impl SqlWorkbenchView {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(SYN_KEYWORD))
                                     .child("WHERE"),
@@ -835,7 +835,7 @@ impl SqlWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.reload_table_data_tab(tid_reload.clone(), window, cx);
@@ -853,7 +853,7 @@ impl SqlWorkbenchView {
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
                                     .items_center()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_table_ddl_tab(
@@ -874,7 +874,7 @@ impl SqlWorkbenchView {
                                 .px_3()
                                 .py_1p5()
                                 .bg(c(ACCENT_RED_BG))
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(ACCENT_RED))
                                 .child(err),
                         )
@@ -931,7 +931,7 @@ impl SqlWorkbenchView {
                                             })
                                             .flex()
                                             .items_center()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if has_prev {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -941,7 +941,7 @@ impl SqlWorkbenchView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .child(format!("第 {page_no} 页")),
                                     )
@@ -967,7 +967,7 @@ impl SqlWorkbenchView {
                                             })
                                             .flex()
                                             .items_center()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(if has_more {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -1034,7 +1034,7 @@ impl SqlWorkbenchView {
             .flex()
             .items_center()
             .justify_between()
-            .text_size(crate::theme::fs(11.0))
+            .text_size(crate::theme::text_caption())
             .child(
                 div()
                     .flex()
@@ -1129,7 +1129,7 @@ pub(super) fn bottom_tab_pill(
         .hover(|s| s.bg(c(BG_HOVER)))
         .flex()
         .items_center()
-        .text_size(crate::theme::fs(11.0))
+        .text_size(crate::theme::text_caption())
         .text_color(if active {
             c(TEXT_PRIMARY)
         } else {

@@ -23,7 +23,7 @@ use crate::theme::{
     ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, compact_button, compact_danger_button,
-    compact_ghost_button, compact_primary_button, fs, icon, icon_button, is_light_theme,
+    compact_ghost_button, compact_primary_button, icon, icon_button, is_light_theme,
     search_input, text_caption, text_micro, text_subtitle, text_ui, tip,
 };
 use crate::ui::{
@@ -216,7 +216,7 @@ impl VaultView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(ctx_hint),
                             ),
@@ -299,7 +299,7 @@ impl VaultView {
                                 .px_2()
                                 .py_6()
                                 .text_center()
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child(if total == 0 {
                                     "暂无片段或凭据"
@@ -343,7 +343,7 @@ impl VaultView {
                     c(BG_HOVER)
                 })
             })
-            .text_size(fs(10.5))
+            .text_size(crate::theme::text_micro())
             .text_color(if active {
                 c(crate::theme::ACCENT_BLUE_TEXT)
             } else {
@@ -498,7 +498,7 @@ impl VaultView {
                     )
                     .child(
                         div()
-                            .text_size(fs(14.5))
+                            .text_size(crate::theme::text_body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("暂无片段或凭据"),
@@ -506,7 +506,7 @@ impl VaultView {
                     .child(
                         div()
                             .text_center()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .line_height(px(19.0))
                             .text_color(c(TEXT_MUTED))
                             .child(
@@ -979,7 +979,7 @@ impl VaultView {
                 div()
                     .w(px(92.0))
                     .flex_shrink_0()
-                    .text_size(fs(11.5))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child(label.to_owned()),
             )
@@ -989,7 +989,7 @@ impl VaultView {
                     .min_w_0()
                     .truncate()
                     .when(mono, |d| d.font_family("JetBrains Mono"))
-                    .text_size(fs(12.5))
+                    .text_size(crate::theme::text_ui())
                     .text_color(c(value_color))
                     .child(value),
             )

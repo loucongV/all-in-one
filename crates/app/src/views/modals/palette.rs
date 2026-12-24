@@ -58,7 +58,7 @@ impl AioApp {
                             .bg(c(BG_CHROME))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .text_size(crate::theme::fs(10.0))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_MUTED))
                             .child("Esc"),
                     ),
@@ -81,7 +81,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .px_2()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child("快速操作"),
                             )
@@ -96,7 +96,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_add_project_modal(window, cx);
@@ -118,7 +118,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_new_session_modal_for_current(window, cx);
@@ -137,7 +137,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_usage_modal(cx);
@@ -159,7 +159,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.open_mcp_modal(cx);
@@ -180,7 +180,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_shortcuts_modal(window, cx);
@@ -202,7 +202,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_settings(window, cx)
@@ -223,7 +223,7 @@ impl AioApp {
                                 .child(
                                     div()
                                         .px_2()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("切换会话"),
                                 )
@@ -240,7 +240,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_PRIMARY))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.close_modal(cx);
@@ -252,7 +252,7 @@ impl AioApp {
                                         .child(s.title)
                                         .child(
                                             div()
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(s.status.display_zh()),
                                         )
@@ -297,7 +297,7 @@ impl AioApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child("支持 PNG / JPG / WebP / GIF，也可直接在输入框按 Ctrl+V 粘贴截图"),
                             )
@@ -374,7 +374,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("该目录下没有子目录或图片文件"),
                                 )
@@ -421,7 +421,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(name),
                                             ),
@@ -433,7 +433,7 @@ impl AioApp {
                                                 .py_0p5()
                                                 .rounded_sm()
                                                 .bg(c(BG_PANEL))
-                                                .text_size(crate::theme::fs(10.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_SECONDARY))
                                                 .child("选择"),
                                         )

@@ -583,7 +583,7 @@ impl AioApp {
                                         .justify_center()
                                         .child(icon(IconName::Plug, 16.0).text_color(c(TEXT_MUTED))),
                                 )
-                                .child(div().text_xs().text_color(c(TEXT_SECONDARY)).child(
+                                .child(div().text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption()).text_color(c(TEXT_SECONDARY)).child(
                                     if report.probing {
                                         "正在探测…"
                                     } else {
@@ -592,7 +592,7 @@ impl AioApp {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("可前往设置中的 Agent 详情查看探测状态"),
                                 ),
@@ -631,7 +631,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                     .font_weight(gpui::FontWeight::MEDIUM)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(srv.name),
@@ -642,14 +642,14 @@ impl AioApp {
                                                     .py_0p5()
                                                     .rounded_sm()
                                                     .bg(c(BG_CARD))
-                                                    .text_size(crate::theme::fs(10.0))
+                                                    .text_size(crate::theme::text_micro())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(srv.transport),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .truncate()
                                             .child(srv.target),
@@ -658,7 +658,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(crate::theme::fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(srv.source),
                             )
@@ -675,7 +675,7 @@ impl AioApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(format!("共 {count} 个已配置 MCP")),
                     )

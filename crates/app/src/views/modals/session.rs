@@ -154,7 +154,7 @@ impl AioApp {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_xs()
+                                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                     .font_weight(
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
@@ -177,7 +177,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child("直接在当前目录执行"),
                                             ),
@@ -240,7 +240,7 @@ impl AioApp {
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_xs()
+                                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                     .font_weight(
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
@@ -263,7 +263,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child("独立分支与目录，多任务并行隔离"),
                                             ),
@@ -338,7 +338,7 @@ impl AioApp {
                                                             } else {
                                                                 c(BORDER_SUBTLE)
                                                             })
-                                                            .text_size(crate::theme::fs(11.0))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(if reusing_wt.is_none() {
                                                                 c(crate::theme::ACCENT_BLUE_TEXT)
                                                             } else {
@@ -381,9 +381,9 @@ impl AioApp {
                                                                         c(BORDER_SUBTLE)
                                                                     })
                                                                     .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .text_size(crate::theme::fs(
-                                                                        11.0,
-                                                                    ))
+                                                                    .text_size(
+                                                                        crate::theme::text_caption(),
+                                                                    )
                                                                     .text_color(if active {
                                                                         c(crate::theme::ACCENT_BLUE_TEXT)
                                                                     } else {
@@ -419,7 +419,7 @@ impl AioApp {
                                             .bg(c(BG_PANEL))
                                             .border_1()
                                             .border_color(c(BORDER_SUBTLE))
-                                            .text_size(crate::theme::fs(11.0))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_SECONDARY))
                                             .child(format!(
                                                 "将直接复用已有 Worktree（分支 {br} · {cwd}），删除单个会话时自动受引用计数保护。"
@@ -521,9 +521,7 @@ impl AioApp {
                                                                                                     .min_w_0()
                                                                                                     .truncate()
                                                                                                     .text_size(
-                                                                                                        crate::theme::fs(
-                                                                                                            12.5,
-                                                                                                        ),
+                                                                                                        crate::theme::text_ui(),
                                                                                                     )
                                                                                                     .text_color(
                                                                                                         if trigger_is_default {
@@ -712,7 +710,7 @@ impl AioApp {
                                                                                                             .child(
                                                                                                                 div()
                                                                                                                     .truncate()
-                                                                                                                    .text_xs()
+                                                                                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                                                                     .font_weight(gpui::FontWeight::MEDIUM)
                                                                                                                     .text_color(c(TEXT_SECONDARY))
                                                                                                                     .child(prefix),
@@ -737,7 +735,7 @@ impl AioApp {
                                                                                                                     .py(px(0.5))
                                                                                                                     .rounded_sm()
                                                                                                                     .bg(c(BG_PANEL))
-                                                                                                                    .text_size(crate::theme::fs(9.5))
+                                                                                                                    .text_size(crate::theme::text_micro())
                                                                                                                     .text_color(c(TEXT_MUTED))
                                                                                                                     .child(format!("{}", items.len())),
                                                                                                             ),
@@ -802,7 +800,7 @@ impl AioApp {
                                                                                                         div()
                                                                                                             .min_w_0()
                                                                                                             .truncate()
-                                                                                                            .text_xs()
+                                                                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                                                             .font_weight(gpui::FontWeight::MEDIUM)
                                                                                                             .text_color(c(crate::theme::ACCENT_BLUE_TEXT))
                                                                                                             .child(format!("使用自定义基准：{custom_val}")),
@@ -845,14 +843,14 @@ impl AioApp {
                                                                                                         .gap_2()
                                                                                                         .child(
                                                                                                             div()
-                                                                                                                .text_xs()
+                                                                                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                                                                                 .text_color(c(TEXT_PRIMARY))
                                                                                                                 .child("当前 HEAD"),
                                                                                                         )
                                                                                                         .child(
                                                                                                             div()
-                                                                                                                .text_size(crate::theme::fs(10.5))
+                                                                                                                .text_size(crate::theme::text_caption())
                                                                                                                 .text_color(c(TEXT_MUTED))
                                                                                                                 .child("各仓库当前分支"),
                                                                                                         ),
@@ -915,7 +913,7 @@ impl AioApp {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                 .text_color(c(TEXT_PRIMARY))
                                                                 .child(
                                                                     "创建前先 git fetch 拉取最新远端代码",
@@ -924,7 +922,7 @@ impl AioApp {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_size(crate::theme::fs(10.5))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(if is_wsl_proj {
                                                             "落盘于 WSL ~/.aio/worktrees/"
@@ -952,7 +950,7 @@ impl AioApp {
                                                             .gap_2()
                                                             .child(
                                                                 div()
-                                                                    .text_xs()
+                                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                     .font_weight(
                                                                         gpui::FontWeight::MEDIUM,
                                                                     )
@@ -966,7 +964,7 @@ impl AioApp {
                                                                 |d, err| {
                                                                     d.child(
                                                                         div()
-                                                                            .text_size(crate::theme::fs(11.0))
+                                                                            .text_size(crate::theme::text_caption())
                                                                             .text_color(c(
                                                                                 ACCENT_RED,
                                                                             ))
@@ -984,7 +982,7 @@ impl AioApp {
                                                                 div()
                                                                     .id("wt-select-all")
                                                                     .cursor_pointer()
-                                                                    .text_size(crate::theme::fs(11.0))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(c(TEXT_SECONDARY))
                                                                     .hover(|s| {
                                                                         s.text_color(c(
@@ -1011,7 +1009,7 @@ impl AioApp {
                                                                 div()
                                                                     .id("wt-clear-all")
                                                                     .cursor_pointer()
-                                                                    .text_size(crate::theme::fs(11.0))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .hover(|s| {
                                                                         s.text_color(c(
@@ -1074,7 +1072,7 @@ impl AioApp {
                                                             .flex()
                                                             .items_center()
                                                             .gap_1p5()
-                                                            .text_xs()
+                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                             .text_color(if checked {
                                                                 c(TEXT_PRIMARY)
                                                             } else {
@@ -1115,7 +1113,7 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child("未勾选目录以原生软链/联接挂载；会话创建后仍可点击顶栏 Worktree 随时动态纳入"),
                                             ),
@@ -1335,14 +1333,14 @@ impl AioApp {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(c(TEXT_SECONDARY))
                                         .child("暂无可导入的历史对话"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("当前项目目录下还没有已记录的原生对话"),
                                 ),
@@ -1381,7 +1379,7 @@ impl AioApp {
                                         .gap_0p5()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .truncate()
@@ -1389,7 +1387,7 @@ impl AioApp {
                                         )
                                         .child(
                                             div()
-                                                .text_size(crate::theme::fs(11.0))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(format!("{short_id}  ·  {updated}")),
                                         ),
@@ -1402,7 +1400,7 @@ impl AioApp {
                                         .bg(c(BG_CARD))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_SECONDARY))
                                         .child("导入"),
                                 )
@@ -1420,7 +1418,7 @@ impl AioApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(footer_status),
                     )
@@ -1583,7 +1581,7 @@ fn render_base_ref_leaf_row(
             .flex()
             .items_center()
             .overflow_hidden()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .child(
                 div()
                     .flex_shrink_0()
@@ -1604,7 +1602,7 @@ fn render_base_ref_leaf_row(
             .flex_1()
             .min_w_0()
             .truncate()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .child(item.display_name.clone())
             .into_any_element()

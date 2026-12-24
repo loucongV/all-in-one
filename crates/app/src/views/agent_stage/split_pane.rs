@@ -247,7 +247,7 @@ impl AioApp {
                                                     div()
                                                         .px_3()
                                                         .py_3p5()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("暂无知识库会话，请在下方新建"),
                                                 )
@@ -321,7 +321,7 @@ impl AioApp {
                                                                     .child(
                                                                         div()
                                                                             .truncate()
-                                                                            .text_xs()
+                                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                             .font_weight(
                                                                                 if is_active {
                                                                                     gpui::FontWeight::SEMIBOLD
@@ -344,7 +344,7 @@ impl AioApp {
                                                                             ))
                                                                             .child(
                                                                                 div()
-                                                                                    .text_size(crate::theme::fs(10.5))
+                                                                                    .text_size(crate::theme::text_micro())
                                                                                     .text_color(c(TEXT_MUTED))
                                                                                     .child(kind.name()),
                                                                             ),
@@ -460,7 +460,7 @@ impl AioApp {
                                                     .child(agent_icon(kind, 13.0))
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                             .font_weight(gpui::FontWeight::MEDIUM)
                                                             .text_color(if is_enabled {
                                                                 c(ACCENT_BLUE)
@@ -476,7 +476,7 @@ impl AioApp {
                                             .when(!is_enabled, |d| {
                                                 d.child(
                                                     div()
-                                                        .text_size(crate::theme::fs(10.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("未启用"),
                                                 )
@@ -535,7 +535,7 @@ impl AioApp {
                     .child(icon(IconName::Sparkles, 24.0).text_color(c(ACCENT_BLUE)))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .child("启用 AI 知识库助手"),
@@ -543,7 +543,7 @@ impl AioApp {
                     .child(
                         div()
                             .text_center()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("请先在设置中启用至少一个 Agent，或点击下方新建知识库会话。"),
                     )
@@ -751,7 +751,7 @@ impl AioApp {
                                                                     .child(
                                                                         div()
                                                                             .truncate()
-                                                                            .text_xs()
+                                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                                             .font_weight(
                                                                                 if is_active {
                                                                                     gpui::FontWeight::SEMIBOLD
@@ -770,7 +770,7 @@ impl AioApp {
                                                                             d.child(
                                                                                 div()
                                                                                     .truncate()
-                                                                                    .text_size(crate::theme::fs(10.0))
+                                                                                    .text_size(crate::theme::text_micro())
                                                                                     .text_color(c(TEXT_MUTED))
                                                                                     .child(format!(
                                                                                         "{proj_label} · {agent_name}"
@@ -799,7 +799,7 @@ impl AioApp {
                                                     .px_2()
                                                     .pt_1()
                                                     .pb_0p5()
-                                                    .text_size(crate::theme::fs(10.0))
+                                                    .text_size(crate::theme::text_micro())
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(group_label),
@@ -843,7 +843,7 @@ impl AioApp {
                                                     div()
                                                         .px_3()
                                                         .py_4()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("暂无活跃会话，请点击下方新建"),
                                                 )
@@ -862,7 +862,7 @@ impl AioApp {
                                             .flex()
                                             .items_center()
                                             .gap_2()
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(c(ACCENT_BLUE))
                                             .on_click(move |_, window, cx| {
@@ -1052,7 +1052,7 @@ impl AioApp {
                 .child(
                     div()
                         .px_1()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(c(TEXT_MUTED))
                         .child(title),
@@ -1111,7 +1111,7 @@ impl AioApp {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(sess.title),
@@ -1119,7 +1119,7 @@ impl AioApp {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(crate::theme::fs(10.5))
+                                                .text_size(crate::theme::text_micro())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child(subtitle),
                                         ),
@@ -1152,7 +1152,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_sm()
+                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(icon(IconName::Sparkles, 15.0).text_color(c(ACCENT_BLUE)))
@@ -1164,7 +1164,7 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(if has_refs {
                                 "已暂存下方代码片段，指定会话后自动附加到输入框。"
@@ -1202,7 +1202,7 @@ impl AioApp {
                                 .child(icon(IconName::FileCode, 11.5).text_color(c(ACCENT_BLUE)))
                                 .child(
                                     div()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_PRIMARY))
                                         .child(r.chip_label()),
                                 )
@@ -1248,7 +1248,7 @@ impl AioApp {
                 d.child(
                     div()
                         .py_6()
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("暂无活跃会话，请点击下方按钮新建一个会话。"),
                 )

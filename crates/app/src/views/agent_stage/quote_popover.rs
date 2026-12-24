@@ -15,7 +15,7 @@ use gpui_component::popover::Popover;
 
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, status_color,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, status_color,
 };
 use crate::ui::{menu_panel, menu_section_header, popover_shadow};
 
@@ -281,7 +281,7 @@ pub fn render_quote_to_session_popover(
                         .items_center()
                         .gap_1()
                         .text_size(if compact_breadcrumb {
-                            fs(10.5)
+                            crate::theme::text_micro()
                         } else {
                             crate::theme::text_caption()
                         })
@@ -375,7 +375,7 @@ pub fn render_quote_to_session_popover(
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .font_weight(if is_active {
                                                             gpui::FontWeight::SEMIBOLD
                                                         } else {
@@ -387,7 +387,7 @@ pub fn render_quote_to_session_popover(
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(fs(10.0))
+                                                        .text_size(crate::theme::text_micro())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(subtitle),
                                                 ),
@@ -401,7 +401,7 @@ pub fn render_quote_to_session_popover(
                                             .py(px(1.0))
                                             .rounded_sm()
                                             .bg(c(ACCENT_BLUE_BG))
-                                            .text_size(fs(9.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(ACCENT_BLUE))
                                             .child("当前"),
                                     )
@@ -443,7 +443,7 @@ pub fn render_quote_to_session_popover(
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(c(TEXT_PRIMARY))
                                         .child(header_badge.clone()),
@@ -452,7 +452,7 @@ pub fn render_quote_to_session_popover(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(fs(10.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("选择目标会话"),
                         ),
@@ -484,7 +484,7 @@ pub fn render_quote_to_session_popover(
                                 div()
                                     .px_2p5()
                                     .py_3()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child("暂无可选会话，请点击下方新建"),
                             )
@@ -503,7 +503,7 @@ pub fn render_quote_to_session_popover(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(c(ACCENT_BLUE))
                         .on_click(move |_, window, cx| {

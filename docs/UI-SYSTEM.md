@@ -15,7 +15,8 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 **Hard rules**:
 - Never scatter raw `c(0x...)` hex literals in view code when a semantic token exists in `crates/app/src/theme.rs`.
 - All floating menus, dropdowns, section headers, and inline badges must compose from `crates/app/src/ui.rs`.
-- All text sizes must use `fs(base_px)` (`Rems`) so adaptive display scaling and `Ctrl+=/-` zoom stay proportional.
+- Never use raw pixel sizes, Tailwind `.text_xs/sm/base/lg()`, or ad-hoc fractional `fs(...)` calls in views. Always use the 6-tier semantic typography tokens (`text_micro`..`text_title` / `TypographyExt::typo_*`) in `crates/app/src/theme.rs`, where `fs()` is intentionally module-private.
+- Never auto-rescale UI font size by physical screen resolution or window width: keep a fixed `16px` logical root baseline (`UI_FONT_SIZE_DEFAULT`), let OS DPI handle HiDPI displays, and let users adjust explicitly via Settings presets or `Ctrl/Cmd + / - / 0`.
 
 ## 2. Dual Themes (Swiss Editorial × Precision Craft)
 
@@ -40,12 +41,14 @@ Single Source of Truth for AIO's visual language, dual-theme semantic tokens, ty
 
 ## 3. Typography & Visual Discipline
 
-- **Harmonic 6-Tier Scale (CJK ≥ 12px Floor)**: Anchored to `16px` root (`theme.rs` helpers `text_micro` / `text_caption` / `text_ui` / `text_body` / `text_subtitle` / `text_title`):
-  - `text_micro` (`11px`): ASCII/numeric micro-badges only (`DEV`, `Ctrl K`, unread/count badges)
-  - `text_caption` (`12px`): CJK legibility floor — rail labels, status bar, context/quota pills, execution trace, branch chips, timestamps
-  - `text_ui` (`13px`): Primary chrome — sidebar items, buttons, inputs, search bar, model/mode pickers, menu rows
-  - `text_body` (`14px`): Reading & writing prose — AI Markdown replies, user message bubbles, composer textarea
-  - `text_subtitle` (`16px`) / `text_title` (`18px`): Section/modal headings and page titles
+- **Harmonic 6-Tier Paired Scale (Size + Line Height, CJK ≥ 12px Floor)**: Anchored to a fixed `16px` logical root (`theme.rs` helpers `text_*` / `lh_*` and `TypographyExt::typo_*`):
+  - `Micro` (`11px / 13px`, `1.18×`): ASCII/numeric micro-badges only (`DEV`, `Ctrl K`, unread/count badges, HTTP method tags) — never used for CJK text.
+  - `Caption` (`12px / 17px`, `1.42×`): CJK legibility floor — status bar, metadata, context/quota pills, execution trace, branch chips, timestamps, helper hints.
+  - `Ui` (`14px / 20px`, `1.43×`): Primary interactive chrome — sidebar rows, buttons, inputs, search bar, model/mode pickers, menu rows, tabs (matches WinUI 3 Fluent 2 `14epx / 20px` and crisp 96-DPI CJK hinting).
+  - `Body` (`15px / 24px`, `1.60×`): Editorial reading & writing prose — AI Markdown replies, Wiki reader, user message bubbles, composer textarea. Markdown surfaces pair this with `markdown_prose_style()` (`0.875rem` paragraph gap + Islands syntax highlight) and `PROSE_MAX_WIDTH_REMS` (`50rem` / `800px`) comfortable line measure.
+  - `Subtitle` (`16px / 22px`, `1.38×`): Section, card, and modal headings.
+  - `Title` (`20px / 26px`, `1.30×`): Top-level page titles (Settings, Onboarding, Welcome hero).
+- **Fixed Logical Baseline (Desktop Standard)**: Never scale fonts automatically with screen resolution or window width. HiDPI displays (2K / 4K / Retina) are handled by OS DPI scaling; users adjust zoom explicitly via Settings presets (`紧凑 15px` / `标准 16px` / `舒适 17px` / `大号 18px`) or `Ctrl/Cmd + / - / 0`.
 - **Sans-serif content + Monospace metadata**: Labels and body prose use the UI sans-serif family; counts, shortcuts (`Ctrl K`), timestamps, line numbers, token/quota figures, and uppercase section labels use monospace (`mono_font_size = 0.88 × root`) for crisp scanning rhythm.
 - **No box-in-box clutter**: Sidebar items sit directly on `BG_PANEL` without resting borders; only the active selection uses a borderless soft rounded pill (`BG_ACTIVE`).
 - **De-noised icons**: Navigation and tree icons default to muted neutral tones (`TEXT_MUTED` / `TEXT_SECONDARY`) and illuminate only on active/running semantic states.

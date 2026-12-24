@@ -736,7 +736,7 @@ impl SqlWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.redis_scan(tid_scan.clone(), true, window, cx);
@@ -759,7 +759,7 @@ impl SqlWorkbenchView {
                                 .tooltip(tip("点击切换逻辑库 db0–db15"))
                                 .flex()
                                 .items_center()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(SYN_NUMBER))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(t) =
@@ -781,7 +781,7 @@ impl SqlWorkbenchView {
                                 .py(px(1.5))
                                 .rounded_sm()
                                 .bg(c(ACCENT_AMBER_BG))
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(ACCENT_AMBER))
                                 .child("Cluster"),
                         )
@@ -799,7 +799,7 @@ impl SqlWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(t) =
@@ -817,7 +817,7 @@ impl SqlWorkbenchView {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(format!("已扫描 {} 个 Key", rb.keys.len())),
                     )
@@ -837,7 +837,7 @@ impl SqlWorkbenchView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(t) =
@@ -906,7 +906,7 @@ impl SqlWorkbenchView {
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .bg(c(ACCENT_GREEN_BG))
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(ACCENT_GREEN))
                                 .flex()
                                 .items_center()
@@ -923,7 +923,7 @@ impl SqlWorkbenchView {
                         .px_3()
                         .py_1p5()
                         .bg(c(ACCENT_RED_BG))
-                        .text_xs()
+                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                         .text_color(c(ACCENT_RED))
                         .child(err),
                 )
@@ -962,7 +962,7 @@ impl SqlWorkbenchView {
                                         d.child(
                                             div()
                                                 .p_3()
-                                                .text_xs()
+                                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                 .text_color(c(TEXT_MUTED))
                                                 .child("暂无匹配的 Key"),
                                         )
@@ -981,7 +981,7 @@ impl SqlWorkbenchView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(ACCENT_BLUE))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.redis_scan(tid_more.clone(), false, window, cx);
@@ -1007,7 +1007,7 @@ impl SqlWorkbenchView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(TEXT_MUTED))
                                         .child("在左侧选择一个 Key 查看或编辑值"),
                                 )
@@ -1039,7 +1039,7 @@ impl SqlWorkbenchView {
                                                         .py(px(1.0))
                                                         .rounded_sm()
                                                         .bg(c(BG_CARD))
-                                                        .text_size(crate::theme::fs(10.0))
+                                                        .text_size(crate::theme::text_micro())
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(c(redis_type_color(
                                                             &detail.key_type,
@@ -1048,7 +1048,7 @@ impl SqlWorkbenchView {
                                                 )
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .truncate()
@@ -1095,7 +1095,7 @@ impl SqlWorkbenchView {
                                                 .gap_1p5()
                                                 .child(
                                                     div()
-                                                        .text_size(crate::theme::fs(11.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child("TTL(s):"),
                                                 )
@@ -1130,7 +1130,7 @@ impl SqlWorkbenchView {
                                                             .hover(|s| s.bg(c(BG_HOVER)))
                                                             .flex()
                                                             .items_center()
-                                                            .text_size(crate::theme::fs(11.0))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -1159,7 +1159,7 @@ impl SqlWorkbenchView {
                                                                     .bg(c(ACCENT_GREEN_BG))
                                                                     .flex()
                                                                     .items_center()
-                                                                    .text_size(crate::theme::fs(11.0))
+                                                                    .text_size(crate::theme::text_caption())
                                                                     .text_color(c(ACCENT_GREEN))
                                                                     .on_click(cx.listener(
                                                                         move |this,
@@ -1187,7 +1187,7 @@ impl SqlWorkbenchView {
                                                             .bg(c(ACCENT_RED_BG))
                                                             .flex()
                                                             .items_center()
-                                                            .text_size(crate::theme::fs(11.0))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(ACCENT_RED))
                                                             .on_click(cx.listener(
                                                                 move |this, _, window, cx| {
@@ -1236,7 +1236,7 @@ impl SqlWorkbenchView {
                                 .when(rb.cli_history.is_empty(), |d| {
                                     d.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child("Redis CLI 就绪 — 支持单机与 Cluster 路由命令，例如 PING / INFO / CLUSTER NODES / GET key"),
                                     )
@@ -1246,7 +1246,7 @@ impl SqlWorkbenchView {
                                         .flex()
                                         .flex_col()
                                         .gap_0p5()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .child(
                                             div()
                                                 .flex()
@@ -1260,7 +1260,7 @@ impl SqlWorkbenchView {
                                                 .when(entry.elapsed_ms > 0.0, |d| {
                                                     d.child(
                                                         div()
-                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_size(crate::theme::text_micro())
                                                             .text_color(c(TEXT_MUTED))
                                                             .child(format!(
                                                                 "{:.1} ms",
@@ -1290,7 +1290,7 @@ impl SqlWorkbenchView {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(c(SYN_KEYWORD))
                                         .child("redis>"),
@@ -1311,7 +1311,7 @@ impl SqlWorkbenchView {
                                         .hover(|s| s.bg(c(BG_HOVER)))
                                         .flex()
                                         .items_center()
-                                        .text_size(crate::theme::fs(11.0))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(TEXT_PRIMARY))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.redis_exec_cli(tid_cli_run.clone(), window, cx);
@@ -1358,7 +1358,7 @@ impl SqlWorkbenchView {
                             .items_center()
                             .justify_between()
                             .gap_1p5()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(t) = this.tabs.iter_mut().find(|t| t.id == tid)
                                     && let SqlTabKind::RedisBrowser(rb) = &mut t.kind
@@ -1400,7 +1400,7 @@ impl SqlWorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(crate::theme::fs(10.0))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(key_count.to_string()),
                             )
@@ -1431,7 +1431,7 @@ impl SqlWorkbenchView {
                             .items_center()
                             .justify_between()
                             .gap_1p5()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.redis_load_key(tid.clone(), full_key.clone(), window, cx);
                             }))
@@ -1448,7 +1448,7 @@ impl SqlWorkbenchView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(crate::theme::fs(9.5))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(redis_type_color(&summary.key_type)))
                                     .child(short_redis_type(&summary.key_type)),
                             )
@@ -1498,7 +1498,7 @@ fn render_redis_value_body(
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .gap_3()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .child(
                         div()
                             .w(px(200.0))
@@ -1535,7 +1535,7 @@ fn render_redis_value_body(
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .gap_3()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .child(
                         div()
                             .w(px(40.0))
@@ -1572,7 +1572,7 @@ fn render_redis_value_body(
                     .flex()
                     .justify_between()
                     .gap_3()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .child(
                         div()
                             .flex_1()
@@ -1591,7 +1591,7 @@ fn render_redis_value_body(
         RedisValue::Other(msg) => div()
             .flex_1()
             .p_4()
-            .text_xs()
+            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_MUTED))
             .child(msg.clone())
             .into_any_element(),

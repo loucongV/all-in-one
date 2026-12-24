@@ -104,7 +104,7 @@ impl AioApp {
                     .min_w_0()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
@@ -112,7 +112,7 @@ impl AioApp {
                     .when_some(subtitle, |d, sub| {
                         d.child(
                             div()
-                                .text_size(crate::theme::fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .truncate()
                                 .child(sub),
@@ -232,7 +232,7 @@ pub(super) fn field_label_with_error(
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_xs()
+                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(c(TEXT_SECONDARY))
                 .child(label)
@@ -243,13 +243,13 @@ pub(super) fn field_label_with_error(
         .when_some(error, |d, err| {
             d.child(
                 div()
-                    .text_size(crate::theme::fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(ACCENT_RED))
                     .child(err),
             )
         })
         .when_some(hint, |d, h| {
-            d.child(div().text_size(crate::theme::fs(11.0)).text_color(c(TEXT_MUTED)).child(h))
+            d.child(div().text_size(crate::theme::text_caption()).text_color(c(TEXT_MUTED)).child(h))
         })
 }
 
@@ -270,7 +270,7 @@ pub(super) fn inline_error(err: Option<String>) -> impl IntoElement {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(ACCENT_RED))
                     .truncate()
                     .child(msg),

@@ -12,7 +12,7 @@ use super::build_kind_color;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, fs, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 
@@ -282,7 +282,7 @@ impl CodeWorkbenchView {
                                 .hover(|s| s.opacity(0.9))
                                 .flex()
                                 .items_center()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(0xFFFFFF))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.run_custom_maven_goal(window, cx);
@@ -399,7 +399,7 @@ impl CodeWorkbenchView {
                             .bg(c(BG_CARD))
                             .border_1()
                             .border_color(c(kind_color))
-                            .text_size(fs(9.5))
+                            .text_size(crate::theme::text_micro())
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(c(kind_color))
                             .child(proj.kind.badge()),
@@ -409,7 +409,7 @@ impl CodeWorkbenchView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(c(TEXT_PRIMARY))
                             .child(proj.name.clone()),
@@ -537,7 +537,7 @@ impl CodeWorkbenchView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(fs(11.5))
+                                                .text_size(crate::theme::text_caption())
                                                 .text_color(if active {
                                                     c(TEXT_PRIMARY)
                                                 } else {
@@ -626,7 +626,7 @@ impl CodeWorkbenchView {
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
-                                                        .text_size(fs(11.5))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .child(m.name.clone()),
                                                 ),
@@ -699,7 +699,7 @@ impl CodeWorkbenchView {
             )
             .child(
                 div()
-                    .text_size(fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_SECONDARY))
                     .child(title),
@@ -734,7 +734,7 @@ impl CodeWorkbenchView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(fs(12.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_PRIMARY))
                     .child(label),
             )
@@ -744,7 +744,7 @@ impl CodeWorkbenchView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(fs(10.5))
+                        .text_size(crate::theme::text_micro())
                         .text_color(c(TEXT_MUTED))
                         .child(desc),
                 )
@@ -810,7 +810,7 @@ fn render_build_empty(msg: &'static str) -> impl IntoElement {
         .child(icon(IconName::Package, 18.0).text_color(c(TEXT_MUTED)))
         .child(
             div()
-                .text_size(fs(12.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(TEXT_MUTED))
                 .text_center()
                 .child(msg),

@@ -26,7 +26,7 @@ impl AioApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .max_w(gpui::rems(56.0))
+                                .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                                 .max_h(px(268.0))
                                 .id(SharedString::from(format!("{prefix}-composer-slash-popup")))
                                 .track_scroll(self.slash_selection_for(slot).scroll_handle())
@@ -105,7 +105,7 @@ impl AioApp {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .text_xs()
+                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                             .font_weight(gpui::FontWeight::MEDIUM)
                                                             .text_color(c(TEXT_PRIMARY))
                                                             .child(crate::app_view::command_text(&cmd_name)),
@@ -115,7 +115,7 @@ impl AioApp {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_xs()
+                                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                             .text_color(if is_selected {
                                                                 c(TEXT_SECONDARY)
                                                             } else {
@@ -137,7 +137,7 @@ impl AioApp {
                                                                 .py_0p5()
                                                                 .rounded_sm()
                                                                 .bg(c(BG_CARD))
-                                                                .text_size(crate::theme::fs(10.0))
+                                                                .text_size(crate::theme::text_caption())
                                                                 .text_color(c(TEXT_MUTED))
                                                                 .child("面板"),
                                                         )
@@ -150,7 +150,7 @@ impl AioApp {
                                                             .bg(c(BG_PANEL))
                                                             .border_1()
                                                             .border_color(c(BORDER_SUBTLE))
-                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_size(crate::theme::text_micro())
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child("Enter")
                                                             .into_any_element()
@@ -176,7 +176,7 @@ impl AioApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .max_w(gpui::rems(56.0))
+                                .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
                                 .max_h(px(300.0))
                                 .id(SharedString::from(format!("{prefix}-composer-at-popup")))
                                 .track_scroll(self.slash_selection_for(slot).scroll_handle())
@@ -344,7 +344,7 @@ impl AioApp {
                                                         .flex_shrink_0()
                                                         .max_w(px(220.0))
                                                         .truncate()
-                                                        .text_xs()
+                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(c(TEXT_PRIMARY))
                                                         .child(primary_label),
@@ -355,7 +355,7 @@ impl AioApp {
                                                             .flex_1()
                                                             .min_w_0()
                                                             .truncate()
-                                                            .text_size(crate::theme::fs(11.0))
+                                                            .text_size(crate::theme::text_caption())
                                                             .text_color(c(TEXT_MUTED))
                                                             .child(sub),
                                                     )
@@ -376,7 +376,7 @@ impl AioApp {
                                                             .bg(c(BG_CARD))
                                                             .border_1()
                                                             .border_color(c(BORDER_SUBTLE))
-                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_size(crate::theme::text_micro())
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child(badge),
                                                     )
@@ -390,7 +390,7 @@ impl AioApp {
                                                             .bg(c(BG_PANEL))
                                                             .border_1()
                                                             .border_color(c(BORDER_SUBTLE))
-                                                            .text_size(crate::theme::fs(10.0))
+                                                            .text_size(crate::theme::text_micro())
                                                             .text_color(c(TEXT_SECONDARY))
                                                             .child("Enter"),
                                                     )

@@ -375,7 +375,7 @@ impl AioApp {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(crate::theme::fs(13.))
+                                            .text_size(crate::theme::text_ui())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(agent.name()),
@@ -388,7 +388,7 @@ impl AioApp {
                                             .child(div().size(px(6.)).rounded_full().bg(c(dot_col)))
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::fs(11.))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .truncate()
                                                     .child(status),
@@ -404,7 +404,7 @@ impl AioApp {
                                 .py(px(1.5))
                                 .rounded_sm()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .child("默认"),
                         )
@@ -451,14 +451,14 @@ impl AioApp {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(kind.name()),
                             )
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(format!("{protocol}{version} · {}", env.label())),
@@ -479,7 +479,7 @@ impl AioApp {
                                 .py(px(2.))
                                 .rounded_sm()
                                 .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::fs(11.))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .child("默认智能体"),
                         )
@@ -503,7 +503,7 @@ impl AioApp {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .text_size(crate::theme::fs(11.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(if config.enabled { "已启用" } else { "已停用" }),
                             )
@@ -540,7 +540,7 @@ impl AioApp {
                     .gap_4()
                     .child(
                         div()
-                            .text_lg()
+                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("智能体"),
@@ -800,7 +800,7 @@ impl AioApp {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .font_family(mono_font)
-                            .text_size(fs(10.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_SECONDARY))
                             .flex()
                             .flex_col()
@@ -1139,7 +1139,7 @@ impl AioApp {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(crate::theme::fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(if dirty {
                                     ACCENT_AMBER
                                 } else {

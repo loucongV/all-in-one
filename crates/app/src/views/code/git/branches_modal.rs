@@ -20,7 +20,7 @@ use super::{CodeSideTool, GitRemoteOp};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
     BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, fs, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 use crate::views::modals::modal_shadow;
@@ -301,7 +301,7 @@ impl CodeWorkbenchView {
                         .bg(c(ACCENT_RED_BG))
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(ACCENT_RED))
                         .child(err),
                 )
@@ -322,7 +322,7 @@ impl CodeWorkbenchView {
                         .when_some(from_label, |col, base| {
                             col.child(
                                 div()
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("基于分支 {base} 新建并切换")),
                             )
@@ -361,7 +361,7 @@ impl CodeWorkbenchView {
                                         .hover(|s| s.opacity(0.9))
                                         .flex()
                                         .items_center()
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(c(0xFFFFFF))
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -413,7 +413,7 @@ impl CodeWorkbenchView {
                                 .hover(|s| s.opacity(0.9))
                                 .flex()
                                 .items_center()
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(c(0xFFFFFF))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -589,7 +589,7 @@ impl CodeWorkbenchView {
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .text_size(fs(12.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .font_weight(if is_active {
                                                         gpui::FontWeight::MEDIUM
                                                     } else {
@@ -611,7 +611,7 @@ impl CodeWorkbenchView {
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(fs(11.5))
+                                                    .text_size(crate::theme::text_caption())
                                                     .text_color(if is_active {
                                                         c(TEXT_SECONDARY)
                                                     } else {
@@ -623,7 +623,7 @@ impl CodeWorkbenchView {
                                                 b.child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .text_size(fs(10.0))
+                                                        .text_size(crate::theme::text_micro())
                                                         .text_color(c(ACCENT_GREEN))
                                                         .child(format!("↑{ahead}")),
                                                 )
@@ -632,7 +632,7 @@ impl CodeWorkbenchView {
                                                 b.child(
                                                     div()
                                                         .flex_shrink_0()
-                                                        .text_size(fs(10.0))
+                                                        .text_size(crate::theme::text_micro())
                                                         .text_color(c(ACCENT_BLUE))
                                                         .child(format!("↓{behind}")),
                                                 )
@@ -651,7 +651,7 @@ impl CodeWorkbenchView {
                             div()
                                 .p_5()
                                 .text_center()
-                                .text_size(fs(12.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_MUTED))
                                 .child("正在加载分支列表..."),
                         )
@@ -719,7 +719,7 @@ impl CodeWorkbenchView {
                                 div()
                                     .p_5()
                                     .text_center()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child("没有匹配的分支、操作或仓库"),
                             )
@@ -764,7 +764,7 @@ impl CodeWorkbenchView {
             .child(
                 div()
                     .truncate()
-                    .text_size(fs(11.5))
+                    .text_size(crate::theme::text_caption())
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(c(TEXT_SECONDARY))
                     .child(title),
@@ -828,7 +828,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(name.clone()),
                             ),
@@ -952,7 +952,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(if is_current {
                                         gpui::FontWeight::SEMIBOLD
                                     } else {
@@ -979,7 +979,7 @@ impl CodeWorkbenchView {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(fs(10.5))
+                                        .text_size(crate::theme::text_micro())
                                         .text_color(c(TEXT_MUTED))
                                         .child(up),
                                 )
@@ -1027,7 +1027,7 @@ impl CodeWorkbenchView {
                                     .hover(|s| s.opacity(0.9))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(0xFFFFFF))
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1054,7 +1054,7 @@ impl CodeWorkbenchView {
                                 .hover(|s| s.bg(c(BG_HOVER)))
                                 .flex()
                                 .items_center()
-                                .text_size(fs(11.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(TEXT_PRIMARY))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.git.new_branch_from = Some(new_from_name.clone());
@@ -1083,7 +1083,7 @@ impl CodeWorkbenchView {
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.git_merge_branch(mg.clone(), window, cx);
@@ -1106,7 +1106,7 @@ impl CodeWorkbenchView {
                                     .hover(|s| s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED)))
                                     .flex()
                                     .items_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.git_delete_branch(del.clone(), cx);
@@ -1157,7 +1157,7 @@ fn render_widget_action_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(fs(12.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(if disabled {
                             c(TEXT_MUTED)
                         } else {
@@ -1170,7 +1170,7 @@ fn render_widget_action_row(
             d.child(
                 div()
                     .flex_shrink_0()
-                    .text_size(fs(10.5))
+                    .text_size(crate::theme::text_micro())
                     .text_color(c(TEXT_MUTED))
                     .child(sc),
             )

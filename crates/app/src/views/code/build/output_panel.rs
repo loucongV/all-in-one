@@ -10,7 +10,7 @@ use super::{BuildRunStatus, output_line_color};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
     ACCENT_RED_BG, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG,
-    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane};
 
@@ -86,7 +86,7 @@ impl CodeWorkbenchView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(title),
@@ -98,7 +98,7 @@ impl CodeWorkbenchView {
                                     .rounded_sm()
                                     .flex_shrink_0()
                                     .bg(c(status_bg))
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(status_fg))
                                     .child(status_text),
                             ),
@@ -226,7 +226,7 @@ impl CodeWorkbenchView {
                         .border_b_1()
                         .border_color(c(BORDER_SUBTLE))
                         .font_family("JetBrains Mono")
-                        .text_size(fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .truncate()
                         .child(format!("$ {cmd}")),
@@ -243,7 +243,7 @@ impl CodeWorkbenchView {
                     .px_3()
                     .py_1p5()
                     .font_family("JetBrains Mono")
-                    .text_size(fs(11.5))
+                    .text_size(crate::theme::text_caption())
                     .flex()
                     .flex_col()
                     .child(if self.build.output_lines.is_empty() {

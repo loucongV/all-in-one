@@ -154,7 +154,7 @@ impl AioApp {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(crate::theme::fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("实时预览"),
                     )
@@ -214,14 +214,14 @@ impl AioApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_lg()
+                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("终端"),
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(12.))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .child("更改即时保存，终端工作区与底部终端面板共用配置。"),
                     ),
@@ -256,7 +256,7 @@ fn card(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
                 .py_2p5()
                 .border_b_1()
                 .border_color(c(BORDER_SUBTLE))
-                .text_size(crate::theme::fs(12.))
+                .text_size(crate::theme::text_caption())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(TEXT_PRIMARY))
                 .child(title),
@@ -282,14 +282,14 @@ fn setting_row(title: &'static str, desc: &'static str, control: AnyElement) -> 
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(crate::theme::fs(12.5))
+                        .text_size(crate::theme::text_ui())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(TEXT_PRIMARY))
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(crate::theme::fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(desc),
                 ),

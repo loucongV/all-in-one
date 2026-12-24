@@ -264,8 +264,13 @@ impl AioApp {
                                 div()
                                     .min_w_0()
                                     .text_size(crate::theme::text_body())
+                                    .line_height(crate::theme::lh_body())
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(TextView::new(&tv_state).selectable(true)),
+                                    .child(
+                                        TextView::new(&tv_state)
+                                            .style(crate::theme::markdown_prose_style())
+                                            .selectable(true),
+                                    ),
                             )
                         })
                         .when(!image_paths.is_empty(), |d| {
@@ -343,7 +348,7 @@ impl AioApp {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.expanded_thoughts.remove(&toggle_key) {
@@ -390,7 +395,7 @@ impl AioApp {
                                 .py_1()
                                 .border_l_2()
                                 .border_color(c(BORDER_STRONG))
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(
                                     TextView::html(
@@ -468,7 +473,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(ACCENT_AMBER))
                                     .child(header_title),
@@ -477,7 +482,7 @@ impl AioApp {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .text_color(c(ACCENT_GREEN))
                                         .child(format!("已处理: {chosen}")),
                                 )
@@ -497,7 +502,7 @@ impl AioApp {
                                 .bg(c(BG_CANVAS))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(
                                     TextView::html(
@@ -601,7 +606,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(text_color)
                                     .child(
                                         TextView::html(

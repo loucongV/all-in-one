@@ -538,7 +538,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(fs(15.0))
+                                    .text_size(crate::theme::text_body())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("All-in-One"),
@@ -552,7 +552,7 @@ impl AioApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(fs(21.0))
+                                    .text_size(crate::theme::text_title())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .line_height(px(28.0))
@@ -560,7 +560,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .text_color(c(TEXT_SECONDARY))
                                     .line_height(px(19.0))
                                     .child("在一个原生工作台内完成智能体协作、代码阅读、终端运维与知识沉淀。"),
@@ -586,7 +586,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .gap_2p5()
-                                    .text_size(fs(12.0))
+                                    .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(
                                         icon(ic, 13.5)
@@ -600,7 +600,7 @@ impl AioApp {
             // Quiet bottom privacy / local-first note
             .child(
                 div()
-                    .text_size(fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("本地 CLI 驱动 · 数据与凭据留在本机"),
             );
@@ -622,14 +622,14 @@ impl AioApp {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(fs(14.5))
+                            .text_size(crate::theme::text_body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("连接 AI 智能体"),
                     )
                     .child(
                         div()
-                            .text_size(fs(11.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("安装任意一个即可开始，后续随时可扩展"),
                     ),
@@ -664,7 +664,7 @@ impl AioApp {
                                         .cursor_pointer()
                                         .bg(if active { c(BG_CARD) } else { c(BG_CANVAS) })
                                         .when(!active, |s| s.hover(|h| h.bg(c(BG_HOVER))))
-                                        .text_size(fs(11.5))
+                                        .text_size(crate::theme::text_caption())
                                         .font_weight(if active {
                                             FontWeight::MEDIUM
                                         } else {
@@ -721,7 +721,7 @@ impl AioApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(fs(12.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(TEXT_SECONDARY))
                 .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_GREEN)))
                 .child(format!("已就绪 {ready_count} / {} 个智能体", AgentKind::ALL.len()))
@@ -730,13 +730,13 @@ impl AioApp {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_size(fs(12.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(TEXT_MUTED))
                 .child(div().size(px(6.0)).rounded_full().bg(c(ACCENT_AMBER)))
                 .child(format!("已安装 {installed_count} 个，建议完成登录"))
         } else {
             div()
-                .text_size(fs(12.0))
+                .text_size(crate::theme::text_caption())
                 .text_color(c(TEXT_MUTED))
                 .child("点击右侧安装按钮一键部署官方 CLI")
         };
@@ -793,7 +793,7 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .text_size(fs(12.5))
+                                .text_size(crate::theme::text_ui())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(BG_CANVAS))
                                 .when(!any_installing, |btn| {
@@ -863,7 +863,7 @@ impl AioApp {
                                 .child(icon(IconName::Terminal, 13.5).text_color(c(ACCENT_BLUE)))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(c(TEXT_PRIMARY))
                                         .truncate()
@@ -976,7 +976,7 @@ impl AioApp {
 
         let right_actions = match &card.phase {
             InstallPhase::Checking => div()
-                .text_xs()
+                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                 .text_color(c(TEXT_MUTED))
                 .child("检测中…")
                 .into_any_element(),
@@ -1037,7 +1037,7 @@ impl AioApp {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(ACCENT_BLUE))
                         .child(div().size(px(5.5)).rounded_full().bg(c(ACCENT_BLUE)))
                         .child("安装中"),
@@ -1049,7 +1049,7 @@ impl AioApp {
                 .gap_2()
                 .child(
                     div()
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(ACCENT_RED))
                         .child("失败"),
                 )
@@ -1098,7 +1098,7 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(ACCENT_GREEN))
                                 .child(div().size(px(5.5)).rounded_full().bg(c(ACCENT_GREEN)))
@@ -1112,7 +1112,7 @@ impl AioApp {
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .text_size(fs(11.5))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child("验证登录…")
                         .into_any_element()
@@ -1211,7 +1211,7 @@ impl AioApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_size(fs(13.5))
+                                                    .text_size(crate::theme::text_ui())
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(kind.name()),
@@ -1220,7 +1220,7 @@ impl AioApp {
                                                 r.child(
                                                     div()
                                                         .font_family(mono_font.clone())
-                                                        .text_size(fs(11.0))
+                                                        .text_size(crate::theme::text_caption())
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(ver),
                                                 )
@@ -1233,7 +1233,7 @@ impl AioApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(fs(11.5))
+                                            .text_size(crate::theme::text_caption())
                                             .text_color(c(TEXT_MUTED))
                                             .child(spec.tagline),
                                     ),
@@ -1255,7 +1255,7 @@ impl AioApp {
                                 .py_1p5()
                                 .rounded_md()
                                 .bg(c(ACCENT_RED_BG))
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_RED))
                                 .child(err),
                         )
@@ -1278,7 +1278,7 @@ impl AioApp {
                             .flex_col()
                             .gap_0p5()
                             .font_family(mono_font)
-                            .text_size(fs(10.5))
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_SECONDARY))
                             .children(card.logs.iter().cloned().map(|line| div().child(line))),
                     )

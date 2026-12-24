@@ -268,7 +268,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_xs()
+                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(crate::theme::ACCENT_RED_TEXT))
                                     .child("该凭据标记为【生产环境 (PROD)】。确认挂载后，虽然聊天界面会脱敏折叠显示，但发送消息时完整账密会提交给当前 AI 模型执行任务。"),
                             ),

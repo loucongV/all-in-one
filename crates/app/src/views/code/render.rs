@@ -747,7 +747,7 @@ impl CodeWorkbenchView {
                     .min_h_0()
                     .px_2p5()
                     .py_4()
-                    .text_xs()
+                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_MUTED))
                     .child("尚未打开工作空间")
                     .into_any_element()
@@ -1012,7 +1012,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .text_xs()
+                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                 .text_color(if is_active {
                                     c(TEXT_PRIMARY)
                                 } else {
@@ -1492,12 +1492,16 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(880.0))
+                            .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
+                            .text_size(crate::theme::text_body())
+                            .line_height(crate::theme::lh_body())
+                            .text_color(c(TEXT_PRIMARY))
                             .child({
                                 let tv_state =
                                     self.markdown_cache
                                         .get_or_update(md_id.as_ref(), content, cx);
                                 TextView::new(&tv_state)
+                                    .style(crate::theme::markdown_prose_style())
                                     .selectable(true)
                                     .on_link_click(move |href, _ev, window, cx| {
                                         let target = href.to_string();
@@ -1627,7 +1631,7 @@ impl CodeWorkbenchView {
                     .flex_1()
                     .min_w(px(48.0))
                     .truncate()
-                    .text_size(crate::theme::fs(11.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_MUTED))
                     .child(rel),
             )
@@ -1651,7 +1655,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_working_diff_with_target_line(
@@ -1700,7 +1704,7 @@ impl CodeWorkbenchView {
                                             })
                                             .flex()
                                             .items_center()
-                                            .text_size(crate::theme::fs(10.5))
+                                            .text_size(crate::theme::text_micro())
                                             .text_color(if active {
                                                 c(TEXT_PRIMARY)
                                             } else {
@@ -1740,7 +1744,7 @@ impl CodeWorkbenchView {
                             }))
                             .flex()
                             .items_center()
-                            .text_size(crate::theme::fs(10.0))
+                            .text_size(crate::theme::text_micro())
                             .text_color(if self.soft_wrap {
                                 c(TEXT_PRIMARY)
                             } else {
@@ -1763,7 +1767,7 @@ impl CodeWorkbenchView {
                                 .bg(c(BG_CARD))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .text_size(crate::theme::fs(10.0))
+                                .text_size(crate::theme::text_micro())
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(format!("{} · {name}", lang.label())),
                         )
@@ -1775,7 +1779,7 @@ impl CodeWorkbenchView {
                                 .py(px(1.0))
                                 .rounded_sm()
                                 .bg(c(ACCENT_AMBER_BG))
-                                .text_size(crate::theme::fs(10.0))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_AMBER))
                                 .child("只读"),
                         )
@@ -1792,7 +1796,7 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(crate::theme::fs(10.5))
+                                .text_size(crate::theme::text_caption())
                                 .text_color(c(ACCENT_BLUE))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.save_active_file(false, cx);
@@ -1831,13 +1835,13 @@ impl CodeWorkbenchView {
                         .bg(c(BG_PANEL))
                         .border_1()
                         .border_color(c(BORDER_SUBTLE))
-                        .text_size(crate::theme::fs(10.0))
+                        .text_size(crate::theme::text_micro())
                         .text_color(c(TEXT_SECONDARY))
                         .child(keys),
                 )
                 .child(
                     div()
-                        .text_size(crate::theme::fs(11.0))
+                        .text_size(crate::theme::text_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(label),
                 )
@@ -1876,14 +1880,14 @@ impl CodeWorkbenchView {
                     .child(
                         div()
                             .mt_1()
-                            .text_lg()
+                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(subtitle),
                     ),
@@ -2012,7 +2016,7 @@ impl CodeWorkbenchView {
             .items_center()
             .justify_between()
             .gap_3()
-            .text_size(crate::theme::fs(11.0))
+            .text_size(crate::theme::text_caption())
             .child(
                 div()
                     .flex_1()

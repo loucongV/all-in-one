@@ -83,7 +83,7 @@ impl HostsView {
                     .pr_1()
                     .pb_1()
                     .justify_between()
-                    .child(muted(heading).text_size(crate::theme::fs(11.)))
+                    .child(muted(heading).text_size(crate::theme::text_caption()))
                     .when(matches!(filters.first(), Some(Category::Group(_))), |d| {
                         d.child(
                             tool("add-group", IconName::Plus, "新建主机分组")
@@ -99,7 +99,7 @@ impl HostsView {
                     muted("在主机资料中添加标签")
                         .px_2()
                         .py_1()
-                        .text_size(crate::theme::fs(12.)),
+                        .text_size(crate::theme::text_caption()),
                 );
             }
             for (i, filter) in filters.into_iter().enumerate() {
@@ -146,7 +146,7 @@ impl HostsView {
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
                         })
-                        .child(muted(count.to_string()).text_size(crate::theme::fs(11.)))
+                        .child(muted(count.to_string()).text_size(crate::theme::text_caption()))
                         .when(active, |d| match &filter {
                             Category::Group(name) if !name.is_empty() => {
                                 d.child(self.group_menu(name.clone(), cx))
@@ -175,7 +175,7 @@ impl HostsView {
             .flex_shrink_0()
             .bg(c(BG_CHROME))
             .px_3()
-            .text_size(crate::theme::fs(11.))
+            .text_size(crate::theme::text_caption())
             .text_color(c(TEXT_SECONDARY))
             .child(dot(ACCENT_GREEN))
             .child("本地主机库")
@@ -331,7 +331,7 @@ impl HostsView {
                         } else {
                             "没有匹配的主机"
                         })
-                        .text_size(crate::theme::fs(16.)),
+                        .text_size(crate::theme::text_subtitle()),
                     )
                     .child(muted(if empty_group {
                         "新建主机，或在已有主机的资料中选择此分组。"
@@ -485,7 +485,7 @@ impl HostsView {
                 row()
                     .w_full()
                     .gap_1p5()
-                    .text_size(crate::theme::fs(11.))
+                    .text_size(crate::theme::text_caption())
                     .child(icon(arrow, 12.).text_color(c(TEXT_SECONDARY)))
                     .child(icon(IconName::Folder, 13.).text_color(c(TEXT_MUTED)))
                     .child(title(label).min_w_0().truncate())
@@ -625,7 +625,7 @@ impl HostsView {
             .and_then(|probe| probe.result.as_ref()?.as_ref().err());
         let status = muted(delay)
             .id(SharedString::from(format!("host-status-{id}")))
-            .text_size(crate::theme::fs(11.))
+            .text_size(crate::theme::text_caption())
             .when_some(failure, |label, error| {
                 let error = error.clone();
                 label.tooltip(move |window, cx| {
@@ -671,7 +671,7 @@ impl HostsView {
                     .when(layout == RowLayout::Stacked, |d| {
                         d.child(
                             muted(h.endpoint())
-                                .text_size(crate::theme::fs(11.))
+                                .text_size(crate::theme::text_caption())
                                 .pl(px(14.))
                                 .truncate(),
                         )
@@ -690,7 +690,7 @@ impl HostsView {
                         .w(gpui::rems(5.75))
                         .flex_shrink_0()
                         .truncate()
-                        .text_size(crate::theme::fs(11.)),
+                        .text_size(crate::theme::text_caption()),
                 )
             })
             .child(self.host_actions(id, layout, cx))
@@ -728,7 +728,7 @@ impl HostsView {
                     )
                     .child(
                         title(h.name.clone())
-                            .text_size(crate::theme::fs(17.))
+                            .text_size(crate::theme::text_subtitle())
                             .max_w_full()
                             .truncate(),
                     )
@@ -810,7 +810,7 @@ fn tag_list(h: &Host) -> Stateful<Div> {
         .when(h.tags.len() > 1, |d| {
             d.child(
                 muted(format!("+{}", h.tags.len() - 1))
-                    .text_size(crate::theme::fs(11.))
+                    .text_size(crate::theme::text_caption())
                     .flex_shrink_0(),
             )
         })

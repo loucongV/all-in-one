@@ -14,8 +14,8 @@ use super::{TimelineBlockContext, extract_existing_image_paths};
 use crate::app_view::{AioApp, CachedReplyMeta, ReplyCacheKey};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
-    tip,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    TypographyExt as _, c, icon, markdown_prose_style, tip,
 };
 
 fn hash_reply_text(text: &str) -> u64 {
@@ -162,7 +162,7 @@ impl AioApp {
                         .child(crate::theme::agent_icon(kind, 14.0))
                         .child(
                             div()
-                                .text_size(crate::theme::text_caption())
+                                .typo_caption()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_SECONDARY))
                                 .child(kind.name()),
@@ -182,10 +182,11 @@ impl AioApp {
                     div()
                         .w_full()
                         .min_w_0()
-                        .text_size(crate::theme::text_body())
+                        .typo_body()
                         .text_color(c(TEXT_PRIMARY))
                         .child(
                             TextView::new(&tv_state)
+                                .style(markdown_prose_style())
                                 .selectable(true)
                                 .on_link_click(move |href, _ev, window, cx| {
                                     let target = href.to_string();
@@ -396,7 +397,7 @@ impl AioApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(fs(11.0))
+                                    .text_size(crate::theme::text_caption())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(if rec {
                                         c(crate::theme::TEXT_ON_PRIMARY)
@@ -413,7 +414,7 @@ impl AioApp {
                                         .rounded_sm()
                                         .flex_shrink_0()
                                         .bg(c(ACCENT_GREEN_BG))
-                                        .text_size(fs(10.5))
+                                        .text_size(crate::theme::text_caption())
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(c(ACCENT_GREEN))
                                         .child("推荐"),
@@ -423,7 +424,7 @@ impl AioApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(fs(13.0))
+                                    .text_size(crate::theme::text_ui())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(opt.label),
                             ),
@@ -446,7 +447,7 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(fs(12.0))
+                    .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_SECONDARY))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.focus_composer(window, cx);
@@ -517,7 +518,7 @@ impl AioApp {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child(format!(
                                 "共 {total_q} 个问题，请逐题选择后统一提交（已选 {answered_count}/{total_q}）"
@@ -538,7 +539,7 @@ impl AioApp {
                                 .border_1()
                                 .border_color(c(crate::theme::ACCENT_GREEN_BORDER))
                                 .hover(|s| s.border_color(c(ACCENT_GREEN)))
-                                .text_size(fs(11.5))
+                                .text_size(crate::theme::text_caption())
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(c(ACCENT_GREEN))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -591,7 +592,7 @@ impl AioApp {
                                     } else {
                                         c(BORDER_STRONG)
                                     })
-                                    .text_size(fs(10.5))
+                                    .text_size(crate::theme::text_micro())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(if chosen.is_some() {
                                         c(ACCENT_GREEN)
@@ -604,7 +605,7 @@ impl AioApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(fs(13.0))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(q.prompt),
@@ -688,7 +689,7 @@ impl AioApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .text_size(fs(11.0))
+                                                    .text_size(crate::theme::text_caption())
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(if is_sel {
                                                         c(crate::theme::TEXT_ON_PRIMARY)
@@ -705,7 +706,7 @@ impl AioApp {
                                                         .rounded_sm()
                                                         .flex_shrink_0()
                                                         .bg(c(ACCENT_GREEN_BG))
-                                                        .text_size(fs(10.5))
+                                                        .text_size(crate::theme::text_caption())
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(c(ACCENT_GREEN))
                                                         .child("推荐"),
@@ -715,7 +716,7 @@ impl AioApp {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(fs(12.5))
+                                                    .text_size(crate::theme::text_ui())
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(opt.label),
                                             ),
@@ -751,7 +752,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.focus_composer_for(slot, window, cx);
@@ -789,7 +790,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(fs(12.5))
+                            .text_size(crate::theme::text_ui())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(if all_answered {
                                 c(crate::theme::TEXT_ON_PRIMARY)

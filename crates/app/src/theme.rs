@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_component::text::TextViewStyle;
 use gpui_component::theme::{Theme, ThemeMode};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
@@ -741,64 +742,122 @@ pub const UI_FONT_SIZE_MIN: u8 = 14;
 pub const UI_FONT_SIZE_MAX: u8 = 19;
 pub const UI_FONT_SIZE_DEFAULT: u8 = 16;
 
+/// Comfortable reading measure (`50rem` = `800px` at 16px root) for editorial prose columns
+/// (AI replies, Wiki articles, composer shell), keeping line length optimal on ultrawide displays.
+pub const PROSE_MAX_WIDTH_REMS: f32 = 50.0;
+
 /// Converts a design-time pixel font size (authored against 16px root) into `Rems`
 /// so all text scales proportionally when `Theme::font_size` / `window.rem_size()` changes.
-pub fn fs(base_px: f32) -> Rems {
+///
+/// Kept private to `theme.rs` so view code must use the 6-tier semantic typography helpers
+/// (`text_micro`..`text_title` / `TypographyExt`) rather than ad-hoc fractional sizes.
+fn fs(base_px: f32) -> Rems {
     rems(base_px / 16.0)
 }
 
 // ---------------------------------------------------------------------------
-// Harmonic 6-Tier Semantic Typography Scale (CJK >= 12px floor at 16px root)
+// Harmonic 6-Tier Semantic Typography Scale (Paired Font Size + Line Height)
 // ---------------------------------------------------------------------------
-// Tight 1–2px progression (11 -> 12 -> 13 -> 14 -> 16 -> 18) avoids the
-// jarring "tiny chrome vs oversized chat body" split while keeping Chinese
-// glyphs sharp under Windows DirectWrite.
+// Desktop standard (WinUI 3 / Apple HIG / MD3): fixed 16px logical root (never
+// scaled by screen resolution or window width — HiDPI is handled by OS DPI).
+// Shell chrome (`Ui` 14/20) stays crisp and compact while reading prose (`Body`
+// 15/24) breathes at 1.6x line height; CJK never drops below the 12px floor.
 
-/// ASCII/numeric micro badges only (`DEV`, `Ctrl K`, unread counts).
+/// ASCII/numeric micro badges only (`DEV`, `Ctrl K`, unread counts, keycaps) — `11px / 13px`.
 pub fn text_micro() -> Rems {
     fs(11.0)
 }
 
-/// CJK legibility floor: rail labels, status bar, metadata, telemetry pills, trace rows.
+pub fn lh_micro() -> Rems {
+    fs(13.0)
+}
+
+/// CJK legibility floor: rail labels, status bar, metadata, telemetry pills, trace rows — `12px / 17px`.
 pub fn text_caption() -> Rems {
     fs(12.0)
 }
 
-/// Primary interactive chrome: sidebar rows, buttons, inputs, pickers, menu rows, tabs.
-/// Uses even `14px` at 16px root to hit Microsoft YaHei UI's crisp 96-DPI hinting grid
-/// (matching Windows 11 Settings primary labels on 1080p @ 100% monitors).
+pub fn lh_caption() -> Rems {
+    fs(17.0)
+}
+
+/// Primary interactive chrome: sidebar rows, buttons, inputs, pickers, menu rows, tabs — `14px / 20px`.
+/// Matches WinUI 3 Fluent 2 `14epx / 20px` and hits Microsoft YaHei UI's 96-DPI hinting grid.
 pub fn text_ui() -> Rems {
     fs(14.0)
 }
 
-/// Reading and writing prose: AI Markdown replies, user bubbles, composer textarea.
-pub fn text_body() -> Rems {
-    fs(14.0)
+pub fn lh_ui() -> Rems {
+    fs(20.0)
 }
 
-/// Section, card, and modal headings.
-#[allow(dead_code)]
+/// Reading and writing prose: AI Markdown replies, Wiki reader, user bubbles, composer — `15px / 24px` (`1.6x`).
+pub fn text_body() -> Rems {
+    fs(15.0)
+}
+
+pub fn lh_body() -> Rems {
+    fs(24.0)
+}
+
+/// Section, card, and modal headings — `16px / 22px`.
 pub fn text_subtitle() -> Rems {
     fs(16.0)
 }
 
-/// Top-level page titles.
-#[allow(dead_code)]
-pub fn text_title() -> Rems {
-    fs(18.0)
+pub fn lh_subtitle() -> Rems {
+    fs(22.0)
 }
 
-/// Picks a comfortable UI root font size from the current logical window/display width
-/// when the user has not saved an explicit override (`ui_font_size = None`).
-/// Keeps standard 1080p/1440p Windows displays at 16px root so the 12px CJK floor holds.
-pub fn recommended_ui_font_size(logical_width_px: f32) -> u8 {
-    if logical_width_px >= 2200.0 {
-        17
-    } else if logical_width_px >= 1280.0 {
-        16
-    } else {
-        15
+/// Top-level page titles — `20px / 26px`.
+pub fn text_title() -> Rems {
+    fs(20.0)
+}
+
+pub fn lh_title() -> Rems {
+    fs(26.0)
+}
+
+/// Atomic paired typography helpers (`font-size` + `line-height`) for any GPUI `Styled` element.
+pub trait TypographyExt: Styled + Sized {
+    /// `11px / 13px` — ASCII/numeric micro badges only.
+    fn typo_micro(self) -> Self {
+        self.text_size(text_micro()).line_height(lh_micro())
     }
+
+    /// `12px / 17px` — CJK floor for metadata, hints, status bar, and compact labels.
+    fn typo_caption(self) -> Self {
+        self.text_size(text_caption()).line_height(lh_caption())
+    }
+
+    /// `14px / 20px` — Primary UI chrome (sidebar, buttons, tabs, form fields, list items).
+    fn typo_ui(self) -> Self {
+        self.text_size(text_ui()).line_height(lh_ui())
+    }
+
+    /// `15px / 24px` — Editorial reading & writing prose (AI replies, Wiki, composer).
+    fn typo_body(self) -> Self {
+        self.text_size(text_body()).line_height(lh_body())
+    }
+
+    /// `16px / 22px` — Card, section, and modal titles.
+    fn typo_subtitle(self) -> Self {
+        self.text_size(text_subtitle()).line_height(lh_subtitle())
+    }
+
+    /// `20px / 26px` — Top-level page titles.
+    fn typo_title(self) -> Self {
+        self.text_size(text_title()).line_height(lh_title())
+    }
+}
+
+impl<T: Styled> TypographyExt for T {}
+
+/// Shared editorial `TextViewStyle` for Markdown surfaces (AI replies, Wiki, Inspector, Code preview).
+pub fn markdown_prose_style() -> TextViewStyle {
+    let mut style = TextViewStyle::default().paragraph_gap(rems(0.875));
+    style.highlight_theme = islands_highlight_theme();
+    style
 }
 
 pub fn apply_ui_font_size(size: u8, cx: &mut App) {
@@ -1102,19 +1161,20 @@ mod tests {
     }
 
     #[test]
-    fn scales_ui_font_size_for_large_displays_and_converts_base_px_to_rems() {
-        assert_eq!(recommended_ui_font_size(2560.0), 17);
-        assert_eq!(recommended_ui_font_size(1920.0), 16);
-        assert_eq!(recommended_ui_font_size(1500.0), 16);
-        assert_eq!(recommended_ui_font_size(1366.0), 16);
-        assert_eq!(recommended_ui_font_size(1100.0), 15);
+    fn semantic_typography_scale_maintains_cjk_floor_and_paired_line_heights() {
         assert_eq!(fs(16.0), rems(1.0));
         assert_eq!(fs(12.0), rems(0.75));
         assert_eq!(text_micro(), fs(11.0));
+        assert_eq!(lh_micro(), fs(13.0));
         assert_eq!(text_caption(), fs(12.0));
+        assert_eq!(lh_caption(), fs(17.0));
         assert_eq!(text_ui(), fs(14.0));
-        assert_eq!(text_body(), fs(14.0));
+        assert_eq!(lh_ui(), fs(20.0));
+        assert_eq!(text_body(), fs(15.0));
+        assert_eq!(lh_body(), fs(24.0));
         assert_eq!(text_subtitle(), fs(16.0));
-        assert_eq!(text_title(), fs(18.0));
+        assert_eq!(lh_subtitle(), fs(22.0));
+        assert_eq!(text_title(), fs(20.0));
+        assert_eq!(lh_title(), fs(26.0));
     }
 }

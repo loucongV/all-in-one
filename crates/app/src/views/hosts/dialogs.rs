@@ -109,7 +109,7 @@ impl HostsView {
                             .px_5()
                             .border_b_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .child(title(heading).text_sm())
+                            .child(title(heading).text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui()))
                             .child(
                                 tool("close-editor", IconName::X, "关闭")
                                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
