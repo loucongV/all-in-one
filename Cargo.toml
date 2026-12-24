@@ -13,9 +13,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/loucongV/all-in-one"
+description = "Native AI engineering workbench unifying multi-agent collaboration, code intelligence, terminals, SSH/SFTP, SQL/Redis, and a local encrypted vault."
 
 [workspace.dependencies]
 async-trait = "0.1"

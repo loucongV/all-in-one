@@ -60,7 +60,7 @@ jobs:
         run: |
           $cargoToml = Get-Content -Raw Cargo.toml
           $verMatch = [regex]::Match($cargoToml, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
-          $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "0.1.0" }
+          $version = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { "1.0.0" }
           $shortSha = "${{ github.sha }}".Substring(0, 7)
           $rawLabel = "${{ inputs.label }}".Trim()
           if (-not $rawLabel) { $rawLabel = "preview" }

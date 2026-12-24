@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "aio-agent"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "aio-agent-agy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-agent",
  "aio-platform",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "aio-agent-codex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-agent",
  "anyhow",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "aio-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-agent",
  "aio-agent-agy",
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "aio-code"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "aio-db"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "aio-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "aio-terminal"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-platform",
  "alacritty_terminal",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "aio-workbench"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aio-agent",
  "aio-agent-agy",
