@@ -96,7 +96,9 @@ impl CodeWorkbenchView {
     }
 
     pub fn set_diff_view_mode(&mut self, mode: DiffViewMode, cx: &mut Context<Self>) {
+        self.git.diff_mode_override = Some(mode);
         if self.git.diff_mode == mode {
+            cx.notify();
             return;
         }
         self.git.diff_mode = mode;
@@ -109,6 +111,7 @@ impl CodeWorkbenchView {
 
     pub fn close_diff_view(&mut self, cx: &mut Context<Self>) {
         if self.git.active_diff.take().is_some() {
+            self.git.diff_mode_override = None;
             cx.notify();
         }
     }

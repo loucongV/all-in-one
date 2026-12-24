@@ -184,6 +184,7 @@ pub enum CodeWorkbenchEvent {
     ToggleSidebar,
     EnsureSidebarOpen,
     ToggleAgentSplit,
+    CloseAgentSplit,
     QuoteCodeToSession {
         snippet: CodeSnippetRef,
         session_id: String,

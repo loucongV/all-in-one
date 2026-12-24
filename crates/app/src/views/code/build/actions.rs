@@ -13,13 +13,25 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 use super::{BuildOutputLine, BuildRunStatus, BuildSettingsField, MAX_BUILD_OUTPUT_LINES};
-use crate::views::code::{CodeOverlay, CodeWorkbenchView};
+use crate::views::code::{CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView};
 
 impl CodeWorkbenchView {
+    pub fn close_build_panel(&mut self, cx: &mut Context<Self>) {
+        if self.build.panel_open {
+            self.build.panel_open = false;
+            cx.notify();
+        }
+    }
+
     pub fn toggle_build_panel(&mut self, cx: &mut Context<Self>) {
         self.build.panel_open = !self.build.panel_open;
-        if self.build.panel_open && self.build.projects.is_empty() && !self.build.loading {
-            self.refresh_build_projects(cx);
+        if self.build.panel_open {
+            // Single right auxiliary slot: opening Build closes Agent Split so the code
+            // stage is never squeezed between two simultaneous right panels.
+            cx.emit(CodeWorkbenchEvent::CloseAgentSplit);
+            if self.build.projects.is_empty() && !self.build.loading {
+                self.refresh_build_projects(cx);
+            }
         }
         cx.notify();
     }

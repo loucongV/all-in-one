@@ -52,9 +52,27 @@ impl CodeWorkbenchView {
         let CodeAgentSplitProps {
             is_open: agent_split_open,
             is_running: agent_running,
+            split_width: agent_split_width,
             sessions: agent_sessions,
             split_pane: agent_split_pane,
         } = agent_split;
+        // Single right auxiliary slot: if Agent Split is open, keep Build panel closed.
+        let show_build_panel = self.build.panel_open && agent_split_pane.is_none();
+        let sidebar_w = sidebar.map_or(0.0, |s| s.width);
+        let right_pane_w = if agent_split_pane.is_some() {
+            agent_split_width
+        } else if show_build_panel {
+            self.build.panel_width
+        } else {
+            0.0
+        };
+        let stage_w = (f32::from(window.viewport_size().width)
+            - crate::theme::RAIL_WIDTH
+            - sidebar_w
+            - right_pane_w)
+            .max(0.0);
+        self.git.diff_mode =
+            crate::views::code::git::effective_diff_mode(stage_w, self.git.diff_mode_override);
         let has_split = !self.split_tabs.is_empty();
         let active_diff = self.git.active_diff.clone();
         let workbench_origin_slot = self.workbench_origin_x.clone();
@@ -112,78 +130,95 @@ impl CodeWorkbenchView {
                     })
                     .child(
                         crate::ui::island_surface()
-                            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
-                            .child(if let Some(ref diff) = active_diff {
-                                self.render_git_diff_view(diff, cx).into_any_element()
-                            } else {
+                            .flex_row()
+                            .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .w_full()
+                                    .h_full()
                                     .flex()
-                                    .when(
-                                        has_split && self.split_direction == SplitDirection::Down,
-                                        |d| d.flex_col(),
-                                    )
+                                    .flex_col()
                                     .overflow_hidden()
-                                    .child(self.render_editor_pane(
-                                        EditorPane::Primary,
-                                        has_split,
-                                        agent_sessions,
+                                    .child(self.render_workspace_bar(
+                                        agent_split_open,
+                                        agent_running,
                                         cx,
                                     ))
-                                    .when(has_split, |d| {
-                                        let vertical =
-                                            self.split_direction == SplitDirection::Down;
-                                        d.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .when(vertical, |s| s.h(px(1.0)).w_full())
-                                                .when(!vertical, |s| s.w(px(1.0)).h_full())
-                                                .bg(c(BORDER_SUBTLE)),
-                                        )
-                                        .child(self.render_editor_pane(
-                                            EditorPane::Split,
-                                            true,
-                                            agent_sessions,
+                                    .child(if let Some(ref diff) = active_diff {
+                                        self.render_git_diff_view(diff, cx).into_any_element()
+                                    } else {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .w_full()
+                                            .flex()
+                                            .when(
+                                                has_split
+                                                    && self.split_direction == SplitDirection::Down,
+                                                |d| d.flex_col(),
+                                            )
+                                            .overflow_hidden()
+                                            .child(self.render_editor_pane(
+                                                EditorPane::Primary,
+                                                has_split,
+                                                agent_sessions,
+                                                cx,
+                                            ))
+                                            .when(has_split, |d| {
+                                                let vertical =
+                                                    self.split_direction == SplitDirection::Down;
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .when(vertical, |s| s.h(px(1.0)).w_full())
+                                                        .when(!vertical, |s| s.w(px(1.0)).h_full())
+                                                        .bg(c(BORDER_SUBTLE)),
+                                                )
+                                                .child(self.render_editor_pane(
+                                                    EditorPane::Split,
+                                                    true,
+                                                    agent_sessions,
+                                                    cx,
+                                                ))
+                                            })
+                                            .into_any_element()
+                                    })
+                                    .when(self.git.log_open, |d| {
+                                        d.child(self.render_panel_resize_handle(
+                                            "code-resize-git-log",
+                                            CodePanelResizeTarget::GitBottomLog,
+                                            self.git.log_height,
+                                            false,
                                             cx,
                                         ))
+                                        .child(self.render_git_log_panel(cx))
                                     })
-                                    .into_any_element()
-                            })
-                            .when(self.git.log_open, |d| {
+                                    .when(self.build.output_open, |d| {
+                                        d.child(self.render_panel_resize_handle(
+                                            "code-resize-build-output",
+                                            CodePanelResizeTarget::BuildBottomOutput,
+                                            self.build.output_height,
+                                            false,
+                                            cx,
+                                        ))
+                                        .child(self.render_build_output_panel(cx))
+                                    }),
+                            )
+                            // Single right auxiliary slot inside the unified island: Build OR Agent Split
+                            .when(show_build_panel, |d| {
                                 d.child(self.render_panel_resize_handle(
-                                    "code-resize-git-log",
-                                    CodePanelResizeTarget::GitBottomLog,
-                                    self.git.log_height,
-                                    false,
+                                    "code-resize-build-right",
+                                    CodePanelResizeTarget::BuildRightPanel,
+                                    self.build.panel_width,
+                                    true,
                                     cx,
                                 ))
-                                .child(self.render_git_log_panel(cx))
+                                .child(self.render_build_tool_window(cx))
                             })
-                            .when(self.build.output_open, |d| {
-                                d.child(self.render_panel_resize_handle(
-                                    "code-resize-build-output",
-                                    CodePanelResizeTarget::BuildBottomOutput,
-                                    self.build.output_height,
-                                    false,
-                                    cx,
-                                ))
-                                .child(self.render_build_output_panel(cx))
-                            }),
-                    )
-                    .when(self.build.panel_open, |d| {
-                        d.child(self.render_panel_resize_handle(
-                            "code-resize-build-right",
-                            CodePanelResizeTarget::BuildRightPanel,
-                            self.build.panel_width,
-                            true,
-                            cx,
-                        ))
-                        .child(self.render_build_tool_window(cx))
-                    })
-                    .when_some(agent_split_pane, |d, split_el| d.child(split_el)),
+                            .when_some(agent_split_pane, |d, split_el| d.child(split_el)),
+                    ),
             )
             .child(self.render_status_bar(cx))
             .when_some(self.overlay.clone(), |d, overlay| {
@@ -203,7 +238,7 @@ impl CodeWorkbenchView {
         div()
             .id(id)
             .flex_shrink_0()
-            .bg(if active { c(ACCENT_BLUE) } else { c(BG_CHROME) })
+            .when(active, |d| d.bg(c(ACCENT_BLUE)))
             .border_color(c(BORDER_SUBTLE))
             .when(vertical_bar, |d| {
                 d.w(px(4.0)).h_full().border_l_1().cursor_col_resize()
@@ -557,18 +592,14 @@ impl CodeWorkbenchView {
                         )
                     }),
             )
-            // Right: Contextual right-side panes (Build tool only when detected; Agent split)
+            // Right: Contextual right-side auxiliary slot capsule (Build tool | Agent split)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_shrink_0()
+                crate::ui::toolbar_group()
                     .when(show_build_btn, |row| {
                         row.child(
-                            crate::ui::icon_action_trigger("code-top-build-panel", build_open)
+                            crate::ui::toolbar_group_item("code-top-build-panel", build_open)
                                 .relative()
-                                .when(build_open, |d| d.bg(c(ACCENT_BLUE_BG)))
+                                .w(px(26.0))
                                 .tooltip(move |window, cx| {
                                     gpui_component::tooltip::Tooltip::new(build_tooltip.clone())
                                         .build(window, cx)
@@ -589,7 +620,7 @@ impl CodeWorkbenchView {
                                         .child("m")
                                         .into_any_element()
                                 } else {
-                                    icon(IconName::Hammer, 16.0)
+                                    icon(IconName::Hammer, 14.0)
                                         .text_color(if build_open {
                                             c(ACCENT_BLUE)
                                         } else {
@@ -601,8 +632,8 @@ impl CodeWorkbenchView {
                                     d.child(
                                         div()
                                             .absolute()
-                                            .top(px(4.0))
-                                            .right(px(4.0))
+                                            .top(px(2.0))
+                                            .right(px(2.0))
                                             .w(px(5.0))
                                             .h(px(5.0))
                                             .rounded_full()
@@ -610,16 +641,17 @@ impl CodeWorkbenchView {
                                     )
                                 }),
                         )
+                        .child(crate::ui::toolbar_group_divider())
                     })
                     .child(
-                        crate::ui::icon_action_trigger("code-top-agent-split", agent_split_open)
+                        crate::ui::toolbar_group_item("code-top-agent-split", agent_split_open)
                             .relative()
-                            .when(agent_split_open, |d| d.bg(c(ACCENT_BLUE_BG)))
+                            .w(px(26.0))
                             .tooltip(tip("AI Agent 对话分屏 (Alt+7 / Ctrl+L 引用代码)"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
                             }))
-                            .child(icon(IconName::Sparkles, 16.0).text_color(
+                            .child(icon(IconName::Sparkles, 14.0).text_color(
                                 if agent_split_open {
                                     c(ACCENT_BLUE)
                                 } else {
@@ -630,8 +662,8 @@ impl CodeWorkbenchView {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(px(4.0))
-                                        .right(px(4.0))
+                                        .top(px(2.0))
+                                        .right(px(2.0))
                                         .w(px(5.0))
                                         .h(px(5.0))
                                         .rounded_full()

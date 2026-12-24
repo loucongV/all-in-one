@@ -237,6 +237,12 @@ impl AioApp {
                 CodeWorkbenchEvent::ToggleAgentSplit => {
                     this.toggle_code_agent_split(window, cx);
                 }
+                CodeWorkbenchEvent::CloseAgentSplit => {
+                    if this.code_agent_split_open {
+                        this.code_agent_split_open = false;
+                        cx.notify();
+                    }
+                }
                 CodeWorkbenchEvent::QuoteCodeToSession {
                     snippet,
                     session_id,
@@ -2792,6 +2798,7 @@ impl Render for AioApp {
                                                     CodeAgentSplitProps {
                                                         is_open: agent_split_open,
                                                         is_running: agent_running,
+                                                        split_width: code_split_w,
                                                         sessions: &agent_sessions,
                                                         split_pane,
                                                     },

@@ -27,6 +27,7 @@ pub struct CodeAgentSessionOption {
 pub struct CodeAgentSplitProps<'a> {
     pub is_open: bool,
     pub is_running: bool,
+    pub split_width: f32,
     pub sessions: &'a [CodeAgentSessionOption],
     pub split_pane: Option<gpui::AnyElement>,
 }

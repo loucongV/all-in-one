@@ -12,7 +12,7 @@ use super::build_kind_color;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
     ACCENT_RED_BG, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, c, fs, icon, tip,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, fs, icon, tip,
 };
 use crate::views::code::CodeWorkbenchView;
 
@@ -31,61 +31,50 @@ impl CodeWorkbenchView {
             .w(px(self.build.panel_width))
             .h_full()
             .flex_shrink_0()
-            .bg(c(TREE_BG))
             .flex()
             .flex_col()
             .overflow_hidden()
-            // IDEA-style right tool window header (`Maven` + close)
+            // Right tool window header aligned pixel-for-pixel to 40px SUBBAR_HEIGHT
             .child(
                 div()
-                    .h(px(32.0))
-                    .px_2p5()
+                    .h(px(crate::theme::SUBBAR_HEIGHT))
+                    .px_3()
                     .flex_shrink_0()
-                    .bg(c(TREE_BG))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
                                 div()
                                     .italic()
-                                    .text_size(fs(14.0))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(c(ACCENT_AMBER))
                                     .child("m"),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(12.5))
+                                    .text_size(crate::theme::text_ui())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(if has_maven { "Maven" } else { "构建工具" }),
                             ),
                     )
                     .child(
-                        div()
-                            .id("code-build-close-panel")
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
+                        crate::ui::icon_action_trigger("code-build-close-panel", false)
                             .tooltip(tip("收起构建面板 (Alt+8)"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.build.panel_open = false;
                                 cx.notify();
                             }))
-                            .child(icon(IconName::Minus, 12.5).text_color(c(TEXT_SECONDARY))),
+                            .child(icon(IconName::Minus, 14.0)),
                     ),
             )
             // IDEA Maven icon action toolbar (Reload | Generate Sources | Download Deps |

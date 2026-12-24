@@ -22,21 +22,23 @@ use aio_code::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div, px, relative,
-    uniform_list,
+    Anchor, AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div,
+    px, relative, uniform_list,
 };
 use gpui_base::input::HighlightStyleResolver;
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::highlighter::HighlightTheme;
+use gpui_component::popover::Popover;
 
 use super::{ActiveDiffView, DiffSource, DiffViewMode};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_CARD,
-    BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, DIFF_ADD_ACCENT,
-    DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT, DIFF_DEL_GUTTER_BG,
-    DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG, DIFF_MOD_ACCENT,
-    DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG, EDITOR_BG, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_HOVER, BG_PANEL, BORDER_SUBTLE,
+    DIFF_ADD_ACCENT, DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT,
+    DIFF_DEL_GUTTER_BG, DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG,
+    DIFF_MOD_ACCENT, DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG,
+    EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, text_caption, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane, editing};
 
@@ -628,9 +630,9 @@ impl CodeWorkbenchView {
         let diff_counter_text = if hunk_count == 0 {
             "无差异".to_owned()
         } else if let Some(idx) = active_hunk {
-            format!("{} / {} 处差异", idx + 1, hunk_count)
+            format!("{} / {}", idx + 1, hunk_count)
         } else {
-            format!("{hunk_count} 处差异")
+            format!("{hunk_count} 处")
         };
 
         let multi_repo = self.git.repos.len() > 1;
@@ -692,44 +694,39 @@ impl CodeWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Row 1: IDEA Diff Toolbar (↑ ↓ navigation, options, stats, view switcher, actions)
-            .child(
+            // Row 1: Calm, streamlined Diff Toolbar (transparent inside island_surface, never overflows)
+            .child({
+                let weak_view = cx.entity().downgrade();
+                let rollback_entry_menu = rollback_entry.clone();
+                let rollback_repo_menu = rollback_repo.clone();
                 div()
-                    .h(px(34.0))
+                    .h(px(36.0))
                     .w_full()
                     .flex_shrink_0()
-                    .bg(c(BG_CHROME))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .px_2p5()
+                    .px_3()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
-                        // Left: Prev/Next Difference + counter + Collapse Unchanged + Ignore Whitespace
+                        // Left: Prev/Next Difference + compact monospace counter
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .id("code-diff-prev-hunk")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .when(hunk_count > 0, |d| {
-                                        d.cursor_pointer().hover(|s| s.bg(c(BG_HOVER)))
-                                    })
-                                    .tooltip(tip("上一处差异 (Shift+F7 / Alt+↑)"))
-                                    .flex()
-                                    .items_center()
+                                crate::ui::ghost_pill_trigger("code-diff-prev-hunk", false)
+                                    .w(px(26.0))
+                                    .h(px(26.0))
                                     .justify_center()
+                                    .tooltip(tip("上一处差异 (Shift+F7 / Alt+↑)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_jump_hunk(-1, cx);
                                     }))
-                                    .child(icon(IconName::ArrowUp, 13.0).text_color(c(
+                                    .child(icon(IconName::ArrowUp, 14.0).text_color(c(
                                         if hunk_count > 0 {
                                             TEXT_PRIMARY
                                         } else {
@@ -738,22 +735,15 @@ impl CodeWorkbenchView {
                                     ))),
                             )
                             .child(
-                                div()
-                                    .id("code-diff-next-hunk")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .when(hunk_count > 0, |d| {
-                                        d.cursor_pointer().hover(|s| s.bg(c(BG_HOVER)))
-                                    })
-                                    .tooltip(tip("下一处差异 (F7 / Alt+↓)"))
-                                    .flex()
-                                    .items_center()
+                                crate::ui::ghost_pill_trigger("code-diff-next-hunk", false)
+                                    .w(px(26.0))
+                                    .h(px(26.0))
                                     .justify_center()
+                                    .tooltip(tip("下一处差异 (F7 / Alt+↓)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_jump_hunk(1, cx);
                                     }))
-                                    .child(icon(IconName::ArrowDown, 13.0).text_color(c(
+                                    .child(icon(IconName::ArrowDown, 14.0).text_color(c(
                                         if hunk_count > 0 {
                                             TEXT_PRIMARY
                                         } else {
@@ -765,120 +755,29 @@ impl CodeWorkbenchView {
                                 row.child(
                                     div()
                                         .px_1p5()
-                                        .text_size(fs(11.0))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(text_caption())
                                         .text_color(c(TEXT_SECONDARY))
                                         .whitespace_nowrap()
                                         .child(diff_counter_text),
                                 )
-                            })
-                            .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(c(BORDER_SUBTLE)))
-                            .child(
-                                div()
-                                    .id("code-diff-toggle-fold")
-                                    .h(px(24.0))
-                                    .px_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if collapse_unchanged {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CHROME)
-                                    })
-                                    .border_1()
-                                    .border_color(if collapse_unchanged {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip(if collapse_unchanged {
-                                        "当前仅看变更上下文 · 点击展开完整文件"
-                                    } else {
-                                        "当前显示完整文件 · 点击折叠未改动代码"
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(fs(11.0))
-                                    .text_color(c(if collapse_unchanged {
-                                        ACCENT_BLUE
-                                    } else {
-                                        TEXT_SECONDARY
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_diff_collapse_unchanged(cx);
-                                    }))
-                                    .child(
-                                        icon(
-                                            if collapse_unchanged {
-                                                IconName::ChevronsUpDown
-                                            } else {
-                                                IconName::ChevronsDownUp
-                                            },
-                                            11.5,
-                                        )
-                                        .text_color(c(if collapse_unchanged {
-                                            ACCENT_BLUE
-                                        } else {
-                                            TEXT_SECONDARY
-                                        })),
-                                    )
-                                    .child(if collapse_unchanged {
-                                        "仅变更"
-                                    } else {
-                                        "完整文件"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("code-diff-toggle-ws")
-                                    .h(px(24.0))
-                                    .px_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if ignore_ws {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(BG_CHROME)
-                                    })
-                                    .border_1()
-                                    .border_color(if ignore_ws {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("忽略空格与缩进差异 (git diff -w)"))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(fs(11.0))
-                                    .text_color(c(if ignore_ws {
-                                        ACCENT_BLUE
-                                    } else {
-                                        TEXT_SECONDARY
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_diff_ignore_whitespace(cx);
-                                    }))
-                                    .child("忽略空白"),
-                            ),
+                            }),
                     )
                     .child(
-                        // Right: +A -D stats + Side-by-Side / Unified switcher + Open Source + Rollback + Close
+                        // Right: +A -D stats + unified compact action capsule + Close
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .flex_shrink_0()
                             .when(!active.loading && active.error.is_none(), |d| {
                                 d.child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
-                                        .px_1()
-                                        .text_size(fs(11.0))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .gap_1p5()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(text_caption())
                                         .child(
                                             div()
                                                 .text_color(c(ACCENT_GREEN))
@@ -892,109 +791,228 @@ impl CodeWorkbenchView {
                                 )
                             })
                             .child(
-                                crate::ui::segmented_track()
-                                    .child(self.render_diff_mode_btn(
-                                        "code-diff-mode-sbs",
-                                        IconName::Columns2,
-                                        "并排",
-                                        mode == DiffViewMode::SideBySide,
-                                        DiffViewMode::SideBySide,
-                                        cx,
-                                    ))
-                                    .child(self.render_diff_mode_btn(
-                                        "code-diff-mode-uni",
-                                        IconName::Rows2,
-                                        "统一",
-                                        mode == DiffViewMode::Unified,
-                                        DiffViewMode::Unified,
-                                        cx,
-                                    )),
-                            )
-                            .when(!is_deleted, |d| {
-                                d.child(
-                                    div()
-                                        .id("code-diff-open-source")
-                                        .h(px(24.0))
-                                        .px_2()
-                                        .rounded_md()
-                                        .bg(c(BG_CARD))
-                                        .border_1()
-                                        .border_color(c(BORDER_STRONG))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_HOVER)))
-                                        .tooltip(tip("在编辑器中打开源文件并定位到当前差异行"))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_size(fs(11.0))
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.git.active_diff = None;
-                                            this.open_file(
-                                                open_path.clone(),
-                                                EditorPane::Primary,
-                                                jump_source_line.map(|ln| (ln, 1)),
-                                                true,
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            icon(IconName::FileCode, 11.5)
-                                                .text_color(c(TEXT_SECONDARY)),
+                                crate::ui::toolbar_group()
+                                    .when(!is_deleted, |g| {
+                                        g.child(
+                                            crate::ui::toolbar_group_item(
+                                                "code-diff-open-source",
+                                                false,
+                                            )
+                                            .w(px(26.0))
+                                            .tooltip(tip("在编辑器中打开源文件并定位到当前差异行"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.git.active_diff = None;
+                                                this.git.diff_mode_override = None;
+                                                this.open_file(
+                                                    open_path.clone(),
+                                                    EditorPane::Primary,
+                                                    jump_source_line.map(|ln| (ln, 1)),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(icon(IconName::FileCode, 14.0)),
                                         )
-                                        .child("源文件"),
-                                )
-                            })
-                            .when_some(rollback_entry, |d, entry| {
-                                d.child(
-                                    div()
-                                        .id("code-diff-rollback-btn")
-                                        .h(px(24.0))
-                                        .px_2()
-                                        .rounded_md()
-                                        .bg(c(ACCENT_RED_BG))
-                                        .border_1()
-                                        .border_color(c(ACCENT_RED))
-                                        .cursor_pointer()
-                                        .hover(|s| s.opacity(0.9))
-                                        .tooltip(tip("回滚整个文件的本地改动"))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .text_size(fs(11.0))
-                                        .text_color(c(ACCENT_RED))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.git_rollback_entries(
-                                                rollback_repo.clone(),
-                                                vec![entry.clone()],
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(icon(IconName::Undo2, 11.5).text_color(c(ACCENT_RED)))
-                                        .child("回滚"),
-                                )
-                            })
+                                        .child(crate::ui::toolbar_group_divider())
+                                    })
+                                    .child(
+                                        Popover::new("code-diff-more-popover")
+                                            .anchor(Anchor::TopRight)
+                                            .appearance(false)
+                                            .trigger(
+                                                Button::new("code-diff-more-btn")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .compact()
+                                                    .w(px(26.0))
+                                                    .h(px(22.0))
+                                                    .tooltip("视图与操作")
+                                                    .child(
+                                                        icon(IconName::Ellipsis, 14.0)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
+                                            )
+                                            .content(move |_, _window, cx| {
+                                                let pop = cx.entity();
+                                                let v_sbs = weak_view.clone();
+                                                let v_uni = weak_view.clone();
+                                                let v_fold = weak_view.clone();
+                                                let v_ws = weak_view.clone();
+                                                let v_rb = weak_view.clone();
+                                                let pop_sbs = pop.clone();
+                                                let pop_uni = pop.clone();
+                                                let pop_fold = pop.clone();
+                                                let pop_ws = pop.clone();
+                                                let pop_rb = pop;
+                                                let rb_entry = rollback_entry_menu.clone();
+                                                let rb_repo = rollback_repo_menu.clone();
+
+                                                crate::ui::menu_panel()
+                                                    .min_w(px(210.0))
+                                                    .mt_1()
+                                                    .child(crate::ui::menu_section_header(
+                                                        "对比布局",
+                                                        None,
+                                                    ))
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-sbs",
+                                                            mode == DiffViewMode::SideBySide,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_sbs.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_sbs.update(cx, |this, cx| {
+                                                                this.set_diff_view_mode(
+                                                                    DiffViewMode::SideBySide,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Columns2,
+                                                            TEXT_SECONDARY,
+                                                            "并排对比",
+                                                        ))
+                                                        .when(
+                                                            mode == DiffViewMode::SideBySide,
+                                                            |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 14.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-uni",
+                                                            mode == DiffViewMode::Unified,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_uni.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_uni.update(cx, |this, cx| {
+                                                                this.set_diff_view_mode(
+                                                                    DiffViewMode::Unified,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Rows2,
+                                                            TEXT_SECONDARY,
+                                                            "单栏对照",
+                                                        ))
+                                                        .when(
+                                                            mode == DiffViewMode::Unified,
+                                                            |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 14.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            },
+                                                        ),
+                                                    )
+                                                    .child(crate::ui::menu_divider())
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-fold",
+                                                            false,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_fold.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_fold.update(cx, |this, cx| {
+                                                                this.toggle_diff_collapse_unchanged(
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::ChevronsDownUp,
+                                                            TEXT_SECONDARY,
+                                                            "仅看变更上下文",
+                                                        ))
+                                                        .when(collapse_unchanged, |d| {
+                                                            d.child(
+                                                                icon(IconName::Check, 14.0)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                        }),
+                                                    )
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-ws",
+                                                            false,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_ws.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_ws.update(cx, |this, cx| {
+                                                                this.toggle_diff_ignore_whitespace(
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::Space,
+                                                            TEXT_SECONDARY,
+                                                            "忽略空白差异",
+                                                        ))
+                                                        .when(ignore_ws, |d| {
+                                                            d.child(
+                                                                icon(IconName::Check, 14.0)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                        }),
+                                                    )
+                                                    .when_some(rb_entry, |menu, entry| {
+                                                        menu.child(crate::ui::menu_divider()).child(
+                                                            crate::ui::menu_danger_row(
+                                                                "code-diff-menu-rollback",
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                pop_rb.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx);
+                                                                });
+                                                                let _ = v_rb.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.git_rollback_entries(
+                                                                            rb_repo.clone(),
+                                                                            vec![entry.clone()],
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            })
+                                                            .child(crate::ui::menu_label(
+                                                                IconName::Undo2,
+                                                                ACCENT_RED,
+                                                                "回滚整个文件改动",
+                                                            )),
+                                                        )
+                                                    })
+                                            }),
+                                    ),
+                            )
                             .child(
-                                div()
-                                    .id("code-diff-close-btn")
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                crate::ui::icon_action_trigger("code-diff-close-btn", false)
                                     .tooltip(tip("关闭 Diff 视图 (Esc)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_diff_view(cx);
                                     }))
-                                    .child(icon(IconName::X, 13.0).text_color(c(TEXT_SECONDARY))),
+                                    .child(icon(IconName::X, 14.0)),
                             ),
-                    ),
-            )
+                    )
+            })
             // Row 2: IDEA Revision / File Sub-header bar
             .child(self.render_revision_subbar(
                 mode,
@@ -1117,10 +1135,10 @@ impl CodeWorkbenchView {
                                 .child(display_path.to_owned()),
                         ),
                 )
-                // Center spine spacer matching `44px + 24px + 44px = 112px`
+                // Center spine spacer matching `36px + 16px + 36px = 88px`
                 .child(
                     div()
-                        .w(px(112.0))
+                        .w(px(88.0))
                         .h_full()
                         .flex_shrink_0()
                         .bg(c(DIFF_SPINE_BG))
@@ -1185,29 +1203,6 @@ impl CodeWorkbenchView {
                 )
                 .into_any_element(),
         }
-    }
-
-    fn render_diff_mode_btn(
-        &self,
-        id: &'static str,
-        ic: IconName,
-        label: &'static str,
-        active: bool,
-        mode: DiffViewMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        crate::ui::segmented_item(id, active)
-            .h(px(22.0))
-            .px_2()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_diff_view_mode(mode, cx);
-            }))
-            .child(icon(ic, 12.0).text_color(c(if active {
-                TEXT_PRIMARY
-            } else {
-                TEXT_SECONDARY
-            })))
-            .child(label)
     }
 
     fn render_side_by_side_body(
@@ -1533,10 +1528,10 @@ fn render_idea_sbs_row(
                 .overflow_x_hidden()
                 .child(left_el),
         )
-        // Center spine: [Left Line# (44px)] [Action/Connector (24px)] [Right Line# (44px)]
+        // Center spine: [Left Line# (36px)] [Action/Connector (16px)] [Right Line# (36px)]
         .child(
             div()
-                .w(px(112.0))
+                .w(px(88.0))
                 .h_full()
                 .flex_shrink_0()
                 .border_x_1()
@@ -1545,10 +1540,10 @@ fn render_idea_sbs_row(
                 .items_center()
                 .child(
                     div()
-                        .w(px(44.0))
+                        .w(px(36.0))
                         .h_full()
                         .bg(c(left_gutter_bg))
-                        .px_1p5()
+                        .px_1()
                         .flex()
                         .items_center()
                         .justify_end()
@@ -1562,7 +1557,7 @@ fn render_idea_sbs_row(
                 )
                 .child(
                     div()
-                        .w(px(24.0))
+                        .w(px(16.0))
                         .h_full()
                         .bg(c(DIFF_SPINE_BG))
                         .relative()
@@ -1585,7 +1580,7 @@ fn render_idea_sbs_row(
                             strip.child(
                                 div()
                                     .id(SharedString::from(format!("diff-sbs-revert-hunk-{hid}")))
-                                    .w(px(20.0))
+                                    .w(px(14.0))
                                     .h(px(18.0))
                                     .rounded_sm()
                                     .cursor_pointer()
@@ -1609,10 +1604,10 @@ fn render_idea_sbs_row(
                 )
                 .child(
                     div()
-                        .w(px(44.0))
+                        .w(px(36.0))
                         .h_full()
                         .bg(c(right_gutter_bg))
-                        .px_1p5()
+                        .px_1()
                         .flex()
                         .items_center()
                         .justify_end()

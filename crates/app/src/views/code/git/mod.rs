@@ -100,6 +100,50 @@ impl GitRemoteOp {
 }
 
 /// Diff presentation mode inside the Code editor stage.
+/// Minimum center-stage width (px) required for readable two-column Side-by-Side Diff.
+/// Below this threshold, Diff automatically switches to single-column Unified mode so
+/// code lines stay readable even with left sidebar + right Agent split open.
+pub const DIFF_SIDE_BY_SIDE_MIN_WIDTH: f32 = 840.0;
+
+pub fn effective_diff_mode(
+    stage_width: f32,
+    manual_override: Option<DiffViewMode>,
+) -> DiffViewMode {
+    if let Some(mode) = manual_override {
+        return mode;
+    }
+    if stage_width < DIFF_SIDE_BY_SIDE_MIN_WIDTH {
+        DiffViewMode::Unified
+    } else {
+        DiffViewMode::SideBySide
+    }
+}
+
+#[cfg(test)]
+mod diff_mode_tests {
+    use super::{DIFF_SIDE_BY_SIDE_MIN_WIDTH, DiffViewMode, effective_diff_mode};
+
+    #[test]
+    fn narrow_stage_auto_switches_to_unified_and_respects_manual_override() {
+        assert_eq!(
+            effective_diff_mode(DIFF_SIDE_BY_SIDE_MIN_WIDTH - 1.0, None),
+            DiffViewMode::Unified
+        );
+        assert_eq!(
+            effective_diff_mode(DIFF_SIDE_BY_SIDE_MIN_WIDTH, None),
+            DiffViewMode::SideBySide
+        );
+        assert_eq!(
+            effective_diff_mode(500.0, Some(DiffViewMode::SideBySide)),
+            DiffViewMode::SideBySide
+        );
+        assert_eq!(
+            effective_diff_mode(1200.0, Some(DiffViewMode::Unified)),
+            DiffViewMode::Unified
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffViewMode {
     #[default]
@@ -140,6 +184,7 @@ pub struct GitState {
     pub side_tool: CodeSideTool,
     pub commit_tab: CommitPanelTab,
     pub diff_mode: DiffViewMode,
+    pub diff_mode_override: Option<DiffViewMode>,
     /// Whether unchanged context blocks are collapsed into clickable fold bars (IDEA Collapse Unchanged).
     pub diff_collapse_unchanged: bool,
     /// Whether whitespace-only differences are ignored (`git diff -w`).
@@ -255,6 +300,7 @@ impl GitState {
             side_tool: CodeSideTool::Project,
             commit_tab: CommitPanelTab::Commit,
             diff_mode: DiffViewMode::SideBySide,
+            diff_mode_override: None,
             diff_collapse_unchanged: false,
             diff_ignore_whitespace: false,
             repos: Vec::new(),

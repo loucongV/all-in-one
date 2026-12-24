@@ -33,6 +33,20 @@ impl CodeWorkbenchView {
         let active_tab = self.git.commit_tab;
         let change_count = self.git.total_changes();
         let stash_count = self.git.total_stashes();
+        let checked_count = self.git.checked_count();
+        let multi_repo = self.git.snapshots.len() > 1;
+        let group_by_repo = self.git.group_commit_by_repo && multi_repo;
+        let show_unv = self.git.show_unversioned;
+        let collapse_repo_keys: Vec<String> = self
+            .git
+            .snapshots
+            .iter()
+            .flat_map(|s| {
+                let root = s.repo.host_root.display();
+                [format!("changes:{root}"), format!("unversioned:{root}")]
+            })
+            .collect();
+        let weak_view = cx.entity().downgrade();
 
         layout
             .panel()
@@ -50,9 +64,9 @@ impl CodeWorkbenchView {
                     .child(self.render_left_side_tool_tabs(cx)),
             )
             .child(
-                // Commit / Stash sub-tabs + actions
+                // Commit / Stash sub-tabs + concise actions on a single row (eliminating the extra toolbar row)
                 div()
-                    .h(px(32.0))
+                    .h(px(34.0))
                     .px_2p5()
                     .flex_shrink_0()
                     .bg(c(TREE_BG))
@@ -89,8 +103,196 @@ impl CodeWorkbenchView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
                             .flex_shrink_0()
+                            .when(active_tab == CommitPanelTab::Commit, |d| {
+                                let view = weak_view.clone();
+                                let grp = self.git.group_commit_by_repo;
+                                let collapse_keys = collapse_repo_keys.clone();
+                                d.child(self.render_commit_toolbar_btn(
+                                    "code-git-tb-refresh",
+                                    IconName::RefreshCw,
+                                    "刷新 Git 状态",
+                                    true,
+                                    self.git.loading,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.refresh_git(cx);
+                                    }),
+                                ))
+                                .child(self.render_commit_toolbar_btn(
+                                    "code-git-tb-rollback",
+                                    IconName::Undo2,
+                                    "回滚已勾选的文件改动",
+                                    checked_count > 0,
+                                    false,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.git_rollback_checked(window, cx);
+                                    }),
+                                ))
+                                .child(
+                                    Popover::new("code-commit-view-options")
+                                        .anchor(Anchor::TopRight)
+                                        .appearance(false)
+                                        .trigger(
+                                            Button::new("code-git-tb-view-opts")
+                                                .ghost()
+                                                .xsmall()
+                                                .compact()
+                                                .w(px(24.0))
+                                                .h(px(24.0))
+                                                .tooltip("更多操作与视图选项")
+                                                .child(
+                                                    icon(IconName::Ellipsis, 14.0)
+                                                        .text_color(c(TEXT_SECONDARY)),
+                                                ),
+                                        )
+                                        .content(move |_, _window, cx| {
+                                            let pop = cx.entity();
+                                            let pop_stash = pop.clone();
+                                            let pop_grp = pop.clone();
+                                            let pop_unv = pop.clone();
+                                            let pop_exp = pop.clone();
+                                            let pop_col = pop;
+                                            let v_stash = view.clone();
+                                            let v_grp = view.clone();
+                                            let v_unv = view.clone();
+                                            let v_exp = view.clone();
+                                            let v_col = view.clone();
+                                            let keys = collapse_keys.clone();
+
+                                            crate::ui::menu_panel()
+                                                .min_w(px(210.0))
+                                                .mt_1()
+                                                .child(
+                                                    crate::ui::menu_item_row(
+                                                        "code-git-opt-stash",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_stash.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_stash.update(cx, |this, cx| {
+                                                            this.open_create_stash_in_tab(cx);
+                                                        });
+                                                    })
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::Archive,
+                                                        TEXT_SECONDARY,
+                                                        "暂存当前更改 (Stash)",
+                                                    )),
+                                                )
+                                                .child(crate::ui::menu_divider())
+                                                .child(
+                                                    crate::ui::menu_item_row(
+                                                        "code-git-opt-group-repo",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_grp.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_grp.update(cx, |this, cx| {
+                                                            this.git.group_commit_by_repo =
+                                                                !this.git.group_commit_by_repo;
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child("按仓库分组"),
+                                                    )
+                                                    .when(grp, |el| {
+                                                        el.child(
+                                                            icon(IconName::Check, 14.0)
+                                                                .text_color(c(ACCENT_BLUE)),
+                                                        )
+                                                    }),
+                                                )
+                                                .child(
+                                                    crate::ui::menu_item_row(
+                                                        "code-git-opt-show-unversioned",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_unv.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_unv.update(cx, |this, cx| {
+                                                            this.git.show_unversioned =
+                                                                !this.git.show_unversioned;
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child("显示未跟踪文件"),
+                                                    )
+                                                    .when(show_unv, |el| {
+                                                        el.child(
+                                                            icon(IconName::Check, 14.0)
+                                                                .text_color(c(ACCENT_BLUE)),
+                                                        )
+                                                    }),
+                                                )
+                                                .child(crate::ui::menu_divider())
+                                                .child(
+                                                    crate::ui::menu_item_row(
+                                                        "code-git-opt-expand-all",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_exp.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_exp.update(cx, |this, cx| {
+                                                            this.git.changes_collapsed = false;
+                                                            this.git.unversioned_collapsed = false;
+                                                            this.git.collapsed_change_repos.clear();
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::ChevronsUpDown,
+                                                        TEXT_SECONDARY,
+                                                        "全部展开",
+                                                    )),
+                                                )
+                                                .child(
+                                                    crate::ui::menu_item_row(
+                                                        "code-git-opt-collapse-all",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_col.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_col.update(cx, |this, cx| {
+                                                            if group_by_repo && !keys.is_empty() {
+                                                                for key in &keys {
+                                                                    this.git
+                                                                        .collapsed_change_repos
+                                                                        .insert(key.clone());
+                                                                }
+                                                            } else {
+                                                                this.git.changes_collapsed = true;
+                                                                this.git.unversioned_collapsed =
+                                                                    true;
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    })
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::ChevronsDownUp,
+                                                        TEXT_SECONDARY,
+                                                        "全部折叠",
+                                                    )),
+                                                )
+                                        }),
+                                )
+                            })
                             .when(active_tab == CommitPanelTab::Stash, |d| {
                                 let form_open = self.git.show_create_stash_form;
                                 d.child(
@@ -302,45 +504,6 @@ impl CodeWorkbenchView {
                 .iter()
                 .all(|k| self.git.checked_files.contains(k));
 
-        // First candidate entry for the toolbar `Show Diff` action.
-        let diff_target = self
-            .git
-            .snapshots
-            .iter()
-            .flat_map(|s| s.changes.iter())
-            .find(|entry| {
-                self.git
-                    .checked_files
-                    .contains(&(entry.repo_root.clone(), entry.rel_path.clone()))
-            })
-            .or_else(|| {
-                self.git
-                    .snapshots
-                    .iter()
-                    .flat_map(|s| s.changes.iter())
-                    .next()
-            })
-            .map(|entry| {
-                (
-                    entry.repo_root.clone(),
-                    entry.rel_path.clone(),
-                    entry.primary_kind(),
-                )
-            });
-
-        // Keys for `Collapse All` action.
-        let collapse_repo_keys: Vec<String> = tracked_by_repo
-            .iter()
-            .map(|(_, s, _)| format!("changes:{}", s.repo.host_root.display()))
-            .chain(
-                untracked_by_repo
-                    .iter()
-                    .map(|(_, s, _)| format!("unversioned:{}", s.repo.host_root.display())),
-            )
-            .collect();
-
-        let weak_view = cx.entity().downgrade();
-
         div()
             .flex_1()
             .min_h_0()
@@ -348,183 +511,6 @@ impl CodeWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // IDEA Commit icon action toolbar:
-            // [Refresh] [Rollback] [Show Diff] [Stash] [View Options (Eye)] | [Expand All] [Collapse All]
-            .child(
-                div()
-                    .h(px(30.0))
-                    .w_full()
-                    .flex_shrink_0()
-                    .px_2()
-                    .bg(c(TREE_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .child(self.render_commit_toolbar_btn(
-                        "code-git-tb-refresh",
-                        IconName::RefreshCw,
-                        "刷新 Git 状态",
-                        true,
-                        self.git.loading,
-                        cx.listener(|this, _, _, cx| {
-                            this.refresh_git(cx);
-                        }),
-                    ))
-                    .child(self.render_commit_toolbar_btn(
-                        "code-git-tb-rollback",
-                        IconName::Undo2,
-                        "回滚已勾选的文件改动",
-                        checked_count > 0,
-                        false,
-                        cx.listener(|this, _, window, cx| {
-                            this.git_rollback_checked(window, cx);
-                        }),
-                    ))
-                    .child({
-                        let target = diff_target.clone();
-                        self.render_commit_toolbar_btn(
-                            "code-git-tb-diff",
-                            IconName::FileDiff,
-                            "查看变更对比 (Show Diff)",
-                            target.is_some(),
-                            self.git.active_diff.is_some(),
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some((repo, rel, kind)) = target.clone() {
-                                    this.open_working_diff(repo, rel, kind, cx);
-                                }
-                            }),
-                        )
-                    })
-                    .child(self.render_commit_toolbar_btn(
-                        "code-git-tb-stash",
-                        IconName::Download,
-                        "暂存更改 (新建 Stash)",
-                        true,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_create_stash_in_tab(cx);
-                        }),
-                    ))
-                    .child({
-                        let view = weak_view.clone();
-                        let grp = self.git.group_commit_by_repo;
-                        let show_unv = self.git.show_unversioned;
-                        Popover::new("code-commit-view-options")
-                            .anchor(Anchor::TopLeft)
-                            .appearance(false)
-                            .trigger(
-                                Button::new("code-git-tb-view-opts")
-                                    .ghost()
-                                    .xsmall()
-                                    .compact()
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .tooltip("视图选项 (分组 / 显示设置)")
-                                    .child(icon(IconName::Eye, 13.5).text_color(c(TEXT_SECONDARY))),
-                            )
-                            .content(move |_, _window, cx| {
-                                let pop = cx.entity();
-                                let pop_grp = pop.clone();
-                                let pop_unv = pop;
-                                let v_grp = view.clone();
-                                let v_unv = view.clone();
-                                crate::ui::menu_panel()
-                                    .min_w(px(232.0))
-                                    .mt_1()
-                                    .child(crate::ui::menu_section_header(
-                                        "视图选项 (View Options)",
-                                        None,
-                                    ))
-                                    .child(
-                                        crate::ui::menu_item_row("code-git-opt-group-repo", false)
-                                            .on_click(move |_, window, cx| {
-                                                pop_grp.update(cx, |st, cx| {
-                                                    st.dismiss(window, cx);
-                                                });
-                                                let _ = v_grp.update(cx, |this, cx| {
-                                                    this.git.group_commit_by_repo =
-                                                        !this.git.group_commit_by_repo;
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(
-                                                div()
-                                                    .text_size(fs(12.0))
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child("按仓库分组"),
-                                            )
-                                            .when(grp, |el| {
-                                                el.child(
-                                                    icon(IconName::Check, 12.0)
-                                                        .text_color(c(ACCENT_BLUE)),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        crate::ui::menu_item_row(
-                                            "code-git-opt-show-unversioned",
-                                            false,
-                                        )
-                                        .on_click(move |_, window, cx| {
-                                                pop_unv.update(cx, |st, cx| {
-                                                    st.dismiss(window, cx);
-                                                });
-                                                let _ = v_unv.update(cx, |this, cx| {
-                                                    this.git.show_unversioned =
-                                                        !this.git.show_unversioned;
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(
-                                                div()
-                                                    .text_size(fs(12.0))
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child("显示未跟踪文件"),
-                                            )
-                                            .when(show_unv, |el| {
-                                                el.child(
-                                                    icon(IconName::Check, 12.0)
-                                                        .text_color(c(ACCENT_BLUE)),
-                                                )
-                                            }),
-                                    )
-                            })
-                    })
-                    .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(c(BORDER_STRONG)))
-                    .child(self.render_commit_toolbar_btn(
-                        "code-git-tb-expand-all",
-                        IconName::ChevronsUpDown,
-                        "全部展开",
-                        true,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.git.changes_collapsed = false;
-                            this.git.unversioned_collapsed = false;
-                            this.git.collapsed_change_repos.clear();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.render_commit_toolbar_btn(
-                        "code-git-tb-collapse-all",
-                        IconName::ChevronsDownUp,
-                        "全部折叠",
-                        true,
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            if group_by_repo && !collapse_repo_keys.is_empty() {
-                                for key in &collapse_repo_keys {
-                                    this.git.collapsed_change_repos.insert(key.clone());
-                                }
-                            } else {
-                                this.git.changes_collapsed = true;
-                                this.git.unversioned_collapsed = true;
-                            }
-                            cx.notify();
-                        }),
-                    )),
-            )
             .child(
                 // Scrollable IDEA changes tree: `Changes` -> [Repo swatch + branch] -> files,
                 // then `Unversioned Files` -> [Repo swatch + branch] -> files.

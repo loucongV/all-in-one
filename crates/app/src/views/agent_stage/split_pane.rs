@@ -12,7 +12,7 @@ use gpui_component::popover::Popover;
 
 use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
+    ACCENT_BLUE, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, action_button, agent_icon, c, icon, icon_button, primary_button, status_color,
     tip,
@@ -31,20 +31,16 @@ fn render_split_session_trigger(
         .ghost()
         .xsmall()
         .compact()
-        .w(px(width))
+        .max_w(px(width))
         .h(px(height))
         .px_2()
-        .rounded_md()
-        .bg(c(BG_CARD))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
+        .rounded(px(crate::theme::RADIUS_MD))
         .child(
             div()
-                .w_full()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap_1p5()
+                .gap_2()
                 .child(match status {
                     Some(st) => div()
                         .flex_shrink_0()
@@ -53,7 +49,7 @@ fn render_split_session_trigger(
                         .rounded_full()
                         .bg(status_color(st))
                         .into_any_element(),
-                    None => icon(IconName::Sparkles, 12.0)
+                    None => icon(IconName::Sparkles, 14.0)
                         .text_color(c(ACCENT_BLUE))
                         .into_any_element(),
                 })
@@ -62,8 +58,8 @@ fn render_split_session_trigger(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(crate::theme::text_ui())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(c(TEXT_PRIMARY))
                         .child(title),
                 )
@@ -71,19 +67,10 @@ fn render_split_session_trigger(
                     d.child(
                         div()
                             .flex_shrink_0()
-                            .px_1()
-                            .rounded_sm()
-                            .bg(c(BG_PANEL))
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(agent_icon(kind, 11.0))
-                            .child(
-                                div()
-                                    .text_size(crate::theme::fs(9.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(kind.name()),
-                            ),
+                            .child(agent_icon(kind, 12.0)),
                     )
                 })
                 .child(icon(IconName::ChevronDown, 12.0).text_color(c(TEXT_MUTED))),
@@ -573,23 +560,22 @@ impl AioApp {
             .w(px(width))
             .flex_shrink_0()
             .h_full()
-            .bg(c(BG_CANVAS))
             .flex()
             .flex_col()
             .overflow_hidden()
             .child(
+                // Aligned pixel-for-pixel with Code's 40px SUBBAR_HEIGHT inside the unified island
                 div()
-                    .h(px(32.0))
+                    .h(px(SUBBAR_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
-                    .px_2()
-                    .bg(c(BG_CHROME))
+                    .px_3()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         Popover::new("code-agent-session-popover")
                             .anchor(Anchor::TopLeft)
@@ -597,7 +583,7 @@ impl AioApp {
                             .trigger(render_split_session_trigger(
                                 "code-agent-session-trigger",
                                 trigger_width,
-                                23.0,
+                                28.0,
                                 header_status,
                                 header_title,
                                 header_agent,
@@ -897,29 +883,46 @@ impl AioApp {
                                 },
                             )
                             .child(
-                                icon_button("code-split-header-new")
-                                    .icon(IconName::MessageSquarePlus)
-                                    .tooltip("新建会话")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_session_modal_for_code_split(window, cx);
-                                    })),
-                            )
-                            .child(
-                                icon_button("code-split-header-expand")
-                                    .icon(IconName::Maximize2)
-                                    .tooltip("切换到完整智能体视图")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.domain = DomainTab::Agent;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                icon_button("code-split-header-close")
-                                    .icon(IconName::Minus)
-                                    .tooltip("收起对话分屏 (Alt+7)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_code_agent_split(window, cx);
-                                    })),
+                                crate::ui::toolbar_group()
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "code-split-header-new",
+                                            false,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip("新建会话"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_new_session_modal_for_code_split(window, cx);
+                                        }))
+                                        .child(icon(IconName::MessageSquarePlus, 14.0)),
+                                    )
+                                    .child(crate::ui::toolbar_group_divider())
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "code-split-header-expand",
+                                            false,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip("切换到完整智能体视图"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.domain = DomainTab::Agent;
+                                            cx.notify();
+                                        }))
+                                        .child(icon(IconName::Maximize2, 14.0)),
+                                    )
+                                    .child(crate::ui::toolbar_group_divider())
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "code-split-header-close",
+                                            false,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip("收起对话分屏 (Alt+7)"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_code_agent_split(window, cx);
+                                        }))
+                                        .child(icon(IconName::Minus, 14.0)),
+                                    ),
                             ),
                     ),
             )

@@ -3,11 +3,12 @@ use std::path::Path;
 
 use aio_platform::ExecutionEnv;
 use aio_workbench::SessionStatus;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement, IntoElement, MouseButton, Styled, Window, div, px};
 
 use super::preview::{is_absolute_any_os_path, join_env_path, resolve_attachment_host_path_for_env};
 use super::{AioApp, DomainTab, ResizeTarget};
-use crate::theme::{ACCENT_BLUE, BG_CHROME, BORDER_SUBTLE, RightPaneSize, c};
+use crate::theme::{ACCENT_BLUE, BORDER_SUBTLE, RightPaneSize, c};
 use crate::views::code::{CodeAgentSessionOption, CodeSnippetRef, EditorPane};
 
 impl AioApp {
@@ -111,9 +112,17 @@ impl AioApp {
         label
     }
 
+    fn open_code_agent_split_exclusive(&mut self, cx: &mut Context<Self>) {
+        self.code_agent_split_open = true;
+        // Single right auxiliary slot: opening Agent Split closes Build/Maven.
+        self.code.update(cx, |view, cx| {
+            view.close_build_panel(cx);
+        });
+    }
+
     pub fn toggle_code_agent_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.code_agent_split_open = !self.code_agent_split_open;
-        if self.code_agent_split_open {
+        if !self.code_agent_split_open {
+            self.open_code_agent_split_exclusive(cx);
             if self.current_snapshot().is_none() {
                 self.code_split_awaiting_session = true;
             } else if !self.code_split_awaiting_session {
@@ -121,6 +130,7 @@ impl AioApp {
                 self.focus_composer(window, cx);
             }
         } else {
+            self.code_agent_split_open = false;
             self.code.update(cx, |view, cx| {
                 view.focus_active_editor(window, cx);
             });
@@ -143,7 +153,7 @@ impl AioApp {
             .unwrap_or_else(|| "目标会话".to_string());
         self.select_session(session_id, cx);
         self.code_split_awaiting_session = false;
-        self.code_agent_split_open = true;
+        self.open_code_agent_split_exclusive(cx);
         self.scroll_timeline_to_bottom(cx);
         self.focus_composer(window, cx);
         self.show_toast(format!("已引用 {label} 到「{session_title}」"), cx);
@@ -156,7 +166,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let label = self.push_pending_code_ref(snippet);
-        self.code_agent_split_open = true;
+        self.open_code_agent_split_exclusive(cx);
         self.code_split_awaiting_session = true;
         self.open_new_session_modal_for_code_split(window, cx);
         self.show_toast(format!("已暂存引用 {label}，新建会话后自动带入"), cx);
@@ -361,7 +371,7 @@ impl AioApp {
             self.focus_composer(window, cx);
             self.show_toast(format!("已引用 {label} 到当前分屏会话"), cx);
         } else {
-            self.code_agent_split_open = true;
+            self.open_code_agent_split_exclusive(cx);
             self.code_split_awaiting_session = true;
             self.show_toast(format!("已暂存 {label}，请选择目标会话"), cx);
         }
@@ -390,11 +400,7 @@ impl AioApp {
             .h_full()
             .flex_shrink_0()
             .cursor_col_resize()
-            .bg(if active {
-                c(ACCENT_BLUE)
-            } else {
-                c(BG_CHROME)
-            })
+            .when(active, |d| d.bg(c(ACCENT_BLUE)))
             .border_l_1()
             .border_color(c(BORDER_SUBTLE))
             .hover(|s| s.bg(c(ACCENT_BLUE)))
