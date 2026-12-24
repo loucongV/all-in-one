@@ -335,8 +335,6 @@ impl CodeWorkbenchView {
         let git_busy = self.git.in_flight_op.is_some();
         let has_git = !self.git.repos.is_empty();
         let active_git_snap = self.git.active_snapshot().cloned();
-        let active_ahead = active_git_snap.as_ref().map_or(0, |s| s.branch.ahead);
-        let active_behind = active_git_snap.as_ref().map_or(0, |s| s.branch.behind);
         let build_open = self.build.panel_open;
         let build_running = self.build.is_running();
         let has_maven = self.build.has_maven();
@@ -559,10 +557,8 @@ impl CodeWorkbenchView {
                                 .child(icon(IconName::ArrowDownLeft, 14.0).text_color(
                                     if git_busy {
                                         c(TEXT_MUTED)
-                                    } else if active_behind > 0 {
-                                        c(ACCENT_BLUE)
                                     } else {
-                                        c(TEXT_SECONDARY)
+                                        c(ACCENT_BLUE)
                                     },
                                 )),
                         )
@@ -587,10 +583,8 @@ impl CodeWorkbenchView {
                                 .child(icon(IconName::ArrowUpRight, 14.0).text_color(
                                     if git_busy {
                                         c(TEXT_MUTED)
-                                    } else if active_ahead > 0 {
-                                        c(ACCENT_GREEN)
                                     } else {
-                                        c(TEXT_SECONDARY)
+                                        c(ACCENT_GREEN)
                                     },
                                 )),
                         )
