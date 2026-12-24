@@ -595,14 +595,61 @@ impl AioApp {
                     )
                 }),
             )
-            .child(self.render_quota_pill_group(
-                slot,
-                cur_kind,
-                cur_project.as_deref(),
-                active_model,
-                prefix,
-                cx,
-            ))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when_some(snap.generation_speed.tokens_per_sec, |row, tps| {
+                        let is_live = matches!(
+                            snap.record.status,
+                            SessionStatus::Running | SessionStatus::WaitingPermission
+                        );
+                        let speed_tip = if snap.generation_speed.exact {
+                            "本轮实际 Token 生成速度（含思考与输出，不含工具执行耗时）"
+                        } else {
+                            "实时流式估算速度（本轮结束后按实际 Token 校准）"
+                        };
+                        row.child(
+                            crate::ui::ghost_pill_trigger(
+                                SharedString::from(format!("{prefix}-telemetry-speed")),
+                                false,
+                            )
+                            .h(px(24.0))
+                            .px_2()
+                            .gap_1()
+                            .tooltip(tip(speed_tip))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_usage_modal_for(slot, cx);
+                            }))
+                            .child(icon(IconName::Zap, 12.0).text_color(c(if is_live {
+                                ACCENT_BLUE
+                            } else {
+                                TEXT_MUTED
+                            })))
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_color(c(if is_live {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }))
+                                    .whitespace_nowrap()
+                                    .child(crate::theme::format_tok_per_sec(tps)),
+                            ),
+                        )
+                    })
+                    .child(self.render_quota_pill_group(
+                        slot,
+                        cur_kind,
+                        cur_project.as_deref(),
+                        active_model,
+                        prefix,
+                        cx,
+                    )),
+            )
     }
 
     /// Reusable concise account-quota pill + refresh button backed by the unified

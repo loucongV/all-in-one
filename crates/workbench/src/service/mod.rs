@@ -24,7 +24,7 @@ use base64::Engine;
 use tokio::sync::broadcast;
 
 use crate::models::{
-    NoticeLevel, ProjectRecord, QueuedPrompt, SessionRecord, SessionStatus,
+    GenerationSpeed, NoticeLevel, ProjectRecord, QueuedPrompt, SessionRecord, SessionStatus,
     SessionViewSnapshot, TimelineItem, UiPrefs, WorkbenchEvent, apply_agent_event,
 };
 use crate::repo::WorkbenchRepo;
@@ -164,6 +164,7 @@ impl WorkbenchService {
                     pending_permissions: Vec::new(),
                     queued_prompts: Vec::new(),
                     connected: false,
+                    generation_speed: GenerationSpeed::default(),
                 },
             );
         }
@@ -713,6 +714,7 @@ impl WorkbenchService {
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
+                generation_speed: GenerationSpeed::default(),
             },
         );
         self.persisted_timeline_revisions
@@ -805,6 +807,7 @@ impl WorkbenchService {
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
+                generation_speed: GenerationSpeed::default(),
             },
         );
         drop(sessions);
@@ -994,12 +997,20 @@ impl WorkbenchService {
                 {
                     auto_approve = Some((live_client, request.request_id.clone(), allow_id));
                 } else {
-                    this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
+                    let now = std::time::Instant::now();
+                    this.mutate_session(&sid, |snapshot| {
+                        apply_agent_event(snapshot, &event);
+                        snapshot.generation_speed.observe_live_event(&event, now);
+                    });
                 }
                 if let Some((live_client, req_id, allow_id)) = auto_approve {
                     if let Err(err) = live_client.respond_permission(req_id, &allow_id) {
                         tracing::warn!(%err, session_id = %sid, "failed to auto-approve permission in full-access mode");
-                        this.mutate_session(&sid, |snapshot| apply_agent_event(snapshot, &event));
+                        let now = std::time::Instant::now();
+                        this.mutate_session(&sid, |snapshot| {
+                            apply_agent_event(snapshot, &event);
+                            snapshot.generation_speed.observe_live_event(&event, now);
+                        });
                         this.schedule_persist_session(&sid);
                     }
                     continue;

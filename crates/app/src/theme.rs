@@ -854,6 +854,14 @@ pub fn format_pct_int(fraction: f64) -> String {
     format!("{}%", (fraction.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 
+pub fn format_tok_per_sec(tps: f64) -> String {
+    if tps >= 100.0 {
+        format!("{} tok/s", tps.round() as u64)
+    } else {
+        format!("{tps:.1} tok/s")
+    }
+}
+
 pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
     use gpui::{Image, ImageFormat};
     use std::sync::{Arc, LazyLock};

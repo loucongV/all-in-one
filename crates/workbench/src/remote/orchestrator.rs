@@ -614,6 +614,7 @@ mod tests {
             pending_permissions: Vec::new(),
             queued_prompts: Vec::new(),
             connected: false,
+            generation_speed: crate::models::GenerationSpeed::default(),
         };
 
         let cached = CachedSessionSummary {

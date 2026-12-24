@@ -37,19 +37,20 @@ impl AioApp {
         let poll_mins = (quota_state.poll_interval_secs / 60).max(1);
         let refresh_project = project_id.clone();
 
-        let (ctx_used, ctx_size, in_tok, out_tok, thought_tok, cached_tok, sess_title) = match &snap
-        {
-            Some(s) => (
-                s.record.context_used,
-                s.record.context_size,
-                s.record.total_input_tokens,
-                s.record.total_output_tokens,
-                s.record.total_thought_tokens,
-                s.record.total_cached_tokens,
-                Some(s.record.title.clone()),
-            ),
-            None => (0, 0, 0, 0, 0, 0, None),
-        };
+        let (ctx_used, ctx_size, in_tok, out_tok, thought_tok, cached_tok, gen_tps, sess_title) =
+            match &snap {
+                Some(s) => (
+                    s.record.context_used,
+                    s.record.context_size,
+                    s.record.total_input_tokens,
+                    s.record.total_output_tokens,
+                    s.record.total_thought_tokens,
+                    s.record.total_cached_tokens,
+                    s.generation_speed.tokens_per_sec,
+                    Some(s.record.title.clone()),
+                ),
+                None => (0, 0, 0, 0, 0, 0, None, None),
+            };
         let ctx_ratio = if ctx_size > 0 {
             (ctx_used as f64 / ctx_size as f64).clamp(0.0, 1.0)
         } else {
@@ -264,6 +265,13 @@ impl AioApp {
                                                 "缓存命中",
                                                 format_tokens(cached_tok),
                                                 true,
+                                            ))
+                                            .child(metric_row(
+                                                "生成速度",
+                                                gen_tps
+                                                    .map(crate::theme::format_tok_per_sec)
+                                                    .unwrap_or_else(|| "--".to_owned()),
+                                                gen_tps.is_some(),
                                             )),
                                     ),
                             ),
@@ -699,7 +707,7 @@ fn context_grid_cell_counts(ratio: f64) -> (usize, bool, usize) {
     (full, partial, free)
 }
 
-/// Compact 10×10 (`100` true `9×9px` squares, `3px` gap = `117×117px`) Claude Code-style
+/// Compact 10×10 (`100` true `12×12px` squares, `3px` gap = `147×147px`) Claude Code-style
 /// Context Matrix tile.
 fn render_context_square_grid(
     ratio: f64,
@@ -723,23 +731,23 @@ fn render_context_square_grid(
                     let cell_ix = row_start + col_ix;
                     if cell_ix < full {
                         div()
-                            .w(px(9.0))
-                            .h(px(9.0))
-                            .rounded(px(2.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded(px(2.5))
                             .bg(c(fill_tok))
                     } else if has_partial && cell_ix == full {
                         div()
-                            .w(px(9.0))
-                            .h(px(9.0))
-                            .rounded(px(2.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded(px(2.5))
                             .bg(c(partial_bg_tok))
                             .border_1()
                             .border_color(c(partial_border_tok))
                     } else {
                         div()
-                            .w(px(9.0))
-                            .h(px(9.0))
-                            .rounded(px(2.0))
+                            .w(px(12.0))
+                            .h(px(12.0))
+                            .rounded(px(2.5))
                             .bg(c(empty_bg_tok))
                     }
                 }))

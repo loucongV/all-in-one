@@ -502,6 +502,7 @@ impl WorkbenchService {
                 pending_permissions: Vec::new(),
                 queued_prompts: Vec::new(),
                 connected: false,
+                generation_speed: crate::models::GenerationSpeed::default(),
             },
         );
         self.persisted_timeline_revisions

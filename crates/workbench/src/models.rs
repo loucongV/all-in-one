@@ -191,6 +191,107 @@ pub struct QueuedPrompt {
     pub image_paths: Vec<String>,
 }
 
+/// Real-time and per-turn token generation throughput (`tok/s`) tracker.
+///
+/// Measures active decode bursts only (pauses during tool executions and permission waits so
+/// long shell commands do not artificially drag down generation speed). Streams an immediate
+/// BPE-calibrated estimate while deltas arrive, then calibrates to exact provider-reported
+/// `output_tokens + thought_tokens` when `TurnFinished` lands.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GenerationSpeed {
+    /// Most recent measured throughput (`tokens / sec`), retained across idle state until the
+    /// next turn begins streaming.
+    pub tokens_per_sec: Option<f64>,
+    /// True when calibrated from exact provider `TurnUsage`; false while live-estimating deltas.
+    pub exact: bool,
+    turn_active: bool,
+    est_tokens: f64,
+    active_gen_secs: f64,
+    burst_started_at: Option<std::time::Instant>,
+    last_delta_at: Option<std::time::Instant>,
+}
+
+impl GenerationSpeed {
+    fn pause_burst(&mut self) {
+        if let (Some(start), Some(end)) = (self.burst_started_at.take(), self.last_delta_at.take()) {
+            let dt = end.saturating_duration_since(start).as_secs_f64();
+            self.active_gen_secs += dt;
+        }
+    }
+
+    fn current_active_secs(&self, now: std::time::Instant) -> f64 {
+        let live = self
+            .burst_started_at
+            .map(|start| now.saturating_duration_since(start).as_secs_f64())
+            .unwrap_or(0.0);
+        self.active_gen_secs + live
+    }
+
+    /// Updates generation speed from a live (non-replayed) `AgentEvent`.
+    pub fn observe_live_event(&mut self, event: &AgentEvent, now: std::time::Instant) {
+        match event {
+            AgentEvent::MessageDelta { text, .. } | AgentEvent::ThoughtDelta { text, .. } => {
+                if text.is_empty() {
+                    return;
+                }
+                if !self.turn_active {
+                    self.turn_active = true;
+                    self.est_tokens = 0.0;
+                    self.active_gen_secs = 0.0;
+                    self.burst_started_at = None;
+                    self.last_delta_at = None;
+                }
+                if self.burst_started_at.is_none() {
+                    self.burst_started_at = Some(now);
+                }
+                self.last_delta_at = Some(now);
+                self.est_tokens += estimate_text_tokens(text);
+                let elapsed = self.current_active_secs(now);
+                if elapsed >= 0.25 && self.est_tokens >= 2.0 {
+                    self.tokens_per_sec = Some(self.est_tokens / elapsed);
+                    self.exact = false;
+                }
+            }
+            AgentEvent::ToolCall { .. } | AgentEvent::PermissionRequested { .. } => {
+                self.pause_burst();
+            }
+            AgentEvent::TurnFinished { usage, .. } => {
+                self.pause_burst();
+                if let Some(u) = usage {
+                    let generated = u.output_tokens.saturating_add(u.thought_tokens);
+                    if generated > 0 && self.active_gen_secs >= 0.1 {
+                        self.tokens_per_sec = Some(generated as f64 / self.active_gen_secs);
+                        self.exact = true;
+                    }
+                } else if self.active_gen_secs >= 0.25 && self.est_tokens >= 2.0 {
+                    self.tokens_per_sec = Some(self.est_tokens / self.active_gen_secs);
+                    self.exact = false;
+                }
+                self.turn_active = false;
+            }
+            AgentEvent::ProcessExited { .. } => {
+                self.pause_burst();
+                self.turn_active = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Estimates BPE token count for live streaming deltas (~4 ASCII chars/tok, ~1.5 CJK/non-ASCII chars/tok).
+fn estimate_text_tokens(text: &str) -> f64 {
+    let mut ascii = 0usize;
+    let mut non_ascii = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    (ascii as f64 / 4.0) + (non_ascii as f64 / 1.5)
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionViewSnapshot {
     pub record: SessionRecord,
@@ -201,6 +302,7 @@ pub struct SessionViewSnapshot {
     pub pending_permissions: Vec<PermissionRequest>,
     pub queued_prompts: Vec<QueuedPrompt>,
     pub connected: bool,
+    pub generation_speed: GenerationSpeed,
 }
 
 impl SessionViewSnapshot {
@@ -483,5 +585,92 @@ fn mark_permission_resolved(
         && snapshot.record.status == SessionStatus::WaitingPermission
     {
         snapshot.record.status = SessionStatus::Running;
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use aio_agent::{ToolCallState, TurnUsage};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn excludes_tool_wait_and_calibrates_on_turn_finished() {
+        let mut speed = GenerationSpeed::default();
+        let t0 = Instant::now();
+
+        // First streaming burst: 1.0s
+        speed.observe_live_event(
+            &AgentEvent::MessageDelta {
+                text: "a".repeat(80),
+                message_id: Some("m1".into()),
+            },
+            t0,
+        );
+        speed.observe_live_event(
+            &AgentEvent::MessageDelta {
+                text: "b".repeat(120),
+                message_id: Some("m1".into()),
+            },
+            t0 + Duration::from_secs(1),
+        );
+        assert!(speed.tokens_per_sec.is_some());
+        assert!(!speed.exact);
+
+        // Long 30s tool execution should be excluded from active decode time
+        speed.observe_live_event(
+            &AgentEvent::ToolCall {
+                tool_call: ToolCallState {
+                    tool_call_id: "tc1".into(),
+                    name: "bash".into(),
+                    title: None,
+                    kind: None,
+                    status: "running".into(),
+                    raw_input: None,
+                    raw_output: None,
+                    diff_preview: None,
+                    locations: Vec::new(),
+                },
+            },
+            t0 + Duration::from_secs(1),
+        );
+
+        // Second streaming burst after tool completes: 1.0s (total active decode = 2.0s)
+        let t_resume = t0 + Duration::from_secs(31);
+        speed.observe_live_event(
+            &AgentEvent::MessageDelta {
+                text: "c".repeat(80),
+                message_id: Some("m2".into()),
+            },
+            t_resume,
+        );
+        speed.observe_live_event(
+            &AgentEvent::MessageDelta {
+                text: "d".repeat(80),
+                message_id: Some("m2".into()),
+            },
+            t_resume + Duration::from_secs(1),
+        );
+
+        // Exact provider usage: 100 output + 40 thought = 140 tokens over 2.0s => 70.0 tok/s
+        speed.observe_live_event(
+            &AgentEvent::TurnFinished {
+                stop_reason: "end_turn".into(),
+                usage: Some(TurnUsage {
+                    input_tokens: 500,
+                    output_tokens: 100,
+                    cached_read_tokens: 0,
+                    cached_write_tokens: 0,
+                    thought_tokens: 40,
+                    total_tokens: 640,
+                }),
+                empty_reply: false,
+            },
+            t_resume + Duration::from_secs(1),
+        );
+
+        assert!(speed.exact);
+        let tps = speed.tokens_per_sec.expect("calibrated tok/s");
+        assert!((tps - 70.0).abs() < 0.01, "expected ~70 tok/s, got {tps}");
     }
 }
