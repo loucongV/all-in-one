@@ -10,26 +10,30 @@
 use aio_workbench::{VaultEntry, VaultEntryKind, VaultEnv};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, Textarea, TextareaState};
+use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::text::TextView;
 use std::collections::BTreeSet;
 
 use super::{VaultEvent, VaultView};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED,
-    ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, compact_button, compact_danger_button, compact_ghost_button,
-    compact_primary_button, field_input, fs, icon, icon_button, search_input,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED_BG,
+    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, compact_button, compact_danger_button,
+    compact_primary_button, fs, icon, icon_button, is_light_theme, search_input, text_caption,
+    text_micro, text_ui,
 };
-use crate::views::modals::modal_shadow;
+use crate::ui::{
+    form_field, ghost_pill_trigger, icon_action_trigger, segmented_item, segmented_track,
+};
 use crate::views::modals::vault_picker::VaultPickerContext;
+use crate::views::modals::{form_input, form_input_frame, form_textarea, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 fn env_badge_colors(env: VaultEnv) -> (u32, u32, u32) {
@@ -87,7 +91,7 @@ impl VaultView {
             .max_w(px(920.0))
             .h(px(580.0))
             .max_h(px(640.0))
-            .rounded_2xl()
+            .rounded(px(RADIUS_LG))
             .bg(c(BG_CANVAS))
             .border_1()
             .border_color(c(BORDER_STRONG))
@@ -117,20 +121,18 @@ impl VaultView {
                             .child(
                                 div()
                                     .size(px(28.0))
-                                    .rounded_lg()
+                                    .rounded(px(RADIUS_MD))
                                     .bg(c(BG_CARD))
                                     .border_1()
                                     .border_color(c(BORDER_SUBTLE))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(
-                                        icon(IconName::KeyRound, 13.5).text_color(c(TEXT_PRIMARY)),
-                                    ),
+                                    .child(icon(IconName::KeyRound, 14.0).text_color(c(TEXT_PRIMARY))),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(14.0))
+                                    .text_size(text_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child("常用片段与凭据"),
@@ -144,7 +146,8 @@ impl VaultView {
                                         .bg(c(BG_CARD))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
-                                        .text_size(fs(10.5))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(text_micro())
                                         .text_color(c(TEXT_MUTED))
                                         .child(total.to_string()),
                                 )
@@ -225,11 +228,14 @@ impl VaultView {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .text_size(fs(10.5))
+                            .text_size(text_caption())
                             .text_color(c(TEXT_MUTED))
-                            .child("↑↓ 选择")
-                            .child("Enter 快捷调用")
-                            .child("Esc 关闭"),
+                            .when(!self.editing, |d| {
+                                d.child("↑↓ 选择")
+                                    .child("Enter 快捷调用")
+                                    .child("Esc 关闭")
+                            })
+                            .when(self.editing, |d| d.child("Esc 返回列表")),
                     ),
             )
             .into_any_element()
@@ -1044,10 +1050,16 @@ impl VaultView {
             .into_any_element()
     }
 
-    /// Streamlined create/edit form: Title + Content textarea + Encryption tag toggle + Tags.
+    /// Streamlined create/edit form built with unified `ui.rs` + `modals` form primitives.
     fn render_modal_secret_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let is_edit = self.editing_id.is_some();
         let encrypted = self.form_encrypted;
+        let pinned = self.form_pinned;
+        let mode_hint = if encrypted {
+            "系统密钥链加密，不进入明文索引"
+        } else {
+            "明文保存，适合常用命令与片段"
+        };
 
         div()
             .flex_1()
@@ -1060,7 +1072,7 @@ impl VaultView {
             .child(
                 // Compact form header
                 div()
-                    .h(px(44.0))
+                    .h(px(46.0))
                     .px_5()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
@@ -1068,64 +1080,49 @@ impl VaultView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .child(
-                                icon_button("ve-back")
-                                    .icon(IconName::ArrowLeft)
-                                    .tooltip("返回 (Esc)")
+                                icon_action_trigger("ve-back", false)
+                                    .tooltip(crate::theme::tip("返回 (Esc)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_secret_editing(cx);
-                                    })),
+                                    }))
+                                    .child(icon(IconName::ArrowLeft, 14.0)),
                             )
                             .child(
                                 div()
-                                    .text_size(fs(13.0))
+                                    .text_size(text_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child(if is_edit { "编辑" } else { "新建" }),
+                                    .child(if is_edit { "编辑条目" } else { "新建条目" }),
                             ),
                     )
                     .child(
-                        div()
-                            .id("ve-pin-toggle")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if self.form_pinned {
-                                c(ACCENT_AMBER_BG)
-                            } else {
-                                c(BG_CARD)
+                        ghost_pill_trigger("ve-pin-toggle", pinned)
+                            .h(px(28.0))
+                            .px_2p5()
+                            .when(pinned, |d| {
+                                d.bg(c(ACCENT_AMBER_BG))
+                                    .border_1()
+                                    .border_color(c(crate::theme::ACCENT_AMBER_BORDER))
+                                    .text_color(c(ACCENT_AMBER))
                             })
-                            .border_1()
-                            .border_color(if self.form_pinned {
-                                c(crate::theme::ACCENT_AMBER_BORDER)
-                            } else {
-                                c(BORDER_SUBTLE)
-                            })
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(fs(11.0))
-                            .text_color(if self.form_pinned {
-                                c(ACCENT_AMBER)
-                            } else {
-                                c(TEXT_SECONDARY)
-                            })
+                            .text_size(text_caption())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.form_pinned = !this.form_pinned;
                                 cx.notify();
                             }))
-                            .child(icon(IconName::Pin, 11.0))
-                            .child(if self.form_pinned { "已置顶" } else { "置顶" }),
+                            .child(icon(IconName::Pin, 14.0))
+                            .child(if pinned { "已置顶" } else { "置顶" }),
                     ),
             )
             .child(
-                // Scrollable form body: Title + Content + Encryption tag toggle + Tags
+                // Scrollable form body: Title + Storage Mode + Content + Tags
                 div()
                     .id("secrets-modal-form-scroll")
                     .flex_1()
@@ -1135,158 +1132,101 @@ impl VaultView {
                     .py_4()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3p5()
                     .when_some(self.form_error.clone(), |d, err| {
                         d.child(
                             div()
                                 .px_3()
                                 .py_2()
-                                .rounded_lg()
+                                .rounded(px(RADIUS_MD))
                                 .bg(c(ACCENT_RED_BG))
                                 .border_1()
-                                .border_color(c(ACCENT_RED))
-                                .text_xs()
-                                .text_color(c(crate::theme::ACCENT_RED_TEXT))
+                                .border_color(c(ACCENT_RED_BORDER))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(text_caption())
+                                .text_color(c(ACCENT_RED_TEXT))
+                                .child(icon(IconName::TriangleAlert, 14.0).flex_shrink_0())
                                 .child(err),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(section_heading("标题"))
-                            .child(field_input(&self.title_input)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(section_heading("内容"))
-                            .child(editorial_textarea(&self.body_input, true)),
-                    )
-                    .child(
-                        // Inline encryption tag toggle + quiet helper text
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2p5()
+                    .child(form_field(
+                        "标题",
+                        None,
+                        form_input(&self.title_input, false),
+                    ))
+                    .child(form_field(
+                        "保管方式",
+                        Some(mode_hint),
+                        segmented_track()
+                            .w(px(236.0))
                             .child(
-                                div()
-                                    .id("ve-encrypt-toggle")
-                                    .px_2p5()
-                                    .py(px(4.0))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .bg(if encrypted {
-                                        c(ACCENT_AMBER_BG)
-                                    } else {
-                                        c(BG_CARD)
-                                    })
-                                    .border_1()
-                                    .border_color(if encrypted {
-                                        c(crate::theme::ACCENT_AMBER_BORDER)
-                                    } else {
-                                        c(BORDER_SUBTLE)
-                                    })
-                                    .hover(|s| {
-                                        if encrypted {
-                                            s.border_color(c(ACCENT_AMBER))
-                                        } else {
-                                            s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
-                                        }
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
+                                segmented_item("ve-mode-plain", !encrypted)
+                                    .flex_1()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form_encrypted = !this.form_encrypted;
-                                        cx.notify();
+                                        if this.form_encrypted {
+                                            this.form_encrypted = false;
+                                            cx.notify();
+                                        }
                                     }))
-                                    .child(icon(IconName::Lock, 11.5).text_color(if encrypted {
-                                        c(ACCENT_AMBER)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(fs(11.5))
-                                            .font_weight(if encrypted {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if encrypted {
-                                                c(ACCENT_AMBER)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .child("加密保管"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .py(px(0.5))
-                                            .rounded_full()
-                                            .bg(if encrypted {
-                                                c(crate::theme::ACCENT_AMBER_BORDER)
-                                            } else {
-                                                c(BG_PANEL)
-                                            })
-                                            .text_size(fs(9.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if encrypted {
-                                                c(ACCENT_AMBER)
-                                            } else {
-                                                c(TEXT_MUTED)
-                                            })
-                                            .child(if encrypted { "开" } else { "关" }),
-                                    ),
+                                    .child(icon(IconName::Terminal, 12.0))
+                                    .child("明文片段"),
                             )
                             .child(
-                                div()
-                                    .text_size(fs(11.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(if encrypted {
-                                        "由系统密钥链加密保管，不进入明文索引"
-                                    } else {
-                                        "明文保存，适合常用命令与文本片段"
-                                    }),
+                                segmented_item("ve-mode-secret", encrypted)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.form_encrypted {
+                                            this.form_encrypted = true;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        icon(IconName::Lock, 12.0).when(encrypted, |i| {
+                                            i.text_color(c(ACCENT_AMBER))
+                                        }),
+                                    )
+                                    .child("加密保管"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(section_heading("标签"))
-                            .child(self.render_form_tag_editor(cx)),
-                    ),
+                    ))
+                    .child(form_field(
+                        "内容",
+                        Some(if encrypted {
+                            "加密存储"
+                        } else {
+                            "支持多行命令或文本"
+                        }),
+                        form_textarea(&self.body_input, 124.0, true, false),
+                    ))
+                    .child(form_field(
+                        "标签",
+                        Some("回车添加"),
+                        self.render_form_tag_editor(cx),
+                    )),
             )
             .child(
-                // Sticky form footer
+                // Clean form action bar (BG_CANVAS avoids stacking two BG_CHROME bars)
                 div()
                     .px_5()
                     .py_3()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .bg(c(BG_CHROME))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap_2()
                     .child(
-                        compact_ghost_button("ve-cancel")
+                        action_button("ve-cancel")
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel_secret_editing(cx);
                             })),
                     )
                     .child(
-                        compact_primary_button("ve-save")
+                        action_button("ve-save")
+                            .primary()
                             .label(if is_edit { "保存修改" } else { "保存" })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_form(window, cx);
@@ -1311,6 +1251,7 @@ impl VaultView {
             .collect();
         let view = cx.entity().downgrade();
         let input = self.tags_input.clone();
+        let light = is_light_theme();
 
         let tags_row = div()
             .flex_1()
@@ -1324,14 +1265,20 @@ impl VaultView {
                 Button::new(("remove-vault-tag", i))
                     .xsmall()
                     .ghost()
+                    .rounded(px(RADIUS_SM))
                     .bg(c(BG_ACTIVE))
-                    .text_color(c(TEXT_PRIMARY))
-                    .rounded(px(5.))
-                    .px_1p5()
-                    .h(px(22.))
-                    .text_xs()
-                    .child(tag.clone())
-                    .child(icon(IconName::X, 10.).text_color(c(TEXT_MUTED)))
+                    .when(light, |b| b.border_1().border_color(c(BORDER_SUBTLE)))
+                    .tooltip(format!("移除标签「{tag}」"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(text_caption())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(div().max_w(px(160.0)).truncate().child(tag.clone()))
+                            .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.form_tags.retain(|t| t != &tag);
                         cx.notify();
@@ -1340,25 +1287,20 @@ impl VaultView {
             .child(
                 div().flex_1().min_w(px(88.)).child(
                     Input::new(&self.tags_input)
-                        .small()
-                        .appearance(false)
-                        .bordered(false),
+                        .h(px(26.0))
+                        .px_0()
+                        .text_size(text_ui())
+                        .appearance(false),
                 ),
             );
 
         let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
         let probe_slot = std::rc::Rc::clone(&measured);
-        div()
+        form_input_frame(false)
             .relative()
-            .w_full()
-            .min_h(px(32.))
-            .py_0p5()
-            .rounded(px(6.))
-            .bg(c(BG_INPUT))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
+            .min_h(px(34.))
+            .py_1()
+            .gap_1()
             .when(!self.form_tags.is_empty(), |d| d.pl_1p5())
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -1404,23 +1346,11 @@ impl VaultView {
 
 fn section_heading(title: &'static str) -> AnyElement {
     div()
-        .text_size(fs(11.5))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(text_caption())
+        .font_weight(FontWeight::NORMAL)
         .text_color(c(TEXT_SECONDARY))
         .child(title)
         .into_any_element()
-}
-
-fn editorial_textarea(state: &Entity<TextareaState>, mono: bool) -> Textarea {
-    let mut ta = Textarea::new(state)
-        .bg(c(BG_INPUT))
-        .border_color(c(BORDER_SUBTLE))
-        .rounded(px(6.0))
-        .text_size(fs(12.5));
-    if mono {
-        ta = ta.font_family("JetBrains Mono");
-    }
-    ta
 }
 
 fn entry_subtitle(entry: &VaultEntry) -> String {

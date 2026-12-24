@@ -10,7 +10,7 @@ use gpui::{
     ScrollHandle, Stateful, StatefulInteractiveElement, Styled, div, hsla,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
@@ -180,6 +180,34 @@ pub(in crate::views) fn form_input(state: &Entity<InputState>, has_error: bool) 
                         .px_0()
                         .text_size(crate::theme::text_ui())
                         .appearance(false),
+                ),
+        )
+}
+
+pub(in crate::views) fn form_textarea(
+    state: &Entity<TextareaState>,
+    height_px: f32,
+    mono: bool,
+    has_error: bool,
+) -> impl IntoElement {
+    form_input_frame(has_error)
+        .h(px(height_px))
+        .py_2()
+        .items_start()
+        .overflow_hidden()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(
+                    Textarea::new(state)
+                        .h(gpui::relative(1.0))
+                        .w_full()
+                        .text_size(crate::theme::text_ui())
+                        .when(mono, |t| t.font_family("JetBrains Mono"))
+                        .appearance(false)
+                        .bordered(false),
                 ),
         )
 }

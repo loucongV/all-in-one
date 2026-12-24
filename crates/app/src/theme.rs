@@ -652,18 +652,6 @@ pub fn search_input(state: &Entity<InputState>) -> Input {
         .prefix(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
 }
 
-/// Unified form text input (`34px` height, recessed `BG_INPUT` fill + hairline border).
-pub fn field_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
-        .small()
-        .h(px(34.))
-        .px_3()
-        .rounded(px(RADIUS_MD))
-        .bg(c(BG_INPUT))
-        .border_color(c(BORDER_SUBTLE))
-        .text_size(text_ui())
-}
-
 // Concentric Border-Radius Scale (Single Source of Truth — zero ad-hoc 2px sharp corners)
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
