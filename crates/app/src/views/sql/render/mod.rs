@@ -25,7 +25,7 @@ use crate::theme::{
     SYN_KEYWORD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
     matched_dropdown_menu, tip,
 };
-use crate::views::workspace_sidebar::SidebarFrame;
+use crate::views::workspace_sidebar::SidebarLayout;
 use results::ConsoleResultContext;
 
 /// Shared height for the secondary toolbar row (left filter bar, right SQL Console toolbar,
@@ -35,11 +35,10 @@ pub(super) const SQL_TOOLBAR_HEIGHT: f32 = 36.0;
 impl SqlWorkbenchView {
     pub fn render_workbench(
         &mut self,
-        sidebar: Option<SidebarFrame>,
+        sidebar: Option<SidebarLayout>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sidebar_closed = sidebar.is_none();
         div()
             .relative()
             .flex_1()
@@ -72,12 +71,11 @@ impl SqlWorkbenchView {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .when_some(sidebar, |d, frame| {
-                        d.child(frame.wrap(self.render_database_tree(cx)))
+                    .when_some(sidebar, |d, layout| {
+                        d.child(self.render_database_tree(layout, cx))
                     })
                     .child(
                         crate::ui::island_surface()
-                            .when(sidebar_closed, |d| d.ml_2())
                             .flex_row()
                             .child(self.render_main_stage(window, cx))
                             .when_some(self.history_drawer.as_ref(), |d, drawer| {

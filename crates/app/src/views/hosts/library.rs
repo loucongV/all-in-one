@@ -68,16 +68,12 @@ impl HostsView {
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+    fn sidebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = layout
+            .panel()
             .id("host-library")
-            .py_3()
+            .py_4()
             .px_2()
-            .flex()
-            .flex_col()
             .overflow_y_scroll();
         for (heading, filters) in self.filters() {
             panel = panel.child(
@@ -295,14 +291,13 @@ impl HostsView {
         &self,
         hosts: &[&Host],
         width: f32,
-        sidebar: Option<SidebarFrame>,
+        sidebar: Option<SidebarLayout>,
         inspector: InspectorLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let recent = self.category == Category::Recent;
         let selected = hosts.iter().copied().find(|h| Some(h.id) == self.selected);
-        let sidebar_closed = sidebar.is_none();
-        let stage_width = width - sidebar.as_ref().map_or(0., |s| s.layout.width);
+        let stage_width = width - sidebar.map_or(0., |s| s.width);
         let available = stage_width - selected.map_or(0., |_| inspector.occupied_width());
         let layout = RowLayout::for_width(available);
         let compact = layout != RowLayout::Wide;
@@ -451,10 +446,9 @@ impl HostsView {
             .flex_1()
             .min_h_0()
             .gap_0()
-            .when_some(sidebar, |d, frame| d.child(frame.wrap(self.sidebar(cx))))
+            .when_some(sidebar, |d, layout| d.child(self.sidebar(layout, cx)))
             .child(
                 crate::ui::island_surface()
-                    .when(sidebar_closed, |d| d.ml_2())
                     .flex_row()
                     .child(body)
                     .when_some(selected, |d, host| {

@@ -41,7 +41,7 @@ use gpui_component::{window_corner_radii, window_paddings};
 use crate::theme::{
     ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, CODE_AGENT_SPLIT_MIN_WIDTH,
     CODE_AGENT_SPLIT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName,
-    SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
+    RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::agent_stage::PendingContextRef;
 use crate::views::code::{
@@ -2594,7 +2594,7 @@ impl Render for AioApp {
                 let left_pad = f32::from(paddings.left);
                 let right_pad = f32::from(paddings.right);
                 let win_w = f32::from(window.viewport_size().width);
-                let full_workspace_width = win_w - left_pad - right_pad;
+                let full_workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
                 let bot_dock_reserved = if this.bot_dock_open {
                     let (b_min, b_max) =
                         crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
@@ -2612,7 +2612,7 @@ impl Render for AioApp {
                             .clamp(162., (height - 290.).max(162.));
                     }
                     ResizeTarget::Sidebar => {
-                        this.sidebars.width = (mx - left_pad)
+                        this.sidebars.width = (mx - left_pad - RAIL_WIDTH)
                             .round()
                             .clamp(SIDEBAR_MIN_WIDTH, Sidebars::max_width(workspace_width));
                     }
@@ -2689,7 +2689,7 @@ impl Render for AioApp {
                         let paddings = window_paddings(window);
                         let full_workspace_width = f32::from(
                             window.viewport_size().width - paddings.left - paddings.right,
-                        );
+                        ) - RAIL_WIDTH;
                         let (bot_min, bot_max) =
                             crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
                         let bot_dock_w = self.bot_dock_width.clamp(bot_min, bot_max);
@@ -2730,13 +2730,6 @@ impl Render for AioApp {
                         let show_right_btn =
                             self.inspector_seam_hovered && self.resizing.is_none();
 
-                        let sidebar_closed = sidebar.is_none();
-                        let framed_sidebar = if self.domain != DomainTab::Agent {
-                            sidebar.map(|layout| self.sidebar_frame(layout, cx))
-                        } else {
-                            None
-                        };
-
                         div()
                             .flex_1()
                             .min_h_0()
@@ -2751,6 +2744,7 @@ impl Render for AioApp {
                                     .h_full()
                                     .overflow_hidden()
                                     .flex()
+                                    .child(self.render_activity_rail(cx))
                             .child(
                                 div()
                                     .flex_1()
@@ -2771,7 +2765,6 @@ impl Render for AioApp {
                                             })
                                             .child(
                                                 crate::ui::island_surface()
-                                                    .when(sidebar_closed, |d| d.ml_2())
                                                     .flex_row()
                                                     .child(self.agent_with_terminal(window, cx))
                                                     .when(self.inspector_open, |d| {
@@ -2799,7 +2792,7 @@ impl Render for AioApp {
                                             });
                                             self.code.update(cx, |view, cx| {
                                                 view.render_workbench(
-                                                    framed_sidebar,
+                                                    sidebar,
                                                     CodeAgentSplitProps {
                                                         is_open: agent_split_open,
                                                         is_running: agent_running,
@@ -2812,24 +2805,15 @@ impl Render for AioApp {
                                                 .into_any_element()
                                             })
                                         }
-                                        DomainTab::Terminal => div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h_full()
-                                            .pb_2()
-                                            .flex()
-                                            .child(
-                                                crate::ui::island_surface()
-                                                    .ml_2()
-                                                    .child(self.terminal.clone()),
-                                            )
+                                        DomainTab::Terminal => crate::ui::island_surface()
+                                            .child(self.terminal.clone())
                                             .into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
-                                            view.render_library(framed_sidebar, inspector, workspace_width, window, cx)
+                                            view.render_library(sidebar, inspector, workspace_width, window, cx)
                                                 .into_any_element()
                                         }),
                                         DomainTab::Sql => self.sql.update(cx, |view, cx| {
-                                            view.render_workbench(framed_sidebar, window, cx)
+                                            view.render_workbench(sidebar, window, cx)
                                                 .into_any_element()
                                         }),
                                         DomainTab::Vault => {
@@ -2839,7 +2823,7 @@ impl Render for AioApp {
                                             });
                                             self.vault.update(cx, |view, cx| {
                                                 view.render_workspace(
-                                                    framed_sidebar,
+                                                    sidebar,
                                                     ai_split_pane,
                                                     window,
                                                     cx,
@@ -2853,7 +2837,7 @@ impl Render for AioApp {
                                             .h_full()
                                             .pb_2()
                                             .flex()
-                                            .child(self.render_settings_view(framed_sidebar, cx))
+                                            .child(self.render_settings_view(sidebar, cx))
                                             .into_any_element(),
                                     }),
                             )

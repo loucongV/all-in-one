@@ -27,18 +27,17 @@ use crate::ui::{menu_divider, menu_item_row, menu_label, menu_panel};
 use crate::views::markdown_editor::{
     MarkdownEditorMode, render_markdown_code_canvas, render_markdown_mode_switcher,
 };
-use crate::views::workspace_sidebar::SidebarFrame;
+use crate::views::workspace_sidebar::SidebarLayout;
 
 impl VaultView {
     pub(super) fn render_wiki_workspace(
         &mut self,
-        sidebar: Option<SidebarFrame>,
+        sidebar: Option<SidebarLayout>,
         ai_split_pane: Option<AnyElement>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ai_open = ai_split_pane.is_some();
-        let sidebar_closed = sidebar.is_none();
 
         div()
             .id("wiki-workspace")
@@ -46,7 +45,6 @@ impl VaultView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .pb_2()
             .bg(c(BG_CHROME))
             .flex()
             .overflow_hidden()
@@ -66,12 +64,11 @@ impl VaultView {
                     }
                 }
             }))
-            .when_some(sidebar, |row, frame| {
-                row.child(frame.wrap(self.render_wiki_left_sidebar(cx)))
+            .when_some(sidebar, |row, layout| {
+                row.child(self.render_wiki_left_sidebar(layout, cx))
             })
             .child(
                 crate::ui::island_surface()
-                    .when(sidebar_closed, |d| d.ml_2())
                     .flex_row()
                     .child(self.render_wiki_center_stage(ai_open, cx))
                     .when_some(ai_split_pane, |row, pane| row.child(pane)),
@@ -79,7 +76,11 @@ impl VaultView {
             .into_any_element()
     }
 
-    fn render_wiki_left_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_wiki_left_sidebar(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let query = self.wiki_search_input.read(cx).value().trim().to_owned();
         let raw_docs: Vec<&WikiDocumentSummary> = self
             .wiki_docs
@@ -109,13 +110,9 @@ impl VaultView {
         let is_custom_root = self.wiki_root_is_custom();
         let weak_vault = cx.entity().downgrade();
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
+        layout
+            .panel()
             .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(
                 // Full-text FTS5 search input + subtle refresh icon
                 div()

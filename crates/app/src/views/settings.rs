@@ -19,7 +19,7 @@ use gpui_component::{
 };
 
 use super::modals::form_input;
-use super::workspace_sidebar::SidebarFrame;
+use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::*;
 use cli_picker::CliPicker;
@@ -301,7 +301,11 @@ impl AioApp {
         )
     }
 
-    fn settings_navigation(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn settings_navigation(
+        &self,
+        layout: SidebarLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let nav_item = |id: &'static str,
                         sym: IconName,
                         label: &'static str,
@@ -348,14 +352,24 @@ impl AioApp {
                 }))
         };
 
-        div()
+        layout
+            .panel()
             .id("settings-navigation")
-            .flex_1()
-            .min_h_0()
-            .w_full()
             .overflow_hidden()
             .flex()
             .flex_col()
+            .child(
+                div()
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_3()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .text_size(crate::theme::text_ui())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child("设置"),
+            )
             .child(
                 div()
                     .id("settings-nav-list")
@@ -419,7 +433,7 @@ impl AioApp {
 
     pub fn render_settings_view(
         &self,
-        sidebar: Option<SidebarFrame>,
+        sidebar: Option<SidebarLayout>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let settings = self.service.agent_settings();
@@ -1011,13 +1025,11 @@ impl AioApp {
             .flex()
             .text_xs()
             .text_color(c(TEXT_PRIMARY))
-            .when_some(sidebar, |d, frame| {
-                d.child(frame.wrap(self.settings_navigation(cx)))
+            .when_some(sidebar, |d, layout| {
+                d.child(self.settings_navigation(layout, cx))
             })
             .child(
-                crate::ui::island_surface()
-                    .when(!self.sidebars.settings_open, |d| d.ml_2())
-                    .child(
+                crate::ui::island_surface().child(
                     div()
                         .id(SharedString::from(format!(
                             "settings-scroll-{:?}-{}",
