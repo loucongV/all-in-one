@@ -11,7 +11,7 @@ use crate::theme::{
     ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, BG_ACTIVE,
     BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
     RADIUS_LG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, format_pct,
-    format_pct_int, format_tokens, icon, is_light_theme, text_caption, text_micro, text_ui,
+    format_pct_int, format_tokens, icon, is_light_theme, text_caption, text_ui,
 };
 use crate::views::agent_stage::TimelineSlot;
 use crate::views::agent_stage::composer::format_quota_time;
@@ -100,25 +100,24 @@ impl AioApp {
             format!("暂无可用配额 · 每 {poll_mins} 分钟自动轮询")
         };
 
-        let stat_pair = |label: &'static str, value: String| {
+        let metric_row = |label: &'static str, value: String, strong: bool| {
             div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(text_caption())
-                        .text_color(c(TEXT_MUTED))
-                        .child(label),
-                )
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .text_size(text_caption())
+                .child(div().text_color(c(TEXT_MUTED)).child(label))
                 .child(
                     div()
                         .font_family("JetBrains Mono")
-                        .text_size(text_ui())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(c(TEXT_PRIMARY))
+                        .font_weight(if strong {
+                            gpui::FontWeight::SEMIBOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .text_color(c(if strong { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                         .child(value),
                 )
         };
@@ -146,9 +145,9 @@ impl AioApp {
                     .p_5()
                     .flex()
                     .flex_col()
-                    .gap_5()
+                    .gap_4()
                     .child(
-                        // Section 1: Compact 10×10 true-square Context Matrix (left) + clean telemetry (right)
+                        // Section 1: 10×10 true-square Context Matrix (117×117px) + height-matched key-value list
                         div()
                             .p_4()
                             .rounded(px(RADIUS_LG))
@@ -156,39 +155,31 @@ impl AioApp {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
-                            .items_center()
+                            .items_stretch()
                             .gap_5()
                             .child(
-                                // Left: compact 10×10 miniature true-square grid (107×107px, 1 cell = 1%)
                                 div()
+                                    .id("usage-context-matrix")
                                     .flex_shrink_0()
                                     .flex()
-                                    .flex_col()
                                     .items_center()
-                                    .gap_2()
+                                    .tooltip(crate::theme::tip("100 格上下文占用矩阵（每格 = 1%）"))
                                     .child(render_context_square_grid(
                                         ctx_ratio,
                                         ctx_fill_tok,
                                         ctx_partial_bg_tok,
                                         ctx_partial_border_tok,
                                         empty_cell_bg,
-                                    ))
-                                    .child(
-                                        div()
-                                            .font_family("JetBrains Mono")
-                                            .text_size(text_micro())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("100 格 · 每格 1%"),
-                                    ),
+                                    )),
                             )
                             .child(
-                                // Right: Hero context percentage + calm 2×2 cumulative token stats
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap_3()
+                                    .justify_between()
+                                    .gap_2()
                                     .child(
                                         div()
                                             .flex()
@@ -204,84 +195,76 @@ impl AioApp {
                                             )
                                             .child(
                                                 div()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_size(crate::theme::text_title())
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(c(if ctx_ratio > 0.65 {
-                                                        ctx_fill_tok
-                                                    } else {
-                                                        TEXT_PRIMARY
-                                                    }))
-                                                    .child(format_pct(ctx_ratio)),
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .gap_2()
+                                                    .child(
+                                                        div()
+                                                            .font_family("JetBrains Mono")
+                                                            .text_size(text_caption())
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child(format!(
+                                                                "{} / {}",
+                                                                format_tokens(ctx_used),
+                                                                if ctx_size > 0 {
+                                                                    format_tokens(ctx_size)
+                                                                } else {
+                                                                    "1.00M".to_string()
+                                                                }
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .font_family("JetBrains Mono")
+                                                            .text_size(crate::theme::text_subtitle())
+                                                            .font_weight(
+                                                                gpui::FontWeight::SEMIBOLD,
+                                                            )
+                                                            .text_color(c(if ctx_ratio > 0.65 {
+                                                                ctx_fill_tok
+                                                            } else {
+                                                                TEXT_PRIMARY
+                                                            }))
+                                                            .child(format_pct(ctx_ratio)),
+                                                    ),
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .text_size(text_caption())
-                                            .child(
-                                                div()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .child(format!(
-                                                        "{} / {}",
-                                                        format_tokens(ctx_used),
-                                                        if ctx_size > 0 {
-                                                            format_tokens(ctx_size)
-                                                        } else {
-                                                            "1.00M".to_string()
-                                                        }
-                                                    )),
-                                            )
-                                            .when(ctx_size > 0, |row| {
-                                                row.child(
-                                                    div()
-                                                        .font_family("JetBrains Mono")
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(format!(
-                                                            "剩余 {} ({})",
-                                                            format_tokens(ctx_free),
-                                                            format_pct(ctx_free_ratio)
-                                                        )),
-                                                )
-                                            }),
                                     )
                                     .child(div().w_full().h_px().bg(c(BORDER_SUBTLE)))
                                     .child(
                                         div()
                                             .flex()
                                             .flex_col()
-                                            .gap_2p5()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_4()
-                                                    .child(stat_pair(
-                                                        "输入 Token",
-                                                        format_tokens(in_tok),
-                                                    ))
-                                                    .child(stat_pair(
-                                                        "输出 Token",
-                                                        format_tokens(out_tok),
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_4()
-                                                    .child(stat_pair(
-                                                        "思考 Token",
-                                                        format_tokens(thought_tok),
-                                                    ))
-                                                    .child(stat_pair(
-                                                        "缓存命中",
-                                                        format_tokens(cached_tok),
-                                                    )),
-                                            ),
+                                            .gap_1()
+                                            .when(ctx_size > 0, |col| {
+                                                col.child(metric_row(
+                                                    "剩余空间",
+                                                    format!(
+                                                        "{} ({})",
+                                                        format_tokens(ctx_free),
+                                                        format_pct(ctx_free_ratio)
+                                                    ),
+                                                    false,
+                                                ))
+                                            })
+                                            .child(metric_row(
+                                                "输入 / 输出",
+                                                format!(
+                                                    "{} / {}",
+                                                    format_tokens(in_tok),
+                                                    format_tokens(out_tok)
+                                                ),
+                                                true,
+                                            ))
+                                            .child(metric_row(
+                                                "思考 Token",
+                                                format_tokens(thought_tok),
+                                                false,
+                                            ))
+                                            .child(metric_row(
+                                                "缓存命中",
+                                                format_tokens(cached_tok),
+                                                true,
+                                            )),
                                     ),
                             ),
                     )
