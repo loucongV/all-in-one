@@ -4,6 +4,10 @@ use super::controls::{menu_item, tool};
 use super::*;
 use aio_terminal::{Color, CursorShape, Flags, Frame, NamedColor, Size};
 
+const SURFACE_PAD_LEFT: f32 = 22.0;
+const SURFACE_PAD_RIGHT: f32 = 10.0;
+const SURFACE_PAD_Y: f32 = 8.0;
+
 #[derive(Clone, Copy)]
 pub(super) struct Geometry {
     pub bounds: Bounds<Pixels>,
@@ -17,6 +21,58 @@ impl Geometry {
         let y = f32::from(position.y - self.bounds.top()) / self.height;
         (x as usize, y as usize, x.fract() > 0.5)
     }
+
+    /// Computes `(left_px, top_px)` inside the terminal surface for the floating selection
+    /// bubble, mirroring `code::editor_chrome::selection_toolbar_position`: anchored right above
+    /// the selection when space permits, falling back just below the selection near the top edge.
+    fn selection_bubble_position(
+        &self,
+        anchor_col: usize,
+        vis_top: usize,
+        vis_bottom: usize,
+    ) -> Option<(f32, f32)> {
+        compute_selection_bubble_position(
+            anchor_col,
+            vis_top,
+            vis_bottom,
+            self.width,
+            self.height,
+            f32::from(self.bounds.size.width),
+            f32::from(self.bounds.size.height),
+        )
+    }
+}
+
+fn compute_selection_bubble_position(
+    anchor_col: usize,
+    vis_top: usize,
+    vis_bottom: usize,
+    cell_w: f32,
+    cell_h: f32,
+    grid_w: f32,
+    grid_h: f32,
+) -> Option<(f32, f32)> {
+    if grid_w <= 40.0 || grid_h <= 20.0 || cell_w <= 0.0 || cell_h <= 0.0 {
+        return None;
+    }
+    const PILL_W: f32 = 228.0;
+    const PILL_H: f32 = 34.0;
+    const GAP: f32 = 6.0;
+
+    let sel_x = SURFACE_PAD_LEFT + anchor_col as f32 * cell_w;
+    let sel_top = SURFACE_PAD_Y + vis_top as f32 * cell_h;
+    let sel_bottom = SURFACE_PAD_Y + (vis_bottom + 1) as f32 * cell_h;
+    let surface_w = grid_w + SURFACE_PAD_LEFT + SURFACE_PAD_RIGHT;
+    let surface_h = grid_h + SURFACE_PAD_Y * 2.0;
+
+    let y = if sel_top >= PILL_H + GAP + 2.0 {
+        sel_top - PILL_H - GAP
+    } else {
+        (sel_bottom + GAP).clamp(4.0, (surface_h - PILL_H - 6.0).max(4.0))
+    };
+    let max_x = (surface_w - PILL_W - 10.0).max(10.0);
+    let x = sel_x.clamp(10.0, max_x);
+    Some((x, y))
 }
 
 impl TerminalView {
@@ -239,8 +295,23 @@ impl TerminalView {
                     ),
             );
         }
+        let selection_bubble_pos = if active
+            && self.dock_launch.is_none()
+            && self.dialog.is_none()
+            && !self.searching
+            && !self.selecting
+            && let Ok(term) = &pane.terminal
+            && term.selected_text().is_some_and(|s| !s.trim().is_empty())
+            && let Some((col, top, bottom)) = term.selection_viewport_rect()
+            && let Some(geometry) = self.bounds.get(&id)
+        {
+            geometry.selection_bubble_position(col, top, bottom)
+        } else {
+            None
+        };
         let surface = div()
             .id(("terminal-screen", id))
+            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -249,9 +320,9 @@ impl TerminalView {
             .bg(c(crate::theme::TERMINAL_BG))
             .text_color(c(crate::theme::TERMINAL_FG))
             .cursor_text()
-            .pl(px(22.))
-            .pr(px(10.))
-            .py(px(8.))
+            .pl(px(SURFACE_PAD_LEFT))
+            .pr(px(SURFACE_PAD_RIGHT))
+            .py(px(SURFACE_PAD_Y))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
@@ -266,6 +337,7 @@ impl TerminalView {
                         {
                             cx.open_url(&link);
                         } else if ev.modifiers.shift || !term.mouse(x, y, 0, false) {
+                            this.selecting = true;
                             term.select(x, y, right, ev.click_count);
                         }
                     }
@@ -296,6 +368,7 @@ impl TerminalView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseUpEvent, _, cx| {
+                    this.selecting = false;
                     if this.workspace.active_id() == Some(id)
                         && let (Some(term), Some(geometry)) =
                             (this.workspace.terminal(), this.bounds.get(&id))
@@ -434,6 +507,10 @@ impl TerminalView {
                 )
                 .size_full(),
             )
+            // Floating selection bubble anchored directly at the selected terminal text (same UX as Code).
+            .when_some(selection_bubble_pos, |d, (pill_x, pill_y)| {
+                d.child(self.render_selection_ai_pill(pill_x, pill_y, cx))
+            })
             .context_menu(move |menu, _, _| {
                 menu.item(
                     menu_item(&weak, "让 AI 排查选中内容", |this, _, cx| {
@@ -635,5 +712,31 @@ fn color(color: Color) -> u32 {
             u32::from_be_bytes([0, level(idx / 36), level((idx / 6) % 6), level(idx % 6)])
         }
         Color::Indexed(index) => u32::from(8 + (index - 232) * 10) * 0x010101,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_selection_bubble_position;
+
+    #[test]
+    fn selection_bubble_anchors_above_selection_and_flips_below_near_top_edge() {
+        // Middle of terminal (row 5, col 4): places directly above row 5.
+        let (x_mid, y_mid) =
+            compute_selection_bubble_position(4, 5, 6, 8.0, 20.0, 800.0, 400.0).unwrap();
+        assert_eq!(x_mid, 22.0 + 32.0);
+        // sel_top = 8 + 5*20 = 108; y = 108 - 34 - 6 = 68.
+        assert_eq!(y_mid, 68.0);
+
+        // Top row (row 0): not enough room above -> flips right below row 0.
+        let (_, y_top) =
+            compute_selection_bubble_position(2, 0, 0, 8.0, 20.0, 800.0, 400.0).unwrap();
+        // sel_bottom = 8 + 20 = 28; y = 28 + 6 = 34.
+        assert_eq!(y_top, 34.0);
+
+        // Near right edge: clamps cleanly inside surface width.
+        let (x_right, _) =
+            compute_selection_bubble_position(95, 5, 5, 8.0, 20.0, 800.0, 400.0).unwrap();
+        assert_eq!(x_right, 832.0 - 228.0 - 10.0);
     }
 }

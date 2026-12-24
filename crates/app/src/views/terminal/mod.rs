@@ -64,6 +64,7 @@ pub struct TerminalView {
     connections: Vec<PaneId>,
     dismissed_pw_prompt: Option<(PaneId, String)>,
     pub(super) ai_split_open: bool,
+    pub(super) selecting: bool,
     _inputs: Vec<Subscription>,
 }
 
@@ -170,28 +171,36 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn render_selection_ai_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_selection_ai_pill(
+        &self,
+        left_px: f32,
+        top_px: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("tty-selection-ai-pill")
             .absolute()
-            .bottom_3()
-            .right_4()
+            .left(px(left_px))
+            .top(px(top_px))
+            .cursor_default()
             .bg(c(BG_CARD))
             .border_1()
             .border_color(c(BORDER_STRONG))
-            .rounded(px(RADIUS_LG))
+            .rounded(px(RADIUS_MD))
             .shadow(crate::ui::popover_shadow())
             .p_1()
             .flex()
             .items_center()
             .gap_1()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .id("tty-sel-ask-ai")
                     .h(px(26.0))
                     .px_2p5()
-                    .rounded(px(RADIUS_MD))
+                    .rounded(px(RADIUS_SM))
                     .bg(c(ACCENT_BLUE_BG))
                     .hover(|s| s.bg(c(BG_HOVER)))
                     .cursor_pointer()
@@ -212,6 +221,7 @@ impl TerminalView {
                 crate::ui::ghost_pill_trigger("tty-sel-quote-ai", false)
                     .h(px(26.0))
                     .px_2()
+                    .rounded(px(RADIUS_SM))
                     .text_size(text_caption())
                     .tooltip(tip("引用选中输出到右侧 AI 输入框 (Ctrl+L)"))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -224,6 +234,7 @@ impl TerminalView {
                 crate::ui::ghost_pill_trigger("tty-sel-copy", false)
                     .w(px(26.0))
                     .h(px(26.0))
+                    .rounded(px(RADIUS_SM))
                     .justify_center()
                     .tooltip(tip("复制选中内容"))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -487,6 +498,7 @@ impl TerminalView {
             connections: Vec::new(),
             dismissed_pw_prompt: None,
             ai_split_open: false,
+            selecting: false,
             _inputs: vec![search_input, rename_input, host_filter_input],
         }
     }
@@ -1113,6 +1125,10 @@ impl Render for TerminalView {
                 if ev.pressed_button != Some(MouseButton::Left) {
                     this.drag = None;
                     this.files.resize = None;
+                    if this.selecting {
+                        this.selecting = false;
+                        cx.notify();
+                    }
                     return;
                 }
                 if this.files.resize.is_some() {
@@ -1140,9 +1156,13 @@ impl Render for TerminalView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     this.drag = None;
                     this.files.resize = None;
+                    if this.selecting {
+                        this.selecting = false;
+                        cx.notify();
+                    }
                 }),
             )
             .when(
@@ -1180,28 +1200,8 @@ impl Render for TerminalView {
             content = content.child(self.render_empty_stage(cx));
         }
         let pw_prompt = self.active_password_prompt();
-        let has_selection_pill = self.dock_launch.is_none()
-            && self.dialog.is_none()
-            && !self.searching
-            && self
-                .workspace
-                .terminal()
-                .and_then(|t| t.selected_text())
-                .is_some_and(|s| !s.trim().is_empty());
-        root.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .flex()
-                .overflow_hidden()
-                .child(content.when_some(panel, |d, panel| d.child(panel)))
-                .when(has_selection_pill, |d| {
-                    d.child(self.render_selection_ai_pill(cx))
-                }),
-        )
-        .when_some(pw_prompt, |d, (pane_id, prompt)| {
+        root.child(content.when_some(panel, |d, panel| d.child(panel)))
+            .when_some(pw_prompt, |d, (pane_id, prompt)| {
                 d.child(self.render_password_prompt_bar(pane_id, prompt, cx))
             })
             .when_some(self.notice.clone(), |d, message| {
