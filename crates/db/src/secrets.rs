@@ -53,14 +53,15 @@ impl DbSecretStore {
     /// blocking Keychain prompts on macOS); callers pair this with persisted metadata
     /// (`saved_password_ids`) across restarts.
     pub fn has_saved(&self, source_id: &str) -> bool {
-        if self.cache.lock().expect("cache lock").contains_key(source_id) {
-            return true;
-        }
+        let cached = self.cache.lock().expect("cache lock").contains_key(source_id);
         #[cfg(target_os = "linux")]
-        if running_in_wsl() {
-            return self.dpapi_path(source_id).exists();
+        {
+            cached || (running_in_wsl() && self.dpapi_path(source_id).exists())
         }
-        false
+        #[cfg(not(target_os = "linux"))]
+        {
+            cached
+        }
     }
 
     pub fn save(&self, source_id: &str, secret: &str) -> Result<()> {

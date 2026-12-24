@@ -1,11 +1,15 @@
 use std::sync::Arc;
 
+#[cfg(unix)]
+use aio_agent::AgentKind;
 use aio_agent::{
-    AgentKind::{self, Agy, Codex},
+    AgentKind::{Agy, Codex},
     AgentProvider, NativeSessionSummary,
 };
 use aio_platform::{Database, ExecutionEnv};
-use aio_workbench::{AgentRegistry, SessionStatus, TimelineItem, WorkbenchService};
+#[cfg(unix)]
+use aio_workbench::SessionStatus;
+use aio_workbench::{AgentRegistry, TimelineItem, WorkbenchService};
 use anyhow::Result;
 
 fn service(db: Database) -> Result<Arc<WorkbenchService>> {

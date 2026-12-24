@@ -154,7 +154,7 @@ jobs:
   build-macos:
     name: Build macOS (${{ matrix.arch_label }} .dmg + .tar.gz)
     needs: meta
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
