@@ -243,6 +243,14 @@ pub(super) struct OpenBuffer {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct PreviewSelectionState {
+    pub pane: EditorPane,
+    pub path: PathBuf,
+    pub text: String,
+    pub anchor: (f32, f32),
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct DirBrowseItem {
     pub name: String,
     pub path: PathBuf,
@@ -315,6 +323,8 @@ pub struct CodeWorkbenchView {
     pub(super) branch_pill_origin_x: Rc<Cell<f32>>,
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
     pub(super) editor_dragging_selection: bool,
+    pub(super) preview_selection: Option<PreviewSelectionState>,
+    pub(super) preview_drag_start: Option<gpui::Point<gpui::Pixels>>,
     pub(super) disk_sync_in_flight: bool,
     index_sync_in_flight: Arc<std::sync::atomic::AtomicBool>,
     _subscriptions: Vec<Subscription>,
@@ -556,6 +566,8 @@ impl CodeWorkbenchView {
             branch_pill_origin_x: Rc::new(Cell::new(0.0)),
             hovered_gutter_nav: None,
             editor_dragging_selection: false,
+            preview_selection: None,
+            preview_drag_start: None,
             disk_sync_in_flight: false,
             index_sync_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             _subscriptions: vec![
@@ -804,10 +816,17 @@ impl CodeWorkbenchView {
         let buf = self.buffers.get(path)?;
         let editor = buf.editor.read(cx);
         let text = editor.value();
-        let selected_range = editor.selected_range();
-        let cursor_line = editor.cursor_position().line;
-        let (start_line, end_line, content, truncated) =
-            snippet::extract_snippet_from_text(text.as_ref(), selected_range, cursor_line)?;
+        let (start_line, end_line, content, truncated) = if let Some(preview_sel) = self
+            .preview_selection
+            .as_ref()
+            .filter(|sel| sel.path == path)
+        {
+            snippet::extract_preview_selection_snippet(text.as_ref(), &preview_sel.text)?
+        } else {
+            let selected_range = editor.selected_range();
+            let cursor_line = editor.cursor_position().line;
+            snippet::extract_snippet_from_text(text.as_ref(), selected_range, cursor_line)?
+        };
 
         let file_path = buf
             .virtual_uri
@@ -843,7 +862,9 @@ impl CodeWorkbenchView {
         if let Some(target_path) = target
             && let Some(snippet) = self.extract_code_snippet_for_path(&target_path, cx)
         {
+            self.preview_selection = None;
             cx.emit(CodeWorkbenchEvent::QuoteCodePromptSession(snippet));
+            cx.notify();
             return;
         }
         cx.emit(CodeWorkbenchEvent::ToggleAgentSplit);
@@ -856,16 +877,20 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         if let Some(snippet) = self.extract_code_snippet_for_path(&path, cx) {
+            self.preview_selection = None;
             cx.emit(CodeWorkbenchEvent::QuoteCodeToSession {
                 snippet,
                 session_id,
             });
+            cx.notify();
         }
     }
 
     pub fn quote_file_to_new_session(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if let Some(snippet) = self.extract_code_snippet_for_path(&path, cx) {
+            self.preview_selection = None;
             cx.emit(CodeWorkbenchEvent::QuoteCodeToNewSession(snippet));
+            cx.notify();
         }
     }
 

@@ -11,7 +11,8 @@ pub use mentions::{
     format_database_for_agent, format_host_for_agent,
 };
 pub use quote_popover::{
-    QuoteSessionItem, QuoteSessionPopoverSpec, render_quote_to_session_popover,
+    QuoteBubbleBounds, QuoteSessionItem, QuoteSessionPopoverSpec, compute_quote_bubble_anchor,
+    floating_quote_bubble_overlay, render_quote_to_session_popover,
 };
 pub(crate) use timeline::{InteractiveChoicePrompt, TimelineBlock, TimelineSlot};
 

@@ -52,27 +52,19 @@ fn compute_selection_bubble_position(
     grid_w: f32,
     grid_h: f32,
 ) -> Option<(f32, f32)> {
-    if grid_w <= 40.0 || grid_h <= 20.0 || cell_w <= 0.0 || cell_h <= 0.0 {
+    if cell_w <= 0.0 || cell_h <= 0.0 || grid_w <= 40.0 || grid_h <= 20.0 {
         return None;
     }
-    const PILL_W: f32 = 132.0;
-    const PILL_H: f32 = 28.0;
-    const GAP: f32 = 6.0;
-
-    let sel_x = SURFACE_PAD_LEFT + anchor_col as f32 * cell_w;
-    let sel_top = SURFACE_PAD_Y + vis_top as f32 * cell_h;
-    let sel_bottom = SURFACE_PAD_Y + (vis_bottom + 1) as f32 * cell_h;
-    let surface_w = grid_w + SURFACE_PAD_LEFT + SURFACE_PAD_RIGHT;
-    let surface_h = grid_h + SURFACE_PAD_Y * 2.0;
-
-    let y = if sel_top >= PILL_H + GAP + 2.0 {
-        sel_top - PILL_H - GAP
-    } else {
-        (sel_bottom + GAP).clamp(4.0, (surface_h - PILL_H - 6.0).max(4.0))
-    };
-    let max_x = (surface_w - PILL_W - 10.0).max(10.0);
-    let x = sel_x.clamp(10.0, max_x);
-    Some((x, y))
+    crate::views::agent_stage::compute_quote_bubble_anchor(
+        crate::views::agent_stage::QuoteBubbleBounds {
+            sel_left: SURFACE_PAD_LEFT + anchor_col as f32 * cell_w,
+            sel_top: SURFACE_PAD_Y + vis_top as f32 * cell_h,
+            sel_bottom: SURFACE_PAD_Y + (vis_bottom + 1) as f32 * cell_h,
+            container_w: grid_w + SURFACE_PAD_LEFT + SURFACE_PAD_RIGHT,
+            container_h: grid_h + SURFACE_PAD_Y * 2.0,
+            min_x: 10.0,
+        },
+    )
 }
 
 impl TerminalView {

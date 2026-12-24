@@ -465,24 +465,17 @@ pub(super) fn selection_toolbar_position(editor: &EditorState) -> Option<(f32, f
     let rel_x = f32::from(sel_bounds.origin.x - input_bounds.origin.x);
     let rel_top = f32::from(sel_bounds.origin.y - input_bounds.origin.y);
     let rel_bottom = rel_top + f32::from(sel_bounds.size.height);
-    if rel_bottom < 0.0 || rel_top > input_h {
-        return None;
-    }
-
-    const PILL_W: f32 = 132.0;
-    const PILL_H: f32 = 28.0;
-    const GAP: f32 = 6.0;
-
-    let y = if rel_top >= PILL_H + GAP + 2.0 {
-        rel_top - PILL_H - GAP
-    } else {
-        (rel_bottom + GAP).clamp(4.0, (input_h - PILL_H - 6.0).max(4.0))
-    };
     let gutter_w = f32::from(editor.line_number_width());
-    let min_x = gutter_w + 10.0;
-    let max_x = (input_w - PILL_W - 10.0).max(min_x);
-    let x = rel_x.clamp(min_x, max_x);
-    Some((x, y))
+    crate::views::agent_stage::compute_quote_bubble_anchor(
+        crate::views::agent_stage::QuoteBubbleBounds {
+            sel_left: rel_x,
+            sel_top: rel_top,
+            sel_bottom: rel_bottom,
+            container_w: input_w,
+            container_h: input_h,
+            min_x: gutter_w + 10.0,
+        },
+    )
 }
 
 /// Computes the compact `"File.java:12-20"` label for the floating selection quote button

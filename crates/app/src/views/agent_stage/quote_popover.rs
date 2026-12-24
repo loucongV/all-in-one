@@ -2,8 +2,9 @@ use std::rc::Rc;
 
 use aio_workbench::SessionStatus;
 use gpui::{
-    Anchor, AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -14,6 +15,63 @@ use crate::theme::{
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, status_color,
 };
 use crate::ui::{menu_panel, menu_section_header, popover_shadow};
+
+/// Viewport-relative geometry used to anchor the floating "✨ 引用到会话 ▾" bubble directly
+/// above (or below, near the top edge) a text selection across Code, Markdown Preview, and Terminal.
+#[derive(Debug, Clone, Copy)]
+pub struct QuoteBubbleBounds {
+    pub sel_left: f32,
+    pub sel_top: f32,
+    pub sel_bottom: f32,
+    pub container_w: f32,
+    pub container_h: f32,
+    pub min_x: f32,
+}
+
+const QUOTE_PILL_W: f32 = 132.0;
+const QUOTE_PILL_H: f32 = 28.0;
+const QUOTE_PILL_GAP: f32 = 6.0;
+
+/// Computes `(left_px, top_px)` for the shared floating quote bubble: prefers directly above
+/// `sel_top`, flips below `sel_bottom` near the top edge, and clamps horizontally inside the pane.
+pub fn compute_quote_bubble_anchor(b: QuoteBubbleBounds) -> Option<(f32, f32)> {
+    if b.container_w <= 40.0
+        || b.container_h <= 20.0
+        || b.sel_bottom < 0.0
+        || b.sel_top > b.container_h
+    {
+        return None;
+    }
+    let y = if b.sel_top >= QUOTE_PILL_H + QUOTE_PILL_GAP + 2.0 {
+        b.sel_top - QUOTE_PILL_H - QUOTE_PILL_GAP
+    } else {
+        (b.sel_bottom + QUOTE_PILL_GAP)
+            .clamp(4.0, (b.container_h - QUOTE_PILL_H - 6.0).max(4.0))
+    };
+    let max_x = (b.container_w - QUOTE_PILL_W - 10.0).max(b.min_x);
+    let x = b.sel_left.clamp(b.min_x, max_x);
+    Some((x, y))
+}
+
+/// Shared positioned overlay wrapper for the floating quote bubble that keeps pointer interaction
+/// isolated from the underlying editor, preview, or terminal selection layer.
+pub fn floating_quote_bubble_overlay(
+    id: impl Into<ElementId>,
+    left_px: f32,
+    top_px: f32,
+    content: impl IntoElement,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .absolute()
+        .left(px(left_px))
+        .top(px(top_px))
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .child(content)
+}
 
 /// Session entry rendered inside the shared "引用到会话" floating picker popover.
 #[derive(Debug, Clone)]
@@ -333,4 +391,48 @@ pub fn render_quote_to_session_popover(
                 )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QuoteBubbleBounds, compute_quote_bubble_anchor};
+
+    #[test]
+    fn quote_bubble_anchors_above_selection_flips_near_top_and_clamps_right() {
+        // Middle of pane: places directly above sel_top.
+        let (x, y) = compute_quote_bubble_anchor(QuoteBubbleBounds {
+            sel_left: 54.0,
+            sel_top: 108.0,
+            sel_bottom: 148.0,
+            container_w: 832.0,
+            container_h: 416.0,
+            min_x: 10.0,
+        })
+        .unwrap();
+        assert_eq!((x, y), (54.0, 74.0));
+
+        // Near top edge: flips directly below sel_bottom.
+        let (_, y_top) = compute_quote_bubble_anchor(QuoteBubbleBounds {
+            sel_left: 38.0,
+            sel_top: 8.0,
+            sel_bottom: 28.0,
+            container_w: 832.0,
+            container_h: 416.0,
+            min_x: 10.0,
+        })
+        .unwrap();
+        assert_eq!(y_top, 34.0);
+
+        // Near right edge: clamps cleanly inside container width.
+        let (x_right, _) = compute_quote_bubble_anchor(QuoteBubbleBounds {
+            sel_left: 782.0,
+            sel_top: 108.0,
+            sel_bottom: 128.0,
+            container_w: 832.0,
+            container_h: 416.0,
+            min_x: 10.0,
+        })
+        .unwrap();
+        assert_eq!(x_right, 832.0 - 132.0 - 10.0);
+    }
 }

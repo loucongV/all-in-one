@@ -1301,14 +1301,13 @@ impl CodeWorkbenchView {
                                 // Floating selection action bar anchored directly above selected code.
                                 .when_some(selection_pill_pos, |d, (pill_x, pill_y)| {
                                     d.child(
-                                        div()
-                                            .absolute()
-                                            .left(px(pill_x))
-                                            .top(px(pill_y))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .child(self.render_quote_session_popover(
+                                        crate::views::agent_stage::floating_quote_bubble_overlay(
+                                            SharedString::from(format!(
+                                                "code-sel-quote-overlay-{pane:?}"
+                                            )),
+                                            pill_x,
+                                            pill_y,
+                                            self.render_quote_session_popover(
                                                 SharedString::from(format!(
                                                     "code-sel-quote-popover-{pane:?}"
                                                 )),
@@ -1320,7 +1319,8 @@ impl CodeWorkbenchView {
                                                 agent_sessions,
                                                 false,
                                                 cx,
-                                            )),
+                                            ),
+                                        ),
                                     )
                                 })
                                 .context_menu(move |menu, window, cx| {
@@ -1340,7 +1340,13 @@ impl CodeWorkbenchView {
                             MarkdownViewMode::Source => make_editor(cx).w_full().into_any_element(),
                             MarkdownViewMode::Preview => {
                                 let md_text = buf.editor.read(cx).value();
-                                self.render_markdown_preview(&path, pane, md_text.as_ref(), cx)
+                                self.render_markdown_preview(
+                                    &path,
+                                    pane,
+                                    md_text.as_ref(),
+                                    agent_sessions,
+                                    cx,
+                                )
                             }
                             MarkdownViewMode::Split => {
                                 let md_text = buf.editor.read(cx).value();
@@ -1357,6 +1363,7 @@ impl CodeWorkbenchView {
                                         &path,
                                         pane,
                                         md_text.as_ref(),
+                                        agent_sessions,
                                         cx,
                                     ))
                                     .into_any_element()
@@ -1373,71 +1380,178 @@ impl CodeWorkbenchView {
         path: &Path,
         pane: EditorPane,
         content: &str,
+        agent_sessions: &[CodeAgentSessionOption],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let base_dir = path.parent().map(Path::to_path_buf);
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
         let menu_path = path.to_path_buf();
+        let sel_path = path.to_path_buf();
         let scroll_id = SharedString::from(format!("code-md-scroll-{pane:?}-{}", path.display()));
         let md_id = SharedString::from(format!("code-md-view-{pane:?}-{}", path.display()));
+        let container_bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+        let measure_bounds = std::rc::Rc::clone(&container_bounds);
+        let active_preview_sel = self
+            .preview_selection
+            .as_ref()
+            .filter(|sel| sel.pane == pane && sel.path == path);
+        let preview_chip_label = active_preview_sel.map(|sel| {
+            let line_count = sel.text.lines().count().max(1);
+            format!("{} · {} 行", file_name_of(path), line_count)
+        });
+        let preview_pill_pos = active_preview_sel.map(|sel| sel.anchor);
 
         div()
-            .id(scroll_id)
+            .id(SharedString::from(format!("code-md-host-{pane:?}")))
+            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .h_full()
+            .overflow_hidden()
             .bg(c(EDITOR_BG))
-            .overflow_y_scroll()
-            .px_6()
-            .py_5()
-            .context_menu(move |menu, window, cx| {
-                build_code_area_context_menu(
-                    menu,
-                    menu_path.clone(),
-                    None,
-                    true,
-                    menu_view.clone(),
-                    window,
-                    cx,
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.preview_drag_start = Some(ev.position);
+                    if this.preview_selection.is_some() {
+                        this.preview_selection = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
+                    let up_pos = ev.position;
+                    let start_pos = this.preview_drag_start.take().unwrap_or(up_pos);
+                    let bounds = container_bounds.get();
+                    let target_path = sel_path.clone();
+                    cx.on_next_frame(window, move |this, window, cx| {
+                        let selected = gpui_base::TextSelection::selected_text(window, cx)
+                            .trim()
+                            .to_string();
+                        if !selected.is_empty()
+                            && let Some(anchor) =
+                                crate::views::agent_stage::compute_quote_bubble_anchor(
+                                    crate::views::agent_stage::QuoteBubbleBounds {
+                                        sel_left: f32::from(
+                                            start_pos.x.min(up_pos.x) - bounds.origin.x,
+                                        ),
+                                        sel_top: f32::from(
+                                            start_pos.y.min(up_pos.y) - bounds.origin.y,
+                                        ),
+                                        sel_bottom: f32::from(
+                                            start_pos.y.max(up_pos.y) - bounds.origin.y,
+                                        ),
+                                        container_w: f32::from(bounds.size.width),
+                                        container_h: f32::from(bounds.size.height),
+                                        min_x: 10.0,
+                                    },
+                                )
+                        {
+                            this.preview_selection = Some(super::PreviewSelectionState {
+                                pane,
+                                path: target_path,
+                                text: selected,
+                                anchor,
+                            });
+                        } else {
+                            this.preview_selection = None;
+                        }
+                        cx.notify();
+                    });
+                }),
+            )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.preview_selection.is_some() {
+                    this.preview_selection = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                gpui::canvas(move |bounds, _, _| measure_bounds.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(880.0))
-                    .child(
-                        TextView::markdown(
-                            md_id,
-                            crate::views::markdown::normalize_cjk_markdown_emphasis(content),
+                    .id(scroll_id)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_6()
+                    .py_5()
+                    .context_menu(move |menu, window, cx| {
+                        build_code_area_context_menu(
+                            menu,
+                            menu_path.clone(),
+                            None,
+                            true,
+                            menu_view.clone(),
+                            window,
+                            cx,
                         )
-                            .selectable(true)
-                            .on_link_click(move |href, _ev, window, cx| {
-                                let target = href.to_string();
-                                if target.starts_with("http://") || target.starts_with("https://") {
-                                    cx.open_url(&target);
-                                } else if let Some(dir) = &base_dir {
-                                    let clean = target.split('#').next().unwrap_or(&target);
-                                    if !clean.is_empty() {
-                                        let candidate = dir.join(clean);
-                                        if candidate.is_file() {
-                                            let _ = view.update(cx, |this, cx| {
-                                                this.open_file(
-                                                    candidate,
-                                                    pane,
-                                                    None,
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(880.0))
+                            .child(
+                                TextView::markdown(
+                                    md_id,
+                                    crate::views::markdown::normalize_cjk_markdown_emphasis(
+                                        content,
+                                    ),
+                                )
+                                .selectable(true)
+                                .on_link_click(move |href, _ev, window, cx| {
+                                    let target = href.to_string();
+                                    if target.starts_with("http://")
+                                        || target.starts_with("https://")
+                                    {
+                                        cx.open_url(&target);
+                                    } else if let Some(dir) = &base_dir {
+                                        let clean = target.split('#').next().unwrap_or(&target);
+                                        if !clean.is_empty() {
+                                            let candidate = dir.join(clean);
+                                            if candidate.is_file() {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.open_file(
+                                                        candidate,
+                                                        pane,
+                                                        None,
+                                                        true,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
                                         }
                                     }
-                                }
-                            }),
+                                }),
+                            ),
                     ),
             )
+            // Reuse the exact same floating "✨ 引用到会话 ▾" bubble as Code Editor & Terminal.
+            .when_some(preview_pill_pos, |d, (pill_x, pill_y)| {
+                d.child(
+                    crate::views::agent_stage::floating_quote_bubble_overlay(
+                        SharedString::from(format!("code-md-sel-quote-overlay-{pane:?}")),
+                        pill_x,
+                        pill_y,
+                        self.render_quote_session_popover(
+                            SharedString::from(format!("code-md-sel-quote-popover-{pane:?}")),
+                            SharedString::from(format!("code-md-sel-quote-trigger-{pane:?}")),
+                            path.to_path_buf(),
+                            preview_chip_label.clone(),
+                            agent_sessions,
+                            false,
+                            cx,
+                        ),
+                    ),
+                )
+            })
             .into_any_element()
     }
 

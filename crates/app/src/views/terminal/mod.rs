@@ -234,16 +234,11 @@ impl TerminalView {
         let weak_select = cx.entity().downgrade();
         let weak_new = weak_select.clone();
 
-        div()
-            .id(("tty-selection-ai-pill", pane_id))
-            .absolute()
-            .left(px(left_px))
-            .top(px(top_px))
-            .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .child(crate::views::agent_stage::render_quote_to_session_popover(
+        crate::views::agent_stage::floating_quote_bubble_overlay(
+            ("tty-selection-ai-pill", pane_id),
+            left_px,
+            top_px,
+            crate::views::agent_stage::render_quote_to_session_popover(
                 crate::views::agent_stage::QuoteSessionPopoverSpec {
                     popover_id: SharedString::from(format!("tty-sel-quote-popover-{pane_id}")),
                     trigger_id: SharedString::from(format!("tty-sel-quote-trigger-{pane_id}")),
@@ -313,8 +308,9 @@ impl TerminalView {
                         view.trigger_quote_selection_to_new_session(cx);
                     });
                 },
-            ))
-            .into_any_element()
+            ),
+        )
+        .into_any_element()
     }
 
     pub fn active_terminal_context(&self) -> aio_workbench::VaultTerminalContext {

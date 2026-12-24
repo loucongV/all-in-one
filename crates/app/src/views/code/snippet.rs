@@ -201,6 +201,49 @@ pub fn extract_snippet_from_text(
     Some((line_num, line_num, content, truncated))
 }
 
+/// Extracts `(start_line_1based, end_line_1based, content, truncated)` from a rendered Markdown
+/// preview text selection, locating the matching line range in `source_text` when available.
+pub fn extract_preview_selection_snippet(
+    source_text: &str,
+    selected_text: &str,
+) -> Option<(u32, u32, String, bool)> {
+    let trimmed = selected_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(trimmed);
+    let last_line = trimmed
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(first_line);
+    let selected_line_count = trimmed.lines().count().max(1) as u32;
+
+    let start_line = source_text
+        .lines()
+        .enumerate()
+        .find_map(|(idx, line)| line.contains(first_line).then_some(idx as u32 + 1))
+        .unwrap_or(1);
+    let end_line = if first_line == last_line {
+        start_line
+    } else {
+        source_text
+            .lines()
+            .enumerate()
+            .skip(start_line.saturating_sub(1) as usize)
+            .find_map(|(idx, line)| line.contains(last_line).then_some(idx as u32 + 1))
+            .unwrap_or_else(|| start_line.saturating_add(selected_line_count.saturating_sub(1)))
+    };
+
+    let (content, truncated) = truncate_snippet(trimmed, MAX_SNIPPET_BYTES);
+    Some((start_line, end_line, content, truncated))
+}
+
 fn count_newlines(prefix: &str) -> u32 {
     prefix.bytes().filter(|&b| b == b'\n').count() as u32
 }
@@ -321,5 +364,19 @@ mod tests {
         assert!(e > 100);
         assert!(truncated);
         assert!(content.len() <= MAX_SNIPPET_BYTES);
+    }
+
+    #[test]
+    fn extracts_preview_selection_and_locates_matching_markdown_lines() {
+        let md = "# Title\n\n所有接口需登录，请求头携带 `Authorization: Bearer {token}`\n\n代码扫描采用 Semgrep CE\n第二行补充说明\n";
+        let (start, end, content, truncated) = extract_preview_selection_snippet(
+            md,
+            "所有接口需登录，请求头携带\n代码扫描采用 Semgrep CE",
+        )
+        .unwrap();
+        assert_eq!((start, end), (3, 5));
+        assert!(content.contains("Semgrep CE"));
+        assert!(!truncated);
+        assert!(extract_preview_selection_snippet(md, "   \n\t ").is_none());
     }
 }
