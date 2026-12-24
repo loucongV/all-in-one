@@ -70,11 +70,13 @@ impl DomainTab {
     pub fn accepts_agent_composer(
         self,
         code_split_open: bool,
+        terminal_ai_open: bool,
         wiki_ai_open: bool,
         composer_focused: bool,
     ) -> bool {
         self == Self::Agent
             || (self == Self::Code && code_split_open)
+            || (self == Self::Terminal && terminal_ai_open && composer_focused)
             || (self == Self::Vault && wiki_ai_open && composer_focused)
     }
 }

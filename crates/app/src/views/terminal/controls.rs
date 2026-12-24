@@ -268,6 +268,23 @@ impl TerminalView {
                         )
                     })
             })
+            .when(self.dock_launch.is_none(), |d| {
+                let ai_open = self.ai_split_open;
+                d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        crate::ui::icon_action_trigger("tty-ai-split", ai_open)
+                            .when(ai_open, |b| b.bg(c(ACCENT_BLUE_BG)))
+                            .tooltip(tip("右侧 AI 排查助手 (Alt+7)"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(TerminalEvent::ToggleAiSplit);
+                            }))
+                            .child(icon(IconName::Sparkles, 14.0).text_color(c(if ai_open {
+                                ACCENT_BLUE
+                            } else {
+                                TEXT_SECONDARY
+                            }))),
+                    )
+            })
             .when(self.dock_launch.is_some(), |d| {
                 d.child(
                     tool("tty-expand", IconName::Maximize2, "在终端工作区打开")

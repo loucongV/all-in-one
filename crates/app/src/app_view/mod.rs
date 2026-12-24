@@ -145,6 +145,7 @@ pub struct AioApp {
     pub vault_picker_ctx: VaultPickerContext,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
+    pub terminal_ai_open: bool,
     pub wiki_ai_open: bool,
     pub wiki_session_id: Option<String>,
     pub wiki_composer_mode: Option<WikiAiTaskKind>,
@@ -944,6 +945,7 @@ impl AioApp {
             vault_picker_ctx: VaultPickerContext::General,
             code_agent_split_open: false,
             code_split_awaiting_session: false,
+            terminal_ai_open: false,
             wiki_ai_open: saved_wiki_ai_open,
             wiki_session_id: initial_wiki_session_id,
             wiki_composer_mode: None,
@@ -2232,7 +2234,9 @@ impl AioApp {
                     let _ = this.update(cx, |app, cx| {
                         app.active_modal = None;
                         app.modal_error = None;
-                        if !(app.domain == DomainTab::Code && app.code_agent_split_open) {
+                        if !(app.domain == DomainTab::Code && app.code_agent_split_open)
+                            && !(app.domain == DomainTab::Terminal && app.terminal_ai_open)
+                        {
                             app.domain = DomainTab::Agent;
                         }
                         app.selected_project_id = Some(project_id);
@@ -2281,7 +2285,9 @@ impl AioApp {
             Ok(rec) => {
                 self.active_modal = None;
                 self.modal_error = None;
-                if !(self.domain == DomainTab::Code && self.code_agent_split_open) {
+                if !(self.domain == DomainTab::Code && self.code_agent_split_open)
+                    && !(self.domain == DomainTab::Terminal && self.terminal_ai_open)
+                {
                     self.domain = DomainTab::Agent;
                 }
                 self.selected_project_id = Some(project_id.to_string());
@@ -2816,7 +2822,35 @@ impl Render for AioApp {
                                             .flex()
                                             .child(
                                                 crate::ui::island_surface()
-                                                    .child(self.terminal.clone()),
+                                                    .flex_row()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .h_full()
+                                                            .overflow_hidden()
+                                                            .child(self.terminal.clone()),
+                                                    )
+                                                    .when(self.terminal_ai_open, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .h_full()
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .overflow_hidden()
+                                                                .child(
+                                                                    self.render_code_agent_split_handle(
+                                                                        cx,
+                                                                    ),
+                                                                )
+                                                                .child(
+                                                                    self.render_terminal_agent_split_pane(
+                                                                        code_split_w,
+                                                                        cx,
+                                                                    ),
+                                                                ),
+                                                        )
+                                                    }),
                                             )
                                             .into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {

@@ -493,6 +493,10 @@ impl Terminal {
         self.grid().selection_to_string().filter(|s| !s.is_empty())
     }
 
+    pub fn clear_selection(&self) {
+        self.grid().selection = None;
+    }
+
     pub fn select(&self, col: usize, row: usize, right: bool, clicks: usize) {
         let mut screen = self.grid();
         let at = grid_point(&screen, col, row);

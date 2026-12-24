@@ -19,6 +19,12 @@ use crate::theme::{
 };
 use crate::views::workspace_sidebar::InspectorLayout;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentSplitHost {
+    Code,
+    Terminal,
+}
+
 fn render_split_session_trigger(
     trigger_id: &'static str,
     width: f32,
@@ -517,7 +523,26 @@ impl AioApp {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let header_meta = (!self.code_split_awaiting_session)
+        self.render_agent_split_pane(AgentSplitHost::Code, width, cx)
+    }
+
+    pub fn render_terminal_agent_split_pane(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.render_agent_split_pane(AgentSplitHost::Terminal, width, cx)
+    }
+
+    pub fn render_agent_split_pane(
+        &self,
+        host: AgentSplitHost,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let awaiting_session =
+            host == AgentSplitHost::Code && self.code_split_awaiting_session;
+        let header_meta = (!awaiting_session)
             .then(|| {
                 self.selected_session_id.as_deref().and_then(|sid| {
                     self.service.with_session(sid, |s| {
@@ -555,6 +580,40 @@ impl AioApp {
         let weak_app = cx.entity().downgrade();
         let trigger_width = (width - 134.0).clamp(150.0, 320.0);
         let popover_width = trigger_width.max(280.0);
+        let (
+            pop_id,
+            trigger_id,
+            list_id,
+            item_prefix,
+            new_pop_id,
+            reconnect_id,
+            header_new_id,
+            header_expand_id,
+            header_close_id,
+        ) = match host {
+            AgentSplitHost::Code => (
+                "code-agent-session-popover",
+                "code-agent-session-trigger",
+                "code-agent-session-list",
+                "code-split-sess-",
+                "code-split-new-session",
+                "code-split-reconnect",
+                "code-split-header-new",
+                "code-split-header-expand",
+                "code-split-header-close",
+            ),
+            AgentSplitHost::Terminal => (
+                "term-agent-session-popover",
+                "term-agent-session-trigger",
+                "term-agent-session-list",
+                "term-split-sess-",
+                "term-split-new-session",
+                "term-split-reconnect",
+                "term-split-header-new",
+                "term-split-header-expand",
+                "term-split-header-close",
+            ),
+        };
 
         div()
             .w(px(width))
@@ -564,7 +623,7 @@ impl AioApp {
             .flex_col()
             .overflow_hidden()
             .child(
-                // Aligned pixel-for-pixel with Code's 40px SUBBAR_HEIGHT inside the unified island
+                // Aligned pixel-for-pixel with the host workspace's 40px SUBBAR_HEIGHT inside the unified island
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .w_full()
@@ -577,11 +636,11 @@ impl AioApp {
                     .justify_between()
                     .gap_2()
                     .child(
-                        Popover::new("code-agent-session-popover")
+                        Popover::new(pop_id)
                             .anchor(Anchor::TopLeft)
                             .appearance(false)
                             .trigger(render_split_session_trigger(
-                                "code-agent-session-trigger",
+                                trigger_id,
                                 trigger_width,
                                 28.0,
                                 header_status,
@@ -591,9 +650,13 @@ impl AioApp {
                             .content(move |_, _, cx| {
                                 let pop = cx.entity();
                                 // 仅在下拉展开时查项目/会话列表，关闭时每帧零扫描。
-                                let matching_pid = weak_app
-                                    .upgrade()
-                                    .and_then(|app| app.read(cx).matching_project_id_for_code_workspace(cx));
+                                let matching_pid = if host == AgentSplitHost::Code {
+                                    weak_app.upgrade().and_then(|app| {
+                                        app.read(cx).matching_project_id_for_code_workspace(cx)
+                                    })
+                                } else {
+                                    None
+                                };
                                 let project_names: std::collections::HashMap<String, String> =
                                     service_for_pop
                                         .list_projects()
@@ -629,7 +692,7 @@ impl AioApp {
                                                 let app_item = weak_app.clone();
                                                 div()
                                                     .id(SharedString::from(format!(
-                                                        "code-split-sess-{}",
+                                                        "{item_prefix}{}",
                                                         rec.id
                                                     )))
                                                     .w_full()
@@ -745,7 +808,7 @@ impl AioApp {
                                     .w(px(popover_width))
                                     .child(
                                         div()
-                                            .id("code-agent-session-list")
+                                            .id(list_id)
                                             .max_h(px(320.0))
                                             .overflow_y_scroll()
                                             .flex()
@@ -781,7 +844,7 @@ impl AioApp {
                                     .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
                                     .child(
                                         div()
-                                            .id("code-split-new-session")
+                                            .id(new_pop_id)
                                             .w_full()
                                             .px_2p5()
                                             .py_1p5()
@@ -799,9 +862,18 @@ impl AioApp {
                                                     st.dismiss(window, cx);
                                                 });
                                                 let _ = app_new.update(cx, |app, cx| {
-                                                    app.open_new_session_modal_for_code_split(
-                                                        window, cx,
-                                                    );
+                                                    match host {
+                                                        AgentSplitHost::Code => {
+                                                            app.open_new_session_modal_for_code_split(
+                                                                window, cx,
+                                                            );
+                                                        }
+                                                        AgentSplitHost::Terminal => {
+                                                            app.open_new_session_modal_for_terminal_split(
+                                                                window, cx,
+                                                            );
+                                                        }
+                                                    }
                                                 });
                                             })
                                             .child(
@@ -819,26 +891,31 @@ impl AioApp {
                             .items_center()
                             .gap_1()
                             .when_some(
-                                header_meta.as_ref().and_then(|meta| {
-                                    let proj_env = self
-                                        .service
-                                        .get_project(&meta.5)
-                                        .map(|p| p.env)
-                                        .unwrap_or(aio_platform::ExecutionEnv::Local);
-                                    let sess_host = proj_env.to_host_path(&meta.6);
-                                    let sess_host_str = sess_host.to_string_lossy().into_owned();
-                                    let matches_active_ws = self
-                                        .code
-                                        .read(cx)
-                                        .active_workspace_root()
-                                        .is_some_and(|ws_root| {
-                                            crate::views::code::workspace_browser::same_workspace_root(
-                                                &ws_root.to_string_lossy(),
-                                                &sess_host_str,
-                                            )
-                                        });
-                                    (!matches_active_ws).then(|| (meta.0.clone(), meta.7))
-                                }),
+                                (host == AgentSplitHost::Code)
+                                    .then(|| {
+                                        header_meta.as_ref().and_then(|meta| {
+                                            let proj_env = self
+                                                .service
+                                                .get_project(&meta.5)
+                                                .map(|p| p.env)
+                                                .unwrap_or(aio_platform::ExecutionEnv::Local);
+                                            let sess_host = proj_env.to_host_path(&meta.6);
+                                            let sess_host_str =
+                                                sess_host.to_string_lossy().into_owned();
+                                            let matches_active_ws = self
+                                                .code
+                                                .read(cx)
+                                                .active_workspace_root()
+                                                .is_some_and(|ws_root| {
+                                                    crate::views::code::workspace_browser::same_workspace_root(
+                                                        &ws_root.to_string_lossy(),
+                                                        &sess_host_str,
+                                                    )
+                                                });
+                                            (!matches_active_ws).then(|| (meta.0.clone(), meta.7))
+                                        })
+                                    })
+                                    .flatten(),
                                 |d, (sid_sync, is_wt_sync)| {
                                     d.child(
                                         div()
@@ -875,7 +952,7 @@ impl AioApp {
                                 needs_reconnect.then_some(sid_reconnect).flatten(),
                                 |d, sid| {
                                     d.child(render_split_reconnect_button(
-                                        "code-split-reconnect",
+                                        reconnect_id,
                                         sid,
                                         enabled,
                                         cx,
@@ -885,59 +962,76 @@ impl AioApp {
                             .child(
                                 crate::ui::toolbar_group()
                                     .child(
-                                        crate::ui::toolbar_group_item(
-                                            "code-split-header-new",
-                                            false,
-                                        )
-                                        .w(px(26.0))
-                                        .tooltip(tip("新建会话"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_new_session_modal_for_code_split(window, cx);
-                                        }))
-                                        .child(icon(IconName::MessageSquarePlus, 14.0)),
+                                        crate::ui::toolbar_group_item(header_new_id, false)
+                                            .w(px(26.0))
+                                            .tooltip(tip("新建会话"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                match host {
+                                                    AgentSplitHost::Code => {
+                                                        this.open_new_session_modal_for_code_split(
+                                                            window, cx,
+                                                        );
+                                                    }
+                                                    AgentSplitHost::Terminal => {
+                                                        this.open_new_session_modal_for_terminal_split(
+                                                            window, cx,
+                                                        );
+                                                    }
+                                                }
+                                            }))
+                                            .child(icon(IconName::MessageSquarePlus, 14.0)),
                                     )
                                     .child(crate::ui::toolbar_group_divider())
                                     .child(
-                                        crate::ui::toolbar_group_item(
-                                            "code-split-header-expand",
-                                            false,
-                                        )
-                                        .w(px(26.0))
-                                        .tooltip(tip("切换到完整智能体视图"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.domain = DomainTab::Agent;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(IconName::Maximize2, 14.0)),
+                                        crate::ui::toolbar_group_item(header_expand_id, false)
+                                            .w(px(26.0))
+                                            .tooltip(tip("切换到完整智能体视图"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.domain = DomainTab::Agent;
+                                                cx.notify();
+                                            }))
+                                            .child(icon(IconName::Maximize2, 14.0)),
                                     )
                                     .child(crate::ui::toolbar_group_divider())
                                     .child(
-                                        crate::ui::toolbar_group_item(
-                                            "code-split-header-close",
-                                            false,
-                                        )
-                                        .w(px(26.0))
-                                        .tooltip(tip("收起对话分屏 (Alt+7)"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_code_agent_split(window, cx);
-                                        }))
-                                        .child(icon(IconName::Minus, 14.0)),
+                                        crate::ui::toolbar_group_item(header_close_id, false)
+                                            .w(px(26.0))
+                                            .tooltip(tip("收起对话分屏 (Alt+7)"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                match host {
+                                                    AgentSplitHost::Code => {
+                                                        this.toggle_code_agent_split(window, cx);
+                                                    }
+                                                    AgentSplitHost::Terminal => {
+                                                        this.toggle_terminal_ai_split(window, cx);
+                                                    }
+                                                }
+                                            }))
+                                            .child(icon(IconName::Minus, 14.0)),
                                     ),
                             ),
                     ),
             )
-            .child(if self.code_split_awaiting_session || !has_active_session {
-                self.render_code_split_session_picker(cx).into_any_element()
+            .child(if awaiting_session || !has_active_session {
+                self.render_code_split_session_picker(host, cx)
+                    .into_any_element()
             } else {
                 self.render_agent_stage_inner(true, cx).into_any_element()
             })
     }
 
-    fn render_code_split_session_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_code_split_session_picker(
+        &self,
+        host: AgentSplitHost,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sessions = self.build_code_agent_session_options(cx);
-        let (matching, others): (Vec<_>, Vec<_>) =
-            sessions.into_iter().partition(|s| s.matches_workspace);
-        let has_refs = !self.pending_code_refs.is_empty();
+        let (matching, others): (Vec<_>, Vec<_>) = if host == AgentSplitHost::Code {
+            sessions.into_iter().partition(|s| s.matches_workspace)
+        } else {
+            (Vec::new(), sessions)
+        };
+        let has_refs = host == AgentSplitHost::Code && !self.pending_code_refs.is_empty();
 
         let render_section = |title: &'static str,
                               items: Vec<crate::views::code::CodeAgentSessionOption>,
@@ -1162,8 +1256,15 @@ impl AioApp {
                         } else {
                             "新建会话"
                         })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_session_modal_for_code_split(window, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            match host {
+                                AgentSplitHost::Code => {
+                                    this.open_new_session_modal_for_code_split(window, cx);
+                                }
+                                AgentSplitHost::Terminal => {
+                                    this.open_new_session_modal_for_terminal_split(window, cx);
+                                }
+                            }
                         })),
                 ),
             )

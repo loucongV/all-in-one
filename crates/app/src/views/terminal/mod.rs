@@ -63,6 +63,7 @@ pub struct TerminalView {
     latency: HashMap<uuid::Uuid, Duration>,
     connections: Vec<PaneId>,
     dismissed_pw_prompt: Option<(PaneId, String)>,
+    pub(super) ai_split_open: bool,
     _inputs: Vec<Subscription>,
 }
 
@@ -74,6 +75,15 @@ struct BranchLookup {
     _task: Task<()>,
 }
 
+/// Captured terminal text selection and runtime context for one-click AI troubleshooting.
+#[derive(Debug, Clone)]
+pub struct TerminalSelectionPayload {
+    pub text: String,
+    pub environment: String,
+    pub cwd: Option<String>,
+    pub ssh_host: Option<Host>,
+}
+
 pub enum TerminalEvent {
     Connections(Vec<(PaneId, Host)>),
     Expand,
@@ -83,6 +93,11 @@ pub enum TerminalEvent {
     FillVaultSecret {
         entry_id: String,
         submit_enter: bool,
+    },
+    ToggleAiSplit,
+    AskAiSelection {
+        payload: Option<Box<TerminalSelectionPayload>>,
+        auto_send: bool,
     },
 }
 
@@ -109,6 +124,118 @@ impl TerminalView {
 
     pub fn has_active_terminal(&self) -> bool {
         self.workspace.terminal().is_some()
+    }
+
+    pub fn set_ai_split_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.ai_split_open != open {
+            self.ai_split_open = open;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn extract_selection_payload(&self) -> Option<TerminalSelectionPayload> {
+        let pane = self.workspace.pane()?;
+        let term = pane.terminal.as_ref().ok()?;
+        let raw = term.selected_text()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (environment, ssh_host) = match &pane.launch.target {
+            Target::Ssh(host) => (
+                format!("SSH · {} ({})", host.name, host.endpoint()),
+                Some((**host).clone()),
+            ),
+            Target::Shell(shell) => (shell.label(), None),
+        };
+        Some(TerminalSelectionPayload {
+            text: trimmed.to_owned(),
+            environment,
+            cwd: pane.launch.cwd.clone().filter(|c| !c.trim().is_empty()),
+            ssh_host,
+        })
+    }
+
+    pub(super) fn trigger_ai_for_selection(&mut self, auto_send: bool, cx: &mut Context<Self>) {
+        let payload = self.extract_selection_payload();
+        if payload.is_some()
+            && let Some(term) = self.workspace.terminal()
+        {
+            term.clear_selection();
+        }
+        cx.emit(TerminalEvent::AskAiSelection {
+            payload: payload.map(Box::new),
+            auto_send,
+        });
+        cx.notify();
+    }
+
+    fn render_selection_ai_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("tty-selection-ai-pill")
+            .absolute()
+            .bottom_3()
+            .right_4()
+            .bg(c(BG_CARD))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .rounded(px(RADIUS_LG))
+            .shadow(crate::ui::popover_shadow())
+            .p_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("tty-sel-ask-ai")
+                    .h(px(26.0))
+                    .px_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(ACCENT_BLUE_BG))
+                    .hover(|s| s.bg(c(BG_HOVER)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(text_caption())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(ACCENT_BLUE_TEXT))
+                    .tooltip(tip("打开右侧 AI 并立即发送选中内容进行排查"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_ai_for_selection(true, cx);
+                    }))
+                    .child(icon(IconName::Sparkles, 12.0).text_color(c(ACCENT_BLUE)))
+                    .child("问 AI 排查"),
+            )
+            .child(
+                crate::ui::ghost_pill_trigger("tty-sel-quote-ai", false)
+                    .h(px(26.0))
+                    .px_2()
+                    .text_size(text_caption())
+                    .tooltip(tip("引用选中输出到右侧 AI 输入框 (Ctrl+L)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_ai_for_selection(false, cx);
+                    }))
+                    .child("引用到对话"),
+            )
+            .child(crate::ui::toolbar_group_divider())
+            .child(
+                crate::ui::ghost_pill_trigger("tty-sel-copy", false)
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .justify_center()
+                    .tooltip(tip("复制选中内容"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy(cx);
+                        if let Some(term) = this.workspace.terminal() {
+                            term.clear_selection();
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::Copy, 14.0)),
+            )
+            .into_any_element()
     }
 
     pub fn active_terminal_context(&self) -> aio_workbench::VaultTerminalContext {
@@ -359,6 +486,7 @@ impl TerminalView {
             latency: HashMap::new(),
             connections: Vec::new(),
             dismissed_pw_prompt: None,
+            ai_split_open: false,
             _inputs: vec![search_input, rename_input, host_filter_input],
         }
     }
@@ -845,6 +973,48 @@ impl TerminalView {
     }
 }
 
+/// Formats a captured terminal text selection into a structured Markdown prompt
+/// with runtime context and safe dynamic code fencing.
+pub fn format_terminal_selection_prompt(
+    payload: &TerminalSelectionPayload,
+    auto_troubleshoot: bool,
+) -> String {
+    const MAX_SELECTION_CHARS: usize = 8_000;
+    let mut clipped = String::new();
+    let mut truncated = false;
+    for (idx, ch) in payload.text.chars().enumerate() {
+        if idx >= MAX_SELECTION_CHARS {
+            truncated = true;
+            break;
+        }
+        clipped.push(ch);
+    }
+    if truncated {
+        clipped.push_str("\n…[内容过长已截断]");
+    }
+    let mut max_ticks = 0usize;
+    let mut run = 0usize;
+    for ch in clipped.chars() {
+        if ch == '`' {
+            run += 1;
+            max_ticks = max_ticks.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max_ticks.max(2) + 1);
+
+    let mut out = format!("终端环境：`{}`", payload.environment);
+    if let Some(cwd) = payload.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\n工作目录：`{cwd}`"));
+    }
+    out.push_str(&format!("\n{fence}text\n{clipped}\n{fence}"));
+    if auto_troubleshoot {
+        out.push_str("\n\n请帮我分析上述终端输出中的问题原因，并给出具体的排查步骤或修复建议。");
+    }
+    out
+}
+
 /// Returns the concise local terminal choices for the `+` menu and welcome page.
 /// When WSL distributions are available (Windows), exposes PowerShell plus each WSL
 /// distribution instead of listing legacy shells like cmd/sh/bash; otherwise keeps a single
@@ -1010,8 +1180,28 @@ impl Render for TerminalView {
             content = content.child(self.render_empty_stage(cx));
         }
         let pw_prompt = self.active_password_prompt();
-        root.child(content.when_some(panel, |d, panel| d.child(panel)))
-            .when_some(pw_prompt, |d, (pane_id, prompt)| {
+        let has_selection_pill = self.dock_launch.is_none()
+            && self.dialog.is_none()
+            && !self.searching
+            && self
+                .workspace
+                .terminal()
+                .and_then(|t| t.selected_text())
+                .is_some_and(|s| !s.trim().is_empty());
+        root.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .overflow_hidden()
+                .child(content.when_some(panel, |d, panel| d.child(panel)))
+                .when(has_selection_pill, |d| {
+                    d.child(self.render_selection_ai_pill(cx))
+                }),
+        )
+        .when_some(pw_prompt, |d, (pane_id, prompt)| {
                 d.child(self.render_password_prompt_bar(pane_id, prompt, cx))
             })
             .when_some(self.notice.clone(), |d, message| {
@@ -1035,7 +1225,7 @@ impl Render for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::local_terminal_choices;
+    use super::{TerminalSelectionPayload, format_terminal_selection_prompt, local_terminal_choices};
     use aio_terminal::Shell;
     use std::path::PathBuf;
 
@@ -1061,5 +1251,33 @@ mod tests {
                 ("WSL · Ubuntu-24.04".to_string(), Some(ubuntu)),
             ]
         );
+    }
+
+    #[test]
+    fn format_terminal_selection_prompt_uses_safe_fence_and_truncates_utf8() {
+        let payload = TerminalSelectionPayload {
+            text: "error: ```panic``` in 进程".to_string(),
+            environment: "WSL · Ubuntu-24.04".to_string(),
+            cwd: Some("/home/liqin/app".to_string()),
+            ssh_host: None,
+        };
+        let prompt = format_terminal_selection_prompt(&payload, true);
+        assert!(prompt.contains("终端环境：`WSL · Ubuntu-24.04`"));
+        assert!(prompt.contains("工作目录：`/home/liqin/app`"));
+        assert!(prompt.contains("````text\nerror: ```panic``` in 进程\n````"));
+        assert!(prompt.contains("请帮我分析上述终端输出中的问题原因"));
+
+        let quote_only = format_terminal_selection_prompt(&payload, false);
+        assert!(!quote_only.contains("请帮我分析上述终端输出中的问题原因"));
+
+        let huge = TerminalSelectionPayload {
+            text: "错".repeat(8_100),
+            environment: "SSH · prod (root@10.0.0.1:22)".to_string(),
+            cwd: None,
+            ssh_host: None,
+        };
+        let clipped = format_terminal_selection_prompt(&huge, false);
+        assert!(!clipped.contains("工作目录"));
+        assert!(clipped.contains("…[内容过长已截断]"));
     }
 }

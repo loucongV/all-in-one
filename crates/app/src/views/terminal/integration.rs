@@ -44,8 +44,10 @@ impl AioApp {
                 self.open_terminal_dock(window, cx);
             }
         } else if domain == DomainTab::Terminal {
+            let ai_open = self.terminal_ai_open;
             self.terminal.update(cx, |view, cx| {
                 view.dock_launch = None;
+                view.set_ai_split_open(ai_open, cx);
                 view.refresh_hosts();
                 if !view.workspace.tabs.is_empty() {
                     view.focus_grid(window, cx);
@@ -162,6 +164,120 @@ impl AioApp {
                 submit_enter,
             } => {
                 self.fill_vault_secret_to_terminal(entry_id, *submit_enter, window, cx);
+            }
+            TerminalEvent::ToggleAiSplit => {
+                self.toggle_terminal_ai_split(window, cx);
+            }
+            TerminalEvent::AskAiSelection { payload, auto_send } => {
+                self.ask_ai_for_terminal_selection(
+                    payload.as_deref().cloned(),
+                    *auto_send,
+                    window,
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_terminal_ai_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_ai_open = !self.terminal_ai_open;
+        let open = self.terminal_ai_open;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(open, cx);
+        });
+        if open {
+            if self.current_snapshot().is_some() {
+                self.scroll_timeline_to_bottom(cx);
+                self.focus_composer(window, cx);
+            }
+        } else {
+            self.terminal.update(cx, |view, cx| {
+                if !view.workspace.tabs.is_empty() {
+                    view.focus_grid(window, cx);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn open_new_session_modal_for_terminal_split(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = self.selected_project_id.clone().or_else(|| {
+            self.service
+                .list_projects()
+                .into_iter()
+                .next()
+                .map(|p| p.id)
+        }) {
+            self.open_new_session_modal(pid, window, cx);
+        } else {
+            self.open_add_project_modal(window, cx);
+        }
+    }
+
+    pub fn ask_ai_for_terminal_selection(
+        &mut self,
+        payload: Option<TerminalSelectionPayload>,
+        auto_send: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_ai_open = true;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(true, cx);
+        });
+        let Some(payload) = payload else {
+            if self.current_snapshot().is_some() {
+                self.scroll_timeline_to_bottom(cx);
+                self.focus_composer(window, cx);
+            }
+            self.show_toast("请先在终端划选一段输出，或直接在右侧输入提问", cx);
+            cx.notify();
+            return;
+        };
+
+        if let Some(host) = payload.ssh_host.clone() {
+            let ctx_ref = crate::views::agent_stage::PendingContextRef::Host(host);
+            if !self
+                .pending_context_refs
+                .iter()
+                .any(|existing| existing.same_target(&ctx_ref))
+            {
+                self.pending_context_refs.push(ctx_ref);
+            }
+        }
+
+        let formatted = format_terminal_selection_prompt(&payload, auto_send);
+        let has_session = self.current_snapshot().is_some();
+
+        if auto_send && has_session {
+            self.code_split_awaiting_session = false;
+            self.composer.update(cx, |st, cx| {
+                st.set_value(formatted, window, cx);
+            });
+            self.submit_prompt(window, cx);
+            self.scroll_timeline_to_bottom(cx);
+            self.show_toast("已发送选中终端输出给 AI 排查", cx);
+        } else {
+            let existing = self.composer.read(cx).value().to_string();
+            let merged = if existing.trim().is_empty() {
+                formatted
+            } else {
+                format!("{}\n\n{formatted}", existing.trim_end())
+            };
+            self.composer.update(cx, |st, cx| {
+                st.set_value(merged, window, cx);
+                st.focus(window, cx);
+            });
+            if has_session {
+                self.scroll_timeline_to_bottom(cx);
+                self.show_toast("已引用终端输出到 AI 输入框", cx);
+            } else {
+                self.show_toast("已填入排查内容，请先选择或新建会话后发送", cx);
             }
         }
         cx.notify();

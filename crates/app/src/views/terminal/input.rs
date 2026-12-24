@@ -74,6 +74,15 @@ impl TerminalView {
             }
         } else if !self.focus.is_focused(window) {
             return;
+        } else if self.dock_launch.is_none() && m.alt && !m.control && !m.shift && key == "7" {
+            cx.emit(TerminalEvent::ToggleAiSplit);
+        } else if self.dock_launch.is_none()
+            && (m.control || m.platform)
+            && !m.alt
+            && !m.shift
+            && key.eq_ignore_ascii_case("l")
+        {
+            self.trigger_ai_for_selection(false, cx);
         } else if m.control
             && m.shift
             && matches!(

@@ -307,6 +307,7 @@ impl TerminalView {
                         if this.settings.copy_on_select {
                             this.copy(cx);
                         }
+                        cx.notify();
                     }
                 }),
             )
@@ -434,7 +435,19 @@ impl TerminalView {
                 .size_full(),
             )
             .context_menu(move |menu, _, _| {
-                menu.item(menu_item(
+                menu.item(
+                    menu_item(&weak, "让 AI 排查选中内容", |this, _, cx| {
+                        this.trigger_ai_for_selection(true, cx);
+                    })
+                    .icon(IconName::Sparkles),
+                )
+                .item(menu_item(
+                    &weak,
+                    "引用到 AI 对话   Ctrl+L",
+                    |this, _, cx| this.trigger_ai_for_selection(false, cx),
+                ))
+                .separator()
+                .item(menu_item(
                     &weak,
                     "复制      Ctrl+Shift+C",
                     |this, _, cx| this.copy(cx),

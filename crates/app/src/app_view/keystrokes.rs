@@ -150,6 +150,13 @@ impl AioApp {
         {
             return false;
         }
+        if self.domain == DomainTab::Terminal && self.active_modal.is_none() {
+            let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+            if keystroke.modifiers.alt && !ctrl && !keystroke.modifiers.shift && keystroke.key == "7" {
+                self.toggle_terminal_ai_split(window, cx);
+                return true;
+            }
+        }
         if self.domain == DomainTab::Code && self.active_modal.is_none() {
             let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
             let alt = keystroke.modifiers.alt;
@@ -259,6 +266,7 @@ impl AioApp {
         let composer_focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let agent_composer_domain = self.domain.accepts_agent_composer(
             self.code_agent_split_open,
+            self.terminal_ai_open,
             self.wiki_ai_open,
             composer_focused,
         );
