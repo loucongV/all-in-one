@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local};
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use super::modal_shadow;
@@ -10,7 +10,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_BLUE_BG,
     ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, BG_ACTIVE,
     BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
-    RADIUS_LG, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, format_pct,
+    RADIUS_LG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, format_pct,
     format_pct_int, format_tokens, icon, is_light_theme, text_caption, text_micro, text_ui,
 };
 use crate::views::agent_stage::TimelineSlot;
@@ -100,13 +100,13 @@ impl AioApp {
             format!("暂无可用配额 · 每 {poll_mins} 分钟自动轮询")
         };
 
-        let stat_col = |label: &'static str, value: String| {
+        let stat_pair = |label: &'static str, value: String| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(px(2.0))
                 .child(
                     div()
                         .text_size(text_caption())
@@ -122,7 +122,6 @@ impl AioApp {
                         .child(value),
                 )
         };
-        let col_divider = || div().w_px().h(px(28.0)).bg(c(BORDER_SUBTLE));
         let now_local = Local::now();
 
         div()
@@ -147,9 +146,9 @@ impl AioApp {
                     .p_5()
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_5()
                     .child(
-                        // Session Context Matrix Card (single-level card, 25x4 = 100 precision cells)
+                        // Section 1: Compact 10×10 true-square Context Matrix (left) + clean telemetry (right)
                         div()
                             .p_4()
                             .rounded(px(RADIUS_LG))
@@ -157,18 +156,44 @@ impl AioApp {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
-                            .flex_col()
-                            .gap_3()
+                            .items_center()
+                            .gap_5()
                             .child(
+                                // Left: compact 10×10 miniature true-square grid (107×107px, 1 cell = 1%)
                                 div()
+                                    .flex_shrink_0()
                                     .flex()
-                                    .items_baseline()
-                                    .justify_between()
+                                    .flex_col()
+                                    .items_center()
                                     .gap_2()
+                                    .child(render_context_square_grid(
+                                        ctx_ratio,
+                                        ctx_fill_tok,
+                                        ctx_partial_bg_tok,
+                                        ctx_partial_border_tok,
+                                        empty_cell_bg,
+                                    ))
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("100 格 · 每格 1%"),
+                                    ),
+                            )
+                            .child(
+                                // Right: Hero context percentage + calm 2×2 cumulative token stats
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
                                     .child(
                                         div()
                                             .flex()
-                                            .items_center()
+                                            .items_baseline()
+                                            .justify_between()
                                             .gap_2()
                                             .child(
                                                 div()
@@ -180,21 +205,26 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .font_family("JetBrains Mono")
-                                                    .text_size(text_micro())
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child("1 格 = 1%"),
+                                                    .text_size(crate::theme::text_title())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(c(if ctx_ratio > 0.65 {
+                                                        ctx_fill_tok
+                                                    } else {
+                                                        TEXT_PRIMARY
+                                                    }))
+                                                    .child(format_pct(ctx_ratio)),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .flex()
-                                            .items_baseline()
-                                            .gap_2()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_size(text_caption())
                                             .child(
                                                 div()
                                                     .font_family("JetBrains Mono")
-                                                    .text_size(text_caption())
-                                                    .text_color(c(TEXT_MUTED))
+                                                    .text_color(c(TEXT_SECONDARY))
                                                     .child(format!(
                                                         "{} / {}",
                                                         format_tokens(ctx_used),
@@ -205,117 +235,63 @@ impl AioApp {
                                                         }
                                                     )),
                                             )
-                                            .child(
-                                                div()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_size(crate::theme::text_subtitle())
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(c(if ctx_ratio > 0.65 {
-                                                        ctx_fill_tok
-                                                    } else {
-                                                        TEXT_PRIMARY
-                                                    }))
-                                                    .child(format_pct(ctx_ratio)),
-                                            ),
-                                    ),
-                            )
-                            .child(render_context_square_grid(
-                                ctx_ratio,
-                                ctx_fill_tok,
-                                ctx_partial_bg_tok,
-                                ctx_partial_border_tok,
-                                empty_cell_bg,
-                            ))
-                            .child(
-                                // Compact square legend directly below the 100-cell matrix
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .text_size(text_caption())
+                                            .when(ctx_size > 0, |row| {
+                                                row.child(
+                                                    div()
+                                                        .font_family("JetBrains Mono")
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(format!(
+                                                            "剩余 {} ({})",
+                                                            format_tokens(ctx_free),
+                                                            format_pct(ctx_free_ratio)
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .child(div().w_full().h_px().bg(c(BORDER_SUBTLE)))
                                     .child(
                                         div()
                                             .flex()
-                                            .items_center()
-                                            .gap_3()
+                                            .flex_col()
+                                            .gap_2p5()
                                             .child(
                                                 div()
                                                     .flex()
                                                     .items_center()
-                                                    .gap_1p5()
-                                                    .child(
-                                                        div()
-                                                            .size(px(8.0))
-                                                            .rounded(px(2.0))
-                                                            .bg(c(ctx_fill_tok)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_color(c(TEXT_SECONDARY))
-                                                            .child("已用"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .font_family("JetBrains Mono")
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child(format_tokens(ctx_used)),
-                                                    ),
+                                                    .gap_4()
+                                                    .child(stat_pair(
+                                                        "输入 Token",
+                                                        format_tokens(in_tok),
+                                                    ))
+                                                    .child(stat_pair(
+                                                        "输出 Token",
+                                                        format_tokens(out_tok),
+                                                    )),
                                             )
-                                            .when(ctx_size > 0, |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_1p5()
-                                                        .child(
-                                                            div()
-                                                                .size(px(8.0))
-                                                                .rounded(px(2.0))
-                                                                .bg(c(empty_cell_bg)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_color(c(TEXT_MUTED))
-                                                                .child("剩余"),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .font_family("JetBrains Mono")
-                                                                .text_color(c(TEXT_SECONDARY))
-                                                                .child(format!(
-                                                                    "{} ({})",
-                                                                    format_tokens(ctx_free),
-                                                                    format_pct(ctx_free_ratio)
-                                                                )),
-                                                        ),
-                                                )
-                                            }),
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_4()
+                                                    .child(stat_pair(
+                                                        "思考 Token",
+                                                        format_tokens(thought_tok),
+                                                    ))
+                                                    .child(stat_pair(
+                                                        "缓存命中",
+                                                        format_tokens(cached_tok),
+                                                    )),
+                                            ),
                                     ),
-                            )
-                            .child(div().w_full().h_px().bg(c(BORDER_SUBTLE)))
-                            .child(
-                                // Flat borderless 4-column cumulative token telemetry strip
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(stat_col("输入 Token", format_tokens(in_tok)))
-                                    .child(col_divider())
-                                    .child(stat_col("输出 Token", format_tokens(out_tok)))
-                                    .child(col_divider())
-                                    .child(stat_col("思考 Token", format_tokens(thought_tok)))
-                                    .child(col_divider())
-                                    .child(stat_col("缓存命中", format_tokens(cached_tok))),
                             ),
                     )
                     .child(
-                        // Account Quota section (flat section header + single-level group cards)
+                        // Section 2: Account Quota (serene single-card list with whisper-thin 4px smooth bars)
                         div()
-                            .min_h(px(164.0))
+                            .min_h(px(148.0))
                             .flex()
                             .flex_col()
-                            .gap_2p5()
+                            .gap_2()
                             .child(
                                 div()
                                     .px_0p5()
@@ -365,16 +341,16 @@ impl AioApp {
                                     ),
                             )
                             .when(quota.is_none() && probing_quota, |d| {
-                                d.children((0..2).map(|_| {
+                                d.child(
                                     div()
-                                        .p_3p5()
-                                        .rounded(px(RADIUS_MD))
+                                        .p_4()
+                                        .rounded(px(RADIUS_LG))
                                         .bg(c(card_bg))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .flex_col()
-                                        .gap_2()
+                                        .gap_3()
                                         .child(
                                             div()
                                                 .w(px(136.0))
@@ -385,123 +361,157 @@ impl AioApp {
                                         .child(
                                             div()
                                                 .w_full()
-                                                .h(px(8.0))
-                                                .rounded(px(3.0))
+                                                .h(px(4.0))
+                                                .rounded_full()
                                                 .bg(c(empty_cell_bg)),
-                                        )
-                                }))
+                                        ),
+                                )
                             })
                             .when_some(quota, |d, q| {
-                                d.children(q.groups.into_iter().map(|g| {
-                                    let mut buckets: Vec<(u8, String, f64, Option<String>)> = g
-                                        .buckets
-                                        .into_iter()
-                                        .map(|b| {
-                                            let (order, label) = quota_window_display(&b.window);
-                                            let reset = b
-                                                .reset_time
-                                                .as_deref()
-                                                .and_then(|raw| {
-                                                    format_reset_time_human(raw, now_local)
-                                                });
-                                            (order, label, b.remaining_fraction, reset)
-                                        })
-                                        .collect();
-                                    buckets.sort_by_key(|(order, _, _, _)| *order);
-
+                                d.child(
                                     div()
-                                        .p_3p5()
                                         .rounded(px(RADIUS_LG))
                                         .bg(c(card_bg))
                                         .border_1()
                                         .border_color(c(BORDER_SUBTLE))
                                         .flex()
                                         .flex_col()
-                                        .gap_3()
-                                        .child(
-                                            div()
-                                                .text_size(text_ui())
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(c(TEXT_PRIMARY))
-                                                .child(g.name),
-                                        )
-                                        .children(buckets.into_iter().map(
-                                            |(_, window_label, rem, reset_label)| {
-                                                let fill_tok = if rem < 0.15 {
-                                                    ACCENT_RED
-                                                } else if rem < 0.35 {
-                                                    ACCENT_AMBER
-                                                } else {
-                                                    ACCENT_GREEN
-                                                };
+                                        .children(q.groups.into_iter().enumerate().map(
+                                            |(group_ix, g)| {
+                                                let mut buckets: Vec<(
+                                                    u8,
+                                                    String,
+                                                    f64,
+                                                    Option<String>,
+                                                )> = g
+                                                    .buckets
+                                                    .into_iter()
+                                                    .map(|b| {
+                                                        let (order, label) =
+                                                            quota_window_display(&b.window);
+                                                        let reset = b
+                                                            .reset_time
+                                                            .as_deref()
+                                                            .and_then(|raw| {
+                                                                format_reset_time_human(
+                                                                    raw, now_local,
+                                                                )
+                                                            });
+                                                        (order, label, b.remaining_fraction, reset)
+                                                    })
+                                                    .collect();
+                                                buckets.sort_by_key(|(order, _, _, _)| *order);
+
                                                 div()
+                                                    .px_4()
+                                                    .py_3p5()
+                                                    .when(group_ix > 0, |row| {
+                                                        row.border_t_1()
+                                                            .border_color(c(BORDER_SUBTLE))
+                                                    })
                                                     .flex()
                                                     .flex_col()
-                                                    .gap_1p5()
+                                                    .gap_2p5()
                                                     .child(
                                                         div()
-                                                            .flex()
-                                                            .items_baseline()
-                                                            .justify_between()
-                                                            .gap_2()
-                                                            .child(
-                                                                div()
-                                                                    .min_w_0()
-                                                                    .flex()
-                                                                    .items_baseline()
-                                                                    .gap_2()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_shrink_0()
-                                                                            .text_size(
-                                                                                text_caption(),
-                                                                            )
-                                                                            .text_color(c(
-                                                                                TEXT_SECONDARY,
-                                                                            ))
-                                                                            .child(window_label),
-                                                                    )
-                                                                    .when_some(
-                                                                        reset_label,
-                                                                        |row, reset| {
-                                                                            row.child(
-                                                                                div()
-                                                                                    .truncate()
-                                                                                    .text_size(
-                                                                                        text_caption(),
-                                                                                    )
-                                                                                    .text_color(c(
-                                                                                        TEXT_MUTED,
-                                                                                    ))
-                                                                                    .child(reset),
-                                                                            )
-                                                                        },
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .font_family("JetBrains Mono")
-                                                                    .text_size(text_caption())
-                                                                    .font_weight(
-                                                                        gpui::FontWeight::SEMIBOLD,
-                                                                    )
-                                                                    .text_color(c(if rem < 0.35 {
-                                                                        fill_tok
-                                                                    } else {
-                                                                        TEXT_PRIMARY
-                                                                    }))
-                                                                    .child(format_pct_int(rem)),
-                                                            ),
+                                                            .text_size(text_ui())
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(g.name),
                                                     )
-                                                    .child(render_segmented_quota_bar(
-                                                        rem,
-                                                        fill_tok,
-                                                        empty_cell_bg,
+                                                    .children(buckets.into_iter().map(
+                                                        |(_, window_label, rem, reset_label)| {
+                                                            let fill_tok = if rem < 0.15 {
+                                                                ACCENT_RED
+                                                            } else if rem < 0.35 {
+                                                                ACCENT_AMBER
+                                                            } else {
+                                                                ACCENT_GREEN
+                                                            };
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_1p5()
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_baseline()
+                                                                        .justify_between()
+                                                                        .gap_2()
+                                                                        .child(
+                                                                            div()
+                                                                                .min_w_0()
+                                                                                .flex()
+                                                                                .items_baseline()
+                                                                                .gap_2()
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .text_size(
+                                                                                            text_caption(),
+                                                                                        )
+                                                                                        .text_color(c(
+                                                                                            TEXT_SECONDARY,
+                                                                                        ))
+                                                                                        .child(
+                                                                                            window_label,
+                                                                                        ),
+                                                                                )
+                                                                                .when_some(
+                                                                                    reset_label,
+                                                                                    |row, reset| {
+                                                                                        row.child(
+                                                                                            div()
+                                                                                                .truncate()
+                                                                                                .text_size(
+                                                                                                    text_caption(),
+                                                                                                )
+                                                                                                .text_color(
+                                                                                                    c(TEXT_MUTED),
+                                                                                                )
+                                                                                                .child(
+                                                                                                    reset,
+                                                                                                ),
+                                                                                        )
+                                                                                    },
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .font_family(
+                                                                                    "JetBrains Mono",
+                                                                                )
+                                                                                .text_size(
+                                                                                    text_caption(),
+                                                                                )
+                                                                                .font_weight(
+                                                                                    gpui::FontWeight::SEMIBOLD,
+                                                                                )
+                                                                                .text_color(c(
+                                                                                    if rem < 0.35 {
+                                                                                        fill_tok
+                                                                                    } else {
+                                                                                        TEXT_PRIMARY
+                                                                                    },
+                                                                                ))
+                                                                                .child(
+                                                                                    format_pct_int(
+                                                                                        rem,
+                                                                                    ),
+                                                                                ),
+                                                                        ),
+                                                                )
+                                                                .child(render_smooth_quota_bar(
+                                                                    rem,
+                                                                    fill_tok,
+                                                                    empty_cell_bg,
+                                                                ))
+                                                        },
                                                     ))
                                             },
-                                        ))
-                                }))
+                                        )),
+                                )
                             }),
                     ),
             )
@@ -688,12 +698,12 @@ impl AioApp {
 
 }
 
-const CONTEXT_GRID_COLS: usize = 25;
-const CONTEXT_GRID_ROWS: usize = 4;
+const CONTEXT_GRID_COLS: usize = 10;
+const CONTEXT_GRID_ROWS: usize = 10;
 const CONTEXT_GRID_TOTAL: usize = CONTEXT_GRID_COLS * CONTEXT_GRID_ROWS;
 
 /// Splits a `[0.0, 1.0]` context occupancy ratio into `(full_cells, has_partial, free_cells)`
-/// over 100 discrete percentage cells (`25 × 4` matrix).
+/// over 100 discrete percentage cells (`10 × 10` true-square matrix).
 fn context_grid_cell_counts(ratio: f64) -> (usize, bool, usize) {
     // Quantize to 0.1% so displayed percentage (`29.0%`) and cell count never disagree on
     // binary floating-point boundaries like `0.29 * 100.0 == 28.999999999999996`.
@@ -706,7 +716,8 @@ fn context_grid_cell_counts(ratio: f64) -> (usize, bool, usize) {
     (full, partial, free)
 }
 
-/// Claude Code-inspired 25×4 (`100` cells, `1 cell = 1%`) precision square-grid context meter.
+/// Compact 10×10 (`100` true `9×9px` squares, `3px` gap = `117×117px`) Claude Code-style
+/// Context Matrix tile.
 fn render_context_square_grid(
     ratio: f64,
     fill_tok: u32,
@@ -716,65 +727,56 @@ fn render_context_square_grid(
 ) -> impl IntoElement {
     let (full, has_partial, _) = context_grid_cell_counts(ratio);
     div()
-        .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(3.0))
         .children((0..CONTEXT_GRID_ROWS).map(move |row_ix| {
             let row_start = row_ix * CONTEXT_GRID_COLS;
             div()
-                .w_full()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(3.0))
                 .children((0..CONTEXT_GRID_COLS).map(move |col_ix| {
                     let cell_ix = row_start + col_ix;
                     if cell_ix < full {
                         div()
-                            .flex_1()
-                            .h(px(12.0))
-                            .rounded(px(3.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
                             .bg(c(fill_tok))
                     } else if has_partial && cell_ix == full {
                         div()
-                            .flex_1()
-                            .h(px(12.0))
-                            .rounded(px(3.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
                             .bg(c(partial_bg_tok))
                             .border_1()
                             .border_color(c(partial_border_tok))
                     } else {
                         div()
-                            .flex_1()
-                            .h(px(12.0))
-                            .rounded(px(3.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
                             .bg(c(empty_bg_tok))
                     }
                 }))
         }))
 }
 
-/// 20-cell segmented quota meter (`1 cell = 5%`) harmonizing with the Context square-grid matrix.
-fn render_segmented_quota_bar(
+/// Whisper-thin `4px` continuous smooth progress bar for account quota windows.
+fn render_smooth_quota_bar(
     remaining_fraction: f64,
     fill_tok: u32,
     empty_bg_tok: u32,
 ) -> impl IntoElement {
-    const SEGMENTS: usize = 20;
-    let lit = ((remaining_fraction.clamp(0.0, 1.0) * SEGMENTS as f64).round() as usize)
-        .min(SEGMENTS);
+    let clamped = remaining_fraction.clamp(0.0, 1.0) as f32;
     div()
         .w_full()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .children((0..SEGMENTS).map(move |i| {
-            div()
-                .flex_1()
-                .h(px(7.0))
-                .rounded(px(2.0))
-                .bg(c(if i < lit { fill_tok } else { empty_bg_tok }))
-        }))
+        .h(px(4.0))
+        .rounded_full()
+        .bg(c(empty_bg_tok))
+        .overflow_hidden()
+        .child(div().h_full().w(relative(clamped)).rounded_full().bg(c(fill_tok)))
 }
 
 fn quota_window_display(raw: &str) -> (u8, String) {
