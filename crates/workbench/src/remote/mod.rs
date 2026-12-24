@@ -1193,8 +1193,8 @@ impl WorkbenchService {
         }
 
         // 2. Fast-path 1-word approval reply when any session (Bot or child) is waiting approval.
-        if let Some(decision) = parse_quick_approval_reply(&normalized)
-            && let Some(msg) = self.try_resolve_any_pending_permission(&decision)
+        if let Some(decision) = aio_agent::PermissionDecision::parse(&normalized)
+            && let Some(msg) = self.try_resolve_any_pending_permission(decision)
         {
             self.send_weixin_reply(client, base_url, token, from_user_id, context_token, &msg)
                 .await;
@@ -1271,7 +1271,10 @@ impl WorkbenchService {
         }
     }
 
-    fn try_resolve_any_pending_permission(&self, decision: &str) -> Option<String> {
+    fn try_resolve_any_pending_permission(
+        &self,
+        decision: aio_agent::PermissionDecision,
+    ) -> Option<String> {
         // Prioritize Bot's own session first, then any coding session awaiting approval.
         let waiting: Option<(String, String, aio_agent::PermissionRequest)> = {
             let guard = self.sessions.read().expect("sessions lock");
@@ -1286,36 +1289,19 @@ impl WorkbenchService {
                 })
         };
         let (sid, title, perm) = waiting?;
-        let opt_id = match decision {
-            "allow" => perm.select_allow_option_id()?,
-            "deny" => perm.select_reject_option_id()?,
-            idx_str => {
-                let idx: usize = idx_str.parse().ok()?;
-                perm.options.get(idx.saturating_sub(1))?.option_id.clone()
-            }
-        };
+        let opt_id = decision.resolve_option_id(&perm)?;
         match self.respond_permission(&sid, perm.request_id, &opt_id) {
-            Ok(()) => Some(format!("已处理「{title}」的审批请求（{decision}）。")),
+            Ok(()) => Some(format!(
+                "已处理「{title}」的审批请求（{}）。",
+                decision.display_label()
+            )),
             Err(err) => Some(format!("处理审批失败：{err}")),
         }
     }
 }
 
-fn parse_quick_approval_reply(normalized: &str) -> Option<String> {
-    match normalized {
-        "y" | "yes" | "ok" | "allow" | "approve" | "允许" | "同意" | "放行" => {
-            Some("allow".to_owned())
-        }
-        "n" | "no" | "deny" | "reject" | "拒绝" | "取消" | "不许" => Some("deny".to_owned()),
-        s if s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()) && s != "0" => {
-            Some(s.to_owned())
-        }
-        _ => None,
-    }
-}
-
-fn extract_turn_reply(
-    timeline: &[TimelineItem],
+fn extract_turn_reply<T: AsRef<TimelineItem>>(
+    timeline: &[T],
     baseline_len: usize,
     status: SessionStatus,
 ) -> Option<String> {
@@ -1325,7 +1311,7 @@ fn extract_turn_reply(
     let mut assistant_parts = Vec::new();
     let mut error_parts = Vec::new();
     for item in slice {
-        match item {
+        match item.as_ref() {
             TimelineItem::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                 assistant_parts.push(text.trim().to_owned());
             }

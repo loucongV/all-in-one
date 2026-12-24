@@ -9,10 +9,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    BoxShadow, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, div, hsla, point, px,
+    Anchor, BoxShadow, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Stateful, Styled, div, hsla, point, px,
 };
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
@@ -592,6 +595,111 @@ pub fn form_field(
         .gap_1p5()
         .child(form_field_label(label, hint))
         .child(control)
+}
+
+/// Unified multi-tag chip editor with inline text input and existing-tag dropdown picker,
+/// shared by SSH Hosts, SQL Connections, and Quick Vault forms.
+#[allow(clippy::too_many_arguments)]
+pub fn render_tag_editor<V: 'static>(
+    chip_id_prefix: &'static str,
+    dropdown_id: &'static str,
+    tags: &[String],
+    known_tags: Vec<String>,
+    input: &Entity<InputState>,
+    on_remove: impl Fn(&mut V, String, &mut Context<V>) + Clone + 'static,
+    on_pick: impl Fn(&mut V, String, &mut Context<V>) + Clone + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    let view = cx.entity().downgrade();
+    let input_for_focus = input.clone();
+    let light = is_light_theme();
+    let empty = tags.is_empty();
+
+    let chips = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .children(tags.iter().enumerate().map(|(i, tag)| {
+            let tag = tag.clone();
+            let on_remove = on_remove.clone();
+            Button::new((chip_id_prefix, i))
+                .xsmall()
+                .ghost()
+                .rounded(px(RADIUS_SM))
+                .bg(c(BG_ACTIVE))
+                .when(light, |b| b.border_1().border_color(c(BORDER_SUBTLE)))
+                .tooltip(format!("移除标签「{tag}」"))
+                .accessibility_label(format!("移除标签「{tag}」"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(text_caption())
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(div().max_w(px(160.0)).truncate().child(tag.clone()))
+                        .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_remove(this, tag.clone(), cx);
+                }))
+        }))
+        .child(
+            div().min_w(px(108.0)).flex_1().child(
+                Input::new(input)
+                    .h(px(if empty { 32.0 } else { 24.0 }))
+                    .px_0()
+                    .text_size(text_ui())
+                    .appearance(false),
+            ),
+        );
+
+    let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let probe_slot = std::rc::Rc::clone(&measured);
+    crate::views::modals::form_input_frame(false)
+        .relative()
+        .when(empty, |d| d.h(px(34.0)))
+        .when(!empty, |d| d.min_h(px(34.0)).py_1().pl_1p5())
+        .gap_1()
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            input_for_focus.update(cx, |state, cx| state.focus(window, cx));
+        })
+        .child(crate::theme::width_probe(probe_slot))
+        .child(chips)
+        .when(!known_tags.is_empty(), |d| {
+            d.pr_1().child(
+                Button::new(dropdown_id)
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronDown)
+                    .tooltip("选择已有标签")
+                    .accessibility_label("选择已有标签")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        for tag in &known_tags {
+                            let view = view.clone();
+                            let tag = tag.clone();
+                            let on_pick = on_pick.clone();
+                            menu = menu.item(PopupMenuItem::new(tag.clone()).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        on_pick(this, tag.clone(), cx);
+                                    });
+                                },
+                            ));
+                        }
+                        let w = measured.get();
+                        let width = px(if w > 1.0 { w } else { 220.0 });
+                        menu.min_w(width)
+                            .max_w(width)
+                            .max_h(px(230.0))
+                            .scrollable(true)
+                    }),
+            )
+        })
 }
 
 #[cfg(test)]

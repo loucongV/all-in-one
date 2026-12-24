@@ -245,8 +245,18 @@ impl WorkbenchRepo {
         })
     }
 
-    pub fn replace_timeline(&self, session_id: &str, items: &[TimelineItem]) -> Result<()> {
+    pub fn replace_timeline<T: AsRef<TimelineItem>>(
+        &self,
+        session_id: &str,
+        items: &[T],
+    ) -> Result<()> {
         let now = chrono::Utc::now().to_rfc3339();
+        // Pre-serialize JSON outside the global SQLite connection lock so concurrent reads/writes
+        // are never stalled on serde CPU work during long-session persistence.
+        let payloads: Vec<String> = items
+            .iter()
+            .map(|item| serde_json::to_string(item.as_ref()))
+            .collect::<std::result::Result<_, _>>()?;
         self.db.with_conn_mut(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
@@ -258,8 +268,7 @@ impl WorkbenchRepo {
                     "INSERT INTO session_events (session_id, kind, payload_json, created_at)
                      VALUES (?1, 'timeline_item', ?2, ?3)",
                 )?;
-                for item in items {
-                    let payload = serde_json::to_string(item)?;
+                for payload in &payloads {
                     stmt.execute(params![session_id, payload, now])?;
                 }
             }

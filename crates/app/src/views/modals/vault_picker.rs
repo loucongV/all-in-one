@@ -34,10 +34,10 @@ impl VaultPickerContext {
 
 impl AioApp {
     pub fn vault_picker_context(&self, window: &Window, cx: &Context<Self>) -> VaultPickerContext {
-        if (self.bot_dock_open && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window))
+        if (self.bot_dock_open && self.bot_slot.input.read(cx).focus_handle(cx).is_focused(window))
             || (self.domain == DomainTab::Terminal
                 && self.terminal_ai_open
-                && self.composer.read(cx).focus_handle(cx).is_focused(window))
+                && self.main_slot.input.read(cx).focus_handle(cx).is_focused(window))
         {
             VaultPickerContext::Agent
         } else if self.domain == DomainTab::Terminal
@@ -55,7 +55,7 @@ impl AioApp {
 
     pub fn open_vault_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let slot = if self.bot_dock_open
-            && self.bot_dock_input.read(cx).focus_handle(cx).is_focused(window)
+            && self.bot_slot.input.read(cx).focus_handle(cx).is_focused(window)
         {
             TimelineSlot::Bot
         } else {

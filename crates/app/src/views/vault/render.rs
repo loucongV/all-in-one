@@ -13,18 +13,15 @@ use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::text::TextView;
 use std::collections::BTreeSet;
 
 use super::{VaultEvent, VaultView};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN_BG, ACCENT_RED_BG,
-    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED,
+    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, compact_button, compact_danger_button,
     compact_ghost_button, compact_primary_button, fs, icon, icon_button, is_light_theme,
     search_input, text_caption, text_micro, text_subtitle, text_ui, tip,
@@ -35,7 +32,7 @@ use crate::ui::{
     toolbar_group_divider, toolbar_group_item,
 };
 use crate::views::modals::vault_picker::VaultPickerContext;
-use crate::views::modals::{form_input, form_input_frame, form_textarea, modal_shadow};
+use crate::views::modals::{form_input, form_textarea, modal_shadow};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 fn env_badge_colors(env: VaultEnv) -> (u32, u32, u32) {
@@ -1183,7 +1180,7 @@ impl VaultView {
     }
 
     fn render_form_tag_editor(&self, cx: &mut Context<Self>) -> AnyElement {
-        let known: BTreeSet<String> = self
+        let known: Vec<String> = self
             .entries
             .iter()
             .flat_map(|e| e.tags.iter())
@@ -1194,99 +1191,32 @@ impl VaultView {
                     .any(|selected| selected.eq_ignore_ascii_case(t))
             })
             .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
-        let view = cx.entity().downgrade();
-        let input = self.tags_input.clone();
-        let light = is_light_theme();
-
-        let tags_row = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .children(self.form_tags.iter().enumerate().map(|(i, tag)| {
-                let tag = tag.clone();
-                Button::new(("remove-vault-tag", i))
-                    .xsmall()
-                    .ghost()
-                    .rounded(px(RADIUS_SM))
-                    .bg(c(BG_ACTIVE))
-                    .when(light, |b| b.border_1().border_color(c(BORDER_SUBTLE)))
-                    .tooltip(format!("移除标签「{tag}」"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(text_caption())
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(div().max_w(px(160.0)).truncate().child(tag.clone()))
-                            .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.form_tags.retain(|t| t != &tag);
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                div().flex_1().min_w(px(88.)).child(
-                    Input::new(&self.tags_input)
-                        .h(px(26.0))
-                        .px_0()
-                        .text_size(text_ui())
-                        .appearance(false),
-                ),
-            );
-
-        let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-        let probe_slot = std::rc::Rc::clone(&measured);
-        form_input_frame(false)
-            .relative()
-            .min_h(px(34.))
-            .py_1()
-            .gap_1()
-            .when(!self.form_tags.is_empty(), |d| d.pl_1p5())
-            .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                input.update(cx, |state, cx| state.focus(window, cx));
-            })
-            .child(crate::theme::width_probe(probe_slot))
-            .child(tags_row)
-            .when(!known.is_empty(), |d| {
-                let measured = std::rc::Rc::clone(&measured);
-                d.pr_1().child(
-                    icon_button("ve-choose-tag")
-                        .icon(IconName::ChevronDown)
-                        .tooltip("选择已有标签")
-                        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
-                            let w = measured.get();
-                            let width = px(if w > 1.0 { w } else { 240.0 });
-                            menu = menu.min_w(width).max_w(width);
-                            for tag in &known {
-                                let view = view.clone();
-                                let tag = tag.clone();
-                                menu = menu.item(PopupMenuItem::new(tag.clone()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            if !this
-                                                .form_tags
-                                                .iter()
-                                                .any(|s| s.eq_ignore_ascii_case(&tag))
-                                            {
-                                                this.form_tags.push(tag.clone());
-                                                cx.notify();
-                                            }
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
-                        }),
-                )
-            })
-            .into_any_element()
+        crate::ui::render_tag_editor(
+            "remove-vault-tag",
+            "ve-choose-tag",
+            &self.form_tags,
+            known,
+            &self.tags_input,
+            |this, tag, cx| {
+                this.form_tags.retain(|t| t != &tag);
+                cx.notify();
+            },
+            |this, tag, cx| {
+                if !this
+                    .form_tags
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&tag))
+                {
+                    this.form_tags.push(tag);
+                    cx.notify();
+                }
+            },
+            cx,
+        )
+        .into_any_element()
     }
 }
 

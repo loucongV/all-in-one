@@ -144,7 +144,7 @@ impl AioApp {
 
 }
 
-pub(in crate::views) fn form_input_frame(has_error: bool) -> gpui::Div {
+pub(crate) fn form_input_frame(has_error: bool) -> gpui::Div {
     div()
         .w_full()
         .px_3()

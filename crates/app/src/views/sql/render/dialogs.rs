@@ -1,21 +1,21 @@
 use aio_db::{ConnectionType, DbPreset, RedisDeployMode, SqlRisk};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::PopupMenuItem;
 
 use crate::theme::{
     ACCENT_BLUE, ACCENT_GREEN_BG, ACCENT_GREEN_BORDER, ACCENT_GREEN_TEXT, ACCENT_RED,
-    ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_HOVER, BG_INPUT, BG_PANEL,
+    ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_HOVER, BG_INPUT, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, RADIUS_LG, RADIUS_MD, RADIUS_SM,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, is_light_theme,
-    matched_dropdown_menu, text_caption, text_subtitle, text_ui, tip, width_probe,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, matched_dropdown_menu,
+    text_caption, text_subtitle, text_ui, tip,
 };
 use crate::ui::{
     form_field, icon_action_trigger, segmented_item, segmented_track, select_trigger_button,
@@ -699,106 +699,29 @@ impl SqlWorkbenchView {
             .into_iter()
             .filter(|t| !form.tags.contains(t))
             .collect();
-        let view = cx.entity().downgrade();
-        let input = self.f_tag_input.clone();
-        let light = is_light_theme();
-
-        let chips = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .children(form.tags.iter().enumerate().map(|(i, tag)| {
-                let tag = tag.clone();
-                Button::new(("remove-db-tag", i))
-                    .xsmall()
-                    .ghost()
-                    .rounded(px(RADIUS_SM))
-                    .bg(c(BG_ACTIVE))
-                    .when(light, |b| b.border_1().border_color(c(BORDER_SUBTLE)))
-                    .tooltip(format!("移除标签「{tag}」"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(text_caption())
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(div().max_w(px(160.0)).truncate().child(tag.clone()))
-                            .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
-                            f.tags.retain(|name| name != &tag);
-                            cx.notify();
-                        }
-                    }))
-            }))
-            .child(
-                div()
-                    .min_w(px(120.0))
-                    .flex_1()
-                    .child(
-                        Input::new(&self.f_tag_input)
-                            .h(px(if form.tags.is_empty() { 32.0 } else { 24.0 }))
-                            .px_0()
-                            .text_size(text_ui())
-                            .appearance(false),
-                    ),
-            );
-
-        let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-        let probe_slot = std::rc::Rc::clone(&measured);
-        form_input_frame(false)
-            .relative()
-            .when(form.tags.is_empty(), |d| d.h(px(34.0)))
-            .when(!form.tags.is_empty(), |d| {
-                d.min_h(px(34.0)).py_1().pl_1p5()
-            })
-            .gap_1()
-            .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                input.update(cx, |st, cx| st.focus(w, cx));
-            })
-            .child(width_probe(probe_slot))
-            .child(chips)
-            .when(!known.is_empty(), |d| {
-                d.pr_1().child(
-                    Button::new("sql-choose-tag")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::ChevronDown)
-                        .tooltip("选择已有标签")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                            for tag in &known {
-                                let view = view.clone();
-                                let tag = tag.clone();
-                                menu = menu.item(PopupMenuItem::new(tag.clone()).on_click(
-                                    move |_, _, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            if let Some(SqlOverlay::ConnectionForm(f)) =
-                                                &mut this.overlay
-                                                && !f.tags.contains(&tag)
-                                            {
-                                                f.tags.push(tag.clone());
-                                                cx.notify();
-                                            }
-                                        });
-                                    },
-                                ));
-                            }
-                            let w = measured.get();
-                            let width = px(if w > 1.0 { w } else { 220.0 });
-                            menu.min_w(width)
-                                .max_w(width)
-                                .max_h(px(220.0))
-                                .scrollable(true)
-                        }),
-                )
-            })
-            .into_any_element()
+        crate::ui::render_tag_editor(
+            "remove-db-tag",
+            "sql-choose-tag",
+            &form.tags,
+            known,
+            &self.f_tag_input,
+            |this, tag, cx| {
+                if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
+                    f.tags.retain(|name| name != &tag);
+                    cx.notify();
+                }
+            },
+            |this, tag, cx| {
+                if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay
+                    && !f.tags.contains(&tag)
+                {
+                    f.tags.push(tag);
+                    cx.notify();
+                }
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     fn render_confirm_sql_modal(

@@ -200,7 +200,7 @@ pub fn build_l0_workspace_index(
                 .timeline
                 .iter()
                 .rev()
-                .find_map(|i| match i {
+                .find_map(|i| match i.as_ref() {
                     TimelineItem::UserMessage { text, .. } if !text.trim().is_empty() => {
                         Some(compact_excerpt(text, 56))
                     }
@@ -211,7 +211,7 @@ pub fn build_l0_workspace_index(
                 .timeline
                 .iter()
                 .rev()
-                .find_map(|i| match i {
+                .find_map(|i| match i.as_ref() {
                     TimelineItem::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                         Some(compact_excerpt(text, 76))
                     }
@@ -270,7 +270,7 @@ pub fn extract_session_content_for_bot(
 
     match detail {
         InspectDetailLevel::FullLastReply => {
-            let last = snap.timeline.iter().rev().find_map(|item| match item {
+            let last = snap.timeline.iter().rev().find_map(|item| match item.as_ref() {
                 TimelineItem::AssistantMessage { text, .. } if !text.trim().is_empty() => {
                     Some(text.trim().to_owned())
                 }
@@ -299,11 +299,8 @@ pub fn extract_session_content_for_bot(
             let mut lines = collect_clean_turns(&snap.timeline, 4, 520);
             let mut errors = Vec::new();
             for item in snap.timeline.iter().rev().take(20) {
-                match item {
-                    TimelineItem::ToolCall(tc)
-                        if tc.status.eq_ignore_ascii_case("failed")
-                            || tc.status.eq_ignore_ascii_case("error") =>
-                    {
+                match item.as_ref() {
+                    TimelineItem::ToolCall(tc) if tc.is_failed() => {
                         let title = tc.title.as_deref().unwrap_or(tc.name.as_str());
                         let tail = tc
                             .raw_output
@@ -335,15 +332,15 @@ pub fn extract_session_content_for_bot(
     }
 }
 
-fn collect_clean_turns(
-    timeline: &[TimelineItem],
+fn collect_clean_turns<T: AsRef<TimelineItem>>(
+    timeline: &[T],
     max_items: usize,
     per_item_chars: usize,
 ) -> Vec<String> {
     let mut picked: Vec<String> = timeline
         .iter()
         .rev()
-        .filter_map(|item| match item {
+        .filter_map(|item| match item.as_ref() {
             TimelineItem::UserMessage { text, .. } if !text.trim().is_empty() => {
                 Some(format!("用户: {}", compact_excerpt(text, per_item_chars)))
             }
@@ -598,17 +595,17 @@ mod tests {
             config: Default::default(),
             commands: Vec::new(),
             timeline: std::sync::Arc::new(vec![
-                TimelineItem::UserMessage {
+                std::sync::Arc::new(TimelineItem::UserMessage {
                     id: "u1".into(),
                     text: "帮我查下为什么选中中文会闪退".into(),
                     image_paths: Vec::new(),
                     vault_refs: Vec::new(),
-                },
-                TimelineItem::AssistantMessage {
+                }),
+                std::sync::Arc::new(TimelineItem::AssistantMessage {
                     id: "a1".into(),
                     text: "根因是 rope.slice(end - 1..end) 落在多字节 UTF-8 字符中间。".into(),
                     agent_kind: Some(AgentKind::Agy),
-                },
+                }),
             ]),
             timeline_revision: 1,
             pending_permissions: Vec::new(),

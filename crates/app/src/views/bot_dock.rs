@@ -117,9 +117,9 @@ impl AioApp {
         if self.bot_dock_open {
             let _ = self.ensure_bot_session_ready(cx);
             self.sync_bot_dock_seen();
-            self.bot_timeline_list_state.set_follow_mode(FollowMode::Tail);
-            self.bot_timeline_list_state.scroll_to_end();
-            self.bot_dock_input.update(cx, |st, cx| {
+            self.bot_slot.timeline_list_state.set_follow_mode(FollowMode::Tail);
+            self.bot_slot.timeline_list_state.scroll_to_end();
+            self.bot_slot.input.update(cx, |st, cx| {
                 st.focus(window, cx);
             });
         }
@@ -139,13 +139,11 @@ impl AioApp {
             Ok(rec) => {
                 self.bot_session_id = Some(rec.id.clone());
                 self.bot_dock_seen_timeline_len = 0;
-                self.bot_pending_images.clear();
-                self.bot_pending_vault_refs.clear();
-                self.bot_pending_context_refs.clear();
-                self.bot_timeline_list_state.set_follow_mode(FollowMode::Tail);
-                self.bot_timeline_list_state.scroll_to_end();
+                self.bot_slot.clear_pending_attachments();
+                self.bot_slot.timeline_list_state.set_follow_mode(FollowMode::Tail);
+                self.bot_slot.timeline_list_state.scroll_to_end();
                 self.connect_session(rec.id, cx);
-                self.bot_dock_input.update(cx, |st, cx| {
+                self.bot_slot.input.update(cx, |st, cx| {
                     st.focus(window, cx);
                 });
                 self.show_toast("已开启全新的 Bot 对话（Bot 空间文件已保留）", cx);

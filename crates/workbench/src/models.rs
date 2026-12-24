@@ -300,12 +300,20 @@ fn estimate_text_tokens(text: &str) -> f64 {
     (ascii as f64 / 4.0) + (non_ascii as f64 / 1.5)
 }
 
+impl AsRef<TimelineItem> for TimelineItem {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionViewSnapshot {
     pub record: SessionRecord,
     pub config: SessionConfigState,
     pub commands: Vec<SlashCommandInfo>,
-    pub timeline: Arc<Vec<TimelineItem>>,
+    /// Per-item `Arc` enables O(1) structural sharing on streaming CoW updates so
+    /// `Arc::make_mut` during active UI rendering never deep-clones historical turns.
+    pub timeline: Arc<Vec<Arc<TimelineItem>>>,
     pub timeline_revision: u64,
     pub pending_permissions: Vec<PermissionRequest>,
     pub queued_prompts: Vec<QueuedPrompt>,
@@ -314,11 +322,22 @@ pub struct SessionViewSnapshot {
 }
 
 impl SessionViewSnapshot {
-    /// Returns a mutable reference to the timeline via copy-on-write and advances
+    /// Returns a mutable reference to the timeline `Vec` via copy-on-write and advances
     /// `timeline_revision` so UI/persistence layers can skip work when unchanged.
-    pub fn timeline_mut(&mut self) -> &mut Vec<TimelineItem> {
+    /// Cloning the outer `Vec` only bumps `Arc` refcounts without deep-cloning historical items.
+    pub fn timeline_mut(&mut self) -> &mut Vec<Arc<TimelineItem>> {
         self.timeline_revision = self.timeline_revision.wrapping_add(1);
         Arc::make_mut(&mut self.timeline)
+    }
+
+    /// Appends a single `TimelineItem` wrapped in `Arc` and advances `timeline_revision`.
+    pub fn push_timeline(&mut self, item: TimelineItem) {
+        self.timeline_mut().push(Arc::new(item));
+    }
+
+    /// Returns a mutable reference to the last `TimelineItem`, copy-on-writing only that item.
+    pub fn last_timeline_mut(&mut self) -> Option<&mut TimelineItem> {
+        self.timeline_mut().last_mut().map(Arc::make_mut)
     }
 }
 
@@ -420,7 +439,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         }
         AgentEvent::UserMessageReplayed { text } => {
             if !text.is_empty() {
-                snapshot.timeline_mut().push(TimelineItem::UserMessage {
+                snapshot.push_timeline(TimelineItem::UserMessage {
                     id: uuid::Uuid::new_v4().to_string(),
                     text: text.clone(),
                     image_paths: Vec::new(),
@@ -430,54 +449,59 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         }
         AgentEvent::ThoughtDelta { text, message_id } => {
             let key = message_id.clone().unwrap_or_else(|| "thought".to_string());
-            let timeline = snapshot.timeline_mut();
-            if let Some(TimelineItem::Thought { id, text: buf }) = timeline.last_mut()
-                && *id == key
+            let matches_last = matches!(
+                snapshot.timeline.last().map(Arc::as_ref),
+                Some(TimelineItem::Thought { id, .. }) if *id == key
+            );
+            if matches_last
+                && let Some(TimelineItem::Thought { text: buf, .. }) = snapshot.last_timeline_mut()
             {
                 buf.push_str(text);
                 return;
             }
-            timeline.push(TimelineItem::Thought {
+            snapshot.push_timeline(TimelineItem::Thought {
                 id: key,
                 text: text.clone(),
             });
         }
         AgentEvent::MessageDelta { text, message_id } => {
             let key = message_id.clone().unwrap_or_else(|| "msg".to_string());
-            let active_agent = snapshot.record.agent_kind;
-            let timeline = snapshot.timeline_mut();
-            if let Some(TimelineItem::AssistantMessage { id, text: buf, .. }) =
-                timeline.last_mut()
-                && *id == key
+            let matches_last = matches!(
+                snapshot.timeline.last().map(Arc::as_ref),
+                Some(TimelineItem::AssistantMessage { id, .. }) if *id == key
+            );
+            if matches_last
+                && let Some(TimelineItem::AssistantMessage { text: buf, .. }) =
+                    snapshot.last_timeline_mut()
             {
                 buf.push_str(text);
                 return;
             }
-            timeline.push(TimelineItem::AssistantMessage {
+            let active_agent = snapshot.record.agent_kind;
+            snapshot.push_timeline(TimelineItem::AssistantMessage {
                 id: key,
                 text: text.clone(),
                 agent_kind: Some(active_agent),
             });
         }
         AgentEvent::ToolCall { tool_call } => {
-            let timeline = snapshot.timeline_mut();
-            if let Some(existing) = timeline.iter_mut().rev().find_map(|item| {
-                if let TimelineItem::ToolCall(tc) = item
-                    && tc.tool_call_id == tool_call.tool_call_id
-                {
-                    return Some(tc);
-                }
-                None
-            }) {
-                *existing = tool_call.clone();
+            let existing_idx = snapshot.timeline.iter().rposition(|item| {
+                matches!(
+                    item.as_ref(),
+                    TimelineItem::ToolCall(tc) if tc.tool_call_id == tool_call.tool_call_id
+                )
+            });
+            if let Some(idx) = existing_idx {
+                let slot = &mut snapshot.timeline_mut()[idx];
+                *slot = Arc::new(TimelineItem::ToolCall(tool_call.clone()));
             } else {
-                timeline.push(TimelineItem::ToolCall(tool_call.clone()));
+                snapshot.push_timeline(TimelineItem::ToolCall(tool_call.clone()));
             }
         }
         AgentEvent::PermissionRequested { request } => {
             snapshot.record.status = SessionStatus::WaitingPermission;
             snapshot.pending_permissions.push(request.clone());
-            snapshot.timeline_mut().push(TimelineItem::Permission {
+            snapshot.push_timeline(TimelineItem::Permission {
                 request: request.clone(),
                 resolved_option: None,
             });
@@ -511,19 +535,19 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
             if stop_reason == "compacted" {
                 snapshot.record.status = SessionStatus::Idle;
                 snapshot.record.last_error = None;
-                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
+                snapshot.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Info,
                     message: "上下文已压缩，历史消息保留在会话中。".into(),
                 });
             } else if stop_reason == "cancelled" {
                 snapshot.record.status = SessionStatus::Interrupted;
-                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
+                snapshot.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: "当前轮次已手动中断，保留已有进度，可继续发送消息。".to_string(),
                 });
             } else if *empty_reply {
                 snapshot.record.status = SessionStatus::Interrupted;
-                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
+                snapshot.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: "本轮未收到回复内容，已保留进度，可直接继续发送。".to_string(),
                 });
@@ -551,7 +575,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
                 };
                 snapshot.record.status = SessionStatus::Error;
                 snapshot.record.last_error = Some(msg.clone());
-                snapshot.timeline_mut().push(TimelineItem::SystemNotice {
+                snapshot.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Error,
                     message: msg,
                 });
@@ -562,7 +586,7 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
         AgentEvent::Error { message } => {
             snapshot.record.status = SessionStatus::Error;
             snapshot.record.last_error = Some(message.clone());
-            snapshot.timeline_mut().push(TimelineItem::SystemNotice {
+            snapshot.push_timeline(TimelineItem::SystemNotice {
                 level: NoticeLevel::Error,
                 message: message.clone(),
             });
@@ -578,16 +602,16 @@ fn mark_permission_resolved(
     snapshot
         .pending_permissions
         .retain(|r| &r.request_id != request_id);
-    for item in snapshot.timeline_mut().iter_mut().rev() {
-        if let TimelineItem::Permission {
-            request,
-            resolved_option,
-        } = item
-            && &request.request_id == request_id
-        {
-            *resolved_option = Some(option_id.to_string());
-            break;
-        }
+    if let Some(idx) = snapshot.timeline.iter().rposition(|item| {
+        matches!(
+            item.as_ref(),
+            TimelineItem::Permission { request, .. } if &request.request_id == request_id
+        )
+    }) && let TimelineItem::Permission {
+        resolved_option, ..
+    } = Arc::make_mut(&mut snapshot.timeline_mut()[idx])
+    {
+        *resolved_option = Some(option_id.to_string());
     }
     if snapshot.pending_permissions.is_empty()
         && snapshot.record.status == SessionStatus::WaitingPermission

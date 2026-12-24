@@ -17,6 +17,7 @@ pub struct CachedReplyMeta {
     pub inline_images: Vec<String>,
     pub shell_blocks: Vec<String>,
     pub normalized_markdown: String,
+    pub interactive_checked: bool,
     pub interactive_prompt: Option<crate::views::agent_stage::InteractiveChoicePrompt>,
     pub interactive_markdown: Option<String>,
 }

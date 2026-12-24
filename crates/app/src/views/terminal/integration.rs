@@ -62,7 +62,7 @@ impl AioApp {
     pub fn toggle_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dock_open {
             self.dock_open = false;
-            self.composer.update(cx, |st, cx| st.focus(window, cx));
+            self.main_slot.input.update(cx, |st, cx| st.focus(window, cx));
             cx.notify();
         } else {
             self.open_terminal_dock(window, cx);
@@ -240,21 +240,22 @@ impl AioApp {
         if let Some(host) = payload.ssh_host.clone() {
             let ctx_ref = crate::views::agent_stage::PendingContextRef::Host(host);
             if !self
+                .main_slot
                 .pending_context_refs
                 .iter()
                 .any(|existing| existing.same_target(&ctx_ref))
             {
-                self.pending_context_refs.push(ctx_ref);
+                self.main_slot.pending_context_refs.push(ctx_ref);
             }
         }
         let formatted = format_terminal_selection_prompt(payload);
-        let existing = self.composer.read(cx).value().to_string();
+        let existing = self.main_slot.input.read(cx).value().to_string();
         let merged = if existing.trim().is_empty() {
             format!("{formatted}\n")
         } else {
             format!("{}\n\n{formatted}\n", existing.trim_end())
         };
-        self.composer.update(cx, |st, cx| {
+        self.main_slot.input.update(cx, |st, cx| {
             st.set_value(merged, window, cx);
             st.focus(window, cx);
         });

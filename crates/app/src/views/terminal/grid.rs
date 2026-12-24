@@ -549,9 +549,68 @@ impl Geometry {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
+        #[derive(Hash, PartialEq, Eq)]
+        enum GlyphKey {
+            Single(char),
+            Multi(String),
+        }
+
         let mut cursor = None;
         let line_height = px(self.height);
-        let mut glyphs = HashMap::new();
+        let default_bg = crate::theme::TERMINAL_BG;
+
+        // Pass 1: Coalesce contiguous same-row, same-background cells into horizontal quads
+        // so colored bars, selections, and full-screen TUI apps emit far fewer GPU quads.
+        let mut active_bg_span: Option<(usize, usize, usize, u32)> = None; // (row, start_col, end_col, bg)
+        let flush_bg_span = |span: Option<(usize, usize, usize, u32)>, window: &mut Window| {
+            if let Some((row, start_col, end_col, bg)) = span {
+                let origin = self.bounds.origin
+                    + point(
+                        px(start_col as f32 * self.width),
+                        px(row as f32 * self.height),
+                    );
+                let width = px((end_col - start_col) as f32 * self.width);
+                window.paint_quad(fill(Bounds::new(origin, size(width, line_height)), c(bg)));
+            }
+        };
+
+        for cell in &frame.cells {
+            let mut foreground = color(cell.fg);
+            let mut background = color(cell.bg);
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut foreground, &mut background);
+            }
+            if cell.selected {
+                background = TERMINAL_SELECTION;
+            }
+            if cell.cursor.is_some() && focused && cell.cursor == Some(CursorShape::Block) {
+                background = crate::theme::TERMINAL_FG;
+            }
+            if background == default_bg {
+                continue;
+            }
+            let span_cols = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
+            match active_bg_span {
+                Some((row, start_col, end_col, bg))
+                    if row == cell.row && end_col == cell.col && bg == background =>
+                {
+                    active_bg_span = Some((row, start_col, cell.col + span_cols, bg));
+                }
+                other => {
+                    flush_bg_span(other, window);
+                    active_bg_span = Some((cell.row, cell.col, cell.col + span_cols, background));
+                }
+            }
+        }
+        flush_bg_span(active_bg_span, window);
+
+        // Pass 2: Cursor carets, underlines/strikeouts, and shaped glyph runs (zero heap String
+        // allocation on single-char cache hits).
+        let mut glyphs: HashMap<(GlyphKey, u32, u16), gpui::ShapedLine> = HashMap::new();
         for cell in frame.cells {
             let origin = self.bounds.origin
                 + point(
@@ -569,18 +628,11 @@ impl Geometry {
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut foreground, &mut background);
             }
-            if cell.selected {
-                background = TERMINAL_SELECTION;
-            }
             if cell.cursor.is_some() {
                 cursor = Some(rect);
                 if focused && cell.cursor == Some(CursorShape::Block) {
                     foreground = crate::theme::TERMINAL_BG;
-                    background = crate::theme::TERMINAL_FG;
                 }
-            }
-            if background != crate::theme::TERMINAL_BG {
-                window.paint_quad(fill(rect, c(background)));
             }
             if let Some(shape) = cell.cursor
                 && (!focused || shape != CursorShape::Block)
@@ -613,22 +665,41 @@ impl Geometry {
                     c(foreground),
                 ));
             }
-            let mut text = cell.text;
-            if cell.cursor.is_some() && !marked.is_empty() {
-                text = marked.replace(['\r', '\n'], "");
-            }
-            if text == " " || text.is_empty() {
-                continue;
-            }
+
+            let glyph_key = if cell.cursor.is_some() && !marked.is_empty() {
+                let text = marked.replace(['\r', '\n'], "");
+                if text.is_empty() || text == " " {
+                    continue;
+                }
+                GlyphKey::Multi(text)
+            } else if cell.zerowidth.is_none() {
+                if cell.c == ' ' {
+                    continue;
+                }
+                GlyphKey::Single(cell.c)
+            } else {
+                let mut text = String::new();
+                cell.push_text_to(&mut text);
+                if text == " " || text.is_empty() {
+                    continue;
+                }
+                GlyphKey::Multi(text)
+            };
+
             let style = cell.flags & (Flags::BOLD_ITALIC | Flags::DIM);
             let line = glyphs
-                .entry((text, foreground, style.bits()))
-                .or_insert_with_key(|(text, _, _)| {
+                .entry((glyph_key, foreground, style.bits()))
+                .or_insert_with_key(|(key, _, _)| {
+                    let mut single_buf = [0u8; 4];
+                    let text_str: &str = match key {
+                        GlyphKey::Single(ch) => ch.encode_utf8(&mut single_buf),
+                        GlyphKey::Multi(s) => s.as_str(),
+                    };
                     // DirectWrite's `generate_font_fallbacks` only inspects system-installed fonts
                     // and ignores in-memory fonts registered via `add_fonts`. Route Nerd Font
                     // Private-Use glyphs directly to our bundled `Symbols Nerd Font Mono` face so
                     // Starship / Powerlevel10k / Oh-My-Posh prompts render cleanly on Windows.
-                    let font = if is_nerd_font_symbol(text) {
+                    let font = if is_nerd_font_symbol(text_str) {
                         gpui::font(super::settings::SYMBOL_FONT)
                     } else {
                         let mut font = base.clone();
@@ -646,16 +717,19 @@ impl Geometry {
                         c(foreground)
                     };
                     let run = TextRun {
-                        len: text.len(),
+                        len: text_str.len(),
                         font,
                         color,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
                     };
-                    window
-                        .text_system()
-                        .shape_line(text.clone().into(), font_size, &[run], None)
+                    window.text_system().shape_line(
+                        SharedString::from(text_str.to_owned()),
+                        font_size,
+                        &[run],
+                        None,
+                    )
                 });
             let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
         }

@@ -116,10 +116,9 @@ impl AioApp {
 
         let weak_app = cx.entity().downgrade();
         let cur_agent = snap.record.agent_kind;
-        let agent_settings = self.service.agent_settings();
         let agent_choices: Vec<(AgentKind, bool)> = AgentKind::ALL
             .into_iter()
-            .map(|k| (k, agent_settings.is_enabled(k)))
+            .map(|k| (k, self.service.is_agent_enabled(k)))
             .collect();
         let cur_model_val = model_raw.unwrap_or_default();
         let mode_is_full_access = Some(mode_raw.as_str()) == full_access_mode;

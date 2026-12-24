@@ -51,12 +51,8 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let projects = self.service.list_projects();
-        let archived_total = self
-            .service
-            .list_sessions(None)
-            .into_iter()
-            .filter(|s| s.archived)
-            .count();
+        let (archived_total, mut sessions_by_project) =
+            self.service.sidebar_sessions_grouped(self.show_archived_sessions);
         let weak_app = cx.entity().downgrade();
 
         layout
@@ -157,12 +153,7 @@ impl AioApp {
                         let expanded = self.expanded_projects.contains(&proj.id);
                         let is_selected_proj =
                             self.selected_project_id.as_deref() == Some(&proj.id);
-                        let sessions: Vec<_> = self
-                            .service
-                            .list_sessions(Some(&proj.id))
-                            .into_iter()
-                            .filter(|s| self.show_archived_sessions || !s.archived)
-                            .collect();
+                        let sessions = sessions_by_project.remove(&proj.id).unwrap_or_default();
                         let sess_count = sessions.len();
 
                         let proj_group = SharedString::from(format!("proj-row-{}", proj.id));

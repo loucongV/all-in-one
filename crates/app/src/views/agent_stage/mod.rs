@@ -454,7 +454,7 @@ impl AioApp {
         embedded_in_code: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let enabled = self.service.agent_settings().is_enabled(snap.record.agent_kind);
+        let enabled = self.service.is_agent_enabled(snap.record.agent_kind);
         let needs_reconnect = !snap.connected
             || matches!(
                 snap.record.status,
@@ -1503,15 +1503,17 @@ fn is_background_task_tool(tc: &aio_agent::ToolCallState) -> bool {
 /// Derives the live tail status pill text whenever a session is actively executing.
 /// Always returns `Some(...)` while `Connecting`, `WaitingPermission`, or `Running` so
 /// waiting on background subagents / async commands after an interim message never looks idle.
-fn derive_running_status_text(
+fn derive_running_status_text<T: AsRef<TimelineItem>>(
     status: SessionStatus,
-    timeline: &[TimelineItem],
+    timeline: &[T],
 ) -> Option<String> {
     match status {
         SessionStatus::Connecting => Some("连接中...".to_string()),
         SessionStatus::WaitingPermission => Some("等待审批...".to_string()),
         SessionStatus::Running => {
-            if let Some(TimelineItem::SystemNotice { message, .. }) = timeline.last() {
+            if let Some(TimelineItem::SystemNotice { message, .. }) =
+                timeline.last().map(AsRef::as_ref)
+            {
                 if message.contains("自动生成交接摘要") {
                     return Some("正在生成交接摘要...".to_string());
                 }
@@ -1521,35 +1523,40 @@ fn derive_running_status_text(
             }
             let turn_start = timeline
                 .iter()
-                .rposition(|item| matches!(item, TimelineItem::UserMessage { .. }))
+                .rposition(|item| matches!(item.as_ref(), TimelineItem::UserMessage { .. }))
                 .map_or(0, |ix| ix + 1);
             let current_turn = &timeline[turn_start..];
 
-            if let Some(active_tool) = current_turn.iter().rev().find_map(|item| match item {
-                TimelineItem::ToolCall(tc)
-                    if !matches!(tc.status.as_str(), "completed" | "failed" | "error") =>
-                {
-                    let raw_title = tc
-                        .title
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(&tc.name);
-                    let title = single_line_preview(raw_title, 80);
-                    Some(format!("执行 · {title}"))
-                }
-                _ => None,
-            }) {
+            if let Some(active_tool) =
+                current_turn
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item.as_ref() {
+                        TimelineItem::ToolCall(tc) if tc.is_running() => {
+                            let raw_title = tc
+                                .title
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or(&tc.name);
+                            let title = single_line_preview(raw_title, 80);
+                            Some(format!("执行 · {title}"))
+                        }
+                        _ => None,
+                    })
+            {
                 return Some(active_tool);
             }
 
             let has_tail_reply = matches!(
-                current_turn.last(),
+                current_turn.last().map(AsRef::as_ref),
                 Some(TimelineItem::AssistantMessage { text, .. }) if !text.trim().is_empty()
             );
             if has_tail_reply {
                 let subagent_count = current_turn
                     .iter()
-                    .filter(|item| matches!(item, TimelineItem::ToolCall(tc) if is_subagent_tool(tc)))
+                    .filter(|item| {
+                        matches!(item.as_ref(), TimelineItem::ToolCall(tc) if is_subagent_tool(tc))
+                    })
                     .count();
                 if subagent_count > 1 {
                     return Some(format!("后台子任务执行中 · {subagent_count} 个子代理..."));
@@ -1557,9 +1564,12 @@ fn derive_running_status_text(
                 if subagent_count == 1 {
                     return Some("后台子任务执行中...".to_string());
                 }
-                let has_bg_task = current_turn.iter().any(
-                    |item| matches!(item, TimelineItem::ToolCall(tc) if is_background_task_tool(tc)),
-                );
+                let has_bg_task = current_turn.iter().any(|item| {
+                    matches!(
+                        item.as_ref(),
+                        TimelineItem::ToolCall(tc) if is_background_task_tool(tc)
+                    )
+                });
                 if has_bg_task {
                     return Some("后台任务执行中...".to_string());
                 }
@@ -1668,9 +1678,9 @@ fn fingerprint_timeline_item(item: &TimelineItem, hasher: &mut std::collections:
     }
 }
 
-fn fingerprint_timeline_block(
+fn fingerprint_timeline_block<T: AsRef<TimelineItem>>(
     block: &timeline::TimelineBlock,
-    timeline: &[TimelineItem],
+    timeline: &[T],
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1685,7 +1695,7 @@ fn fingerprint_timeline_block(
             block_end.hash(&mut hasher);
             collapsed_len.hash(&mut hasher);
             for item in &timeline[*block_start..*block_end] {
-                fingerprint_timeline_item(item, &mut hasher);
+                fingerprint_timeline_item(item.as_ref(), &mut hasher);
             }
         }
         timeline::TimelineBlock::SingleItem {
@@ -1698,7 +1708,7 @@ fn fingerprint_timeline_block(
             allow_interactive_choices.hash(&mut hasher);
             is_streaming.hash(&mut hasher);
             if let Some(item) = timeline.get(*idx) {
-                fingerprint_timeline_item(item, &mut hasher);
+                fingerprint_timeline_item(item.as_ref(), &mut hasher);
             }
         }
     }

@@ -90,6 +90,16 @@ pub struct ToolLocation {
     pub line: Option<u64>,
 }
 
+/// Closed-domain lifecycle classification of a [`ToolCallState`].
+/// Preserves the raw wire `status` string on `ToolCallState` for backwards-compatible
+/// SQLite deserialization while giving UI and orchestrator layers a single typed source of truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallOutcome {
+    Running,
+    Completed,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolCallState {
     pub tool_call_id: String,
@@ -101,6 +111,73 @@ pub struct ToolCallState {
     pub raw_input: Option<Value>,
     pub raw_output: Option<String>,
     pub diff_preview: Option<String>,
+}
+
+impl ToolCallState {
+    pub fn outcome(&self) -> ToolCallOutcome {
+        if self.status.eq_ignore_ascii_case("completed") {
+            ToolCallOutcome::Completed
+        } else if self.status.eq_ignore_ascii_case("failed")
+            || self.status.eq_ignore_ascii_case("error")
+        {
+            ToolCallOutcome::Failed
+        } else {
+            ToolCallOutcome::Running
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.outcome() == ToolCallOutcome::Running
+    }
+
+    pub fn is_failed(&self) -> bool {
+        self.outcome() == ToolCallOutcome::Failed
+    }
+}
+
+/// Canonical approval decision parsed from remote chat replies or Bot MCP tool calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+    /// 1-based option index into `PermissionRequest::options`.
+    OptionIndex(usize),
+}
+
+impl PermissionDecision {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "y" | "yes" | "ok" | "allow" | "approve" | "允许" | "同意" | "放行" => {
+                Some(Self::Allow)
+            }
+            "n" | "no" | "deny" | "reject" | "拒绝" | "取消" | "不许" => Some(Self::Deny),
+            s if s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()) => {
+                let idx: usize = s.parse().ok()?;
+                (idx >= 1).then_some(Self::OptionIndex(idx))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn resolve_option_id(self, perm: &PermissionRequest) -> Option<String> {
+        match self {
+            Self::Allow => perm.select_allow_option_id(),
+            Self::Deny => perm.select_reject_option_id(),
+            Self::OptionIndex(idx) => perm
+                .options
+                .get(idx.checked_sub(1)?)
+                .map(|opt| opt.option_id.clone()),
+        }
+    }
+
+    pub fn display_label(self) -> String {
+        match self {
+            Self::Allow => "allow".to_owned(),
+            Self::Deny => "deny".to_owned(),
+            Self::OptionIndex(idx) => idx.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

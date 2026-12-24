@@ -96,7 +96,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Running;
             s.record.last_error = None;
-            s.timeline_mut().push(TimelineItem::SystemNotice {
+            s.push_timeline(TimelineItem::SystemNotice {
                 level: NoticeLevel::Info,
                 message: format!(
                     "正在由 {} 自动生成交接摘要，完成后切换至 {}…",
@@ -163,7 +163,7 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Idle;
             if fallback {
-                s.timeline_mut().push(TimelineItem::SystemNotice {
+                s.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Warning,
                     message: format!(
                         "交接摘要未完成，已自动降级为本地上下文切换至 {}",
@@ -252,7 +252,7 @@ impl WorkbenchService {
             s.pending_permissions.clear();
             s.connected = false;
             if !s.timeline.is_empty() {
-                s.timeline_mut().push(TimelineItem::AgentSwitched {
+                s.push_timeline(TimelineItem::AgentSwitched {
                     from: from_kind,
                     to: target,
                     inherited_turns,
@@ -367,7 +367,7 @@ impl WorkbenchService {
             .should_auto_summarize(turn_count, settings.handoff_auto_turns)
         {
             self.mutate_session(requester_session_id, |s| {
-                s.timeline_mut().push(TimelineItem::SystemNotice {
+                s.push_timeline(TimelineItem::SystemNotice {
                     level: NoticeLevel::Info,
                     message: format!(
                         "正在提炼引用会话「{title}」（{turn_count} 轮）的核心结论并缓存…"
@@ -416,7 +416,7 @@ impl WorkbenchService {
                 Err(err) => {
                     tracing::warn!(%err, target_session_id, "ephemeral session distill failed; falling back to local extract");
                     self.mutate_session(requester_session_id, |s| {
-                        s.timeline_mut().push(TimelineItem::SystemNotice {
+                        s.push_timeline(TimelineItem::SystemNotice {
                             level: NoticeLevel::Warning,
                             message: format!(
                                 "提炼引用会话「{title}」失败，已自动降级为本地分层上下文"
@@ -436,13 +436,13 @@ impl WorkbenchService {
         )
     }
 
-    async fn distill_session_ephemeral(
+    async fn distill_session_ephemeral<T: AsRef<TimelineItem>>(
         self: &Arc<Self>,
         requester_session_id: &str,
         title: &str,
         project_name: &str,
         source_cwd: &str,
-        timeline: &[TimelineItem],
+        timeline: &[T],
     ) -> Result<String> {
         let prompt_text =
             crate::build_session_distill_prompt(title, project_name, Some(source_cwd), timeline)

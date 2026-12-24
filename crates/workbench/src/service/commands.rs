@@ -178,10 +178,10 @@ fn ensure_idle(record: &SessionRecord) -> Result<()> {
 }
 
 // A shareable snapshot must not include tool output, hidden reasoning or attachment paths.
-fn write_snapshot(timeline: &[TimelineItem], directory: &Path) -> Result<String> {
+fn write_snapshot<T: AsRef<TimelineItem>>(timeline: &[T], directory: &Path) -> Result<String> {
     let mut text = String::new();
     for item in timeline {
-        let (author, content) = match item {
+        let (author, content) = match item.as_ref() {
             TimelineItem::UserMessage { text, .. } => ("用户", text),
             TimelineItem::AssistantMessage { text, .. } => ("助手", text),
             _ => continue,

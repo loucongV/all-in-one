@@ -189,7 +189,7 @@ async fn routes_both_protocols_in_one_project_without_mixing_history_or_permissi
     wait_until(|| snapshot().record.status == SessionStatus::Idle).await;
     assert_eq!(snapshot().record.total_output_tokens, 2);
     assert!(
-        matches!(snapshot().timeline.last(),Some(TimelineItem::AssistantMessage{text,..}) if text=="hello")
+        matches!(snapshot().timeline.last().map(Arc::as_ref),Some(TimelineItem::AssistantMessage{text,..}) if text=="hello")
     );
     svc.spawn_send_prompt(id.clone(), "again".into(), vec![]);
     wait_until(|| snapshot().record.status == SessionStatus::Running).await;
@@ -337,13 +337,13 @@ async fn commands_route_to_the_right_thread_without_sending_slash_text() -> Resu
     svc.execute_command(&id, SessionCommand::Compact).await?;
     wait_until(|| current().record.status == SessionStatus::Idle).await;
     assert!(
-        matches!(current().timeline.last(),Some(TimelineItem::SystemNotice{message,..}) if message.contains("已压缩"))
+        matches!(current().timeline.last().map(Arc::as_ref),Some(TimelineItem::SystemNotice{message,..}) if message.contains("已压缩"))
     );
     assert_eq!(
         current()
             .timeline
             .iter()
-            .filter(|i| matches!(i, TimelineItem::UserMessage { .. }))
+            .filter(|i| matches!(i.as_ref(), TimelineItem::UserMessage { .. }))
             .count(),
         1
     );
@@ -443,17 +443,17 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
     let inherited = svc.switch_session_agent(&sid, Codex)?;
     assert_eq!(inherited, 1);
     let mut codex_timeline = (*svc.session_snapshot(&sid).unwrap().timeline).clone();
-    codex_timeline.push(TimelineItem::UserMessage {
+    codex_timeline.push(Arc::new(TimelineItem::UserMessage {
         id: "u2".into(),
         text: "你是小狗吗？".into(),
         image_paths: Vec::new(),
         vault_refs: Vec::new(),
-    });
-    codex_timeline.push(TimelineItem::AssistantMessage {
+    }));
+    codex_timeline.push(Arc::new(TimelineItem::AssistantMessage {
         id: "a2".into(),
         text: "不是小狗".into(),
         agent_kind: Some(Codex),
-    });
+    }));
     repo.replace_timeline(&sid, &codex_timeline)?;
     let mut rec = svc.session_snapshot(&sid).unwrap().record;
     rec.native_session_id = Some("thread".into());
@@ -469,7 +469,7 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
     let user_texts: Vec<&str> = after_agy
         .timeline
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match item.as_ref() {
             TimelineItem::UserMessage { text, .. } => Some(text.as_str()),
             _ => None,
         })
@@ -479,7 +479,7 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
         after_agy
             .timeline
             .iter()
-            .filter(|i| matches!(i, TimelineItem::AgentSwitched { .. }))
+            .filter(|i| matches!(i.as_ref(), TimelineItem::AgentSwitched { .. }))
             .count(),
         2
     );
@@ -491,7 +491,7 @@ async fn in_place_agent_switch_preserves_multi_agent_timeline_across_replays() -
     let user_texts_codex: Vec<&str> = after_codex
         .timeline
         .iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match item.as_ref() {
             TimelineItem::UserMessage { text, .. } => Some(text.as_str()),
             _ => None,
         })
@@ -561,11 +561,11 @@ async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> R
     wait_until(|| svc.session_snapshot(&sid).unwrap().record.agent_kind == Codex).await;
     let snap = svc.session_snapshot(&sid).unwrap();
     assert!(snap.timeline.iter().any(|item| matches!(
-        item,
+        item.as_ref(),
         TimelineItem::AssistantMessage { text, agent_kind: Some(Agy), .. } if text.contains("交接摘要")
     )));
     assert!(matches!(
-        snap.timeline.last(),
+        snap.timeline.last().map(Arc::as_ref),
         Some(TimelineItem::AgentSwitched {
             from: Agy,
             to: Codex,
@@ -588,12 +588,12 @@ async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> R
 
     // Add 1 unsynced turn on AGY so AlwaysSummarize triggers
     let mut tl = (*svc.session_snapshot(&sid).unwrap().timeline).clone();
-    tl.push(TimelineItem::UserMessage {
+    tl.push(Arc::new(TimelineItem::UserMessage {
         id: "u2".into(),
         text: "补充约束".into(),
         image_paths: Vec::new(),
         vault_refs: Vec::new(),
-    });
+    }));
     repo.replace_timeline(&sid, &tl)?;
     let svc = service(db)?;
     let fallback_out = svc.request_switch_session_agent(&sid, Codex)?;
@@ -604,7 +604,7 @@ async fn auto_handoff_summarizes_before_switching_and_falls_back_on_error() -> R
     wait_until(|| svc.session_snapshot(&sid).unwrap().record.agent_kind == Codex).await;
     let final_snap = svc.session_snapshot(&sid).unwrap();
     assert!(final_snap.timeline.iter().any(|item| matches!(
-        item,
+        item.as_ref(),
         TimelineItem::SystemNotice { message, .. } if message.contains("已自动降级")
     )));
     Ok(())

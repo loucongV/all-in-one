@@ -604,7 +604,8 @@ impl Terminal {
         let screen = self.grid();
         let view = screen.renderable_content();
         let offset = view.display_offset as i32;
-        let mut cells = Vec::new();
+        let est_cap = (screen.columns().saturating_mul(screen.screen_lines()) / 4).max(64);
+        let mut cells = Vec::with_capacity(est_cap);
         let history = self.commands.lock().unwrap();
         let mut commands = Vec::new();
         for entry in view.display_iter {
@@ -636,18 +637,24 @@ impl Terminal {
             {
                 continue;
             }
-            let mut text = if flags.contains(Flags::HIDDEN) {
-                " ".into()
+            let c = if flags.contains(Flags::HIDDEN) {
+                ' '
             } else {
-                entry.c.to_string()
+                entry.c
             };
-            if let Some(marks) = entry.zerowidth() {
-                text.extend(marks);
-            }
+            let zerowidth = if flags.contains(Flags::HIDDEN) {
+                None
+            } else {
+                entry
+                    .zerowidth()
+                    .filter(|marks| !marks.is_empty())
+                    .map(|marks| marks.to_vec().into_boxed_slice())
+            };
             cells.push(Cell {
                 row: (entry.point.line.0 + offset) as usize,
                 col: entry.point.column.0,
-                text,
+                c,
+                zerowidth,
                 flags,
                 fg: entry.fg,
                 bg: entry.bg,
@@ -680,12 +687,24 @@ pub struct Frame {
 pub struct Cell {
     pub col: usize,
     pub row: usize,
-    pub text: String,
+    /// Primary Unicode scalar rendered in this cell (zero heap allocation for normal cells).
+    pub c: char,
+    /// Optional combining marks (zero-width characters) attached to `c`.
+    pub zerowidth: Option<Box<[char]>>,
     pub fg: Color,
     pub bg: Color,
     pub flags: Flags,
     pub selected: bool,
     pub cursor: Option<CursorShape>,
+}
+
+impl Cell {
+    pub fn push_text_to(&self, out: &mut String) {
+        out.push(self.c);
+        if let Some(marks) = &self.zerowidth {
+            out.extend(marks.iter().copied());
+        }
+    }
 }
 
 impl Drop for Terminal {
@@ -758,12 +777,11 @@ mod tests {
     }
 
     fn contents(terminal: &Terminal) -> String {
-        terminal
-            .frame()
-            .cells
-            .into_iter()
-            .map(|cell| cell.text)
-            .collect()
+        let mut out = String::new();
+        for cell in terminal.frame().cells {
+            cell.push_text_to(&mut out);
+        }
+        out
     }
 
     #[test]
@@ -846,7 +864,8 @@ PROMPT_COMMAND=starship_precmd
             .cells
             .iter()
             .find(|cell| {
-                cell.text == "中"
+                cell.c == '中'
+                    && cell.zerowidth.is_none()
                     && cell.flags.contains(Flags::WIDE_CHAR)
                     && cell.fg == Color::Named(NamedColor::Green)
             })

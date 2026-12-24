@@ -35,14 +35,13 @@ impl AioApp {
             .as_deref()
             .map(|s| s.lines().count())
             .unwrap_or(0);
-        let is_failed = matches!(tc.status.as_str(), "failed" | "error");
-        let is_running = !is_failed && tc.status != "completed";
-        let dot_color = if is_failed {
-            c(ACCENT_RED)
-        } else if is_running {
-            c(ACCENT_BLUE)
-        } else {
-            c(ACCENT_GREEN)
+        let outcome = tc.outcome();
+        let is_failed = outcome == aio_agent::ToolCallOutcome::Failed;
+        let is_running = outcome == aio_agent::ToolCallOutcome::Running;
+        let dot_color = match outcome {
+            aio_agent::ToolCallOutcome::Failed => c(ACCENT_RED),
+            aio_agent::ToolCallOutcome::Running => c(ACCENT_BLUE),
+            aio_agent::ToolCallOutcome::Completed => c(ACCENT_GREEN),
         };
         let action_label = human_tool_action(&tc.name);
         let primary_loc = tc.locations.first().map(|loc| {

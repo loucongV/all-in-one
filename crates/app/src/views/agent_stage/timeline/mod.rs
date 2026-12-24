@@ -1,5 +1,7 @@
+mod assistant;
 mod choices;
 pub(crate) use choices::InteractiveChoicePrompt;
+#[cfg(test)]
 pub(super) use choices::parse_interactive_choices;
 
 use aio_workbench::{NoticeLevel, TimelineItem, is_image_path};
@@ -13,11 +15,11 @@ use gpui_component::text::{TextView, TextViewState};
 
 use super::tools::human_tool_action;
 use super::{plain_text_to_html, single_line_preview};
-use crate::app_view::{AioApp, CachedReplyMeta, CachedTimelineTextView};
+use crate::app_view::{AioApp, CachedTimelineTextView};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
-    BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, fs, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    action_button, c, icon, tip,
 };
 
 /// Lightweight descriptor for one virtualized row inside `gpui::list`.
@@ -37,8 +39,8 @@ pub(crate) enum TimelineBlock {
     },
 }
 
-pub(super) fn build_timeline_blocks(
-    timeline: &[TimelineItem],
+pub(super) fn build_timeline_blocks<T: AsRef<TimelineItem>>(
+    timeline: &[T],
     is_running: bool,
 ) -> Vec<TimelineBlock> {
     let last_idx = timeline.len().checked_sub(1);
@@ -46,13 +48,13 @@ pub(super) fn build_timeline_blocks(
     let mut i = 0;
     while i < timeline.len() {
         if matches!(
-            timeline[i],
+            timeline[i].as_ref(),
             TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
         ) {
             let block_start = i;
             while i < timeline.len()
                 && matches!(
-                    timeline[i],
+                    timeline[i].as_ref(),
                     TimelineItem::Thought { .. } | TimelineItem::ToolCall(_)
                 )
             {
@@ -108,38 +110,43 @@ impl AioApp {
     /// Returns a retained `TextViewState` for a virtualized timeline block so GPUI's `ListState`
     /// can check `is_parsing()` via `set_item_measurement_readiness`, keeping off-screen `> 4KB`
     /// replies provisional until background parsing completes instead of caching a 0px height.
-    fn cached_timeline_text_view(
+    /// Compares `raw_key_text` against the cached text before invoking `build_rendered`, avoiding
+    /// per-frame HTML/Markdown string allocations on cache hits.
+    pub(super) fn cached_timeline_text_view(
         &self,
-        slot: TimelineSlot,
-        block_ix: usize,
+        rctx: TimelineBlockContext<'_>,
         key: String,
         is_markdown: bool,
-        text: String,
+        raw_text: &str,
+        build_rendered: impl FnOnce() -> String,
         cx: &mut Context<Self>,
     ) -> Entity<TextViewState> {
+        let slot = rctx.slot;
+        let block_ix = rctx.block_ix;
         {
             let mut map = self.timeline_text_views_for(slot).borrow_mut();
             if let Some(entry) = map.get_mut(&block_ix)
                 && entry.key == key
             {
-                if entry.text != text {
-                    let next_text = text.clone();
+                if entry.text != raw_text {
+                    let rendered = build_rendered();
                     entry.state.update(cx, |state, cx| {
-                        state.set_text(&next_text, cx);
+                        state.set_text(&rendered, cx);
                     });
                     entry.was_parsing.set(entry.state.read(cx).is_parsing());
-                    entry.text = text;
+                    entry.text.clear();
+                    entry.text.push_str(raw_text);
                 }
                 return entry.state.clone();
             }
         }
 
-        let initial_text = text.clone();
+        let rendered = build_rendered();
         let state = cx.new(move |cx| {
             if is_markdown {
-                TextViewState::markdown(&initial_text, cx)
+                TextViewState::markdown(&rendered, cx)
             } else {
-                TextViewState::html(&initial_text, cx)
+                TextViewState::html(&rendered, cx)
             }
         });
         let was_parsing = std::rc::Rc::new(std::cell::Cell::new(state.read(cx).is_parsing()));
@@ -163,7 +170,7 @@ impl AioApp {
             block_ix,
             CachedTimelineTextView {
                 key,
-                text,
+                text: raw_text.to_owned(),
                 state: state.clone(),
                 was_parsing,
                 _obs: obs,
@@ -246,11 +253,11 @@ impl AioApp {
                         })
                         .when(!text.is_empty(), |d| {
                             let tv_state = self.cached_timeline_text_view(
-                                slot,
-                                block_ix,
+                                rctx,
                                 format!("user-msg-{session_id}-{idx}"),
                                 false,
-                                plain_text_to_html(text),
+                                text,
+                                || plain_text_to_html(text),
                                 cx,
                             );
                             d.child(
@@ -399,780 +406,16 @@ impl AioApp {
                 id,
                 text,
                 agent_kind,
-            } => {
-                let env = rctx.env;
-                let (
-                    inline_images,
-                    shell_blocks,
-                    cached_markdown,
-                    cached_interactive_prompt,
-                    cached_interactive_markdown,
-                ) = {
-                    let mut cache = self.assistant_reply_cache.borrow_mut();
-                    if let Some(hit) = cache.get(id)
-                        && hit.text_len == text.len()
-                    {
-                        (
-                            hit.inline_images.clone(),
-                            hit.shell_blocks.clone(),
-                            hit.normalized_markdown.clone(),
-                            hit.interactive_prompt.clone(),
-                            hit.interactive_markdown.clone(),
-                        )
-                    } else {
-                        if cache.len() >= 512 {
-                            cache.clear();
-                        }
-                        let imgs =
-                            extract_existing_image_paths(text, cwd, env, &self.inline_image_exists);
-                        let shells = crate::views::terminal::shell_blocks(text);
-                        let normalized =
-                            crate::views::markdown::normalize_cjk_markdown_emphasis(text.as_str());
-                        let parsed_prompt = parse_interactive_choices(text);
-                        let parsed_md = parsed_prompt.as_ref().map(|prompt| {
-                            if prompt.questions.len() == 1 {
-                                let combined = if prompt.preamble.is_empty() {
-                                    prompt.questions[0].prompt.clone()
-                                } else {
-                                    format!("{}\n\n{}", prompt.preamble, prompt.questions[0].prompt)
-                                };
-                                crate::views::markdown::normalize_cjk_markdown_emphasis(&combined)
-                            } else {
-                                crate::views::markdown::normalize_cjk_markdown_emphasis(
-                                    &prompt.preamble,
-                                )
-                            }
-                        });
-                        cache.insert(
-                            id.clone(),
-                            CachedReplyMeta {
-                                text_len: text.len(),
-                                inline_images: imgs.clone(),
-                                shell_blocks: shells.clone(),
-                                normalized_markdown: normalized.clone(),
-                                interactive_prompt: parsed_prompt.clone(),
-                                interactive_markdown: parsed_md.clone(),
-                            },
-                        );
-                        (imgs, shells, normalized, parsed_prompt, parsed_md)
-                    }
-                };
-                let weak_app = cx.entity().downgrade();
-                let copy_key = format!("msg-{idx}");
-                let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
-                let copy_text = text.clone();
-                let copy_key_click = copy_key.clone();
-                let interactive_prompt = allow_interactive_choices
-                    .then_some(cached_interactive_prompt)
-                    .flatten();
-                let markdown_body = if interactive_prompt.is_some() {
-                    cached_interactive_markdown.unwrap_or(cached_markdown)
-                } else {
-                    cached_markdown
-                };
-                let choice_key = format!("{session_id}:{idx}");
-
-                // Clean borderless editorial column directly on canvas
-                div()
-                    .w_full()
-                    .px_1()
-                    .py_0p5()
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .when_some(*agent_kind, |col, kind| {
-                        col.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(crate::theme::agent_icon(kind, 14.0))
-                                .child(
-                                    div()
-                                        .text_size(crate::theme::text_caption())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .child(kind.name()),
-                                ),
-                        )
-                    })
-                    .when(!markdown_body.trim().is_empty(), |d| {
-                        let tv_state = self.cached_timeline_text_view(
-                            slot,
-                            block_ix,
-                            format!("md-{session_id}-{idx}"),
-                            true,
-                            markdown_body,
-                            cx,
-                        );
-                        d.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_size(crate::theme::text_body())
-                                .text_color(c(TEXT_PRIMARY))
-                                .child(
-                                    TextView::new(&tv_state)
-                                        .selectable(true)
-                                        .on_link_click(move |href, _ev, window, cx| {
-                                            let target = href.to_string();
-                                            if target.starts_with("http://")
-                                                || target.starts_with("https://")
-                                            {
-                                                cx.open_url(&target);
-                                                return;
-                                            }
-                                            if let Some(app) = weak_app.upgrade() {
-                                                app.update(cx, |this, cx| {
-                                                    this.open_preview(target, false, window, cx);
-                                                });
-                                            }
-                                        }),
-                                ),
-                        )
-                    })
-                    .when_some(interactive_prompt, |d, mut prompt| {
-                        if prompt.questions.len() == 1 {
-                            let Some(q) = prompt.questions.pop() else {
-                                return d;
-                            };
-                            d.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1p5()
-                                    .children(q.options.into_iter().map(|opt| {
-                                        let reply = format!("[{}] {}", opt.number, opt.label);
-                                        let rec = opt.recommended;
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "choice-opt-{session_id}-{idx}-{}",
-                                                opt.number
-                                            )))
-                                            .w_full()
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .cursor_pointer()
-                                            .bg(if rec { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-                                            .border_1()
-                                            .border_color(if rec {
-                                                c(ACCENT_BLUE)
-                                            } else {
-                                                c(BORDER_STRONG)
-                                            })
-                                            .hover(|s| {
-                                                s.bg(if rec {
-                                                    c(crate::theme::ACCENT_BLUE_BORDER)
-                                                } else {
-                                                    c(BG_HOVER)
-                                                })
-                                                .border_color(c(ACCENT_BLUE))
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.submit_quick_choice_for(
-                                                    slot,
-                                                    reply.clone(),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .w(px(20.0))
-                                                            .h(px(20.0))
-                                                            .flex_shrink_0()
-                                                            .rounded_md()
-                                                            .bg(if rec {
-                                                                c(ACCENT_BLUE)
-                                                            } else {
-                                                                c(BG_PANEL)
-                                                            })
-                                                            .border_1()
-                                                            .border_color(if rec {
-                                                                c(ACCENT_BLUE)
-                                                            } else {
-                                                                c(BORDER_SUBTLE)
-                                                            })
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .text_size(fs(11.0))
-                                                            .font_weight(
-                                                                gpui::FontWeight::SEMIBOLD,
-                                                            )
-                                                            .text_color(if rec {
-                                                                c(crate::theme::TEXT_ON_PRIMARY)
-                                                            } else {
-                                                                c(TEXT_SECONDARY)
-                                                            })
-                                                            .child(opt.number.to_string()),
-                                                    )
-                                                    .when(rec, |b| {
-                                                        b.child(
-                                                            div()
-                                                                .px_1p5()
-                                                                .py(px(1.0))
-                                                                .rounded_sm()
-                                                                .flex_shrink_0()
-                                                                .bg(c(ACCENT_GREEN_BG))
-                                                                .text_size(fs(10.5))
-                                                                .font_weight(
-                                                                    gpui::FontWeight::MEDIUM,
-                                                                )
-                                                                .text_color(c(ACCENT_GREEN))
-                                                                .child("推荐"),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_size(fs(13.0))
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child(opt.label),
-                                                    ),
-                                            )
-                                            .child(
-                                                icon(IconName::ArrowRight, 13.0)
-                                                    .text_color(c(TEXT_MUTED)),
-                                            )
-                                    }))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "choice-other-{session_id}-{idx}"
-                                            )))
-                                            .px_3()
-                                            .py_1p5()
-                                            .rounded_lg()
-                                            .cursor_pointer()
-                                            .bg(c(BG_PANEL))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .hover(|s| {
-                                                s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG))
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .text_size(fs(12.0))
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.focus_composer(window, cx);
-                                            }))
-                                            .child(
-                                                icon(IconName::PenLine, 12.5)
-                                                    .text_color(c(TEXT_MUTED)),
-                                            )
-                                            .child("其他（在下方输入框自定义回复）"),
-                                    ),
-                            )
-                        } else {
-                            // Multi-question prompt: select per question, then submit all answers together.
-                            let total_q = prompt.questions.len();
-                            let selections = self
-                                .pending_choice_selections
-                                .get(&choice_key)
-                                .cloned()
-                                .unwrap_or_else(|| vec![None; total_q]);
-                            let answered_count = (0..total_q)
-                                .filter(|&qi| selections.get(qi).copied().flatten().is_some())
-                                .count();
-                            let all_answered = answered_count == total_q;
-                            let recommended_nums: Vec<Option<usize>> = prompt
-                                .questions
-                                .iter()
-                                .map(|q| {
-                                    q.options
-                                        .iter()
-                                        .find(|o| o.recommended)
-                                        .map(|o| o.number)
-                                })
-                                .collect();
-                            let has_any_rec = recommended_nums.iter().any(Option::is_some);
-                            let submit_payload: Vec<(String, Vec<(usize, String)>)> = prompt
-                                .questions
-                                .iter()
-                                .map(|q| {
-                                    (
-                                        q.prompt.clone(),
-                                        q.options
-                                            .iter()
-                                            .map(|o| (o.number, o.label.clone()))
-                                            .collect(),
-                                    )
-                                })
-                                .collect();
-                            let key_rec = choice_key.clone();
-                            let key_submit = choice_key.clone();
-
-                            d.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2p5()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_size(fs(12.0))
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(format!(
-                                                        "共 {total_q} 个问题，请逐题选择后统一提交（已选 {answered_count}/{total_q}）"
-                                                    )),
-                                            )
-                                            .when(has_any_rec, |row| {
-                                                let recs = recommended_nums.clone();
-                                                row.child(
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "choice-rec-all-{session_id}-{idx}"
-                                                        )))
-                                                        .px_2p5()
-                                                        .py(px(3.0))
-                                                        .rounded_md()
-                                                        .cursor_pointer()
-                                                        .bg(c(ACCENT_GREEN_BG))
-                                                        .border_1()
-                                                        .border_color(c(crate::theme::ACCENT_GREEN_BORDER))
-                                                        .hover(|s| s.border_color(c(ACCENT_GREEN)))
-                                                        .text_size(fs(11.5))
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(c(ACCENT_GREEN))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.select_all_recommended_choices(
-                                                                    key_rec.clone(),
-                                                                    recs.clone(),
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        ))
-                                                        .child("一键选全部推荐"),
-                                                )
-                                            }),
-                                    )
-                                    .children(prompt.questions.into_iter().enumerate().map(
-                                        |(q_idx, q)| {
-                                            let chosen =
-                                                selections.get(q_idx).copied().flatten();
-                                            let key_q = choice_key.clone();
-                                            div()
-                                                .w_full()
-                                                .p_3()
-                                                .rounded_xl()
-                                                .bg(c(BG_PANEL))
-                                                .border_1()
-                                                .border_color(if chosen.is_some() {
-                                                    c(crate::theme::ACCENT_BLUE_BORDER)
-                                                } else {
-                                                    c(BORDER_SUBTLE)
-                                                })
-                                                .flex()
-                                                .flex_col()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .child(
-                                                            div()
-                                                                .px_1p5()
-                                                                .py(px(1.5))
-                                                                .rounded_sm()
-                                                                .flex_shrink_0()
-                                                                .bg(if chosen.is_some() {
-                                                                    c(ACCENT_GREEN_BG)
-                                                                } else {
-                                                                    c(BG_CARD)
-                                                                })
-                                                                .border_1()
-                                                                .border_color(if chosen.is_some() {
-                                                                    c(crate::theme::ACCENT_GREEN_BORDER)
-                                                                } else {
-                                                                    c(BORDER_STRONG)
-                                                                })
-                                                                .text_size(fs(10.5))
-                                                                .font_weight(
-                                                                    gpui::FontWeight::SEMIBOLD,
-                                                                )
-                                                                .text_color(if chosen.is_some() {
-                                                                    c(ACCENT_GREEN)
-                                                                } else {
-                                                                    c(TEXT_SECONDARY)
-                                                                })
-                                                                .child(format!(
-                                                                    "Q{}",
-                                                                    q_idx + 1
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .text_size(fs(13.0))
-                                                                .font_weight(
-                                                                    gpui::FontWeight::MEDIUM,
-                                                                )
-                                                                .text_color(c(TEXT_PRIMARY))
-                                                                .child(q.prompt),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1p5()
-                                                        .children(q.options.into_iter().map(
-                                                            |opt| {
-                                                                let is_sel =
-                                                                    chosen == Some(opt.number);
-                                                                let rec = opt.recommended;
-                                                                let opt_num = opt.number;
-                                                                let key_opt = key_q.clone();
-                                                                div()
-                                                                    .id(SharedString::from(
-                                                                        format!(
-                                                                            "mq-{session_id}-{idx}-{q_idx}-{opt_num}"
-                                                                        ),
-                                                                    ))
-                                                                    .w_full()
-                                                                    .px_3()
-                                                                    .py_2()
-                                                                    .rounded_lg()
-                                                                    .cursor_pointer()
-                                                                    .bg(if is_sel {
-                                                                        c(ACCENT_BLUE_BG)
-                                                                    } else {
-                                                                        c(BG_CARD)
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(if is_sel {
-                                                                        c(ACCENT_BLUE)
-                                                                    } else {
-                                                                        c(BORDER_SUBTLE)
-                                                                    })
-                                                                    .hover(|s| {
-                                                                        s.bg(if is_sel {
-                                                                            c(crate::theme::ACCENT_BLUE_BORDER)
-                                                                        } else {
-                                                                            c(BG_HOVER)
-                                                                        })
-                                                                        .border_color(c(
-                                                                            ACCENT_BLUE,
-                                                                        ))
-                                                                    })
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_between()
-                                                                    .gap_2()
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, _, cx| {
-                                                                            this.select_multi_choice_option(
-                                                                                key_opt.clone(),
-                                                                                total_q,
-                                                                                q_idx,
-                                                                                opt_num,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    ))
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap_2()
-                                                                            .child(
-                                                                                div()
-                                                                                    .w(px(20.0))
-                                                                                    .h(px(20.0))
-                                                                                    .flex_shrink_0()
-                                                                                    .rounded_md()
-                                                                                    .bg(if is_sel {
-                                                                                        c(ACCENT_BLUE)
-                                                                                    } else {
-                                                                                        c(BG_PANEL)
-                                                                                    })
-                                                                                    .border_1()
-                                                                                    .border_color(
-                                                                                        if is_sel {
-                                                                                            c(ACCENT_BLUE)
-                                                                                        } else {
-                                                                                            c(BORDER_SUBTLE)
-                                                                                        },
-                                                                                    )
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .justify_center()
-                                                                                    .text_size(fs(11.0))
-                                                                                    .font_weight(
-                                                                                        gpui::FontWeight::SEMIBOLD,
-                                                                                    )
-                                                                                    .text_color(
-                                                                                        if is_sel {
-                                                                                            c(crate::theme::TEXT_ON_PRIMARY)
-                                                                                        } else {
-                                                                                            c(TEXT_SECONDARY)
-                                                                                        },
-                                                                                    )
-                                                                                    .child(
-                                                                                        opt_num
-                                                                                            .to_string(),
-                                                                                    ),
-                                                                            )
-                                                                            .when(rec, |b| {
-                                                                                b.child(
-                                                                                    div()
-                                                                                        .px_1p5()
-                                                                                        .py(px(1.0))
-                                                                                        .rounded_sm()
-                                                                                        .flex_shrink_0()
-                                                                                        .bg(c(ACCENT_GREEN_BG))
-                                                                                        .text_size(fs(10.5))
-                                                                                        .font_weight(
-                                                                                            gpui::FontWeight::MEDIUM,
-                                                                                        )
-                                                                                        .text_color(c(ACCENT_GREEN))
-                                                                                        .child("推荐"),
-                                                                                )
-                                                                            })
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex_1()
-                                                                                    .min_w_0()
-                                                                                    .text_size(fs(12.5))
-                                                                                    .text_color(c(
-                                                                                        TEXT_PRIMARY,
-                                                                                    ))
-                                                                                    .child(
-                                                                                        opt.label,
-                                                                                    ),
-                                                                            ),
-                                                                    )
-                                                                    .when(is_sel, |row| {
-                                                                        row.child(
-                                                                            icon(
-                                                                                IconName::Check,
-                                                                                13.5,
-                                                                            )
-                                                                            .text_color(c(
-                                                                                ACCENT_BLUE,
-                                                                            )),
-                                                                        )
-                                                                    })
-                                                            },
-                                                        )),
-                                                )
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .pt_1()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "choice-other-{session_id}-{idx}"
-                                                    )))
-                                                    .px_3()
-                                                    .py_1p5()
-                                                    .rounded_lg()
-                                                    .cursor_pointer()
-                                                    .bg(c(BG_PANEL))
-                                                    .border_1()
-                                                    .border_color(c(BORDER_SUBTLE))
-                                                    .hover(|s| {
-                                                        s.bg(c(BG_CARD))
-                                                            .border_color(c(BORDER_STRONG))
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_size(fs(12.0))
-                                                    .text_color(c(TEXT_SECONDARY))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.focus_composer_for(
-                                                                slot, window, cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        icon(IconName::PenLine, 12.5)
-                                                            .text_color(c(TEXT_MUTED)),
-                                                    )
-                                                    .child("自定义回复"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "choice-submit-all-{session_id}-{idx}"
-                                                    )))
-                                                    .px_4()
-                                                    .py_1p5()
-                                                    .rounded_lg()
-                                                    .cursor_pointer()
-                                                    .bg(if all_answered {
-                                                        c(ACCENT_BLUE)
-                                                    } else {
-                                                        c(BG_CARD)
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if all_answered {
-                                                        c(ACCENT_BLUE)
-                                                    } else {
-                                                        c(BORDER_STRONG)
-                                                    })
-                                                    .hover(|s| {
-                                                        s.bg(if all_answered {
-                                                            c(ACCENT_BLUE)
-                                                        } else {
-                                                            c(BG_HOVER)
-                                                        })
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1p5()
-                                                    .text_size(fs(12.5))
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(if all_answered {
-                                                        c(crate::theme::TEXT_ON_PRIMARY)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.submit_multi_choice_answers_for(
-                                                                slot,
-                                                                &key_submit,
-                                                                &submit_payload,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(format!(
-                                                        "提交全部选择 ({answered_count}/{total_q})"
-                                                    ))
-                                                    .child(icon(IconName::ArrowRight, 13.0)),
-                                            ),
-                                    ),
-                            )
-                        }
-                    })
-                    .when(!inline_images.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .pt_1()
-                                .children(inline_images.into_iter().enumerate().map(|(i, p)| {
-                                    let click_p = p.clone();
-                                    let img_src = self.resolve_attachment_host_path(&p);
-                                    // Fixed thumbnail height prevents async image decode from
-                                    // shifting cached ListState block heights while scrolling.
-                                    div()
-                                        .id(SharedString::from(format!("inline-img-{idx}-{i}")))
-                                        .h(px(180.0))
-                                        .cursor_pointer()
-                                        .rounded_lg()
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .p_1()
-                                        .bg(c(BG_PANEL))
-                                        .hover(|s| s.border_color(c(ACCENT_BLUE)))
-                                        .tooltip(tip("点击预览大图"))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_image_preview(click_p.clone(), cx);
-                                        }))
-                                        .child(
-                                            img(img_src)
-                                                .h_full()
-                                                .max_w(px(360.0))
-                                                .object_fit(ObjectFit::Contain)
-                                                .rounded_md(),
-                                        )
-                                })),
-                        )
-                    })
-                    .when(!is_streaming, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(!shell_blocks.is_empty(), |d| {
-                                    d.child(self.command_to_terminal(idx, shell_blocks, cx))
-                                })
-                                .child(
-                                    crate::ui::ghost_pill_trigger(
-                                        SharedString::from(format!("copy-btn-{idx}")),
-                                        false,
-                                    )
-                                    .h(px(26.0))
-                                    .px_2()
-                                    .rounded(px(crate::theme::RADIUS_SM))
-                                    .text_size(crate::theme::text_caption())
-                                    .text_color(if is_copied {
-                                        c(ACCENT_GREEN)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_text_with_feedback(
-                                            copy_key_click.clone(),
-                                            copy_text.clone(),
-                                            None,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        icon(
-                                            if is_copied {
-                                                IconName::Check
-                                            } else {
-                                                IconName::Copy
-                                            },
-                                            12.0,
-                                        )
-                                        .text_color(if is_copied {
-                                            c(ACCENT_GREEN)
-                                        } else {
-                                            c(TEXT_MUTED)
-                                        }),
-                                    )
-                                    .child(if is_copied { "已复制" } else { "复制" }),
-                                ),
-                        )
-                    })
-                    .into_any_element()
-            }
+            } => self.render_assistant_message(
+                rctx,
+                idx,
+                id,
+                text,
+                *agent_kind,
+                allow_interactive_choices,
+                is_streaming,
+                cx,
+            ),
 
             TimelineItem::ToolCall(tc) => {
                 self.render_tool_card(slot, block_ix, idx, tc, cwd, cx)
@@ -1421,10 +664,10 @@ impl AioApp {
     /// Groups consecutive thought/tool activity items and auto-collapses any completed
     /// multi-step activity prefix (`>= 2` items, including alternating thought + tool calls)
     /// into a single expandable summary row, while keeping any currently running step visible.
-    pub(crate) fn render_timeline_block(
+    pub(crate) fn render_timeline_block<T: AsRef<TimelineItem>>(
         &self,
         rctx: TimelineBlockContext<'_>,
-        timeline: &[TimelineItem],
+        timeline: &[T],
         block: &TimelineBlock,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1457,7 +700,7 @@ impl AioApp {
                         self.render_timeline_item(
                             rctx,
                             tail_start + offset,
-                            item,
+                            item.as_ref(),
                             false,
                             false,
                             cx,
@@ -1481,7 +724,7 @@ impl AioApp {
                 .render_timeline_item(
                     rctx,
                     *idx,
-                    &timeline[*idx],
+                    timeline[*idx].as_ref(),
                     *allow_interactive_choices,
                     *is_streaming,
                     cx,
@@ -1490,11 +733,11 @@ impl AioApp {
         }
     }
 
-    fn render_activity_group(
+    fn render_activity_group<T: AsRef<TimelineItem>>(
         &self,
         rctx: TimelineBlockContext<'_>,
         start_idx: usize,
-        items: &[TimelineItem],
+        items: &[T],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let slot = rctx.slot;
@@ -1604,7 +847,7 @@ impl AioApp {
                             self.render_timeline_item(
                                 rctx,
                                 start_idx + offset,
-                                item,
+                                item.as_ref(),
                                 false,
                                 false,
                                 cx,
@@ -1637,7 +880,7 @@ fn looks_like_has_image_ext(markdown: &str) -> bool {
     })
 }
 
-fn extract_existing_image_paths(
+pub(super) fn extract_existing_image_paths(
     markdown: &str,
     cwd: &str,
     env: &aio_platform::ExecutionEnv,
@@ -1689,20 +932,14 @@ fn extract_existing_image_paths(
 }
 
 
-pub(super) fn collapsible_activity_prefix_len(items: &[TimelineItem]) -> usize {
+pub(super) fn collapsible_activity_prefix_len<T: AsRef<TimelineItem>>(items: &[T]) -> usize {
     items
         .iter()
-        .position(|item| {
-            matches!(
-                item,
-                TimelineItem::ToolCall(tc)
-                    if !matches!(tc.status.as_str(), "completed" | "failed" | "error")
-            )
-        })
+        .position(|item| matches!(item.as_ref(), TimelineItem::ToolCall(tc) if tc.is_running()))
         .unwrap_or(items.len())
 }
 
-pub(super) fn summarize_activity_group(items: &[TimelineItem]) -> (String, String, bool) {
+pub(super) fn summarize_activity_group<T: AsRef<TimelineItem>>(items: &[T]) -> (String, String, bool) {
     let mut thoughts = 0usize;
     let mut read = 0usize;
     let mut edit = 0usize;
@@ -1711,10 +948,10 @@ pub(super) fn summarize_activity_group(items: &[TimelineItem]) -> (String, Strin
     let mut other = 0usize;
     let mut failed = 0usize;
     for item in items {
-        match item {
+        match item.as_ref() {
             TimelineItem::Thought { .. } => thoughts += 1,
             TimelineItem::ToolCall(tc) => {
-                if matches!(tc.status.as_str(), "failed" | "error") {
+                if tc.is_failed() {
                     failed += 1;
                 }
                 match human_tool_action(&tc.name) {

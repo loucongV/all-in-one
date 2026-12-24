@@ -159,7 +159,7 @@ impl WorkbenchService {
                     record: rec,
                     config: initial_config,
                     commands: Vec::new(),
-                    timeline: Arc::new(timeline),
+                    timeline: Arc::new(timeline.into_iter().map(Arc::new).collect()),
                     timeline_revision: 0,
                     pending_permissions: Vec::new(),
                     queued_prompts: Vec::new(),
@@ -426,7 +426,7 @@ impl WorkbenchService {
         ));
 
         for item in snap.timeline.iter() {
-            match item {
+            match item.as_ref() {
                 TimelineItem::UserMessage {
                     text, image_paths, ..
                 } => {
@@ -582,6 +582,42 @@ impl WorkbenchService {
 
     /// Zero-allocation summary of active coding sessions `(running_count, has_waiting_permission)`
     /// for the global Activity Rail badge.
+    /// Single-lock snapshot for the Agent sidebar: returns `(archived_total, sessions_by_project)`
+    /// in one `O(N)` pass instead of acquiring `sessions.read()` once per project (`O(P * N)`).
+    pub fn sidebar_sessions_grouped(
+        &self,
+        include_archived: bool,
+    ) -> (usize, HashMap<String, Vec<SessionRecord>>) {
+        let mut archived_total = 0usize;
+        let mut grouped: HashMap<String, Vec<SessionRecord>> = HashMap::new();
+        {
+            let guard = self.sessions.read().expect("sessions lock");
+            for snap in guard.values() {
+                if crate::remote::is_internal_project_id(&snap.record.project_id) {
+                    continue;
+                }
+                if snap.record.archived {
+                    archived_total += 1;
+                    if !include_archived {
+                        continue;
+                    }
+                }
+                grouped
+                    .entry(snap.record.project_id.clone())
+                    .or_default()
+                    .push(snap.record.clone());
+            }
+        }
+        for list in grouped.values_mut() {
+            list.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
+        }
+        (archived_total, grouped)
+    }
+
     pub fn session_activity_summary(&self) -> (usize, bool) {
         let sessions = self.sessions.read().expect("sessions lock");
         let mut running = 0usize;
@@ -1059,10 +1095,20 @@ impl WorkbenchService {
                     auto_approve = Some((live_client, request.request_id.clone(), allow_id));
                 } else {
                     let now = std::time::Instant::now();
-                    this.mutate_session(&sid, |snapshot| {
-                        apply_agent_event(snapshot, &event);
-                        snapshot.generation_speed.observe_live_event(&event, now);
-                    });
+                    if matches!(
+                        &event,
+                        AgentEvent::MessageDelta { .. } | AgentEvent::ThoughtDelta { .. }
+                    ) {
+                        this.mutate_session_streaming_delta(&sid, |snapshot| {
+                            apply_agent_event(snapshot, &event);
+                            snapshot.generation_speed.observe_live_event(&event, now);
+                        });
+                    } else {
+                        this.mutate_session(&sid, |snapshot| {
+                            apply_agent_event(snapshot, &event);
+                            snapshot.generation_speed.observe_live_event(&event, now);
+                        });
+                    }
                 }
                 if let Some((live_client, req_id, allow_id)) = auto_approve {
                     if let Err(err) = live_client.respond_permission(req_id, &allow_id) {
@@ -1111,7 +1157,7 @@ impl WorkbenchService {
                     AgentEvent::UsageUpdated { .. }
                     | AgentEvent::ConfigUpdated { .. }
                     | AgentEvent::SessionPersisted { .. } => {
-                        this.persist_session_record(&sid);
+                        this.persist_session_record_async(&sid).await;
                     }
                     AgentEvent::ToolCall { .. }
                     | AgentEvent::PermissionRequested { .. }
@@ -1119,7 +1165,7 @@ impl WorkbenchService {
                         this.schedule_persist_session(&sid);
                     }
                     _ => {
-                        this.persist_session(&sid);
+                        this.persist_session_async(&sid).await;
                     }
                 }
                 if let Some(queued) = next_queued {
@@ -1304,7 +1350,7 @@ impl WorkbenchService {
                     this.record_session_error(&session_id, err.to_string());
                 } else {
                     this.mutate_session(&session_id, |s| {
-                        s.timeline_mut().push(TimelineItem::SystemNotice {
+                        s.push_timeline(TimelineItem::SystemNotice {
                             level: NoticeLevel::Warning,
                             message: format!("插话发送失败: {err}"),
                         });
@@ -1415,14 +1461,14 @@ impl WorkbenchService {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Running;
             s.record.last_error = None;
-            s.timeline_mut().push(TimelineItem::UserMessage {
+            s.push_timeline(TimelineItem::UserMessage {
                 id: uuid::Uuid::new_v4().to_string(),
                 text: display_text,
                 image_paths: image_paths.clone(),
                 vault_refs,
             });
         });
-        self.persist_session(session_id);
+        self.persist_session_async(session_id).await;
 
         let mut prefix_blocks: Vec<String> = Vec::new();
         for ref_sid in &referenced_session_ids {
@@ -1754,16 +1800,62 @@ impl WorkbenchService {
         }
     }
 
+    /// Fast path for high-frequency streaming deltas (`MessageDelta` / `ThoughtDelta`) that
+    /// never change sidebar metadata, avoiding per-token `title`/`worktree_branch` clones and
+    /// `Utc::now().to_rfc3339()` allocations under the exclusive `sessions.write()` lock.
+    fn mutate_session_streaming_delta(
+        &self,
+        session_id: &str,
+        f: impl FnOnce(&mut SessionViewSnapshot),
+    ) {
+        let updated = {
+            let mut guard = self.sessions.write().expect("sessions lock");
+            if let Some(snap) = guard.get_mut(session_id) {
+                f(snap);
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            let _ = self.events_tx.send(WorkbenchEvent::SessionUpdated {
+                session_id: session_id.to_string(),
+            });
+        }
+    }
+
     fn record_session_error(&self, session_id: &str, msg: String) {
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Error;
             s.record.last_error = Some(msg.clone());
-            s.timeline_mut().push(TimelineItem::SystemNotice {
+            s.push_timeline(TimelineItem::SystemNotice {
                 level: NoticeLevel::Error,
                 message: msg,
             });
         });
         self.persist_session(session_id);
+    }
+
+    /// Offloads `persist_session_record` onto Tokio's blocking pool so async worker threads
+    /// never block on the global SQLite connection mutex or disk fsync.
+    async fn persist_session_record_async(self: &Arc<Self>, session_id: &str) {
+        let this = Arc::clone(self);
+        let sid = session_id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            this.persist_session_record(&sid);
+        })
+        .await;
+    }
+
+    /// Offloads `persist_session` onto Tokio's blocking pool while preserving per-session
+    /// ordering inside the caller's async event loop.
+    async fn persist_session_async(self: &Arc<Self>, session_id: &str) {
+        let this = Arc::clone(self);
+        let sid = session_id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            this.persist_session(&sid);
+        })
+        .await;
     }
 
     /// Persists only `sessions` metadata row without touching `session_events`.
@@ -1929,7 +2021,7 @@ mod tests {
         assert_eq!(snap.record.status, SessionStatus::Interrupted);
         assert_eq!(snap.record.context_used, 5000);
         assert_eq!(snap.timeline.len(), 1);
-        match &snap.timeline[0] {
+        match snap.timeline[0].as_ref() {
             TimelineItem::AssistantMessage { text, .. } => assert_eq!(text, "hello world"),
             other => panic!("unexpected timeline item: {other:?}"),
         }
@@ -1969,7 +2061,7 @@ mod tests {
         assert_eq!(snap.record.status, SessionStatus::Interrupted);
         assert_eq!(snap.record.total_input_tokens, 100);
         assert!(matches!(
-            snap.timeline.last(),
+            snap.timeline.last().map(Arc::as_ref),
             Some(TimelineItem::SystemNotice {
                 level: NoticeLevel::Warning,
                 ..
@@ -2461,14 +2553,13 @@ mod tests {
         // Simulate Agy completing a turn with a persisted native thread ID
         svc.mutate_session(&s1.id, |snap| {
             snap.record.native_session_id = Some("agy-thread-1".into());
-            let timeline = snap.timeline_mut();
-            timeline.push(TimelineItem::UserMessage {
+            snap.push_timeline(TimelineItem::UserMessage {
                 id: "u1".into(),
                 text: "设计方案".into(),
                 image_paths: Vec::new(),
                 vault_refs: Vec::new(),
             });
-            timeline.push(TimelineItem::AssistantMessage {
+            snap.push_timeline(TimelineItem::AssistantMessage {
                 id: "a1".into(),
                 text: "方案如下".into(),
                 agent_kind: Some(AgentKind::Agy),
@@ -2483,7 +2574,7 @@ mod tests {
         assert_eq!(snap.record.agent_kind, AgentKind::Codex);
         assert_eq!(snap.record.native_session_id, None);
         assert!(matches!(
-            snap.timeline.last(),
+            snap.timeline.last().map(Arc::as_ref),
             Some(TimelineItem::AgentSwitched {
                 from: AgentKind::Agy,
                 to: AgentKind::Codex,
@@ -2494,14 +2585,13 @@ mod tests {
         // Simulate Codex completing a turn
         svc.mutate_session(&s1.id, |snap| {
             snap.record.native_session_id = Some("codex-thread-1".into());
-            let timeline = snap.timeline_mut();
-            timeline.push(TimelineItem::UserMessage {
+            snap.push_timeline(TimelineItem::UserMessage {
                 id: "u2".into(),
                 text: "开始实现".into(),
                 image_paths: Vec::new(),
                 vault_refs: Vec::new(),
             });
-            timeline.push(TimelineItem::AssistantMessage {
+            snap.push_timeline(TimelineItem::AssistantMessage {
                 id: "a2".into(),
                 text: "已修改文件".into(),
                 agent_kind: Some(AgentKind::Codex),

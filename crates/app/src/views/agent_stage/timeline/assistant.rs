@@ -1,0 +1,776 @@
+use std::rc::Rc;
+
+use aio_agent::AgentKind;
+use gpui::{
+    AnyElement, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
+};
+use gpui_component::text::TextView;
+
+use super::choices::{InteractiveChoicePrompt, parse_interactive_choices};
+use super::{TimelineBlockContext, extract_existing_image_paths};
+use crate::app_view::{AioApp, CachedReplyMeta};
+use crate::theme::{
+    ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_CARD, BG_HOVER, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon,
+    tip,
+};
+
+impl AioApp {
+    fn resolve_reply_meta(
+        &self,
+        id: &str,
+        text: &str,
+        cwd: &str,
+        env: &aio_platform::ExecutionEnv,
+        allow_interactive_choices: bool,
+    ) -> Rc<CachedReplyMeta> {
+        let mut cache = self.assistant_reply_cache.borrow_mut();
+        if let Some(hit) = cache.get(id).and_then(|entry| {
+            (entry.text_len == text.len()
+                && (!allow_interactive_choices || entry.interactive_checked))
+                .then(|| Rc::clone(entry))
+        }) {
+            return hit;
+        }
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        let prev_same_len = cache
+            .get(id)
+            .filter(|entry| entry.text_len == text.len())
+            .cloned();
+        let (inline_images, shell_blocks, normalized_markdown) = if let Some(prev) = prev_same_len {
+            (
+                prev.inline_images.clone(),
+                prev.shell_blocks.clone(),
+                prev.normalized_markdown.clone(),
+            )
+        } else {
+            (
+                extract_existing_image_paths(text, cwd, env, &self.inline_image_exists),
+                crate::views::terminal::shell_blocks(text),
+                crate::views::markdown::normalize_cjk_markdown_emphasis(text),
+            )
+        };
+        // Skip interactive-choice parsing while streaming or on historical turns.
+        let (interactive_prompt, interactive_markdown) = if allow_interactive_choices {
+            let parsed_prompt = parse_interactive_choices(text);
+            let parsed_md = parsed_prompt.as_ref().map(|prompt| {
+                if prompt.questions.len() == 1 {
+                    let combined = if prompt.preamble.is_empty() {
+                        prompt.questions[0].prompt.clone()
+                    } else {
+                        format!("{}\n\n{}", prompt.preamble, prompt.questions[0].prompt)
+                    };
+                    crate::views::markdown::normalize_cjk_markdown_emphasis(&combined)
+                } else {
+                    crate::views::markdown::normalize_cjk_markdown_emphasis(&prompt.preamble)
+                }
+            });
+            (parsed_prompt, parsed_md)
+        } else {
+            (None, None)
+        };
+        let entry = Rc::new(CachedReplyMeta {
+            text_len: text.len(),
+            inline_images,
+            shell_blocks,
+            normalized_markdown,
+            interactive_checked: allow_interactive_choices,
+            interactive_prompt,
+            interactive_markdown,
+        });
+        cache.insert(id.to_owned(), Rc::clone(&entry));
+        entry
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_assistant_message(
+        &self,
+        rctx: TimelineBlockContext<'_>,
+        idx: usize,
+        id: &str,
+        text: &str,
+        agent_kind: Option<AgentKind>,
+        allow_interactive_choices: bool,
+        is_streaming: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let session_id = rctx.session_id;
+        let meta = self.resolve_reply_meta(id, text, rctx.cwd, rctx.env, allow_interactive_choices);
+
+        let weak_app = cx.entity().downgrade();
+        let copy_key = format!("msg-{idx}");
+        let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
+        let copy_text = text.to_owned();
+        let copy_key_click = copy_key.clone();
+        let interactive_prompt = allow_interactive_choices
+            .then(|| meta.interactive_prompt.clone())
+            .flatten();
+        let markdown_body: &str = if interactive_prompt.is_some() {
+            meta.interactive_markdown
+                .as_deref()
+                .unwrap_or(meta.normalized_markdown.as_str())
+        } else {
+            meta.normalized_markdown.as_str()
+        };
+
+        // Clean borderless editorial column directly on canvas
+        div()
+            .w_full()
+            .px_1()
+            .py_0p5()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .when_some(agent_kind, |col, kind| {
+                col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(crate::theme::agent_icon(kind, 14.0))
+                        .child(
+                            div()
+                                .text_size(crate::theme::text_caption())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(kind.name()),
+                        ),
+                )
+            })
+            .when(!markdown_body.trim().is_empty(), |d| {
+                let tv_state = self.cached_timeline_text_view(
+                    rctx,
+                    format!("md-{session_id}-{idx}"),
+                    true,
+                    markdown_body,
+                    || markdown_body.to_owned(),
+                    cx,
+                );
+                d.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_size(crate::theme::text_body())
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(
+                            TextView::new(&tv_state)
+                                .selectable(true)
+                                .on_link_click(move |href, _ev, window, cx| {
+                                    let target = href.to_string();
+                                    if target.starts_with("http://")
+                                        || target.starts_with("https://")
+                                    {
+                                        cx.open_url(&target);
+                                        return;
+                                    }
+                                    if let Some(app) = weak_app.upgrade() {
+                                        app.update(cx, |this, cx| {
+                                            this.open_preview(target, false, window, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+            })
+            .when_some(interactive_prompt, |d, prompt| {
+                d.child(self.render_interactive_choice_prompt(rctx, idx, prompt, cx))
+            })
+            .when(!meta.inline_images.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_1()
+                        .children(meta.inline_images.iter().enumerate().map(|(i, p)| {
+                            let click_p = p.clone();
+                            let img_src = self.resolve_attachment_host_path(p);
+                            // Fixed thumbnail height prevents async image decode from
+                            // shifting cached ListState block heights while scrolling.
+                            div()
+                                .id(SharedString::from(format!("inline-img-{idx}-{i}")))
+                                .h(px(180.0))
+                                .cursor_pointer()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .p_1()
+                                .bg(c(BG_PANEL))
+                                .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                .tooltip(tip("点击预览大图"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_image_preview(click_p.clone(), cx);
+                                }))
+                                .child(
+                                    img(img_src)
+                                        .h_full()
+                                        .max_w(px(360.0))
+                                        .object_fit(ObjectFit::Contain)
+                                        .rounded_md(),
+                                )
+                        })),
+                )
+            })
+            .when(!is_streaming, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(!meta.shell_blocks.is_empty(), |d| {
+                            d.child(self.command_to_terminal(idx, meta.shell_blocks.clone(), cx))
+                        })
+                        .child(
+                            crate::ui::ghost_pill_trigger(
+                                SharedString::from(format!("copy-btn-{idx}")),
+                                false,
+                            )
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded(px(crate::theme::RADIUS_SM))
+                            .text_size(crate::theme::text_caption())
+                            .text_color(if is_copied {
+                                c(ACCENT_GREEN)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_text_with_feedback(
+                                    copy_key_click.clone(),
+                                    copy_text.clone(),
+                                    None,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                icon(
+                                    if is_copied {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Copy
+                                    },
+                                    12.0,
+                                )
+                                .text_color(if is_copied {
+                                    c(ACCENT_GREEN)
+                                } else {
+                                    c(TEXT_MUTED)
+                                }),
+                            )
+                            .child(if is_copied { "已复制" } else { "复制" }),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_interactive_choice_prompt(
+        &self,
+        rctx: TimelineBlockContext<'_>,
+        idx: usize,
+        mut prompt: InteractiveChoicePrompt,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if prompt.questions.len() == 1 {
+            let Some(question) = prompt.questions.pop() else {
+                return div().into_any_element();
+            };
+            self.render_single_choice_prompt(rctx, idx, question, cx)
+        } else {
+            self.render_multi_choice_prompt(rctx, idx, prompt, cx)
+        }
+    }
+
+    fn render_single_choice_prompt(
+        &self,
+        rctx: TimelineBlockContext<'_>,
+        idx: usize,
+        q: super::choices::ChoiceQuestion,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let slot = rctx.slot;
+        let session_id = rctx.session_id;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .children(q.options.into_iter().map(|opt| {
+                let reply = format!("[{}] {}", opt.number, opt.label);
+                let rec = opt.recommended;
+                div()
+                    .id(SharedString::from(format!(
+                        "choice-opt-{session_id}-{idx}-{}",
+                        opt.number
+                    )))
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(if rec { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
+                    .border_1()
+                    .border_color(if rec {
+                        c(ACCENT_BLUE)
+                    } else {
+                        c(BORDER_STRONG)
+                    })
+                    .hover(|s| {
+                        s.bg(if rec {
+                            c(crate::theme::ACCENT_BLUE_BORDER)
+                        } else {
+                            c(BG_HOVER)
+                        })
+                        .border_color(c(ACCENT_BLUE))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.submit_quick_choice_for(slot, reply.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex_shrink_0()
+                                    .rounded_md()
+                                    .bg(if rec { c(ACCENT_BLUE) } else { c(BG_PANEL) })
+                                    .border_1()
+                                    .border_color(if rec {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(fs(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if rec {
+                                        c(crate::theme::TEXT_ON_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .child(opt.number.to_string()),
+                            )
+                            .when(rec, |b| {
+                                b.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .flex_shrink_0()
+                                        .bg(c(ACCENT_GREEN_BG))
+                                        .text_size(fs(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(ACCENT_GREEN))
+                                        .child("推荐"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(fs(13.0))
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(opt.label),
+                            ),
+                    )
+                    .child(icon(IconName::ArrowRight, 13.0).text_color(c(TEXT_MUTED)))
+            }))
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "choice-other-{session_id}-{idx}"
+                    )))
+                    .px_3()
+                    .py_1p5()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .hover(|s| s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(fs(12.0))
+                    .text_color(c(TEXT_SECONDARY))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_composer(window, cx);
+                    }))
+                    .child(icon(IconName::PenLine, 12.5).text_color(c(TEXT_MUTED)))
+                    .child("其他（在下方输入框自定义回复）"),
+            )
+            .into_any_element()
+    }
+
+    fn render_multi_choice_prompt(
+        &self,
+        rctx: TimelineBlockContext<'_>,
+        idx: usize,
+        prompt: InteractiveChoicePrompt,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let slot = rctx.slot;
+        let session_id = rctx.session_id;
+        let choice_key = format!("{session_id}:{idx}");
+        let total_q = prompt.questions.len();
+        let selections = self
+            .pending_choice_selections
+            .get(&choice_key)
+            .cloned()
+            .unwrap_or_else(|| vec![None; total_q]);
+        let answered_count = (0..total_q)
+            .filter(|&qi| selections.get(qi).copied().flatten().is_some())
+            .count();
+        let all_answered = answered_count == total_q;
+        let recommended_nums: Vec<Option<usize>> = prompt
+            .questions
+            .iter()
+            .map(|q| {
+                q.options
+                    .iter()
+                    .find(|o| o.recommended)
+                    .map(|o| o.number)
+            })
+            .collect();
+        let has_any_rec = recommended_nums.iter().any(Option::is_some);
+        let submit_payload: Vec<(String, Vec<(usize, String)>)> = prompt
+            .questions
+            .iter()
+            .map(|q| {
+                (
+                    q.prompt.clone(),
+                    q.options
+                        .iter()
+                        .map(|o| (o.number, o.label.clone()))
+                        .collect(),
+                )
+            })
+            .collect();
+        let key_rec = choice_key.clone();
+        let key_submit = choice_key.clone();
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(fs(12.0))
+                            .text_color(c(TEXT_MUTED))
+                            .child(format!(
+                                "共 {total_q} 个问题，请逐题选择后统一提交（已选 {answered_count}/{total_q}）"
+                            )),
+                    )
+                    .when(has_any_rec, |row| {
+                        let recs = recommended_nums.clone();
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "choice-rec-all-{session_id}-{idx}"
+                                )))
+                                .px_2p5()
+                                .py(px(3.0))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(c(ACCENT_GREEN_BG))
+                                .border_1()
+                                .border_color(c(crate::theme::ACCENT_GREEN_BORDER))
+                                .hover(|s| s.border_color(c(ACCENT_GREEN)))
+                                .text_size(fs(11.5))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(c(ACCENT_GREEN))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.select_all_recommended_choices(
+                                        key_rec.clone(),
+                                        recs.clone(),
+                                        cx,
+                                    );
+                                }))
+                                .child("一键选全部推荐"),
+                        )
+                    }),
+            )
+            .children(prompt.questions.into_iter().enumerate().map(|(q_idx, q)| {
+                let chosen = selections.get(q_idx).copied().flatten();
+                let key_q = choice_key.clone();
+                div()
+                    .w_full()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(if chosen.is_some() {
+                        c(crate::theme::ACCENT_BLUE_BORDER)
+                    } else {
+                        c(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.5))
+                                    .rounded_sm()
+                                    .flex_shrink_0()
+                                    .bg(if chosen.is_some() {
+                                        c(ACCENT_GREEN_BG)
+                                    } else {
+                                        c(BG_CARD)
+                                    })
+                                    .border_1()
+                                    .border_color(if chosen.is_some() {
+                                        c(crate::theme::ACCENT_GREEN_BORDER)
+                                    } else {
+                                        c(BORDER_STRONG)
+                                    })
+                                    .text_size(fs(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if chosen.is_some() {
+                                        c(ACCENT_GREEN)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    })
+                                    .child(format!("Q{}", q_idx + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(fs(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(q.prompt),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(q.options.into_iter().map(|opt| {
+                                let is_sel = chosen == Some(opt.number);
+                                let rec = opt.recommended;
+                                let opt_num = opt.number;
+                                let key_opt = key_q.clone();
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "mq-{session_id}-{idx}-{q_idx}-{opt_num}"
+                                    )))
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(if is_sel {
+                                        c(ACCENT_BLUE_BG)
+                                    } else {
+                                        c(BG_CARD)
+                                    })
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
+                                    .hover(|s| {
+                                        s.bg(if is_sel {
+                                            c(crate::theme::ACCENT_BLUE_BORDER)
+                                        } else {
+                                            c(BG_HOVER)
+                                        })
+                                        .border_color(c(ACCENT_BLUE))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_multi_choice_option(
+                                            key_opt.clone(),
+                                            total_q,
+                                            q_idx,
+                                            opt_num,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(20.0))
+                                                    .h(px(20.0))
+                                                    .flex_shrink_0()
+                                                    .rounded_md()
+                                                    .bg(if is_sel {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(BG_PANEL)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_sel {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(BORDER_SUBTLE)
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(fs(11.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(if is_sel {
+                                                        c(crate::theme::TEXT_ON_PRIMARY)
+                                                    } else {
+                                                        c(TEXT_SECONDARY)
+                                                    })
+                                                    .child(opt_num.to_string()),
+                                            )
+                                            .when(rec, |b| {
+                                                b.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .py(px(1.0))
+                                                        .rounded_sm()
+                                                        .flex_shrink_0()
+                                                        .bg(c(ACCENT_GREEN_BG))
+                                                        .text_size(fs(10.5))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(c(ACCENT_GREEN))
+                                                        .child("推荐"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(fs(12.5))
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(opt.label),
+                                            ),
+                                    )
+                                    .when(is_sel, |row| {
+                                        row.child(
+                                            icon(IconName::Check, 13.5).text_color(c(ACCENT_BLUE)),
+                                        )
+                                    })
+                            })),
+                    )
+            }))
+            .child(
+                div()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "choice-other-{session_id}-{idx}"
+                            )))
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(c(BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .hover(|s| s.bg(c(BG_CARD)).border_color(c(BORDER_STRONG)))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(fs(12.0))
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_composer_for(slot, window, cx);
+                            }))
+                            .child(icon(IconName::PenLine, 12.5).text_color(c(TEXT_MUTED)))
+                            .child("自定义回复"),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "choice-submit-all-{session_id}-{idx}"
+                            )))
+                            .px_4()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(if all_answered {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(BG_CARD)
+                            })
+                            .border_1()
+                            .border_color(if all_answered {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(BORDER_STRONG)
+                            })
+                            .hover(|s| {
+                                s.bg(if all_answered {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(fs(12.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if all_answered {
+                                c(crate::theme::TEXT_ON_PRIMARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.submit_multi_choice_answers_for(
+                                    slot,
+                                    &key_submit,
+                                    &submit_payload,
+                                    cx,
+                                );
+                            }))
+                            .child(format!("提交全部选择 ({answered_count}/{total_q})"))
+                            .child(icon(IconName::ArrowRight, 13.0)),
+                    ),
+            )
+            .into_any_element()
+    }
+}

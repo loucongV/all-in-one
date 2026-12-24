@@ -122,8 +122,8 @@ struct LogicalTurn {
     tool_summaries: Vec<String>,
 }
 
-fn collect_turns(
-    timeline: &[TimelineItem],
+fn collect_turns<T: AsRef<TimelineItem>>(
+    timeline: &[T],
     from_index: usize,
     source_cwd: Option<&str>,
 ) -> Vec<LogicalTurn> {
@@ -132,7 +132,7 @@ fn collect_turns(
     let mut current: Option<LogicalTurn> = None;
 
     for item in &timeline[start..] {
-        match item {
+        match item.as_ref() {
             TimelineItem::UserMessage { text, vault_refs, .. } => {
                 if let Some(prev) = current.take() {
                     turns.push(prev);
@@ -209,11 +209,14 @@ fn collect_turns(
 
 /// Counts how many completed/partial conversational turns exist in `timeline[from_index..]`.
 /// Zero-allocation equivalent of `collect_turns(timeline, from_index, None).len()`.
-pub fn count_handoff_turns(timeline: &[TimelineItem], from_index: usize) -> usize {
+pub fn count_handoff_turns<T: AsRef<TimelineItem>>(
+    timeline: &[T],
+    from_index: usize,
+) -> usize {
     let mut count = 0usize;
     let mut current_non_empty: Option<bool> = None;
     for item in timeline.iter().skip(from_index) {
-        match item {
+        match item.as_ref() {
             TimelineItem::UserMessage {
                 text, vault_refs, ..
             } => {
@@ -323,8 +326,8 @@ fn append_tiered_turns(out: &mut String, turns: &[LogicalTurn], fmt: TieredTurns
 /// Builds an incremental `<handoff_context>` wire block for `target_agent` covering
 /// `timeline[from_index..]` plus live Git worktree state. Returns `None` when there is
 /// no unsynced conversation history to hand off.
-pub fn build_handoff_context(
-    timeline: &[TimelineItem],
+pub fn build_handoff_context<T: AsRef<TimelineItem>>(
+    timeline: &[T],
     from_index: usize,
     target_agent: AgentKind,
     worktree_branch: Option<&str>,
@@ -407,11 +410,11 @@ pub fn build_handoff_summary_prompt(target_agent: AgentKind) -> String {
 /// Builds a `<referenced_session>` wire block when the user `@` mentions another session.
 /// Uses `cached_summary` when available (AI-distilled for long sessions), otherwise falls back
 /// to bounded deterministic tiered extraction emphasizing initial goals and final conclusions.
-pub fn build_referenced_session_context(
+pub fn build_referenced_session_context<T: AsRef<TimelineItem>>(
     title: &str,
     project_name: &str,
     source_cwd: Option<&str>,
-    timeline: &[TimelineItem],
+    timeline: &[T],
     cached_summary: Option<&str>,
 ) -> Option<String> {
     let summary_trimmed = cached_summary.map(str::trim).filter(|s| !s.is_empty());
@@ -461,11 +464,11 @@ pub fn build_referenced_session_context(
 
 /// Builds a strictly read-only prompt instructing an ephemeral Agent session to distill
 /// a long referenced session into a compact, reusable Markdown conclusion memo.
-pub fn build_session_distill_prompt(
+pub fn build_session_distill_prompt<T: AsRef<TimelineItem>>(
     title: &str,
     project_name: &str,
     source_cwd: Option<&str>,
-    timeline: &[TimelineItem],
+    timeline: &[T],
 ) -> Option<String> {
     let transcript =
         build_referenced_session_context(title, project_name, source_cwd, timeline, None)?;

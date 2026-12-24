@@ -219,12 +219,10 @@ impl TableDelegate for SqlResultTableDelegate {
         let cell = self.rows.get(row_ix).and_then(|r| r.get(col_ix - 1));
         match cell {
             Some(Some(val)) => {
-                let is_numeric = !val.is_empty() && val.parse::<f64>().is_ok();
-                let single_line = if val.contains(['\n', '\r']) {
-                    val.replace(['\r', '\n'], " ↵ ")
-                } else {
-                    val.clone()
-                };
+                // Skip float parsing on long text/JSON blobs; no valid numeric cell exceeds 64 bytes.
+                let is_numeric =
+                    !val.is_empty() && val.len() <= 64 && val.parse::<f64>().is_ok();
+                let preview = format_sql_cell_preview(val, 256);
                 div()
                     .w_full()
                     .text_size(crate::theme::fs(12.0))
@@ -234,7 +232,7 @@ impl TableDelegate for SqlResultTableDelegate {
                         c(EDITOR_FG)
                     })
                     .truncate()
-                    .child(single_line)
+                    .child(preview)
                     .into_any_element()
             }
             _ => div()
@@ -246,6 +244,32 @@ impl TableDelegate for SqlResultTableDelegate {
                 .into_any_element(),
         }
     }
+}
+
+/// Builds a bounded single-line preview for table cells so multi-KB/MB JSON or TEXT
+/// payloads are never copied and shaped in full on every frame before `.truncate()`.
+fn format_sql_cell_preview(val: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(val.len().min(max_chars.saturating_mul(2)));
+    let mut count = 0usize;
+    let mut chars = val.chars();
+    while let Some(ch) = chars.next() {
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        match ch {
+            '\r' => {
+                if chars.as_str().starts_with('\n') {
+                    let _ = chars.next();
+                }
+                out.push_str(" ↵ ");
+            }
+            '\n' => out.push_str(" ↵ "),
+            other => out.push(other),
+        }
+        count += 1;
+    }
+    out
 }
 
 fn compare_sql_cells(a: Option<&Option<String>>, b: Option<&Option<String>>) -> Ordering {

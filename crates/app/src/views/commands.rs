@@ -148,7 +148,7 @@ impl AioApp {
         match cmd {
             Init => {
                 let prompt = "请检查当前项目的目录结构、构建和测试命令、代码规范，在项目根目录创建简洁的 AGENTS.md，供后续编码 Agent 使用。如果已经存在，请保留已有约定，只提出必要的增补建议，等我确认后再修改。";
-                self.composer.update(cx, |st, cx| {
+                self.main_slot.input.update(cx, |st, cx| {
                     st.set_value(prompt, window, cx);
                     st.focus(window, cx);
                 });
@@ -187,7 +187,8 @@ impl AioApp {
                 } else if self.command_options(key).iter().any(|opt| opt.value == arg) {
                     self.set_config(key, arg.to_owned(), cx);
                 } else {
-                    self.composer
+                    self.main_slot
+                        .input
                         .update(cx, |st, cx| st.set_value(raw.to_owned(), window, cx));
                     self.show_toast(format!("无效选项，请输入 /{} 查看可用值", cmd.name()), cx);
                 }

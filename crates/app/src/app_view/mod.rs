@@ -55,6 +55,124 @@ use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::vault::{VaultEvent, VaultView};
 use crate::views::workspace_sidebar::{InspectorLayout, RightPanes, Sidebars};
 
+/// Encapsulates all per-slot conversation state shared between the primary Agent stage
+/// (`TimelineSlot::Main`) and the persistent right-side Bot drawer (`TimelineSlot::Bot`).
+pub(crate) struct ConversationSlotState {
+    pub input: Entity<TextareaState>,
+    history: ComposerHistoryState,
+    pub slash_selection: ListSelection,
+    pub pending_images: Vec<String>,
+    pub pending_vault_refs: Vec<VaultEntry>,
+    pub pending_context_refs: Vec<PendingContextRef>,
+    pub at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
+    /// Virtualized variable-height list for the conversation timeline so long-context
+    /// sessions only lay out and paint visible viewport blocks (+ overdraw).
+    pub timeline_list_state: ListState,
+    pub timeline_list_sync: std::cell::RefCell<TimelineListSync>,
+    pub timeline_text_views:
+        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
+}
+
+impl ConversationSlotState {
+    fn new(
+        slot: crate::views::agent_stage::TimelineSlot,
+        placeholder: &'static str,
+        max_rows: usize,
+        track_scroll_to_bottom: bool,
+        window: &mut Window,
+        cx: &mut Context<AioApp>,
+    ) -> (Self, Subscription) {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, max_rows)
+                .submit_on_enter(true)
+                .placeholder(placeholder)
+        });
+        let sub_input = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let s = this.slot_mut(slot);
+                    if !s.history.applying {
+                        s.history.reset();
+                    }
+                    s.slash_selection.reset();
+                    if this.active_at_query_for(slot, cx).is_some() {
+                        this.ensure_at_file_cache_for(slot, cx);
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { shift: false, .. } => match slot {
+                    crate::views::agent_stage::TimelineSlot::Main => {
+                        this.submit_prompt(window, cx);
+                    }
+                    crate::views::agent_stage::TimelineSlot::Bot => {
+                        this.submit_prompt_for(
+                            slot,
+                            aio_workbench::PromptDelivery::QueueIfBusy,
+                            window,
+                            cx,
+                        );
+                    }
+                },
+                _ => {}
+            },
+        );
+
+        let timeline_text_views: std::rc::Rc<
+            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+        // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
+        // short conversations start naturally at the top, long conversations follow the tail
+        // until the user scrolls up, and shrinking/collapsing tail items never clears
+        // `scroll_anchor` back to bottom.
+        let timeline_list_state = ListState::new(0, ListAlignment::Top, px(1200.0));
+        timeline_list_state.set_follow_mode(FollowMode::Tail);
+        let tv_ready = std::rc::Rc::clone(&timeline_text_views);
+        timeline_list_state.set_item_measurement_readiness(move |block_ix, cx| {
+            tv_ready
+                .borrow()
+                .get(&block_ix)
+                .is_none_or(|entry| !entry.state.read(cx).is_parsing())
+        });
+        if track_scroll_to_bottom {
+            let weak_app = cx.entity().downgrade();
+            timeline_list_state.set_scroll_handler(move |ev, _window, cx| {
+                // Never borrow `timeline_list_state` inside `scroll_handler` — GPUI
+                // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
+                let show = !ev.is_following_tail;
+                let _ = weak_app.update(cx, |app, cx| {
+                    if app.timeline_show_scroll_to_bottom != show {
+                        app.timeline_show_scroll_to_bottom = show;
+                        cx.notify();
+                    }
+                });
+            });
+        }
+
+        let state = Self {
+            input,
+            history: ComposerHistoryState::default(),
+            slash_selection: ListSelection::new(),
+            pending_images: Vec::new(),
+            pending_vault_refs: Vec::new(),
+            pending_context_refs: Vec::new(),
+            at_mentions_cache: std::cell::RefCell::new(None),
+            timeline_list_state,
+            timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
+            timeline_text_views,
+        };
+        (state, sub_input)
+    }
+
+    pub fn clear_pending_attachments(&mut self) {
+        self.pending_images.clear();
+        self.pending_vault_refs.clear();
+        self.pending_context_refs.clear();
+    }
+}
+
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
     pub domain: DomainTab,
@@ -74,8 +192,8 @@ pub struct AioApp {
     pub selected_session_id: Option<String>,
     pub expanded_projects: HashSet<String>,
 
-    pub composer: Entity<TextareaState>,
-    composer_history: ComposerHistoryState,
+    pub(crate) main_slot: ConversationSlotState,
+    pub(crate) bot_slot: ConversationSlotState,
     pub project_path_input: Entity<InputState>,
     pub project_name_input: Entity<InputState>,
     pub session_title_input: Entity<InputState>,
@@ -88,18 +206,7 @@ pub struct AioApp {
     pub feedback_input: Entity<InputState>,
     pub bot_dock_open: bool,
     pub bot_session_id: Option<String>,
-    pub bot_dock_input: Entity<TextareaState>,
-    bot_composer_history: ComposerHistoryState,
-    pub bot_slash_selection: ListSelection,
-    pub bot_pending_images: Vec<String>,
-    pub bot_pending_vault_refs: Vec<VaultEntry>,
-    pub bot_pending_context_refs: Vec<PendingContextRef>,
-    bot_at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
     pub attach_target_slot: crate::views::agent_stage::TimelineSlot,
-    pub bot_timeline_list_state: ListState,
-    pub bot_timeline_list_sync: std::cell::RefCell<TimelineListSync>,
-    pub bot_timeline_text_views:
-        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
     pub bot_dock_seen_timeline_len: usize,
     pub command_busy: HashSet<String>,
     pub side_parents: HashMap<String, String>,
@@ -138,10 +245,7 @@ pub struct AioApp {
     pub onboarding_completed: bool,
     pub creating_session: bool,
 
-    pub pending_images: Vec<String>,
     pub pending_code_refs: Vec<CodeSnippetRef>,
-    pub pending_vault_refs: Vec<VaultEntry>,
-    pub pending_context_refs: Vec<PendingContextRef>,
     pub vault_picker_ctx: VaultPickerContext,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
@@ -160,27 +264,20 @@ pub struct AioApp {
     at_file_cache_inflight_cwd: Option<String>,
     at_file_cache_seq: u64,
     at_mentions_revision: u64,
-    at_mentions_cache: std::cell::RefCell<Option<AtMentionsMemo>>,
 
     pub expanded_thoughts: HashSet<String>,
     pub expanded_tools: HashSet<String>,
     pub expanded_tool_groups: HashSet<String>,
     /// Draft selections for multi-question interactive choice prompts (`"{session_id}:{idx}"` -> option number per question).
     pub pending_choice_selections: HashMap<String, Vec<Option<usize>>>,
-    pub slash_selection: ListSelection,
-    /// Virtualized variable-height list for the Agent conversation timeline so long-context
-    /// sessions only lay out and paint visible viewport blocks (+ overdraw).
-    pub timeline_list_state: ListState,
-    pub timeline_list_sync: std::cell::RefCell<TimelineListSync>,
-    pub timeline_text_views:
-        std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>>,
     pub timeline_show_scroll_to_bottom: bool,
     /// Memoizes existence checks for inline image paths referenced inside Markdown replies
     /// so `render()` does not repeat `stat` syscalls on every paint frame.
     pub inline_image_exists: std::cell::RefCell<HashMap<String, bool>>,
     /// Memoizes parsed shell blocks and inline image paths per `(message_id, text_len)`
     /// so streaming `MessageDelta` updates avoid re-scanning historical replies.
-    pub assistant_reply_cache: std::cell::RefCell<HashMap<String, CachedReplyMeta>>,
+    pub assistant_reply_cache:
+        std::cell::RefCell<HashMap<String, std::rc::Rc<CachedReplyMeta>>>,
 
     pub inspector_open: bool,
     pub inspector_seam_hovered: bool,
@@ -381,12 +478,22 @@ impl AioApp {
                     .map(|s| s.id)
             });
 
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 7)
-                .submit_on_enter(true)
-                .placeholder("输入任务、/ 命令或 @ 引用主机/数据库/凭据/文件，Enter 发送 · Shift+Enter 换行")
-        });
+        let (main_slot, sub_composer) = ConversationSlotState::new(
+            crate::views::agent_stage::TimelineSlot::Main,
+            "输入任务、/ 命令或 @ 引用主机/数据库/凭据/文件，Enter 发送 · Shift+Enter 换行",
+            7,
+            true,
+            window,
+            cx,
+        );
+        let (bot_slot, sub_bot_dock_input) = ConversationSlotState::new(
+            crate::views::agent_stage::TimelineSlot::Bot,
+            "向 Bot 提问、记待办、查知识库或跨项目派活… (Enter 发送 · Shift+Enter 换行)",
+            6,
+            false,
+            window,
+            cx,
+        );
         let project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("/home/user/repo")
         });
@@ -409,39 +516,7 @@ impl AioApp {
             InputState::new(window, cx).placeholder("搜索快捷键名称、说明或按键...")
         });
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入新名称"));
-        let bot_dock_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(2, 6)
-                .submit_on_enter(true)
-                .placeholder("向 Bot 提问、记待办、查知识库或跨项目派活… (Enter 发送 · Shift+Enter 换行)")
-        });
 
-        let sub_composer = cx.subscribe_in(
-            &composer,
-            window,
-            |this, _state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    if !this.composer_history.applying {
-                        this.composer_history.reset();
-                    }
-                    this.slash_selection.reset();
-                    if this
-                        .active_at_query_for(crate::views::agent_stage::TimelineSlot::Main, cx)
-                        .is_some()
-                    {
-                        this.ensure_at_file_cache_for(
-                            crate::views::agent_stage::TimelineSlot::Main,
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { shift: false, .. } => {
-                    this.submit_prompt(window, cx);
-                }
-                _ => {}
-            },
-        );
         let sub_project_path = cx.subscribe_in(
             &project_path_input,
             window,
@@ -505,37 +580,6 @@ impl AioApp {
                 }
                 InputEvent::PressEnter { .. } => {
                     this.confirm_active_rename(window, cx);
-                }
-                _ => {}
-            },
-        );
-        let sub_bot_dock_input = cx.subscribe_in(
-            &bot_dock_input,
-            window,
-            |this, _state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    if !this.bot_composer_history.applying {
-                        this.bot_composer_history.reset();
-                    }
-                    this.bot_slash_selection.reset();
-                    if this
-                        .active_at_query_for(crate::views::agent_stage::TimelineSlot::Bot, cx)
-                        .is_some()
-                    {
-                        this.ensure_at_file_cache_for(
-                            crate::views::agent_stage::TimelineSlot::Bot,
-                            cx,
-                        );
-                    }
-                    cx.notify();
-                }
-                InputEvent::PressEnter { shift: false, .. } => {
-                    this.submit_prompt_for(
-                        crate::views::agent_stage::TimelineSlot::Bot,
-                        aio_workbench::PromptDelivery::QueueIfBusy,
-                        window,
-                        cx,
-                    );
                 }
                 _ => {}
             },
@@ -647,42 +691,67 @@ impl AioApp {
 
         let mut rx = service.subscribe();
         cx.spawn_in(window, async move |this, cx| {
+            let apply_ev = |ev: WorkbenchEvent,
+                                vault_changed: &mut bool,
+                                sessions_changed: &mut bool,
+                                updated_sessions: &mut HashSet<String>,
+                                auto_switched: &mut Vec<(String, AgentKind, usize, bool)>| {
+                match ev {
+                    WorkbenchEvent::SessionUpdated { session_id } => {
+                        updated_sessions.insert(session_id);
+                    }
+                    WorkbenchEvent::SessionsChanged => {
+                        *sessions_changed = true;
+                    }
+                    WorkbenchEvent::AgentAutoSwitched {
+                        session_id,
+                        to,
+                        inherited_turns,
+                        fallback,
+                    } => {
+                        *sessions_changed = true;
+                        updated_sessions.insert(session_id.clone());
+                        auto_switched.push((session_id, to, inherited_turns, fallback));
+                    }
+                    WorkbenchEvent::VaultChanged => {
+                        *vault_changed = true;
+                    }
+                    _ => {}
+                }
+            };
+
             loop {
-                let mut saw_any = false;
                 let mut vault_changed = false;
                 let mut sessions_changed = false;
                 let mut updated_sessions: HashSet<String> = HashSet::new();
                 let mut auto_switched: Vec<(String, AgentKind, usize, bool)> = Vec::new();
                 let mut closed = false;
+
+                // Block with zero CPU wakeups when idle until at least one workbench event arrives.
+                match rx.recv().await {
+                    Ok(ev) => apply_ev(
+                        ev,
+                        &mut vault_changed,
+                        &mut sessions_changed,
+                        &mut updated_sessions,
+                        &mut auto_switched,
+                    ),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        sessions_changed = true;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+                // Drain any already-queued events immediately so single actions have 0ms latency.
                 loop {
                     match rx.try_recv() {
-                        Ok(ev) => {
-                            saw_any = true;
-                            match ev {
-                                WorkbenchEvent::SessionUpdated { session_id } => {
-                                    updated_sessions.insert(session_id);
-                                }
-                                WorkbenchEvent::SessionsChanged => {
-                                    sessions_changed = true;
-                                }
-                                WorkbenchEvent::AgentAutoSwitched {
-                                    session_id,
-                                    to,
-                                    inherited_turns,
-                                    fallback,
-                                } => {
-                                    sessions_changed = true;
-                                    updated_sessions.insert(session_id.clone());
-                                    auto_switched.push((session_id, to, inherited_turns, fallback));
-                                }
-                                WorkbenchEvent::VaultChanged => {
-                                    vault_changed = true;
-                                }
-                                _ => {}
-                            }
-                        }
+                        Ok(ev) => apply_ev(
+                            ev,
+                            &mut vault_changed,
+                            &mut sessions_changed,
+                            &mut updated_sessions,
+                            &mut auto_switched,
+                        ),
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
-                            saw_any = true;
                             sessions_changed = true;
                         }
                         Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
@@ -692,132 +761,84 @@ impl AioApp {
                         }
                     }
                 }
-                if saw_any {
-                    let _ = this.update_in(cx, |app, window, cx| {
-                        if vault_changed || sessions_changed {
-                            app.at_mentions_revision = app.at_mentions_revision.wrapping_add(1);
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if vault_changed || sessions_changed {
+                        app.at_mentions_revision = app.at_mentions_revision.wrapping_add(1);
+                    }
+                    if vault_changed {
+                        app.vault.update(cx, |v, cx| v.reload(cx));
+                    }
+                    for (sid, to, inherited, fallback) in auto_switched {
+                        app.connect_session(sid.clone(), cx);
+                        if app.selected_session_id.as_deref() == Some(sid.as_str()) {
+                            app.refresh_current_agent(false);
+                            let msg = if fallback {
+                                format!(
+                                    "交接摘要未完成，已自动降级切换至 {}（继承 {inherited} 轮）",
+                                    to.name()
+                                )
+                            } else {
+                                format!(
+                                    "交接摘要已完成，已自动切换至 {}（继承 {inherited} 轮）",
+                                    to.name()
+                                )
+                            };
+                            app.show_toast(msg, cx);
                         }
-                        if vault_changed {
-                            app.vault.update(cx, |v, cx| v.reload(cx));
-                        }
-                        for (sid, to, inherited, fallback) in auto_switched {
-                            app.connect_session(sid.clone(), cx);
-                            if app.selected_session_id.as_deref() == Some(sid.as_str()) {
-                                app.refresh_current_agent(false);
-                                let msg = if fallback {
-                                    format!(
-                                        "交接摘要未完成，已自动降级切换至 {}（继承 {inherited} 轮）",
-                                        to.name()
-                                    )
-                                } else {
-                                    format!(
-                                        "交接摘要已完成，已自动切换至 {}（继承 {inherited} 轮）",
-                                        to.name()
-                                    )
-                                };
-                                app.show_toast(msg, cx);
-                            }
-                        }
-                        let active_updated = app
+                    }
+                    let active_updated = app
+                        .selected_session_id
+                        .as_deref()
+                        .is_some_and(|sid| updated_sessions.contains(sid));
+                    let wiki_settled = updated_sessions.iter().any(|sid| {
+                        app.service.session_record(sid).is_some_and(|r| {
+                            r.project_id == WIKI_PROJECT_ID && r.status == SessionStatus::Idle
+                        })
+                    });
+                    if wiki_settled {
+                        app.vault.update(cx, |v, cx| v.reload_wiki(cx));
+                    }
+                    if active_updated {
+                        // Only refresh `git status` and sync open Code buffers when the turn
+                        // settles to Idle, never on every streaming token chunk.
+                        if app
                             .selected_session_id
                             .as_deref()
-                            .is_some_and(|sid| updated_sessions.contains(sid));
-                        let wiki_settled = updated_sessions.iter().any(|sid| {
-                            app.service.session_record(sid).is_some_and(|r| {
-                                r.project_id == WIKI_PROJECT_ID && r.status == SessionStatus::Idle
-                            })
-                        });
-                        if wiki_settled {
-                            app.vault.update(cx, |v, cx| v.reload_wiki(cx));
-                        }
-                        if active_updated {
-                            // Only refresh `git status` and sync open Code buffers when the turn
-                            // settles to Idle, never on every streaming token chunk.
-                            if app
-                                .selected_session_id
-                                .as_deref()
-                                .and_then(|sid| app.service.session_status(sid))
-                                == Some(SessionStatus::Idle)
-                            {
-                                app.refresh_changed_files(cx);
-                                app.code.update(cx, |view, cx| {
-                                    view.sync_open_buffers_from_disk(window, cx);
-                                    view.sync_project_index_changes();
-                                });
-                            }
-                        }
-                        if app.bot_dock_open {
-                            app.sync_bot_dock_seen();
-                        }
-                        if app.bot_session_id.is_none()
-                            && let Some(rec) = app
-                                .service
-                                .list_sessions(Some(BOT_PROJECT_ID))
-                                .into_iter()
-                                .find(|s| !s.archived)
+                            .and_then(|sid| app.service.session_status(sid))
+                            == Some(SessionStatus::Idle)
                         {
-                            app.bot_session_id = Some(rec.id);
+                            app.refresh_changed_files(cx);
+                            app.code.update(cx, |view, cx| {
+                                view.sync_open_buffers_from_disk(window, cx);
+                                view.sync_project_index_changes();
+                            });
                         }
-                        cx.notify();
-                    });
-                }
+                    }
+                    if app.bot_dock_open {
+                        app.sync_bot_dock_seen();
+                    }
+                    if app.bot_session_id.is_none()
+                        && let Some(rec) = app
+                            .service
+                            .list_sessions(Some(BOT_PROJECT_ID))
+                            .into_iter()
+                            .find(|s| !s.archived)
+                    {
+                        app.bot_session_id = Some(rec.id);
+                    }
+                    cx.notify();
+                });
                 if closed {
                     break;
                 }
+                // Pace rapid streaming bursts to <=50 FPS; once quiet, the next `rx.recv().await`
+                // sleeps indefinitely with zero background wakeups.
                 cx.background_executor()
-                    .timer(Duration::from_millis(24))
+                    .timer(Duration::from_millis(20))
                     .await;
             }
         })
         .detach();
-
-        let timeline_text_views: std::rc::Rc<
-            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
-        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
-        let timeline_list_state = {
-            // Use `ListAlignment::Top` + `FollowMode::Tail` (matching GPUI's follow-tail contract):
-            // short conversations start naturally at the top, long conversations follow the tail
-            // until the user scrolls up, and shrinking/collapsing tail items never clears
-            // `scroll_anchor` back to bottom.
-            let state = ListState::new(0, ListAlignment::Top, px(1200.0));
-            state.set_follow_mode(FollowMode::Tail);
-            let tv_ready = std::rc::Rc::clone(&timeline_text_views);
-            state.set_item_measurement_readiness(move |block_ix, cx| {
-                tv_ready
-                    .borrow()
-                    .get(&block_ix)
-                    .is_none_or(|entry| !entry.state.read(cx).is_parsing())
-            });
-            let weak_app = cx.entity().downgrade();
-            state.set_scroll_handler(move |ev, _window, cx| {
-                // Never borrow `app.timeline_list_state` inside `scroll_handler` — GPUI
-                // invokes this callback while holding `RefCell::borrow_mut()` on `ListState`.
-                let show = !ev.is_following_tail;
-                let _ = weak_app.update(cx, |app, cx| {
-                    if app.timeline_show_scroll_to_bottom != show {
-                        app.timeline_show_scroll_to_bottom = show;
-                        cx.notify();
-                    }
-                });
-            });
-            state
-        };
-
-        let bot_timeline_text_views: std::rc::Rc<
-            std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>,
-        > = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
-        let bot_timeline_list_state = {
-            let state = ListState::new(0, ListAlignment::Top, px(1200.0));
-            state.set_follow_mode(FollowMode::Tail);
-            let tv_ready = std::rc::Rc::clone(&bot_timeline_text_views);
-            state.set_item_measurement_readiness(move |block_ix, cx| {
-                tv_ready
-                    .borrow()
-                    .get(&block_ix)
-                    .is_none_or(|entry| !entry.state.read(cx).is_parsing())
-            });
-            state
-        };
 
         let saved_wiki_ai_open = prefs.wiki_ai_open.unwrap_or(true);
         let saved_wiki_root_pref = prefs.wiki_root.clone();
@@ -863,8 +884,8 @@ impl AioApp {
             selected_project_id,
             selected_session_id,
             expanded_projects,
-            composer,
-            composer_history: ComposerHistoryState::default(),
+            main_slot,
+            bot_slot,
             project_path_input,
             project_name_input,
             session_title_input,
@@ -878,17 +899,7 @@ impl AioApp {
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
             bot_dock_open: false,
             bot_session_id: initial_bot_session_id,
-            bot_dock_input,
-            bot_composer_history: ComposerHistoryState::default(),
-            bot_slash_selection: ListSelection::default(),
-            bot_pending_images: Vec::new(),
-            bot_pending_vault_refs: Vec::new(),
-            bot_pending_context_refs: Vec::new(),
-            bot_at_mentions_cache: std::cell::RefCell::new(None),
             attach_target_slot: crate::views::agent_stage::TimelineSlot::Main,
-            bot_timeline_list_state,
-            bot_timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
-            bot_timeline_text_views,
             bot_dock_seen_timeline_len: initial_bot_seen_len,
             command_busy: HashSet::new(),
             side_parents: prefs.side_parents,
@@ -938,10 +949,7 @@ impl AioApp {
             delete_worktree_on_remove: false,
             native_sessions: Vec::new(),
             native_loading: false,
-            pending_images: Vec::new(),
             pending_code_refs: Vec::new(),
-            pending_vault_refs: Vec::new(),
-            pending_context_refs: Vec::new(),
             vault_picker_ctx: VaultPickerContext::General,
             code_agent_split_open: false,
             code_split_awaiting_session: false,
@@ -962,15 +970,10 @@ impl AioApp {
             at_file_cache_inflight_cwd: None,
             at_file_cache_seq: 0,
             at_mentions_revision: 0,
-            at_mentions_cache: std::cell::RefCell::new(None),
             expanded_thoughts: HashSet::new(),
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
             pending_choice_selections: HashMap::new(),
-            slash_selection: ListSelection::new(),
-            timeline_list_state,
-            timeline_list_sync: std::cell::RefCell::new(TimelineListSync::default()),
-            timeline_text_views,
             timeline_show_scroll_to_bottom: false,
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
@@ -994,7 +997,7 @@ impl AioApp {
 
         app.refresh_current_agent(false);
         if let Some(sid) = app.selected_session_id.clone() {
-            app.timeline_list_state.scroll_to_end();
+            app.main_slot.timeline_list_state.scroll_to_end();
             app.connect_session(sid, cx);
             app.refresh_changed_files(cx);
             app.refresh_multi_worktree_status(cx);
@@ -1002,64 +1005,66 @@ impl AioApp {
         app
     }
 
+    pub(crate) fn slot(
+        &self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &ConversationSlotState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &self.main_slot,
+            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_slot,
+        }
+    }
+
+    pub(crate) fn slot_mut(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+    ) -> &mut ConversationSlotState {
+        match slot {
+            crate::views::agent_stage::TimelineSlot::Main => &mut self.main_slot,
+            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_slot,
+        }
+    }
+
     pub(crate) fn timeline_list_state_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &ListState {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_list_state,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_list_state,
-        }
+        &self.slot(slot).timeline_list_state
     }
 
     pub(crate) fn timeline_list_sync_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &std::cell::RefCell<TimelineListSync> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_list_sync,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_list_sync,
-        }
+        &self.slot(slot).timeline_list_sync
     }
 
     pub(crate) fn timeline_text_views_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &std::rc::Rc<std::cell::RefCell<HashMap<usize, CachedTimelineTextView>>> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.timeline_text_views,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_timeline_text_views,
-        }
+        &self.slot(slot).timeline_text_views
     }
 
     pub(crate) fn composer_input_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &Entity<TextareaState> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.composer,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_dock_input,
-        }
+        &self.slot(slot).input
     }
 
     pub(crate) fn pending_images_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &[String] {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.pending_images,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_images,
-        }
+        &self.slot(slot).pending_images
     }
 
     pub(crate) fn pending_images_for_mut(
         &mut self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &mut Vec<String> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_images,
-            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_images,
-        }
+        &mut self.slot_mut(slot).pending_images
     }
 
     pub(crate) fn pending_code_refs_for(
@@ -1076,90 +1081,63 @@ impl AioApp {
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &[VaultEntry] {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.pending_vault_refs,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_vault_refs,
-        }
+        &self.slot(slot).pending_vault_refs
     }
 
     pub(crate) fn pending_vault_refs_for_mut(
         &mut self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &mut Vec<VaultEntry> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_vault_refs,
-            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_vault_refs,
-        }
+        &mut self.slot_mut(slot).pending_vault_refs
     }
 
     pub(crate) fn pending_context_refs_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &[PendingContextRef] {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.pending_context_refs,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_pending_context_refs,
-        }
+        &self.slot(slot).pending_context_refs
     }
 
     pub(crate) fn pending_context_refs_for_mut(
         &mut self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &mut Vec<PendingContextRef> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &mut self.pending_context_refs,
-            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_pending_context_refs,
-        }
+        &mut self.slot_mut(slot).pending_context_refs
     }
 
     fn composer_history_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &ComposerHistoryState {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.composer_history,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_composer_history,
-        }
+        &self.slot(slot).history
     }
 
     fn composer_history_for_mut(
         &mut self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &mut ComposerHistoryState {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &mut self.composer_history,
-            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_composer_history,
-        }
+        &mut self.slot_mut(slot).history
     }
 
     pub(crate) fn slash_selection_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &ListSelection {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.slash_selection,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_slash_selection,
-        }
+        &self.slot(slot).slash_selection
     }
 
     pub(crate) fn slash_selection_for_mut(
         &mut self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &mut ListSelection {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &mut self.slash_selection,
-            crate::views::agent_stage::TimelineSlot::Bot => &mut self.bot_slash_selection,
-        }
+        &mut self.slot_mut(slot).slash_selection
     }
 
     pub(super) fn at_mentions_cache_for(
         &self,
         slot: crate::views::agent_stage::TimelineSlot,
     ) -> &std::cell::RefCell<Option<AtMentionsMemo>> {
-        match slot {
-            crate::views::agent_stage::TimelineSlot::Main => &self.at_mentions_cache,
-            crate::views::agent_stage::TimelineSlot::Bot => &self.bot_at_mentions_cache,
-        }
+        &self.slot(slot).at_mentions_cache
     }
 
     pub(crate) fn session_id_for(
@@ -2696,9 +2674,15 @@ impl Render for AioApp {
                 } else if ev.keystroke.key == "escape" && this.active_modal.is_some() {
                     this.close_modal(cx);
                 } else if ev.keystroke.key == "escape"
-                    && this.composer.read(cx).value().trim_start().starts_with('/')
+                    && this
+                        .main_slot
+                        .input
+                        .read(cx)
+                        .value()
+                        .trim_start()
+                        .starts_with('/')
                 {
-                    this.composer.update(cx, |st, cx| {
+                    this.main_slot.input.update(cx, |st, cx| {
                         st.set_value("", window, cx);
                     });
                     cx.notify();
