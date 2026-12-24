@@ -381,7 +381,7 @@ impl TerminalView {
                 if delta == 0. {
                     return;
                 }
-                if ev.modifiers.control {
+                if ev.modifiers.control || ev.modifiers.platform {
                     this.set_zoom(if delta > 0. { 1 } else { -1 }, cx);
                 } else if let (Some(pane), Some(geometry)) =
                     (this.workspace.panes.get(&id), this.bounds.get(&id))

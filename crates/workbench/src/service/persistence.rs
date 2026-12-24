@@ -67,6 +67,22 @@ impl SessionPersistence {
         self.pending_debounced.lock().unwrap().remove(session_id);
     }
 
+    /// Synchronously flushes all sessions still waiting inside the 350ms debounce window so
+    /// shutting down the app never drops recent mid-turn timeline updates.
+    pub fn flush_pending(
+        &self,
+        sessions: &RwLock<HashMap<String, SessionViewSnapshot>>,
+        repo: &WorkbenchRepo,
+    ) {
+        let pending: Vec<String> = {
+            let mut guard = self.pending_debounced.lock().unwrap();
+            guard.drain().collect()
+        };
+        for session_id in pending {
+            self.persist_latest(&session_id, true, sessions, repo);
+        }
+    }
+
     /// Serializes persistence for `session_id`: reads the latest live snapshot inside the
     /// per-session lock, skips tombstoned/evicted sessions, and writes metadata + changed timeline
     /// atomically in one transaction.
@@ -281,5 +297,28 @@ mod tests {
             "late persist must never resurrect a deleted session"
         );
         assert!(repo.load_timeline(&sid).unwrap().is_empty());
+    }
+
+    #[test]
+    fn flush_pending_persists_debounced_timeline_before_shutdown() {
+        let (repo, sessions, sid) = setup_repo_and_session();
+        let persistence = SessionPersistence::new(HashMap::new());
+        persistence.register_new(&sid, 0);
+
+        {
+            let mut guard = sessions.write().unwrap();
+            let snap = guard.get_mut(&sid).unwrap();
+            snap.push_timeline(TimelineItem::AssistantMessage {
+                id: "m-pending".into(),
+                text: "saved-on-shutdown".into(),
+                agent_kind: Some(AgentKind::Codex),
+            });
+        }
+        assert!(persistence.mark_debounced_pending(&sid));
+        assert!(repo.load_timeline(&sid).unwrap().is_empty());
+
+        persistence.flush_pending(&sessions, &repo);
+        let loaded = repo.load_timeline(&sid).unwrap();
+        assert_eq!(loaded.len(), 1);
     }
 }

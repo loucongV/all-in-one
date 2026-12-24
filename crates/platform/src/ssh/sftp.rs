@@ -96,8 +96,6 @@ impl Endpoint {
             &self.host.address,
             "sftp",
         ]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
         Session::start(cmd).await
     }
 }

@@ -314,7 +314,11 @@ impl AioApp {
                             .w(px(26.))
                             .disabled(effective <= UI_FONT_SIZE_MIN)
                             .icon(IconName::Minus)
-                            .tooltip("缩小字号 (Ctrl+-)")
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "缩小字号 (⌘-)"
+                            } else {
+                                "缩小字号 (Ctrl+-)"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.step_ui_font_size(-1, cx);
                             })),
@@ -344,7 +348,11 @@ impl AioApp {
                             .w(px(26.))
                             .disabled(effective >= UI_FONT_SIZE_MAX)
                             .icon(IconName::Plus)
-                            .tooltip("放大字号 (Ctrl+=)")
+                            .tooltip(if cfg!(target_os = "macos") {
+                                "放大字号 (⌘=)"
+                            } else {
+                                "放大字号 (Ctrl+=)"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.step_ui_font_size(1, cx);
                             })),
@@ -373,7 +381,11 @@ impl AioApp {
                         cx.set_text_rendering_mode(gpui::TextRenderingMode::Subpixel);
                         cx.refresh_windows();
                     }))
-                    .child("ClearType"),
+                    .child(if cfg!(target_os = "windows") {
+                        "ClearType"
+                    } else {
+                        "次像素平滑"
+                    }),
             );
 
         div()

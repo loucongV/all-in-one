@@ -522,6 +522,13 @@ impl AioApp {
                                     .items_center()
                                     .gap_1p5()
                                     .children(item.keys.iter().map(|key_label| {
+                                        let display = if cfg!(target_os = "macos") {
+                                            key_label
+                                                .replace("Ctrl+", "⌘")
+                                                .replace("Alt+", "⌥")
+                                        } else {
+                                            (*key_label).to_owned()
+                                        };
                                         div()
                                             .px_2()
                                             .py(px(2.5))
@@ -532,7 +539,7 @@ impl AioApp {
                                             .text_size(crate::theme::fs(11.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_PRIMARY))
-                                            .child(*key_label)
+                                            .child(display)
                                     })),
                             ),
                     );

@@ -1,6 +1,7 @@
-//! Phase 0 real-workspace verification against `/home/liqin/project/erp` and `all-in-one`.
+//! Phase 0 real-workspace verification against an optional local workspace (`AIO_BENCH_WORKSPACE`)
+//! and `all-in-one`.
 //!
-//! Tests gracefully skip if `/home/liqin/project/erp` is absent (so CI stays green),
+//! Tests gracefully skip if `AIO_BENCH_WORKSPACE` is unset or absent (so CI stays green),
 //! while exercising full indexing, searching, syntax highlighting, subproject detection,
 //! and live LSP (`rust-analyzer`) locally.
 
@@ -18,8 +19,9 @@ use aio_code::{
 };
 use tempfile::tempdir;
 
-fn erp_root() -> Option<PathBuf> {
-    let p = PathBuf::from("/home/liqin/project/erp");
+fn bench_workspace_root() -> Option<PathBuf> {
+    let raw = std::env::var("AIO_BENCH_WORKSPACE").ok()?;
+    let p = PathBuf::from(raw);
     p.is_dir().then_some(p)
 }
 
@@ -111,8 +113,8 @@ fn top_level_entries(dir: &Path) -> BTreeSet<String> {
 
 #[test]
 fn real_erp_subprojects_index_search_and_syntax_benchmark() {
-    let Some(erp) = erp_root() else {
-        eprintln!("skipping ERP benchmark: /home/liqin/project/erp not found");
+    let Some(erp) = bench_workspace_root() else {
+        eprintln!("skipping real-workspace benchmark: AIO_BENCH_WORKSPACE not set");
         return;
     };
 

@@ -118,6 +118,8 @@ impl ExecutionEnv {
                 "\"$HOME/.local/bin/\"{bin} ",
                 "\"$HOME/.codex/packages/standalone/current/bin/\"{bin} ",
                 "\"$HOME/.npm-global/bin/\"{bin} ",
+                "\"/opt/homebrew/bin/\"{bin} ",
+                "\"/opt/homebrew/sbin/\"{bin} ",
                 "\"/usr/local/bin/\"{bin}; ",
                 "do [ -x \"$p\" ] && printf '%s\\n' \"$p\" && break; done"
             ),
@@ -127,6 +129,14 @@ impl ExecutionEnv {
             Self::Local => {
                 if cfg!(windows) {
                     self.exec("where", &[bin_name], None).await?
+                } else if cfg!(target_os = "macos") {
+                    // macOS GUI `.app` bundles inherit a minimal launchd PATH and default to zsh;
+                    // use the user's login shell so ~/.zprofile / Homebrew PATH is loaded.
+                    let shell = std::env::var("SHELL")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "/bin/zsh".to_owned());
+                    self.exec(&shell, &["-lc", &script], None).await?
                 } else {
                     self.exec("bash", &["-lc", &script], None).await?
                 }
@@ -721,13 +731,13 @@ mod tests {
         assert_eq!(root_unc.to_string_lossy(), r"\\wsl.localhost\Ubuntu-24.04\");
         assert_eq!(map_host_to_wsl_path("Ubuntu-24.04", &root_unc.to_string_lossy()), "/");
 
-        let unc = map_wsl_to_host_path("Ubuntu-24.04", "/home/liqin/project/all-in-one", true);
+        let unc = map_wsl_to_host_path("Ubuntu-24.04", "/home/alice/project/all-in-one", true);
         assert_eq!(
             unc.to_string_lossy(),
-            r"\\wsl.localhost\Ubuntu-24.04\home\liqin\project\all-in-one"
+            r"\\wsl.localhost\Ubuntu-24.04\home\alice\project\all-in-one"
         );
         let posix = map_host_to_wsl_path("Ubuntu-24.04", &unc.to_string_lossy());
-        assert_eq!(posix, "/home/liqin/project/all-in-one");
+        assert_eq!(posix, "/home/alice/project/all-in-one");
     }
 
     #[test]
@@ -763,14 +773,14 @@ mod tests {
             forward_drive
         );
 
-        let unc = r"\\wsl.localhost\Ubuntu-24.04\home\liqin\shot.png";
+        let unc = r"\\wsl.localhost\Ubuntu-24.04\home\alice\shot.png";
         assert!(is_windows_host_path(unc));
         assert_eq!(
             map_wsl_to_host_path("Ubuntu-24.04", unc, true).to_string_lossy(),
             unc
         );
 
-        assert!(!is_windows_host_path("/home/liqin/shot.png"));
+        assert!(!is_windows_host_path("/home/alice/shot.png"));
         assert!(!is_windows_host_path("relative/path.png"));
     }
 

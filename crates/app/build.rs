@@ -1,7 +1,9 @@
-//! Embeds the Windows application icon and PE version metadata on Windows targets.
+//! Embeds the Windows application icon and PE version metadata on native Windows builds.
 //!
 //! Deliberately avoids embedding an application manifest because `gpui` (with its
 //! `windows-manifest` feature enabled by `gpui_platform`) already embeds one.
+//! Gated on the host OS (`cfg(target_os = "windows")`) so official Windows CI releases embed PE
+//! resources cleanly while Linux-hosted cross-compilation dev builds do not require `rc.exe`.
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icons/aio.ico");

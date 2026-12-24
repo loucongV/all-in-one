@@ -937,7 +937,7 @@ PROMPT_COMMAND=starship_precmd
 
     #[test]
     fn matches_interactive_password_prompts_and_ignores_code_lines() {
-        assert!(match_password_prompt_line("[sudo] password for liqin:").is_some());
+        assert!(match_password_prompt_line("[sudo] password for alice:").is_some());
         assert!(match_password_prompt_line("root@10.0.0.1's password:").is_some());
         assert!(match_password_prompt_line("Enter passphrase for key '/home/a/.ssh/id_ed25519':").is_some());
         assert!(match_password_prompt_line("Password:").is_some());

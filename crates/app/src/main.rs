@@ -10,13 +10,16 @@ use std::sync::Arc;
 use aio_platform::{Database, logging};
 use aio_workbench::WorkbenchService;
 use gpui::{
-    AppContext, Application, Bounds, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    AppContext, Application, Bounds, KeyBinding, Menu, MenuItem, QuitMode,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, actions, point,
+    px, size,
 };
 use gpui_component::Root;
 use gpui_component::theme::Theme;
 
 use crate::app_view::AioApp;
+
+actions!(aio, [Quit]);
 
 fn main() -> anyhow::Result<()> {
     if aio_platform::ssh::answer_askpass()? {
@@ -36,10 +39,17 @@ fn main() -> anyhow::Result<()> {
     let service = WorkbenchService::new(db, runtime.handle().clone(), registry)?;
 
     let service_for_ui = Arc::clone(&service);
-    let app: Application = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
+    let app: Application = gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.bind_keys(views::terminal::tab_bindings());
+        cx.set_menus(vec![
+            Menu::new("All-in-One").items([MenuItem::action("Quit All-in-One", Quit)]),
+        ]);
         if let Err(error) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
             include_bytes!("../assets/terminal/SymbolsNerdFontMono-Regular.ttf"),
         )]) {
@@ -105,8 +115,9 @@ fn main() -> anyhow::Result<()> {
             is_minimizable: true,
             app_id: Some(aio_platform::profile::app_namespace()),
             // On Windows, `Transparent` forces DWM alpha-blended DirectComposition across the
-            // entire surface and degrades drag/scroll/paint responsiveness even for an opaque UI.
-            window_background: if cfg!(target_os = "windows") {
+            // entire surface; on macOS, `Opaque` avoids compositing artifacts under the transparent
+            // titlebar while Linux keeps `Transparent` for client-side rounded corners.
+            window_background: if cfg!(any(target_os = "windows", target_os = "macos")) {
                 WindowBackgroundAppearance::Opaque
             } else {
                 WindowBackgroundAppearance::Transparent
@@ -121,7 +132,8 @@ fn main() -> anyhow::Result<()> {
                     .into(),
                 ),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: cfg!(target_os = "macos")
+                    .then(|| point(px(12.0), px(12.0))),
             }),
             ..Default::default()
         };

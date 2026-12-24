@@ -275,8 +275,16 @@ pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolc
     };
 
     if matches!(env, ExecutionEnv::Wsl { .. }) || !cfg!(windows) {
+        let shell = if matches!(env, ExecutionEnv::Local) && cfg!(target_os = "macos") {
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "/bin/zsh".to_owned())
+        } else {
+            "sh".to_owned()
+        };
         if let Ok(output) = env
-            .exec("sh", &["-lc", UNIX_TOOLCHAIN_PROBE_SCRIPT], Some(&env_root))
+            .exec(&shell, &["-lc", UNIX_TOOLCHAIN_PROBE_SCRIPT], Some(&env_root))
             .await
         {
             return parse_toolchain_probe_output(&output.stdout, env);
@@ -291,6 +299,17 @@ pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolc
 }
 
 const UNIX_TOOLCHAIN_PROBE_SCRIPT: &str = r#"
+# Ensure Homebrew and common user bin directories are searchable even when launched from macOS Finder/Dock.
+for extra_bin in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "$HOME/.local/bin"; do
+  if [ -d "$extra_bin" ]; then
+    case ":$PATH:" in
+      *":$extra_bin:"*) ;;
+      *) PATH="$extra_bin:$PATH" ;;
+    esac
+  fi
+done
+export PATH
+
 emit() { printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4"; }
 
 # 1. Maven executables (workspace wrapper, PATH, SDKMAN, /opt, /usr/share)
@@ -305,7 +324,7 @@ if p=$(command -v mvn 2>/dev/null); then
   [ -z "$ver" ] && ver="mvn"
   emit "MVN" "$ver" "$p" "PATH 默认"
 fi
-for cand in "$HOME"/.sdkman/candidates/maven/*/bin/mvn /opt/*maven*/bin/mvn /usr/share/maven/bin/mvn /usr/local/apache-maven*/bin/mvn; do
+for cand in "$HOME"/.sdkman/candidates/maven/*/bin/mvn /opt/homebrew/bin/mvn /opt/*maven*/bin/mvn /usr/share/maven/bin/mvn /usr/local/apache-maven*/bin/mvn; do
   if [ -x "$cand" ]; then
     dir=$(dirname "$(dirname "$cand")")
     emit "MVN" "Maven ($(basename "$dir"))" "$cand" "本机已安装"
@@ -354,7 +373,7 @@ if jp=$(command -v java 2>/dev/null); then
   real_j=$(readlink -f "$jp" 2>/dev/null || printf '%s' "$jp")
   emit_jdk "$(dirname "$(dirname "$real_j")")" "PATH 默认"
 fi
-for d in /usr/lib/jvm/* "$HOME"/.jdks/* "$HOME"/.sdkman/candidates/java/* /opt/jdk* /opt/java* /usr/local/jdk*; do
+for d in /usr/lib/jvm/* "$HOME"/.jdks/* "$HOME"/.sdkman/candidates/java/* /opt/jdk* /opt/java* /usr/local/jdk* /Library/Java/JavaVirtualMachines/*/Contents/Home "$HOME"/Library/Java/JavaVirtualMachines/*/Contents/Home /opt/homebrew/opt/*/libexec/openjdk.jdk/Contents/Home; do
   [ -d "$d" ] && emit_jdk "$d" "本机已安装"
 done
 

@@ -1845,18 +1845,19 @@ impl WorkbenchService {
             .drain()
             .map(|(_, v)| v)
             .collect();
-        if all.is_empty() {
-            return;
+        if !all.is_empty() {
+            self.runtime.block_on(async {
+                let mut set = tokio::task::JoinSet::new();
+                for live in all {
+                    set.spawn(async move {
+                        live.client.shutdown().await;
+                    });
+                }
+                while set.join_next().await.is_some() {}
+            });
         }
-        self.runtime.block_on(async {
-            let mut set = tokio::task::JoinSet::new();
-            for live in all {
-                set.spawn(async move {
-                    live.client.shutdown().await;
-                });
-            }
-            while set.join_next().await.is_some() {}
-        });
+        // Flush any mid-turn debounced persistence tasks before the runtime is torn down.
+        self.persistence.flush_pending(&self.sessions, &self.repo);
     }
 
     pub(crate) fn mutate_session(
@@ -2554,7 +2555,7 @@ mod tests {
                 env: Some(crate::VaultEnv::Local),
                 tags: vec!["sudo".into()],
                 pinned: true,
-                username: "liqin".into(),
+                username: "alice".into(),
                 target: "wsl".into(),
                 content: String::new(),
                 notes: "本机密码".into(),
@@ -2587,7 +2588,7 @@ mod tests {
                 env: Some(crate::VaultEnv::Local),
                 tags: vec!["sudo".into(), "wsl".into()],
                 pinned: true,
-                username: "liqin".into(),
+                username: "alice".into(),
                 target: "wsl".into(),
                 content: String::new(),
                 notes: "更新备注".into(),

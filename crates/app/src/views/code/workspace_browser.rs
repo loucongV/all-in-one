@@ -274,17 +274,17 @@ mod tests {
     #[test]
     fn matches_equivalent_windows_and_wsl_unc_workspace_roots() {
         assert!(same_workspace_root(
-            r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\liqin\.aio\worktrees\demo\feat\",
-            r"\\wsl.localhost\Ubuntu-24.04\home\liqin\.aio\worktrees\demo\feat"
+            r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\alice\.aio\worktrees\demo\feat\",
+            r"\\wsl.localhost\Ubuntu-24.04\home\alice\.aio\worktrees\demo\feat"
         ));
         assert!(same_workspace_root(
             r"\\?\C:\Users\Dev\Repo\",
             r"c:\users\dev\repo"
         ));
-        assert!(same_workspace_root("/home/liqin/repo/", "/home/liqin/repo"));
+        assert!(same_workspace_root("/home/alice/repo/", "/home/alice/repo"));
         assert!(!same_workspace_root(
-            "/home/liqin/repo",
-            "/home/liqin/other"
+            "/home/alice/repo",
+            "/home/alice/other"
         ));
     }
 }

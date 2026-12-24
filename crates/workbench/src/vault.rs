@@ -433,7 +433,7 @@ mod tests {
             env: Some(VaultEnv::Dev),
             tags: vec!["sudo".to_owned()],
             pinned: false,
-            username: "liqin".to_owned(),
+            username: "alice".to_owned(),
             target: "localhost".to_owned(),
             content: String::new(),
             notes: String::new(),

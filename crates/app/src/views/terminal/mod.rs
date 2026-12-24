@@ -1265,12 +1265,12 @@ mod tests {
         let payload = TerminalSelectionPayload {
             text: "error: ```panic``` in 进程".to_string(),
             environment: "WSL · Ubuntu-24.04".to_string(),
-            cwd: Some("/home/liqin/app".to_string()),
+            cwd: Some("/home/alice/app".to_string()),
             ssh_host: None,
         };
         let quote = format_terminal_selection_prompt(&payload);
         assert!(quote.contains("终端环境：`WSL · Ubuntu-24.04`"));
-        assert!(quote.contains("工作目录：`/home/liqin/app`"));
+        assert!(quote.contains("工作目录：`/home/alice/app`"));
         assert!(quote.contains("````text\nerror: ```panic``` in 进程\n````"));
 
         let huge = TerminalSelectionPayload {

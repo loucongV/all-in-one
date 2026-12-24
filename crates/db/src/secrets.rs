@@ -48,6 +48,10 @@ impl DbSecretStore {
         }
     }
 
+    /// Non-blocking check against the in-memory session cache (and WSL DPAPI files on disk).
+    /// Deliberately avoids synchronous OS keyring IPC on the UI thread (which can trigger
+    /// blocking Keychain prompts on macOS); callers pair this with persisted metadata
+    /// (`saved_password_ids`) across restarts.
     pub fn has_saved(&self, source_id: &str) -> bool {
         if self.cache.lock().expect("cache lock").contains_key(source_id) {
             return true;
@@ -56,11 +60,6 @@ impl DbSecretStore {
         if running_in_wsl() {
             return self.dpapi_path(source_id).exists();
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            return self.load(source_id).ok().flatten().is_some();
-        }
-        #[cfg(target_os = "linux")]
         false
     }
 

@@ -628,7 +628,7 @@ mod tests {
         let ref_cached = build_referenced_session_context(
             "架构讨论",
             "金融",
-            Some("/home/liqin/.aio/worktrees/erp/old-wt"),
+            Some("/home/alice/.aio/worktrees/demo-repo/old-wt"),
             &timeline,
             Some("1. 采用事件驱动方案"),
         )
@@ -648,17 +648,17 @@ mod tests {
 
         assert_eq!(
             relativize_tool_path(
-                "/home/liqin/.aio/worktrees/erp/wt1/src/layout.ts",
-                Some("/home/liqin/.aio/worktrees/erp/wt1")
+                "/home/alice/.aio/worktrees/demo-repo/wt1/src/layout.ts",
+                Some("/home/alice/.aio/worktrees/demo-repo/wt1")
             ),
             "src/layout.ts"
         );
         assert_eq!(
             relativize_tool_path(
-                "/home/liqin/.aio/worktrees/erp/wt1-other/src/layout.ts",
-                Some("/home/liqin/.aio/worktrees/erp/wt1")
+                "/home/alice/.aio/worktrees/demo-repo/wt1-other/src/layout.ts",
+                Some("/home/alice/.aio/worktrees/demo-repo/wt1")
             ),
-            "/home/liqin/.aio/worktrees/erp/wt1-other/src/layout.ts"
+            "/home/alice/.aio/worktrees/demo-repo/wt1-other/src/layout.ts"
         );
     }
 

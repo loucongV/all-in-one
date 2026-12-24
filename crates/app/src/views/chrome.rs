@@ -16,6 +16,8 @@ use crate::ui::{ghost_pill_trigger, rail_icon_button};
 impl AioApp {
     pub fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_maximized = window.is_maximized();
+        let is_macos = cfg!(target_os = "macos");
+        let macos_traffic_light_pad = is_macos && !window.is_fullscreen();
         let radii = window_corner_radii(window, cx);
 
         div()
@@ -38,13 +40,15 @@ impl AioApp {
                 }
             })
             .child(
-                // Left brand lockup inside a balanced flex-1 wing so the center search bar stays dead-center
+                // Left brand lockup inside a balanced flex-1 wing so the center search bar stays dead-center.
+                // Reserve clearance on macOS (non-fullscreen) for the native traffic lights.
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .justify_start()
+                    .when(macos_traffic_light_pad, |d| d.pl(px(68.0)))
                     .child(
                         div()
                             .flex()
@@ -143,7 +147,11 @@ impl AioApp {
                                 .px_2()
                                 .flex_shrink_0()
                                 .when(active, |d| d.bg(c(ACCENT_BLUE_BG)))
-                                .tooltip(tip("展开 / 收起 Bot 总控 (Ctrl+Shift+B)"))
+                                .tooltip(tip(if is_macos {
+                                    "展开 / 收起 Bot 总控 (⌘⇧B)"
+                                } else {
+                                    "展开 / 收起 Bot 总控 (Ctrl+Shift+B)"
+                                }))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_bot_dock(window, cx);
@@ -182,106 +190,114 @@ impl AioApp {
                                     )
                                 }),
                         )
-                        .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                        .when(!is_macos, |row| {
+                            row.child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                        })
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .id("win-minimize-btn")
-                                            .w(px(28.0))
-                                            .h(px(26.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                            .text_xs()
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .window_control_area(WindowControlArea::Min)
-                                            .tooltip(tip("最小化"))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(|_, window, _| window.minimize_window())
-                                            .child(
-                                                icon(IconName::Minus, 14.0)
+                    .when(!is_macos, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .id("win-minimize-btn")
+                                                .w(px(28.0))
+                                                .h(px(26.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
+                                                })
+                                                .text_xs()
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .window_control_area(WindowControlArea::Min)
+                                                .tooltip(tip("最小化"))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(|_, window, _| window.minimize_window())
+                                                .child(
+                                                    icon(IconName::Minus, 14.0)
+                                                        .text_color(c(TEXT_SECONDARY)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("win-maximize-btn")
+                                                .w(px(28.0))
+                                                .h(px(26.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
+                                                })
+                                                .text_xs()
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .window_control_area(WindowControlArea::Max)
+                                                .tooltip(tip(if is_maximized {
+                                                    "还原"
+                                                } else {
+                                                    "最大化"
+                                                }))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(|_, window, _| window.zoom_window())
+                                                .child(
+                                                    icon(
+                                                        if is_maximized {
+                                                            IconName::Copy
+                                                        } else {
+                                                            IconName::Square
+                                                        },
+                                                        12.0,
+                                                    )
                                                     .text_color(c(TEXT_SECONDARY)),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("win-maximize-btn")
-                                            .w(px(28.0))
-                                            .h(px(26.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                            .text_xs()
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .window_control_area(WindowControlArea::Max)
-                                            .tooltip(tip(if is_maximized {
-                                                "还原"
-                                            } else {
-                                                "最大化"
-                                            }))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(|_, window, _| window.zoom_window())
-                                            .child(
-                                                icon(
-                                                    if is_maximized {
-                                                        IconName::Copy
-                                                    } else {
-                                                        IconName::Square
-                                                    },
-                                                    12.0,
-                                                )
-                                                .text_color(c(TEXT_SECONDARY)),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("win-close-btn")
-                                            .w(px(28.0))
-                                            .h(px(26.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| {
-                                                s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED))
-                                            })
-                                            .text_sm()
-                                            .text_color(c(TEXT_SECONDARY))
-                                            .window_control_area(WindowControlArea::Close)
-                                            .tooltip(tip("关闭"))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(|_, window, _| window.remove_window())
-                                            .child(
-                                                icon(IconName::X, 14.0)
-                                                    .text_color(c(TEXT_SECONDARY)),
-                                            ),
-                                    ),
-                            ),
-                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("win-close-btn")
+                                                .w(px(28.0))
+                                                .h(px(26.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(c(ACCENT_RED_BG)).text_color(c(ACCENT_RED))
+                                                })
+                                                .text_sm()
+                                                .text_color(c(TEXT_SECONDARY))
+                                                .window_control_area(WindowControlArea::Close)
+                                                .tooltip(tip("关闭"))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(|_, window, _| window.remove_window())
+                                                .child(
+                                                    icon(IconName::X, 14.0)
+                                                        .text_color(c(TEXT_SECONDARY)),
+                                                ),
+                                        ),
+                                ),
+                        )
+                    }),
             )
     }
 
@@ -318,7 +334,11 @@ impl AioApp {
                 DomainTab::Vault,
                 "vault",
                 IconName::Library,
-                "知识库与凭据 (Ctrl+Shift+K)",
+                if cfg!(target_os = "macos") {
+                    "知识库与凭据 (⌘⇧K)"
+                } else {
+                    "知识库与凭据 (Ctrl+Shift+K)"
+                },
                 false,
             ),
         ];

@@ -110,11 +110,27 @@ impl TerminalView {
                 "enter" => self.zoom(cx),
                 _ => unreachable!(),
             }
-        } else if m.platform && matches!(key, "c" | "v" | "f") {
+        } else if m.platform && matches!(key, "c" | "v" | "f" | "t" | "w" | "d") {
             match key {
                 "c" => self.copy(cx),
                 "v" => self.paste_clipboard(window, cx),
-                _ => self.open_search(window, cx),
+                "f" => self.open_search(window, cx),
+                "t" => self.new_tab(None, window, cx),
+                "w" => {
+                    if let Some(id) = self.workspace.active_id() {
+                        self.close_panes(vec![id], window, cx);
+                    }
+                }
+                "d" => self.duplicate(
+                    Some(if m.shift {
+                        Axis::Vertical
+                    } else {
+                        Axis::Horizontal
+                    }),
+                    window,
+                    cx,
+                ),
+                _ => unreachable!(),
             }
         } else if (m.control || m.platform) && matches!(key, "=" | "+" | "-" | "0") {
             self.set_zoom(
