@@ -7,18 +7,16 @@ use aio_workbench::{
     AgentSettings, HandoffMode, clamp_handoff_threshold,
 };
 use gpui::{
-    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants},
-    input::{InputEvent, InputState},
     menu::PopupMenuItem,
     switch::Switch,
 };
 
-use super::modals::form_input;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::*;
@@ -31,23 +29,14 @@ pub struct AgentEditor {
     detected: Option<Result<String, String>>,
     detection_id: u64,
     picker: Option<CliPicker>,
-    model: Entity<InputState>,
+    model: Option<String>,
     mode: Option<String>,
     effort: Option<String>,
     feedback: Option<Result<(), String>>,
 }
 
 impl AgentEditor {
-    pub fn new(kind: AgentKind, window: &mut Window, cx: &mut Context<AioApp>) -> Self {
-        let model =
-            cx.new(|cx| InputState::new(window, cx).placeholder("跟随原生模型，或输入模型 ID"));
-        cx.subscribe(&model, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.editor.feedback = None;
-                cx.notify();
-            }
-        })
-        .detach();
+    pub fn new(kind: AgentKind, _window: &mut Window, _cx: &mut Context<AioApp>) -> Self {
         Self {
             kind,
             env: ExecutionEnv::Local,
@@ -55,7 +44,7 @@ impl AgentEditor {
             detected: None,
             detection_id: 0,
             picker: None,
-            model,
+            model: None,
             mode: None,
             effort: None,
             feedback: None,
@@ -72,19 +61,15 @@ impl AgentEditor {
             .or_else(|| self.detected.as_ref()?.as_deref().ok())
     }
 
-    fn model_id(&self, cx: &gpui::App) -> Option<String> {
-        let value = self.model.read(cx).value().trim().to_owned();
-        (!value.is_empty()).then_some(value)
-    }
-
     pub fn close_picker(&mut self) {
         self.picker = None;
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Mode,
+    Model,
     Effort,
 }
 
@@ -121,18 +106,16 @@ impl AioApp {
         self.edit_agent(kind, window, cx);
     }
 
-    fn edit_agent(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_agent(&mut self, kind: AgentKind, _window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.service.agent_settings();
         let config = &settings.agents[&kind];
         let env = self.editor.env();
         self.editor.kind = kind;
         self.editor.mode = config.mode.clone();
+        self.editor.model = config.model.clone();
         self.editor.effort = config.effort.clone();
         self.editor.feedback = None;
         self.editor.path = config.path(&env).map(str::to_owned);
-        self.editor.model.update(cx, |input, cx| {
-            input.set_value(config.model.clone().unwrap_or_default(), window, cx)
-        });
         // Reuse cached CLI binary path from the current environment report when available so
         // switching cards or re-entering Settings does not spawn redundant path lookups.
         let cached_binary = self
@@ -232,7 +215,7 @@ impl AioApp {
         let env = self.editor.env();
         let path_changed = config.path(&env) != self.editor.path.as_deref();
         config.set_path(&env, self.editor.path.clone());
-        config.model = self.editor.model_id(cx);
+        config.model = self.editor.model.clone();
         config.mode = self.editor.mode.clone();
         config.effort = self.editor.effort.clone();
         self.save_settings(settings, path_changed.then_some(kind), cx);
@@ -246,41 +229,55 @@ impl AioApp {
     ) -> impl IntoElement + use<> {
         let (id, current) = match choice {
             Choice::Mode => ("default-mode", self.editor.mode.clone()),
+            Choice::Model => ("default-model", self.editor.model.clone()),
             Choice::Effort => ("default-effort", self.editor.effort.clone()),
         };
-        let label = options
-            .iter()
-            .find(|o| Some(&o.value) == current.as_ref())
-            .map(|o| o.name.clone())
+        let label = current
+            .as_ref()
+            .map(|val| {
+                options
+                    .iter()
+                    .find(|o| &o.value == val)
+                    .map(|o| o.name.clone())
+                    .unwrap_or_else(|| val.clone())
+            })
             .unwrap_or_else(|| "跟随原生".into());
         let this = cx.entity().downgrade();
         crate::theme::matched_dropdown_menu(
-            Button::new(id)
-                .small()
-                .outline()
-                .w_full()
-                .px_4()
-                .h(px(34.))
-                .bg(c(BG_INPUT))
-                .border_color(c(BORDER_SUBTLE))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .child(label)
-                        .child(icon(IconName::ChevronDown, 14.).text_color(c(TEXT_SECONDARY))),
-                ),
+            crate::ui::select_trigger_button(id).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text_ui())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(label),
+                    )
+                    .child(
+                        icon(IconName::ChevronDown, 14.)
+                            .flex_shrink_0()
+                            .text_color(c(TEXT_MUTED)),
+                    ),
+            ),
             true,
-            220.,
+            280.,
             move |mut menu, _, _| {
-                let choices = std::iter::once((None, "跟随原生".to_owned())).chain(
-                    options
-                        .iter()
-                        .map(|o| (Some(o.value.clone()), o.name.clone())),
-                );
+                let mut choices: Vec<(Option<String>, String)> =
+                    vec![(None, "跟随原生".to_owned())];
+                for o in &options {
+                    choices.push((Some(o.value.clone()), o.name.clone()));
+                }
+                if let Some(cur) = &current
+                    && !choices.iter().any(|(v, _)| v.as_ref() == Some(cur))
+                {
+                    choices.push((Some(cur.clone()), cur.clone()));
+                }
                 for (value, name) in choices {
                     let this = this.clone();
                     menu = menu.item(PopupMenuItem::new(name).checked(value == current).on_click(
@@ -288,6 +285,7 @@ impl AioApp {
                             let _ = this.update(cx, |app, cx| {
                                 match choice {
                                     Choice::Mode => app.editor.mode = value.clone(),
+                                    Choice::Model => app.editor.model = value.clone(),
                                     Choice::Effort => app.editor.effort = value.clone(),
                                 }
                                 app.editor.feedback = None;
@@ -296,7 +294,12 @@ impl AioApp {
                         },
                     ));
                 }
-                menu.max_h(px(240.)).scrollable(true)
+                if choice == Choice::Model && options.is_empty() && current.is_none() {
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("连接会话或刷新后加载可用模型").disabled(true),
+                    );
+                }
+                menu.max_h(px(280.)).scrollable(true)
             },
         )
     }
@@ -311,22 +314,15 @@ impl AioApp {
                         label: &'static str,
                         section: SettingsSection| {
             let active = self.settings_section == section;
-            div()
-                .id(id)
+            crate::ui::sidebar_selectable_row(id, active)
                 .focusable()
                 .tab_stop(true)
                 .h(px(32.))
                 .px_2p5()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(crate::theme::fs(13.))
+                .gap_2p5()
+                .text_size(text_ui())
                 .font_weight(if active {
-                    FontWeight::MEDIUM
+                    FontWeight::SEMIBOLD
                 } else {
                     FontWeight::NORMAL
                 })
@@ -335,10 +331,10 @@ impl AioApp {
                 } else {
                     TEXT_SECONDARY
                 }))
-                .child(icon(sym, 14.5).text_color(c(if active {
+                .child(icon(sym, 14.).text_color(c(if active {
                     ACCENT_BLUE
                 } else {
-                    TEXT_SECONDARY
+                    TEXT_MUTED
                 })))
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -365,7 +361,7 @@ impl AioApp {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .text_size(crate::theme::text_ui())
+                    .text_size(text_ui())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
                     .child("设置"),
@@ -376,16 +372,17 @@ impl AioApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_2()
+                    .px_2()
+                    .pb_2()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_0p5()
                     .child(
                         div()
-                            .px_2()
+                            .px_2p5()
                             .pt_1()
-                            .pb_0p5()
-                            .text_size(crate::theme::fs(11.))
+                            .pb_1()
+                            .text_size(text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("工作台"),
                     )
@@ -409,10 +406,10 @@ impl AioApp {
                     ))
                     .child(
                         div()
-                            .px_2()
+                            .px_2p5()
                             .pt_3()
-                            .pb_0p5()
-                            .text_size(fs(11.))
+                            .pb_1()
+                            .text_size(text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("通用"),
                     )
@@ -707,97 +704,34 @@ impl AioApp {
             .child(
                 div()
                     .flex()
-                    .items_end()
+                    .items_center()
                     .justify_between()
                     .gap_4()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("智能体"),
-                            )
-                            .child(hint("管理 AI 智能体接入、CLI 路径与新会话默认参数。")),
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("智能体"),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(env_options.len() > 1, |d| {
-                                d.child(
-                                    div()
-                                        .p(px(2.5))
-                                        .rounded_lg()
-                                        .bg(c(BG_PANEL))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .children(env_options.into_iter().map(
-                                            |(opt_env, opt_label)| {
-                                                let active = opt_env == env;
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "settings-env-{}",
-                                                        opt_env.label()
-                                                    )))
-                                                    .px_2p5()
-                                                    .py(px(4.0))
-                                                    .rounded_md()
-                                                    .cursor_pointer()
-                                                    .bg(if active {
-                                                        c(BG_ACTIVE)
-                                                    } else {
-                                                        c(BG_PANEL)
-                                                    })
-                                                    .when(!active, |s| {
-                                                        s.hover(|h| h.bg(c(BG_HOVER)))
-                                                    })
-                                                    .text_xs()
-                                                    .font_weight(if active {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(c(if active {
-                                                        TEXT_PRIMARY
-                                                    } else {
-                                                        TEXT_SECONDARY
-                                                    }))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.select_settings_env(
-                                                                opt_env.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(opt_label)
-                                            },
-                                        )),
+                    .when(env_options.len() > 1, |d| {
+                        d.child(crate::ui::segmented_track().children(
+                            env_options.into_iter().map(|(opt_env, opt_label)| {
+                                let active = opt_env == env;
+                                crate::ui::segmented_item(
+                                    SharedString::from(format!(
+                                        "settings-env-{}",
+                                        opt_env.label()
+                                    )),
+                                    active,
                                 )
-                            })
-                            .child(
-                                action_button("settings-open-onboarding")
-                                    .secondary()
-                                    .icon(IconName::Download)
-                                    .label("安装向导")
-                                    .tooltip("打开智能体一键安装与登录引导页")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.onboarding.env = this.editor.env();
-                                        this.open_onboarding(cx);
-                                    })),
-                            ),
-                    ),
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_settings_env(opt_env.clone(), window, cx);
+                                }))
+                                .child(opt_label)
+                            }),
+                        ))
+                    }),
             )
             .child(provider_cards)
             .when_some(
@@ -976,46 +910,7 @@ impl AioApp {
                     .child(provider_header)
                     .child(self.general_settings(config, path_changed, cx)),
             )
-            .child(self.handoff_settings_card(settings.handoff_mode, settings.handoff_auto_turns, cx))
-            .child(
-                div()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(crate::theme::fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("配额与 MCP 随当前项目实时生效，支持对话中 /usage、/mcp 快速查看"),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Button::new("settings-open-usage")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("查看配额")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_usage_modal(cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("settings-open-mcp")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("查看 MCP")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_mcp_modal(cx);
-                                    })),
-                            ),
-                    ),
-            );
+            .child(self.handoff_settings_card(settings.handoff_mode, settings.handoff_auto_turns, cx));
 
         div()
             .flex_1()
@@ -1058,67 +953,33 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let turns = clamp_handoff_threshold(auto_turns);
-        let switcher = div()
-            .p_0p5()
-            .rounded_lg()
-            .bg(c(BG_CANVAS))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .gap_0p5()
-            .children(HandoffMode::ALL.into_iter().map(|mode| {
+        let switcher = crate::ui::segmented_track().children(HandoffMode::ALL.into_iter().map(
+            |mode| {
                 let selected = mode == current;
-                div()
-                    .id(SharedString::from(format!(
-                        "settings-handoff-mode-{mode:?}"
-                    )))
-                    .h(px(26.))
-                    .px_2p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if selected { c(BG_ACTIVE) } else { c(BG_CANVAS) })
-                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(fs(12.))
-                    .font_weight(if selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(c(if selected {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        match this.service.set_handoff_mode(mode) {
-                            Ok(()) => {
-                                this.show_toast(
-                                    format!("已更新跨 Agent 交接策略：{}", mode.short_label_zh()),
-                                    cx,
-                                );
-                                cx.notify();
-                            }
-                            Err(err) => {
-                                this.show_toast(format!("保存交接策略失败：{err}"), cx);
-                            }
+                crate::ui::segmented_item(
+                    SharedString::from(format!("settings-handoff-mode-{mode:?}")),
+                    selected,
+                )
+                .tooltip(path_tooltip(mode.description_zh(turns)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match this.service.set_handoff_mode(mode) {
+                        Ok(()) => {
+                            this.show_toast(
+                                format!("已更新跨 Agent 交接策略：{}", mode.short_label_zh()),
+                                cx,
+                            );
+                            cx.notify();
                         }
-                    }))
-                    .child(mode.short_label_zh())
-            }));
+                        Err(err) => {
+                            this.show_toast(format!("保存交接策略失败：{err}"), cx);
+                        }
+                    }
+                }))
+                .child(mode.short_label_zh())
+            },
+        ));
 
-        let threshold_stepper = div()
-            .p_0p5()
-            .rounded_lg()
-            .bg(c(BG_CANVAS))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .gap_0p5()
+        let threshold_stepper = crate::ui::segmented_track()
             .child(
                 Button::new("handoff-turns-dec")
                     .xsmall()
@@ -1129,7 +990,8 @@ impl AioApp {
                     .icon(IconName::Minus)
                     .tooltip("减少触发轮数")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(err) = this.service.set_handoff_auto_turns(turns.saturating_sub(1))
+                        if let Err(err) =
+                            this.service.set_handoff_auto_turns(turns.saturating_sub(1))
                         {
                             this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
                         } else {
@@ -1142,8 +1004,8 @@ impl AioApp {
                     .min_w(px(56.))
                     .px_1p5()
                     .text_center()
-                    .text_size(fs(12.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(text_caption())
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(TEXT_PRIMARY))
                     .child(format!("{turns} 轮")),
             )
@@ -1157,7 +1019,8 @@ impl AioApp {
                     .icon(IconName::Plus)
                     .tooltip("增加触发轮数")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(err) = this.service.set_handoff_auto_turns(turns.saturating_add(1))
+                        if let Err(err) =
+                            this.service.set_handoff_auto_turns(turns.saturating_add(1))
                         {
                             this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
                         } else {
@@ -1175,23 +1038,11 @@ impl AioApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(setting_row(
-                "跨 Agent 上下文交接",
-                div()
-                    .text_size(fs(11.5))
-                    .text_color(c(TEXT_MUTED))
-                    .child(current.description_zh(turns)),
-                switcher,
-            ))
+            .child(setting_row("跨 Agent 上下文交接", None, switcher))
             .when(current == HandoffMode::Auto, |card| {
                 card.child(row_divider()).child(setting_row(
                     "自动总结触发阈值",
-                    div()
-                        .text_size(fs(11.5))
-                        .text_color(c(TEXT_MUTED))
-                        .child(format!(
-                            "未同步对话超过该轮数时自动触发 AI 摘要（范围 {AUTO_SUMMARIZE_TURN_THRESHOLD_MIN}–{AUTO_SUMMARIZE_TURN_THRESHOLD_MAX} 轮）"
-                        )),
+                    None,
                     threshold_stepper,
                 ))
             })
@@ -1296,7 +1147,6 @@ impl AioApp {
                                  target: aio_workbench::UiThemeMode,
                                  title: &'static str,
                                  tag: &'static str,
-                                 desc: &'static str,
                                  preview_bg: u32,
                                  preview_side: u32,
                                  preview_card: u32,
@@ -1489,17 +1339,11 @@ impl AioApp {
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        icon(IconName::Check, 11.)
+                                        icon(IconName::Check, 12.)
                                             .text_color(c(crate::theme::TEXT_ON_PRIMARY)),
                                     ),
                             )
                         }),
-                )
-                .child(
-                    div()
-                        .text_size(fs(11.5))
-                        .text_color(c(TEXT_MUTED))
-                        .child(desc),
                 )
         };
 
@@ -1514,22 +1358,10 @@ impl AioApp {
             .gap_5()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(fs(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("外观"),
-                    )
-                    .child(
-                        div()
-                            .text_size(fs(12.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("在冷石墨深色与纯净中性亮色之间自由切换，并微调全局界面文字缩放"),
-                    ),
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child("外观"),
             )
             .child(
                 crate::ui::surface_card()
@@ -1537,23 +1369,10 @@ impl AioApp {
                     .gap_3()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(fs(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("界面主题"),
-                            )
-                            .child(
-                                div()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(fs(10.5))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("标题栏右上角也可一键切换"),
-                            ),
+                            .text_size(text_ui())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("界面主题"),
                     )
                     .child(
                         div()
@@ -1565,7 +1384,6 @@ impl AioApp {
                                 aio_workbench::UiThemeMode::Dark,
                                 "深色",
                                 "Graphite Dark",
-                                "冷石墨暗色表面 · 低饱和薄荷点缀，适合长时专注编码",
                                 0x111215,
                                 0x16171B,
                                 0x1E2026,
@@ -1582,7 +1400,6 @@ impl AioApp {
                                 aio_workbench::UiThemeMode::Light,
                                 "亮色",
                                 "Pure Light",
-                                "纯白通透画布 · 中性灰侧栏与纯黑主按钮，零色偏更清爽",
                                 0xFFFFFF,
                                 0xF7F7F8,
                                 0xFFFFFF,
@@ -1594,39 +1411,13 @@ impl AioApp {
                                 0x6B6B76,
                                 cx,
                             )),
-                    )
-                    .child(
-                        div()
-                            .text_size(fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("内嵌终端与 SSH 画布在两种主题下均保持深炭黑底色，确保 ANSI 配色清晰可读"),
                     ),
             )
             .child(
                 crate::ui::surface_card()
-                    .child(setting_row(
-                        "字号预设",
-                        div()
-                            .text_size(fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child(if is_auto {
-                                format!("按屏幕分辨率自动适配（当前 {effective}px）")
-                            } else {
-                                "固定字号，不随窗口或分辨率变化".to_owned()
-                            }),
-                        preset_switcher,
-                    ))
+                    .child(setting_row("字号预设", None, preset_switcher))
                     .child(row_divider())
-                    .child(setting_row(
-                        "精细调节",
-                        div()
-                            .text_size(fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!(
-                                "范围 {UI_FONT_SIZE_MIN}–{UI_FONT_SIZE_MAX}px，避免侧栏与按钮溢出；快捷键 Ctrl+= / Ctrl+- / Ctrl+0"
-                            )),
-                        stepper,
-                    ))
+                    .child(setting_row("精细调节", None, stepper))
                     .child(row_divider())
                     .child({
                         let cur_render_mode = cx.text_rendering_mode();
@@ -1657,39 +1448,8 @@ impl AioApp {
                                     }))
                                     .child("ClearType"),
                             );
-                        setting_row(
-                            "文字抗锯齿",
-                            div()
-                                .text_size(fs(11.5))
-                                .text_color(c(TEXT_MUTED))
-                                .child("1080p 100% 屏推荐「灰度平滑」（与 Windows 11 系统设置一致，无红蓝彩边）"),
-                            render_switcher,
-                        )
+                        setting_row("文字抗锯齿", None, render_switcher)
                     }),
-            )
-            .child(
-                div()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(fs(11.5))
-                            .text_color(c(TEXT_MUTED))
-                            .child("终端字号与字体可在「设置 → 终端」单独调节，互不干扰"),
-                    )
-                    .child(
-                        Button::new("appearance-goto-terminal")
-                            .xsmall()
-                            .ghost()
-                            .label("前往终端设置")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_section = SettingsSection::Terminal;
-                                cx.notify();
-                            })),
-                    ),
             )
             .into_any_element()
     }
@@ -1718,62 +1478,66 @@ impl AioApp {
             .to_owned();
 
         let install_env = env.clone();
-        let subtitle = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
+        let show_missing_actions = path_only
+            && !manual
+            && !is_installing_here
+            && matches!(self.editor.detected, Some(Err(_)));
+        let show_cancel_install = path_only && is_installing_here;
+        let subtitle: Option<AnyElement> = if manual || show_missing_actions || show_cancel_install
+        {
+            Some(
                 div()
-                    .text_size(crate::theme::fs(11.5))
-                    .text_color(c(TEXT_MUTED))
-                    .child(if manual { "手动指定路径" } else { "自动探测路径" }),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(show_missing_actions, |d| {
+                        d.child(
+                            compact_primary_button("cli-row-one-click-install")
+                                .icon(IconName::Download)
+                                .label("一键安装")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_agent_install(kind, install_env.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("retry-cli-path")
+                                .xsmall()
+                                .ghost()
+                                .label("重试")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.detect_cli(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(show_cancel_install, |d| {
+                        d.child(
+                            compact_ghost_button("cli-row-cancel-install")
+                                .label("取消安装")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cancel_agent_install(kind, cx);
+                                })),
+                        )
+                    })
+                    .when(manual, |d| {
+                        d.child(
+                            Button::new("reset-path")
+                                .xsmall()
+                                .ghost()
+                                .label("恢复自动探测")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.editor.path = None;
+                                    this.editor.feedback = None;
+                                    this.detect_cli(cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element(),
             )
-            .when(
-                path_only && !manual && !is_installing_here && matches!(self.editor.detected, Some(Err(_))),
-                |d| {
-                    d.child(
-                        compact_primary_button("cli-row-one-click-install")
-                            .icon(IconName::Download)
-                            .label("一键安装")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_agent_install(kind, install_env.clone(), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("retry-cli-path")
-                            .xsmall()
-                            .ghost()
-                            .label("重试")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.detect_cli(cx);
-                                cx.notify();
-                            })),
-                    )
-                },
-            )
-            .when(path_only && is_installing_here, |d| {
-                d.child(
-                    compact_ghost_button("cli-row-cancel-install")
-                        .label("取消安装")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cancel_agent_install(kind, cx);
-                        })),
-                )
-            })
-            .when(manual, |d| {
-                d.child(
-                    Button::new("reset-path")
-                        .xsmall()
-                        .ghost()
-                        .label("恢复自动探测")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.editor.path = None;
-                            this.editor.feedback = None;
-                            this.detect_cli(cx);
-                            cx.notify();
-                        })),
-                )
-            });
+        } else {
+            None
+        };
 
         let control = div()
             .id("cli-location")
@@ -1781,7 +1545,7 @@ impl AioApp {
             .max_w_full()
             .h(px(34.))
             .px_2p5()
-            .rounded_md()
+            .rounded(px(RADIUS_MD))
             .border_1()
             .border_color(c(BORDER_SUBTLE))
             .bg(c(BG_INPUT))
@@ -1799,7 +1563,7 @@ impl AioApp {
                     .items_center()
                     .gap_2()
                     .child(
-                        icon(IconName::Terminal, 13.5)
+                        icon(IconName::Terminal, 14.)
                             .flex_shrink_0()
                             .text_color(c(TEXT_SECONDARY)),
                     )
@@ -1809,11 +1573,12 @@ impl AioApp {
                             .min_w_0()
                             .truncate()
                             .text_ellipsis_middle()
+                            .text_size(text_ui())
                             .child(path.clone()),
                     ),
             )
             .child(
-                icon(IconName::FolderOpen, 13.0)
+                icon(IconName::FolderOpen, 14.)
                     .flex_shrink_0()
                     .text_color(c(TEXT_MUTED)),
             )
@@ -1836,9 +1601,11 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let kind = self.editor.kind;
+        let env = self.editor.env();
         let options = self.service.provider(kind).options();
+        let models = self.service.known_models_for_agent(kind, &env);
         let dirty = path_changed
-            || self.editor.model_id(cx) != config.model
+            || self.editor.model != config.model
             || self.editor.mode != config.mode
             || self.editor.effort != config.effort;
         let full_access = self.editor.mode.as_deref().is_some_and(|mode| {
@@ -1852,18 +1619,13 @@ impl AioApp {
             .child(row_divider())
             .child(setting_row(
                 "权限与审批",
-                div()
-                    .text_size(crate::theme::fs(11.5))
-                    .text_color(c(if full_access {
-                        ACCENT_AMBER
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(if full_access {
-                        "新会话将自动执行命令和修改文件，请仅在可信环境启用"
-                    } else {
-                        "仅作用于新建会话，已有会话保留原参数"
-                    }),
+                full_access.then(|| {
+                    div()
+                        .text_size(text_caption())
+                        .text_color(c(ACCENT_AMBER))
+                        .child("自动执行命令与修改文件")
+                        .into_any_element()
+                }),
                 div()
                     .w(px(280.))
                     .child(self.setting_choices(Choice::Mode, options.available_modes, cx)),
@@ -1871,19 +1633,15 @@ impl AioApp {
             .child(row_divider())
             .child(setting_row(
                 "默认模型",
+                None,
                 div()
-                    .text_size(crate::theme::fs(11.5))
-                    .text_color(c(TEXT_MUTED))
-                    .child("留空则跟随 CLI 原生默认模型"),
-                div().w(px(280.)).child(form_input(&self.editor.model, false)),
+                    .w(px(280.))
+                    .child(self.setting_choices(Choice::Model, models, cx)),
             ))
             .child(row_divider())
             .child(setting_row(
                 "推理强度",
-                div()
-                    .text_size(crate::theme::fs(11.5))
-                    .text_color(c(TEXT_MUTED))
-                    .child("控制新建会话的默认思考深度"),
+                None,
                 div().w(px(280.)).child(self.setting_choices(
                     Choice::Effort,
                     options.available_thought_levels,
@@ -1957,7 +1715,7 @@ fn path_tooltip(path: String) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::A
 
 fn setting_row(
     title: &'static str,
-    subtitle: impl IntoElement,
+    subtitle: Option<AnyElement>,
     control: impl IntoElement,
 ) -> gpui::Div {
     div()
@@ -1976,20 +1734,16 @@ fn setting_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(crate::theme::fs(13.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(text_ui())
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(c(TEXT_PRIMARY))
                         .child(title),
                 )
-                .child(subtitle),
+                .when_some(subtitle, |d, sub| d.child(sub)),
         )
         .child(div().flex_shrink_0().child(control))
 }
 
 fn row_divider() -> gpui::Div {
     div().mx_4().h_px().bg(c(BORDER_SUBTLE))
-}
-
-fn hint(text: impl Into<String>) -> gpui::Div {
-    div().text_color(c(TEXT_SECONDARY)).child(text.into())
 }

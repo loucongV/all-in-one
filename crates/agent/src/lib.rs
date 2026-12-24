@@ -58,6 +58,7 @@ pub struct AgentReport {
     pub quota: Option<QuotaSnapshot>,
     pub servers: Vec<McpServerSummary>,
     pub commands: Vec<SlashCommandInfo>,
+    pub available_models: Vec<SelectOption>,
     pub config_dir: Option<String>,
     pub warnings: Vec<String>,
     pub probing: bool,

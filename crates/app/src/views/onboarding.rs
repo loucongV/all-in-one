@@ -131,17 +131,6 @@ impl OnboardingState {
 }
 
 impl AioApp {
-    /// Opens the full-screen onboarding view manually (e.g. from Settings → "安装向导")
-    /// and probes the selected environment immediately.
-    pub fn open_onboarding(&mut self, cx: &mut Context<Self>) {
-        self.close_modal(cx);
-        self.onboarding.visible = true;
-        self.onboarding.login_terminal_kind = None;
-        let env = self.onboarding.env.clone();
-        self.probe_onboarding_env(env, cx);
-        cx.notify();
-    }
-
     /// Switches target installation environment (Local / WSL distro) inside onboarding and re-probes.
     pub fn select_onboarding_env(&mut self, env: ExecutionEnv, cx: &mut Context<Self>) {
         if self.onboarding.env == env {

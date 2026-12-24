@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use aio_agent::{AgentKind, AgentProvider, AgentReport, QuotaSnapshot, SessionConfigState, Target};
+use aio_agent::{
+    AgentKind, AgentProvider, AgentReport, QuotaSnapshot, SelectOption, SessionConfigState, Target,
+};
 use aio_platform::ExecutionEnv;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -358,16 +360,20 @@ impl WorkbenchService {
             .cloned()
             && (report.probing || report.health.version.is_some() || report.health.error.is_some())
         {
-            if report.health.signed_in.is_none()
-                && let Some(proj) = project_cached
-                && proj.health.signed_in.is_some()
-                && (report.health.binary_path.is_none()
-                    || proj.health.binary_path.is_none()
-                    || report.health.binary_path == proj.health.binary_path)
-            {
-                report.health.signed_in = proj.health.signed_in;
-                if report.health.tier_name.is_none() {
-                    report.health.tier_name = proj.health.tier_name;
+            if let Some(proj) = project_cached {
+                if report.health.signed_in.is_none()
+                    && proj.health.signed_in.is_some()
+                    && (report.health.binary_path.is_none()
+                        || proj.health.binary_path.is_none()
+                        || report.health.binary_path == proj.health.binary_path)
+                {
+                    report.health.signed_in = proj.health.signed_in;
+                    if report.health.tier_name.is_none() {
+                        report.health.tier_name = proj.health.tier_name;
+                    }
+                }
+                if report.available_models.is_empty() && !proj.available_models.is_empty() {
+                    report.available_models = proj.available_models;
                 }
             }
             if let Some(slot) = self
@@ -393,6 +399,50 @@ impl WorkbenchService {
         {
             out.quota = slot.snapshot.clone();
         }
+        out
+    }
+
+    /// Collects known selectable models for `kind` in `env` from the cached environment report,
+    /// active/cached sessions of the same agent (preferring matching `env`), and provider defaults.
+    pub fn known_models_for_agent(&self, kind: AgentKind, env: &ExecutionEnv) -> Vec<SelectOption> {
+        let mut out: Vec<SelectOption> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut push_all = |items: &[SelectOption]| {
+            for item in items {
+                if !item.value.trim().is_empty() && seen.insert(item.value.clone()) {
+                    out.push(item.clone());
+                }
+            }
+        };
+
+        let report = self.agent_report_for_env(kind, env);
+        push_all(&report.available_models);
+
+        let projects = self.projects.read().unwrap();
+        let sessions = self.sessions.read().unwrap();
+        let mut same_env = Vec::new();
+        let mut other_env = Vec::new();
+        for runtime in sessions.values() {
+            if runtime.record.agent_kind != kind || runtime.config.available_models.is_empty() {
+                continue;
+            }
+            let matches_env = projects
+                .iter()
+                .find(|p| p.id == runtime.record.project_id)
+                .is_some_and(|p| &p.env == env);
+            if matches_env {
+                same_env.push(runtime.config.available_models.clone());
+            } else {
+                other_env.push(runtime.config.available_models.clone());
+            }
+        }
+        drop(sessions);
+        drop(projects);
+
+        for list in same_env.into_iter().chain(other_env) {
+            push_all(&list);
+        }
+        push_all(&self.provider(kind).options().available_models);
         out
     }
 

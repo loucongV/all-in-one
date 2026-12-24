@@ -32,9 +32,10 @@ pub async fn probe(target: Target<'_>, report: &mut AgentReport) -> Result<()> {
         .as_str()
         .or_else(|| account["type"].as_str())
         .map(str::to_owned);
-    let (servers, skills, quota) = tokio::join!(
+    let (servers, skills, models, quota) = tokio::join!(
         rpc.pages("mcpServerStatus/list", json!({})),
         rpc.call("skills/list", json!({"cwds":[target.cwd]})),
+        rpc.pages("model/list", json!({})),
         async {
             if account["type"] == "chatgpt" {
                 Some(rpc.call("account/rateLimits/read", json!({})).await)
@@ -86,6 +87,19 @@ pub async fn probe(target: Target<'_>, report: &mut AgentReport) -> Result<()> {
             }
         }
         Err(_) => report.warnings.push("Skills 列表不可用".into()),
+    }
+    if let Ok(models) = models {
+        report.available_models = models
+            .iter()
+            .filter_map(|m| {
+                let value = m["model"].as_str()?;
+                Some(SelectOption {
+                    value: value.into(),
+                    name: m["displayName"].as_str().unwrap_or(value).into(),
+                    description: m["description"].as_str().map(str::to_owned),
+                })
+            })
+            .collect();
     }
     match quota {
         Some(Ok(response)) => report.quota = Some(parse_quota(&response)),

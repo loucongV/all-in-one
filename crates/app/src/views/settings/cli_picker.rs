@@ -12,12 +12,16 @@ use gpui_component::{
     input::{InputEvent, InputState},
 };
 
-use super::{form_input, hint, path_tooltip};
+use super::path_tooltip;
 use crate::{
     app_view::{ActiveModal, AioApp},
     theme::*,
-    views::modals::modal_shadow,
+    views::modals::{form_input, modal_shadow},
 };
+
+fn hint(text: impl Into<String>) -> gpui::Div {
+    div().text_color(c(TEXT_SECONDARY)).child(text.into())
+}
 
 pub(super) struct CliPicker {
     filter: Entity<InputState>,
