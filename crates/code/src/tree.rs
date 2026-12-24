@@ -118,13 +118,17 @@ pub fn expand_ancestors_to_file(
     show_hidden: bool,
     compact_packages: bool,
 ) {
-    let ws = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let target = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-    if !target.starts_with(&ws) {
+    let ws_canon = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let target_canon = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    let Ok(rel) = target_canon.strip_prefix(&ws_canon) else {
         return;
-    }
+    };
 
-    let mut current_dir = ws;
+    // Walk from the caller's `workspace_root` representation so inserted `expanded` keys match
+    // `flatten_tree(workspace_root, ...)` on Windows (where `canonicalize` adds a `\\?\` prefix)
+    // and macOS (where `/var` symlinks to `/private/var`).
+    let target = workspace_root.join(rel);
+    let mut current_dir = workspace_root.to_path_buf();
     let mut depth = 0usize;
     loop {
         let children = list_display_children(&current_dir, depth, show_hidden, compact_packages);

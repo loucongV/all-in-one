@@ -850,9 +850,20 @@ async fn remove_sibling_link_if_exists(env: &ExecutionEnv, dst_env: &str) -> Res
 }
 
 fn is_reparse_or_symlink(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let is_symlink = meta.file_type().is_symlink();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        is_symlink || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        is_symlink
+    }
 }
 
 #[cfg(unix)]
@@ -1017,7 +1028,7 @@ mod tests {
     #[tokio::test]
     async fn detects_creates_promotes_demotes_diffs_and_cleans_multi_repo_worktree() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = tmp.path().join("erp");
+        let root = tmp.path().join("workspace");
         let repo_a = root.join("backend");
         let repo_b = root.join("frontend");
         let docs = root.join("docs");
@@ -1047,8 +1058,8 @@ mod tests {
         .expect("create multi worktree");
         assert_eq!(wt.branch.as_deref(), Some("aio/test-multi"));
         assert!(wt_dir.join("backend/.git").exists());
-        assert!(wt_dir.join("frontend").is_symlink());
-        assert!(wt_dir.join("docs").is_symlink());
+        assert!(is_reparse_or_symlink(&wt_dir.join("frontend")));
+        assert!(is_reparse_or_symlink(&wt_dir.join("docs")));
 
         // Inspect status before promotion
         let st = inspect_multi_worktree(&env, &wt_str)
@@ -1068,7 +1079,7 @@ mod tests {
         .expect("promote frontend");
         assert_eq!(promoted.isolated_repos, vec!["backend", "frontend"]);
         assert!(promoted.available_repos.is_empty());
-        assert!(!wt_dir.join("frontend").is_symlink());
+        assert!(!is_reparse_or_symlink(&wt_dir.join("frontend")));
         assert!(wt_dir.join("frontend/.git").exists());
 
         // Modify a file inside the isolated backend worktree and verify aggregated diff
@@ -1089,7 +1100,7 @@ mod tests {
             .expect("demote clean frontend");
         assert_eq!(demoted.isolated_repos, vec!["backend"]);
         assert_eq!(demoted.available_repos, vec!["frontend"]);
-        assert!(wt_dir.join("frontend").is_symlink());
+        assert!(is_reparse_or_symlink(&wt_dir.join("frontend")));
 
         // Clean up multi-repo worktree and verify original repos remain untouched
         remove_worktree_auto(&env, &root_str, &wt_str, true)
