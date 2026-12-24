@@ -800,7 +800,7 @@ impl CodeWorkbenchView {
                         });
                         this.git.amend = false;
                         this.git.active_diff = None;
-                        this.git.feedback = Some((summary.clone(), false));
+                        this.git.feedback = None;
                         this.set_transient_notice(summary, 4, cx);
                         this.refresh_git(cx);
                         if this.git.log_open {
@@ -876,7 +876,7 @@ impl CodeWorkbenchView {
                             this.git.active_diff = None;
                         }
                         let msg = format!("已回滚 {count} 个文件");
-                        this.git.feedback = Some((msg.clone(), false));
+                        this.git.feedback = None;
                         this.set_transient_notice(msg, 3, cx);
                         this.refresh_git(cx);
                     }
@@ -948,7 +948,7 @@ impl CodeWorkbenchView {
                         } else {
                             out
                         };
-                        this.git.feedback = Some((msg.clone(), false));
+                        this.git.feedback = None;
                         this.set_transient_notice(msg, 3, cx);
                         this.refresh_git(cx);
                     }
@@ -1035,7 +1035,7 @@ impl CodeWorkbenchView {
                         this.git.stash_files_cache.clear();
                         this.git.expanded_stash = None;
                         let label = op.done_label();
-                        this.git.feedback = Some((label.to_owned(), false));
+                        this.git.feedback = None;
                         this.set_transient_notice(label, 3, cx);
                         this.refresh_git(cx);
                     }
@@ -1086,7 +1086,7 @@ impl CodeWorkbenchView {
                         } else {
                             format!("{done}: {}", out.lines().next().unwrap_or(done))
                         };
-                        this.git.feedback = Some((msg.clone(), false));
+                        this.git.feedback = None;
                         this.set_transient_notice(msg, 4, cx);
                         this.refresh_git(cx);
                         if this.git.log_open {

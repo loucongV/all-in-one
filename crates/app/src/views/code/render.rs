@@ -556,13 +556,15 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::ArrowDown, 14.0).text_color(if git_busy {
-                                    c(TEXT_MUTED)
-                                } else if active_behind > 0 {
-                                    c(ACCENT_BLUE)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                })),
+                                .child(icon(IconName::ArrowDownLeft, 14.0).text_color(
+                                    if git_busy {
+                                        c(TEXT_MUTED)
+                                    } else if active_behind > 0 {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    },
+                                )),
                         )
                         .child(
                             div()
@@ -582,13 +584,15 @@ impl CodeWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(icon(IconName::ArrowUp, 14.0).text_color(if git_busy {
-                                    c(TEXT_MUTED)
-                                } else if active_ahead > 0 {
-                                    c(ACCENT_GREEN)
-                                } else {
-                                    c(TEXT_SECONDARY)
-                                })),
+                                .child(icon(IconName::ArrowUpRight, 14.0).text_color(
+                                    if git_busy {
+                                        c(TEXT_MUTED)
+                                    } else if active_ahead > 0 {
+                                        c(ACCENT_GREEN)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    },
+                                )),
                         )
                     }),
             )
