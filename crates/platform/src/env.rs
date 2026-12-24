@@ -202,7 +202,7 @@ impl ExecutionEnv {
             }
         };
         bail!(
-            "未在 {} 中找到 '{bin_name}'，请确认已安装或点击「修改」手动指定路径{extra}",
+            "未在 {} 中找到 '{bin_name}'，请先安装或手动指定可执行文件路径{extra}",
             self.label()
         )
     }

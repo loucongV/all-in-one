@@ -479,14 +479,11 @@ impl AioApp {
                 } else if rpt.probing {
                     ("检测中", ACCENT_BLUE)
                 } else if rpt.health.error.is_some() {
-                    (
-                        if rpt.health.installed {
-                            "连接异常"
-                        } else {
-                            "未安装或路径无效"
-                        },
-                        ACCENT_RED,
-                    )
+                    if rpt.health.installed {
+                        ("连接异常", ACCENT_RED)
+                    } else {
+                        ("未安装", TEXT_MUTED)
+                    }
                 } else if rpt.health.signed_in == Some(false) {
                     ("未登录", ACCENT_AMBER)
                 } else if rpt.health.installed {
@@ -570,18 +567,206 @@ impl AioApp {
                     })
             }));
 
-        let problem = if let Some(error) = &report.health.error {
-            Some((ACCENT_RED, error.clone()))
-        } else if report.health.signed_in == Some(false) {
-            Some((
-                ACCENT_AMBER,
-                format!("请在当前环境运行 {} login 后重试。", kind.id()),
-            ))
-        } else {
-            None
-        };
+        let status_strip = (!path_changed).then(|| {
+            let install_card = self.onboarding.card(kind);
+            let is_installing_here = install_card.env == env
+                && install_card.phase == crate::views::onboarding::InstallPhase::Installing;
+            let live_logs: Vec<String> = if install_card.env == env {
+                install_card.logs.clone()
+            } else {
+                Vec::new()
+            };
+            let is_missing = !report.health.installed && report.health.error.is_some();
+            let needs_login = report.health.installed && report.health.signed_in == Some(false);
+            let runtime_error = report
+                .health
+                .installed
+                .then(|| report.health.error.clone())
+                .flatten();
 
-        let refresh = (config.enabled && problem.is_none()).then(|| {
+            let (strip_bg, icon_name, icon_color, text_color, message) = if is_installing_here {
+                (
+                    ACCENT_BLUE_BG,
+                    IconName::Download,
+                    ACCENT_BLUE,
+                    ACCENT_BLUE_TEXT,
+                    format!("正在 {} 中安装 {}…", env.label(), kind.name()),
+                )
+            } else if is_missing {
+                (
+                    BG_CHROME,
+                    IconName::Info,
+                    TEXT_MUTED,
+                    TEXT_SECONDARY,
+                    format!("当前环境未检测到 {} CLI", kind.name()),
+                )
+            } else if needs_login {
+                (
+                    ACCENT_AMBER_BG,
+                    IconName::TriangleAlert,
+                    ACCENT_AMBER,
+                    ACCENT_AMBER,
+                    format!("{} 尚未登录", kind.name()),
+                )
+            } else {
+                let err = runtime_error?;
+                (
+                    ACCENT_RED_BG,
+                    IconName::TriangleAlert,
+                    ACCENT_RED,
+                    ACCENT_RED_TEXT,
+                    err,
+                )
+            };
+
+            let install_env = env.clone();
+            let login_env = env.clone();
+            let resolved_bin = report.health.binary_path.clone();
+
+            Some(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2p5()
+                    .bg(c(strip_bg))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        icon(icon_name, 14.)
+                                            .flex_shrink_0()
+                                            .text_color(c(icon_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(text_caption())
+                                            .text_color(c(text_color))
+                                            .child(message),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .when(is_missing && !is_installing_here, |row| {
+                                        row.child(
+                                            action_button("settings-one-click-install")
+                                                .secondary()
+                                                .h(px(26.))
+                                                .px_2p5()
+                                                .border_1()
+                                                .border_color(c(BORDER_SUBTLE))
+                                                .text_size(text_caption())
+                                                .icon(IconName::Download)
+                                                .label("一键安装")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_agent_install(
+                                                        kind,
+                                                        install_env.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                                    .when(is_installing_here, |row| {
+                                        row.child(
+                                            action_button("settings-cancel-install")
+                                                .secondary()
+                                                .h(px(26.))
+                                                .px_2p5()
+                                                .border_1()
+                                                .border_color(c(BORDER_SUBTLE))
+                                                .text_size(text_caption())
+                                                .label("取消安装")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.cancel_agent_install(kind, cx);
+                                                })),
+                                        )
+                                    })
+                                    .when(needs_login && !is_installing_here, |row| {
+                                        row.child(
+                                            action_button("settings-login-terminal")
+                                                .primary()
+                                                .h(px(26.))
+                                                .px_2p5()
+                                                .text_size(text_caption())
+                                                .icon(IconName::Terminal)
+                                                .label("立即登录")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.launch_agent_login_in_terminal(
+                                                            kind,
+                                                            login_env.clone(),
+                                                            resolved_bin.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    })
+                                    .when(!is_installing_here, |row| {
+                                        row.child(
+                                            Button::new("retry-agent")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::RefreshCw)
+                                                .tooltip("重新检测")
+                                                .loading(report.probing)
+                                                .disabled(report.probing)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.refresh_settings_agent(cx)
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(!live_logs.is_empty(), |box_el| {
+                        let mono_font = cx.theme().mono_font_family.clone();
+                        box_el.child(
+                            div()
+                                .id("settings-install-log")
+                                .max_h(px(110.0))
+                                .overflow_y_scroll()
+                                .px_2p5()
+                                .py_2()
+                                .rounded_md()
+                                .bg(c(BG_CANVAS))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .font_family(mono_font)
+                                .text_size(fs(10.5))
+                                .text_color(c(TEXT_SECONDARY))
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .children(live_logs.into_iter().map(|line| div().child(line))),
+                        )
+                    }),
+            )
+        })
+        .flatten();
+
+        let refresh = (config.enabled && status_strip.is_none()).then(|| {
             Button::new("refresh-cli-status")
                 .xsmall()
                 .ghost()
@@ -745,155 +930,13 @@ impl AioApp {
                         div()
                             .px_3()
                             .py_2()
-                            .rounded_md()
+                            .rounded(px(RADIUS_MD))
                             .bg(c(ACCENT_RED_BG))
                             .border_1()
-                            .border_color(c(ACCENT_RED))
-                            .text_xs()
-                            .text_color(c(ACCENT_RED))
+                            .border_color(c(ACCENT_RED_BORDER))
+                            .text_size(text_caption())
+                            .text_color(c(ACCENT_RED_TEXT))
                             .child(message),
-                    )
-                },
-            )
-            .when_some(
-                problem.filter(|_| !path_changed),
-                |d, (color, message)| {
-                    let install_card = self.onboarding.card(kind);
-                    let is_installing_here = install_card.env == env
-                        && install_card.phase
-                            == crate::views::onboarding::InstallPhase::Installing;
-                    let can_one_click_install = !report.health.installed && !is_installing_here;
-                    let needs_login =
-                        report.health.installed && report.health.signed_in == Some(false);
-                    let install_env = env.clone();
-                    let login_env = env.clone();
-                    let resolved_bin = report.health.binary_path.clone();
-                    let live_logs: Vec<String> = if install_card.env == env {
-                        install_card.logs.clone()
-                    } else {
-                        Vec::new()
-                    };
-                    d.child(
-                        div()
-                            .px_3p5()
-                            .py_2p5()
-                            .rounded_lg()
-                            .bg(c(BG_PANEL))
-                            .border_1()
-                            .border_color(c(if is_installing_here { ACCENT_BLUE } else { color }))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_color(c(if is_installing_here {
-                                                ACCENT_BLUE
-                                            } else {
-                                                color
-                                            }))
-                                            .child(if is_installing_here {
-                                                format!("正在 {} 中安装 {}…", env.label(), kind.name())
-                                            } else {
-                                                message
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .when(can_one_click_install, |row| {
-                                                row.child(
-                                                    action_button("settings-one-click-install")
-                                                        .primary()
-                                                        .icon(IconName::Download)
-                                                        .label(format!("一键安装 {}", kind.name()))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.start_agent_install(
-                                                                kind,
-                                                                install_env.clone(),
-                                                                cx,
-                                                            );
-                                                        })),
-                                                )
-                                            })
-                                            .when(is_installing_here, |row| {
-                                                row.child(
-                                                    action_button("settings-cancel-install")
-                                                        .secondary()
-                                                        .label("取消安装")
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.cancel_agent_install(kind, cx);
-                                                        })),
-                                                )
-                                            })
-                                            .when(needs_login, |row| {
-                                                row.child(
-                                                    action_button("settings-login-terminal")
-                                                        .primary()
-                                                        .icon(IconName::Terminal)
-                                                        .label("立即登录")
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.launch_agent_login_in_terminal(
-                                                                    kind,
-                                                                    login_env.clone(),
-                                                                    resolved_bin.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                            })
-                                            .when(!is_installing_here, |row| {
-                                                row.child(
-                                                    action_button("retry-agent")
-                                                        .secondary()
-                                                        .label(if report.probing {
-                                                            "重试中…"
-                                                        } else {
-                                                            "重试"
-                                                        })
-                                                        .disabled(report.probing)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.refresh_settings_agent(cx)
-                                                        })),
-                                                )
-                                            }),
-                                    ),
-                            )
-                            .when(!live_logs.is_empty(), |box_el| {
-                                let mono_font = cx.theme().mono_font_family.clone();
-                                box_el.child(
-                                    div()
-                                        .id("settings-install-log")
-                                        .max_h(px(110.0))
-                                        .overflow_y_scroll()
-                                        .px_2p5()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(c(BG_CANVAS))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .font_family(mono_font)
-                                        .text_size(fs(10.5))
-                                        .text_color(c(TEXT_SECONDARY))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .children(live_logs.into_iter().map(|line| div().child(line))),
-                                )
-                            }),
                     )
                 },
             )
@@ -908,6 +951,7 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .child(provider_header)
+                    .when_some(status_strip, |card, strip| card.child(strip))
                     .child(self.general_settings(config, path_changed, cx)),
             )
             .child(self.handoff_settings_card(settings.handoff_mode, settings.handoff_auto_turns, cx));
