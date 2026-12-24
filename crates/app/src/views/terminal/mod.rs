@@ -64,6 +64,7 @@ pub struct TerminalView {
     connections: Vec<PaneId>,
     dismissed_pw_prompt: Option<(PaneId, String)>,
     pub(super) ai_split_open: bool,
+    pub(super) active_session_id: Option<String>,
     pub(super) selecting: bool,
     _inputs: Vec<Subscription>,
 }
@@ -97,6 +98,11 @@ pub enum TerminalEvent {
     },
     ToggleAiSplit,
     QuoteSelectionToAi(Option<Box<TerminalSelectionPayload>>),
+    QuoteSelectionToSession {
+        payload: Option<Box<TerminalSelectionPayload>>,
+        session_id: String,
+    },
+    QuoteSelectionToNewSession(Option<Box<TerminalSelectionPayload>>),
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -129,6 +135,10 @@ impl TerminalView {
             self.ai_split_open = open;
             cx.notify();
         }
+    }
+
+    pub fn set_active_session_id(&mut self, sid: Option<String>) {
+        self.active_session_id = sid;
     }
 
     pub(super) fn extract_selection_payload(&self) -> Option<TerminalSelectionPayload> {
@@ -165,41 +175,145 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub(super) fn render_selection_ai_pill(
+    pub(super) fn trigger_quote_selection_to_session(
+        &mut self,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let payload = self.extract_selection_payload();
+        if payload.is_some()
+            && let Some(term) = self.workspace.terminal()
+        {
+            term.clear_selection();
+        }
+        cx.emit(TerminalEvent::QuoteSelectionToSession {
+            payload: payload.map(Box::new),
+            session_id,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn trigger_quote_selection_to_new_session(&mut self, cx: &mut Context<Self>) {
+        let payload = self.extract_selection_payload();
+        if payload.is_some()
+            && let Some(term) = self.workspace.terminal()
+        {
+            term.clear_selection();
+        }
+        cx.emit(TerminalEvent::QuoteSelectionToNewSession(
+            payload.map(Box::new),
+        ));
+        cx.notify();
+    }
+
+    pub(super) fn render_selection_quote_popover(
         &self,
+        pane_id: PaneId,
         left_px: f32,
         top_px: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pane = self.workspace.panes.get(&pane_id);
+        let (badge_icon, env_label) = match pane.map(|p| &p.launch.target) {
+            Some(Target::Ssh(host)) => (IconName::Server, format!("SSH · {}", host.name)),
+            Some(Target::Shell(shell)) => (IconName::Terminal, shell.label()),
+            None => (IconName::Terminal, "终端输出".to_string()),
+        };
+        let selected_lines = pane
+            .and_then(|p| p.terminal.as_ref().ok())
+            .and_then(|t| t.selected_text())
+            .map(|s| s.trim().lines().count().max(1))
+            .unwrap_or(1);
+        let header_badge = format!("{env_label} · {selected_lines} 行");
+        let pane_cwd = pane
+            .and_then(|p| p.launch.cwd.clone())
+            .filter(|c| !c.trim().is_empty());
+
+        let service_for_pop = Arc::clone(&self.service);
+        let active_sid = self.active_session_id.clone();
+        let weak_select = cx.entity().downgrade();
+        let weak_new = weak_select.clone();
+
         div()
-            .id("tty-selection-ai-pill")
+            .id(("tty-selection-ai-pill", pane_id))
             .absolute()
             .left(px(left_px))
             .top(px(top_px))
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(px(RADIUS_MD))
-            .bg(c(BG_CARD))
-            .hover(|s| s.bg(c(BG_HOVER)))
-            .border_1()
-            .border_color(c(ACCENT_BLUE))
-            .shadow(crate::ui::popover_shadow())
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(text_caption())
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(TEXT_PRIMARY))
-            .tooltip(tip("引用选中终端输出到右侧 AI 对话 (Ctrl+L)"))
+            .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.trigger_quote_selection_to_ai(cx);
-            }))
-            .child(icon(IconName::Sparkles, 12.0).text_color(c(ACCENT_BLUE)))
-            .child("引用到对话")
+            .child(crate::views::agent_stage::render_quote_to_session_popover(
+                crate::views::agent_stage::QuoteSessionPopoverSpec {
+                    popover_id: SharedString::from(format!("tty-sel-quote-popover-{pane_id}")),
+                    trigger_id: SharedString::from(format!("tty-sel-quote-trigger-{pane_id}")),
+                    list_id: SharedString::from(format!("tty-sel-quote-list-{pane_id}")),
+                    item_id_prefix: "tty-quote-pick-sess-",
+                    new_session_id: SharedString::from(format!("tty-sel-quote-new-{pane_id}")),
+                    tooltip: "选择目标会话并引用当前终端输出 (Ctrl+L)",
+                    badge_icon,
+                    header_badge,
+                    matching_group_label: "当前目录关联会话",
+                    compact_breadcrumb: false,
+                },
+                move |_| {
+                    let projects = service_for_pop.list_projects();
+                    let matching_pid = pane_cwd.as_deref().and_then(|cwd| {
+                        let cwd_norm = cwd.trim_end_matches(['/', '\\']).to_ascii_lowercase();
+                        projects.iter().find_map(|proj| {
+                            let root_norm = proj
+                                .root_path
+                                .trim_end_matches(['/', '\\'])
+                                .to_ascii_lowercase();
+                            let host_norm = proj
+                                .env
+                                .to_host_path(&proj.root_path)
+                                .to_string_lossy()
+                                .trim_end_matches(['/', '\\'])
+                                .to_ascii_lowercase();
+                            (cwd_norm == root_norm
+                                || cwd_norm.starts_with(&format!("{root_norm}/"))
+                                || cwd_norm.starts_with(&format!("{root_norm}\\"))
+                                || cwd_norm == host_norm
+                                || cwd_norm.starts_with(&format!("{host_norm}/"))
+                                || cwd_norm.starts_with(&format!("{host_norm}\\")))
+                            .then(|| proj.id.clone())
+                        })
+                    });
+                    let project_names: HashMap<String, String> = projects
+                        .into_iter()
+                        .map(|p| (p.id, p.name))
+                        .collect();
+                    service_for_pop
+                        .list_sessions(None)
+                        .into_iter()
+                        .filter(|s| !s.archived)
+                        .map(|s| crate::views::agent_stage::QuoteSessionItem {
+                            matches_workspace: matching_pid.as_deref()
+                                == Some(s.project_id.as_str()),
+                            is_active: active_sid.as_deref() == Some(s.id.as_str()),
+                            project_name: project_names
+                                .get(&s.project_id)
+                                .cloned()
+                                .unwrap_or_default(),
+                            agent_name: s.agent_kind.name(),
+                            status: s.status,
+                            id: s.id,
+                            title: s.title,
+                        })
+                        .collect()
+                },
+                move |sid, _, cx| {
+                    let _ = weak_select.update(cx, |view, cx| {
+                        view.trigger_quote_selection_to_session(sid, cx);
+                    });
+                },
+                move |_, cx| {
+                    let _ = weak_new.update(cx, |view, cx| {
+                        view.trigger_quote_selection_to_new_session(cx);
+                    });
+                },
+            ))
             .into_any_element()
     }
 
@@ -452,6 +566,7 @@ impl TerminalView {
             connections: Vec::new(),
             dismissed_pw_prompt: None,
             ai_split_open: false,
+            active_session_id: None,
             selecting: false,
             _inputs: vec![search_input, rename_input, host_filter_input],
         }

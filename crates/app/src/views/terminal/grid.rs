@@ -55,7 +55,7 @@ fn compute_selection_bubble_position(
     if grid_w <= 40.0 || grid_h <= 20.0 || cell_w <= 0.0 || cell_h <= 0.0 {
         return None;
     }
-    const PILL_W: f32 = 104.0;
+    const PILL_W: f32 = 132.0;
     const PILL_H: f32 = 28.0;
     const GAP: f32 = 6.0;
 
@@ -509,7 +509,7 @@ impl TerminalView {
             )
             // Floating selection bubble anchored directly at the selected terminal text (same UX as Code).
             .when_some(selection_bubble_pos, |d, (pill_x, pill_y)| {
-                d.child(self.render_selection_ai_pill(pill_x, pill_y, cx))
+                d.child(self.render_selection_quote_popover(id, pill_x, pill_y, cx))
             })
             .context_menu(move |menu, _, _| {
                 menu.item(
@@ -732,6 +732,6 @@ mod tests {
         // Near right edge: clamps cleanly inside surface width.
         let (x_right, _) =
             compute_selection_bubble_position(95, 5, 5, 8.0, 20.0, 800.0, 400.0).unwrap();
-        assert_eq!(x_right, 832.0 - 104.0 - 10.0);
+        assert_eq!(x_right, 832.0 - 132.0 - 10.0);
     }
 }

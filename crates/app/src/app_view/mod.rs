@@ -2241,7 +2241,10 @@ impl AioApp {
                         }
                         app.selected_project_id = Some(project_id);
                         app.dock_open = false;
-                        app.selected_session_id = Some(rec.id);
+                        app.selected_session_id = Some(rec.id.clone());
+                        app.terminal.update(cx, |view, _| {
+                            view.set_active_session_id(Some(rec.id));
+                        });
                         app.code_split_awaiting_session = false;
                         app.refresh_current_agent(false);
                         app.save_ui_prefs();
@@ -2460,6 +2463,9 @@ impl AioApp {
             self.dock_open = false;
         }
         self.selected_session_id = Some(sid.clone());
+        self.terminal.update(cx, |view, _| {
+            view.set_active_session_id(Some(sid.clone()));
+        });
         self.code_split_awaiting_session = false;
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);

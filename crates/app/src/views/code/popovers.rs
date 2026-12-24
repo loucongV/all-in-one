@@ -14,10 +14,10 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, fs, icon, status_color,
+    ACCENT_AMBER, BG_ACTIVE, BG_CARD, BG_HOVER, BG_PANEL, IconName, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, fs, icon,
 };
-use crate::ui::{menu_divider, menu_panel, menu_section_header, popover_shadow};
+use crate::ui::{menu_divider, menu_panel};
 
 use super::icons::{file_name_of, render_file_icon};
 use super::{CodeAgentSessionOption, CodeWorkbenchView, EditorPane};
@@ -255,284 +255,48 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let weak_view = cx.entity().downgrade();
-        let (matching, others): (Vec<_>, Vec<_>) = sessions
+        let items: Vec<crate::views::agent_stage::QuoteSessionItem> = sessions
             .iter()
-            .cloned()
-            .partition(|sess| sess.matches_workspace);
-        let header_badge = snippet_label.unwrap_or_else(|| file_name_of(&path));
-        let trigger_h = if compact_breadcrumb { 20.0 } else { 28.0 };
-
-        Popover::new(popover_id)
-            .anchor(Anchor::TopLeft)
-            .appearance(false)
-            .trigger(
-                Button::new(trigger_id)
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .h(px(trigger_h))
-                    .px(px(if compact_breadcrumb { 6.0 } else { 10.0 }))
-                    .rounded(px(if compact_breadcrumb { 4.0 } else { 8.0 }))
-                    .bg(if compact_breadcrumb {
-                        c(BG_CARD)
-                    } else {
-                        c(BG_PANEL)
-                    })
-                    .border_1()
-                    .border_color(if compact_breadcrumb {
-                        c(BORDER_SUBTLE)
-                    } else {
-                        c(ACCENT_BLUE)
-                    })
-                    .when(!compact_breadcrumb, |b| b.shadow(popover_shadow()))
-                    .tooltip("选择目标会话并引用当前代码片段 (Ctrl+L)")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(fs(if compact_breadcrumb { 10.5 } else { 11.5 }))
-                            .font_weight(if compact_breadcrumb {
-                                gpui::FontWeight::NORMAL
-                            } else {
-                                gpui::FontWeight::MEDIUM
-                            })
-                            .text_color(if compact_breadcrumb {
-                                c(TEXT_SECONDARY)
-                            } else {
-                                c(TEXT_PRIMARY)
-                            })
-                            .child(
-                                icon(
-                                    IconName::Sparkles,
-                                    if compact_breadcrumb { 11.0 } else { 12.5 },
-                                )
-                                .text_color(c(ACCENT_BLUE)),
-                            )
-                            .child("引用到会话")
-                            .child(icon(IconName::ChevronDown, 11.0).text_color(c(TEXT_MUTED))),
-                    ),
-            )
-            .content(move |_, _, cx| {
-                let pop = cx.entity();
-                let render_group =
-                    |group_label: &'static str, group_sessions: &[CodeAgentSessionOption]| {
-                        let rows: Vec<_> = group_sessions
-                            .iter()
-                            .map(|sess| {
-                                let pop_item = pop.clone();
-                                let view_item = weak_view.clone();
-                                let path_item = path.clone();
-                                let sid = sess.id.clone();
-                                let title = sess.title.clone();
-                                let subtitle = if sess.project_name.is_empty() {
-                                    sess.agent_name.to_string()
-                                } else {
-                                    format!("{} · {}", sess.project_name, sess.agent_name)
-                                };
-                                let is_active = sess.is_active;
-                                let status = sess.status;
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "code-quote-pick-sess-{}",
-                                        sess.id
-                                    )))
-                                    .w_full()
-                                    .px_2p5()
-                                    .py_1p5()
-                                    .rounded_lg()
-                                    .cursor_pointer()
-                                    .bg(if is_active {
-                                        c(BG_ACTIVE)
-                                    } else {
-                                        c(BG_CARD)
-                                    })
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .on_click(move |_, window, cx| {
-                                        pop_item.update(cx, |st, cx| {
-                                            st.dismiss(window, cx);
-                                        });
-                                        let _ = view_item.update(cx, |view, cx| {
-                                            view.quote_file_to_session(
-                                                path_item.clone(),
-                                                sid.clone(),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .w(px(7.0))
-                                                    .h(px(7.0))
-                                                    .rounded_full()
-                                                    .bg(status_color(status)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_xs()
-                                                            .font_weight(if is_active {
-                                                                gpui::FontWeight::SEMIBOLD
-                                                            } else {
-                                                                gpui::FontWeight::NORMAL
-                                                            })
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child(title),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_size(fs(10.0))
-                                                            .text_color(c(TEXT_MUTED))
-                                                            .child(subtitle),
-                                                    ),
-                                            ),
-                                    )
-                                    .when(is_active, |d| {
-                                        d.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px_1p5()
-                                                .py(px(1.0))
-                                                .rounded_sm()
-                                                .bg(c(ACCENT_BLUE_BG))
-                                                .text_size(fs(9.5))
-                                                .text_color(c(ACCENT_BLUE))
-                                                .child("当前"),
-                                        )
-                                    })
-                            })
-                            .collect();
-
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(menu_section_header(group_label, None))
-                            .children(rows)
-                    };
-
-                let pop_new = pop.clone();
-                let view_new = weak_view.clone();
-                let path_new = path.clone();
-                let empty = matching.is_empty() && others.is_empty();
-
-                menu_panel()
-                    .w(px(308.0))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        icon(IconName::FileCode, 12.0).text_color(c(ACCENT_BLUE)),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(fs(11.0))
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(header_badge.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(fs(10.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("选择目标会话"),
-                            ),
-                    )
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
-                    .child(
-                        div()
-                            .id("code-quote-session-list")
-                            .max_h(px(280.0))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(!matching.is_empty(), |d| {
-                                d.child(render_group("当前代码工作区会话", &matching))
-                            })
-                            .when(!others.is_empty(), |d| {
-                                d.child(render_group(
-                                    if matching.is_empty() {
-                                        "全部会话"
-                                    } else {
-                                        "其他工作区会话"
-                                    },
-                                    &others,
-                                ))
-                            })
-                            .when(empty, |d| {
-                                d.child(
-                                    div()
-                                        .px_2p5()
-                                        .py_3()
-                                        .text_xs()
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("暂无可选会话，请点击下方新建"),
-                                )
-                            }),
-                    )
-                    .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
-                    .child(
-                        div()
-                            .id("code-quote-new-session")
-                            .w_full()
-                            .px_2p5()
-                            .py_1p5()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(c(ACCENT_BLUE))
-                            .on_click(move |_, window, cx| {
-                                pop_new.update(cx, |st, cx| {
-                                    st.dismiss(window, cx);
-                                });
-                                let _ = view_new.update(cx, |view, cx| {
-                                    view.quote_file_to_new_session(path_new.clone(), cx);
-                                });
-                            })
-                            .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE)))
-                            .child("新建会话并引用"),
-                    )
+            .map(|sess| crate::views::agent_stage::QuoteSessionItem {
+                id: sess.id.clone(),
+                title: sess.title.clone(),
+                project_name: sess.project_name.clone(),
+                agent_name: sess.agent_name,
+                status: sess.status,
+                matches_workspace: sess.matches_workspace,
+                is_active: sess.is_active,
             })
+            .collect();
+        let header_badge = snippet_label.unwrap_or_else(|| file_name_of(&path));
+        let view_select = weak_view.clone();
+        let path_select = path.clone();
+        let view_new = weak_view;
+        let path_new = path;
+
+        crate::views::agent_stage::render_quote_to_session_popover(
+            crate::views::agent_stage::QuoteSessionPopoverSpec {
+                popover_id,
+                trigger_id,
+                list_id: "code-quote-session-list".into(),
+                item_id_prefix: "code-quote-pick-sess-",
+                new_session_id: "code-quote-new-session".into(),
+                tooltip: "选择目标会话并引用当前代码片段 (Ctrl+L)",
+                badge_icon: IconName::FileCode,
+                header_badge,
+                matching_group_label: "当前代码工作区会话",
+                compact_breadcrumb,
+            },
+            move |_| items.clone(),
+            move |sid, _, cx| {
+                let _ = view_select.update(cx, |view, cx| {
+                    view.quote_file_to_session(path_select.clone(), sid, cx);
+                });
+            },
+            move |_, cx| {
+                let _ = view_new.update(cx, |view, cx| {
+                    view.quote_file_to_new_session(path_new.clone(), cx);
+                });
+            },
+        )
     }
 }

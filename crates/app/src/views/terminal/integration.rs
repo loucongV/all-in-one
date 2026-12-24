@@ -45,9 +45,11 @@ impl AioApp {
             }
         } else if domain == DomainTab::Terminal {
             let ai_open = self.terminal_ai_open;
+            let active_sid = self.selected_session_id.clone();
             self.terminal.update(cx, |view, cx| {
                 view.dock_launch = None;
                 view.set_ai_split_open(ai_open, cx);
+                view.set_active_session_id(active_sid);
                 view.refresh_hosts();
                 if !view.workspace.tabs.is_empty() {
                     view.focus_grid(window, cx);
@@ -171,6 +173,24 @@ impl AioApp {
             TerminalEvent::QuoteSelectionToAi(payload) => {
                 self.quote_terminal_selection_to_ai(payload.as_deref().cloned(), window, cx);
             }
+            TerminalEvent::QuoteSelectionToSession {
+                payload,
+                session_id,
+            } => {
+                self.quote_terminal_selection_to_session(
+                    payload.as_deref().cloned(),
+                    session_id.clone(),
+                    window,
+                    cx,
+                );
+            }
+            TerminalEvent::QuoteSelectionToNewSession(payload) => {
+                self.quote_terminal_selection_to_new_session(
+                    payload.as_deref().cloned(),
+                    window,
+                    cx,
+                );
+            }
         }
         cx.notify();
     }
@@ -214,6 +234,35 @@ impl AioApp {
         }
     }
 
+    fn apply_terminal_quote_payload(
+        &mut self,
+        payload: &TerminalSelectionPayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(host) = payload.ssh_host.clone() {
+            let ctx_ref = crate::views::agent_stage::PendingContextRef::Host(host);
+            if !self
+                .pending_context_refs
+                .iter()
+                .any(|existing| existing.same_target(&ctx_ref))
+            {
+                self.pending_context_refs.push(ctx_ref);
+            }
+        }
+        let formatted = format_terminal_selection_prompt(payload);
+        let existing = self.composer.read(cx).value().to_string();
+        let merged = if existing.trim().is_empty() {
+            format!("{formatted}\n")
+        } else {
+            format!("{}\n\n{formatted}\n", existing.trim_end())
+        };
+        self.composer.update(cx, |st, cx| {
+            st.set_value(merged, window, cx);
+            st.focus(window, cx);
+        });
+    }
+
     pub fn quote_terminal_selection_to_ai(
         &mut self,
         payload: Option<TerminalSelectionPayload>,
@@ -234,34 +283,59 @@ impl AioApp {
             return;
         };
 
-        if let Some(host) = payload.ssh_host.clone() {
-            let ctx_ref = crate::views::agent_stage::PendingContextRef::Host(host);
-            if !self
-                .pending_context_refs
-                .iter()
-                .any(|existing| existing.same_target(&ctx_ref))
-            {
-                self.pending_context_refs.push(ctx_ref);
-            }
-        }
-
-        let formatted = format_terminal_selection_prompt(&payload);
-        let existing = self.composer.read(cx).value().to_string();
-        let merged = if existing.trim().is_empty() {
-            format!("{formatted}\n")
-        } else {
-            format!("{}\n\n{formatted}\n", existing.trim_end())
-        };
-        self.composer.update(cx, |st, cx| {
-            st.set_value(merged, window, cx);
-            st.focus(window, cx);
-        });
+        self.apply_terminal_quote_payload(&payload, window, cx);
         if self.current_snapshot().is_some() {
             self.scroll_timeline_to_bottom(cx);
             self.show_toast("已引用终端输出到 AI 输入框", cx);
         } else {
             self.show_toast("已引用终端输出，请先选择或新建会话后发送", cx);
         }
+        cx.notify();
+    }
+
+    pub fn quote_terminal_selection_to_session(
+        &mut self,
+        payload: Option<TerminalSelectionPayload>,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session_title = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| s.record.title)
+            .unwrap_or_else(|| "目标会话".to_string());
+        self.select_session(session_id, cx);
+        self.terminal_ai_open = true;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(true, cx);
+        });
+        if let Some(payload) = payload {
+            self.apply_terminal_quote_payload(&payload, window, cx);
+            self.scroll_timeline_to_bottom(cx);
+            self.show_toast(format!("已引用终端输出到「{session_title}」"), cx);
+        } else {
+            self.scroll_timeline_to_bottom(cx);
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn quote_terminal_selection_to_new_session(
+        &mut self,
+        payload: Option<TerminalSelectionPayload>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_ai_open = true;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(true, cx);
+        });
+        if let Some(payload) = payload {
+            self.apply_terminal_quote_payload(&payload, window, cx);
+        }
+        self.open_new_session_modal_for_terminal_split(window, cx);
+        self.show_toast("已暂存终端引用，新建会话后自动带入", cx);
         cx.notify();
     }
 
