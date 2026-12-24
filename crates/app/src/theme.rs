@@ -470,11 +470,12 @@ pub fn apply_button_colors(theme: &mut Theme) {
         theme.button_primary_foreground = c(TEXT_ON_PRIMARY);
     }
 
-    theme.secondary = c(BG_CARD);
+    let secondary_bg = if light { c(BG_CHROME) } else { c(BG_CARD) };
+    theme.secondary = secondary_bg;
     theme.secondary_hover = c(BG_HOVER);
     theme.secondary_active = c(BG_ACTIVE);
     theme.secondary_foreground = c(TEXT_SECONDARY);
-    theme.button_secondary = c(BG_CARD);
+    theme.button_secondary = secondary_bg;
     theme.button_secondary_hover = c(BG_HOVER);
     theme.button_secondary_active = c(BG_ACTIVE);
     theme.button_secondary_foreground = c(TEXT_PRIMARY);
@@ -500,7 +501,7 @@ pub fn apply_input_theme(theme: &mut Theme) {
     theme.radius = px(RADIUS_MD);
     theme.colors.background = c(BG_CANVAS);
     theme.colors.foreground = c(TEXT_PRIMARY);
-    theme.colors.secondary = c(BG_CARD);
+    theme.colors.secondary = if light { c(BG_CHROME) } else { c(BG_CARD) };
     theme.colors.secondary_foreground = c(TEXT_SECONDARY);
     theme.colors.muted = c(BG_ACTIVE);
     theme.colors.muted_foreground = c(TEXT_MUTED);

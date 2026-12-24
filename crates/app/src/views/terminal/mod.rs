@@ -777,10 +777,10 @@ impl TerminalView {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .rounded(px(10.0))
-                            .bg(c(BG_CARD))
+                            .w(px(40.0))
+                            .h(px(40.0))
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_PANEL))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
@@ -790,14 +790,14 @@ impl TerminalView {
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(18.0))
+                            .text_size(crate::theme::text_title())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child("终端工作区"),
                     )
                     .child(
                         div()
-                            .text_size(crate::theme::fs(12.5))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
                             .child("本地终端与 SSH 远程会话统一管理"),
                     ),
@@ -811,7 +811,12 @@ impl TerminalView {
                     .justify_center()
                     .gap_2p5()
                     .children(local_choices.into_iter().enumerate().map(|(idx, (label, shell))| {
-                        let btn = action_button(SharedString::from(format!("new-terminal-{idx}")))
+                        action_button(SharedString::from(format!("new-terminal-{idx}")))
+                            .secondary()
+                            .h(px(34.0))
+                            .px_3p5()
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .icon(IconName::Terminal)
                             .label(if idx == 0 && shell.is_none() {
                                 "新建本地终端".to_string()
@@ -820,16 +825,15 @@ impl TerminalView {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.new_tab(shell.clone(), window, cx);
-                            }));
-                        if idx == 0 {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
+                            }))
                     }))
                     .child(
                         action_button("connect-ssh-host")
                             .secondary()
+                            .h(px(34.0))
+                            .px_3p5()
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
                             .icon(IconName::Server)
                             .label("连接 SSH 主机")
                             .on_click(cx.listener(|this, _, window, cx| {
