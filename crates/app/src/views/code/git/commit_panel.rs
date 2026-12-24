@@ -179,7 +179,7 @@ impl CodeWorkbenchView {
                                                     .child(crate::ui::menu_label(
                                                         IconName::Archive,
                                                         TEXT_SECONDARY,
-                                                        "暂存当前更改 (Stash)",
+                                                        "暂存当前更改",
                                                     )),
                                                 )
                                                 .child(crate::ui::menu_divider())
@@ -198,11 +198,11 @@ impl CodeWorkbenchView {
                                                             cx.notify();
                                                         });
                                                     })
-                                                    .child(
-                                                        div()
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child("按仓库分组"),
-                                                    )
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::FolderGit2,
+                                                        TEXT_SECONDARY,
+                                                        "按仓库分组",
+                                                    ))
                                                     .when(grp, |el| {
                                                         el.child(
                                                             icon(IconName::Check, 14.0)
@@ -225,11 +225,11 @@ impl CodeWorkbenchView {
                                                             cx.notify();
                                                         });
                                                     })
-                                                    .child(
-                                                        div()
-                                                            .text_color(c(TEXT_PRIMARY))
-                                                            .child("显示未跟踪文件"),
-                                                    )
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::Eye,
+                                                        TEXT_SECONDARY,
+                                                        "显示未跟踪文件",
+                                                    ))
                                                     .when(show_unv, |el| {
                                                         el.child(
                                                             icon(IconName::Check, 14.0)
