@@ -1,19 +1,25 @@
 use aio_db::{ConnectionType, DbPreset, RedisDeployMode, SqlRisk};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 
-use super::{field_label, toggle_chip};
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_HOVER,
-    BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, matched_dropdown_menu, tip, width_probe,
+    ACCENT_BLUE, ACCENT_GREEN_BG, ACCENT_GREEN_BORDER, ACCENT_GREEN_TEXT, ACCENT_RED,
+    ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_HOVER, BG_INPUT, BG_PANEL,
+    BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, ModalSize, RADIUS_LG, RADIUS_MD, RADIUS_SM,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, is_light_theme,
+    matched_dropdown_menu, text_caption, text_subtitle, text_ui, tip, width_probe,
+};
+use crate::ui::{
+    form_field, form_helper, form_section_divider, icon_action_trigger, segmented_item,
+    segmented_track, select_trigger_button,
 };
 use crate::views::modals::{form_input, form_input_frame, modal_backdrop, modal_shadow};
 use crate::views::sql::{ConnectionFormState, SqlOverlay, SqlWorkbenchView};
@@ -88,161 +94,175 @@ impl SqlWorkbenchView {
         };
         let is_file = form.preset.is_file_based();
         let is_redis = form.preset.is_redis();
+        let locked_redis_edit = form.editing_id.is_some() && form.editing_is_redis;
 
         div()
-            .w(px(ModalSize::Lg.width_px()))
-            .max_h(px(640.0))
+            .w(px(ModalSize::Md.width_px()))
+            .max_w_full()
+            .max_h(px(680.0))
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_LG))
             .shadow(modal_shadow())
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Clean Header
+            // Header
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_4()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(icon(IconName::Database, 15.0).text_color(c(ACCENT_BLUE)))
+                            .gap_2p5()
+                            .child(icon(IconName::Database, 16.0).text_color(c(ACCENT_BLUE)))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(text_subtitle())
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(title),
                             ),
                     )
                     .child(
-                        div()
-                            .id("sql-conn-close")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                        icon_action_trigger("sql-conn-close", false)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.overlay = None;
                                 cx.notify();
                             }))
-                            .child(icon(IconName::X, 13.0).text_color(c(TEXT_MUTED))),
+                            .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
                     ),
             )
-            // Body (scrollable)
+            // Body (disciplined 50% / 50% Swiss grid)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .id("sql-conn-body")
                     .overflow_y_scroll()
-                    .p_4()
+                    .p_5()
                     .flex()
                     .flex_col()
-                    .gap_3p5()
-                    .when(true, |d| {
-                        d
-                            // Row 1: Engine dropdown + Connection name
+                    .gap_4()
+                    // Section 1: Engine + Display Name (exact 50% / 50% axis)
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
                             .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .w(px(260.0))
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(field_label("数据库引擎"))
-                                            .child(self.render_engine_dropdown(&form, cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(field_label("连接名称"))
-                                            .child(form_input(&self.f_name, false)),
-                                    ),
+                                form_field(
+                                    "数据库引擎",
+                                    locked_redis_edit.then_some("已锁定"),
+                                    self.render_engine_dropdown(&form, cx),
+                                )
+                                .flex_1(),
                             )
-                            // Row 2: IDEA-style Connection Type segmented control (+ Redis deploy mode)
+                            .child(
+                                form_field(
+                                    "连接名称",
+                                    None,
+                                    form_input(&self.f_name, false),
+                                )
+                                .flex_1(),
+                            ),
+                    )
+                    .child(form_section_divider())
+                    // Section 2: Connection Parameters & Credentials
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            // Connection type (+ Redis deploy mode & TLS)
                             .when(!is_file, |d| {
                                 d.child(
                                     div()
                                         .flex()
-                                        .items_center()
-                                        .justify_between()
+                                        .items_start()
                                         .gap_3()
                                         .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2p5()
-                                                .child(field_label("连接类型:"))
-                                                .child(
+                                            form_field(
+                                                "连接方式",
+                                                None,
+                                                segmented_track().w_full().children(
+                                                    [
+                                                        (ConnectionType::Default, "标准连接"),
+                                                        (ConnectionType::UnixSocket, "Unix Socket"),
+                                                        (ConnectionType::UrlOnly, "连接 URL"),
+                                                    ]
+                                                    .into_iter()
+                                                    .map(|(ct, label)| {
+                                                        let active = form.connection_type == ct;
+                                                        segmented_item(
+                                                            SharedString::from(format!(
+                                                                "sql-ct-{ct:?}"
+                                                            )),
+                                                            active,
+                                                        )
+                                                        .flex_1()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(
+                                                                    SqlOverlay::ConnectionForm(f),
+                                                                ) = &mut this.overlay
+                                                                {
+                                                                    f.connection_type = ct;
+                                                                    f.test_feedback = None;
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(label)
+                                                    }),
+                                                ),
+                                            )
+                                            .when(is_redis, |f| f.flex_1())
+                                            .when(!is_redis, |f| f.w(px(294.0))),
+                                        )
+                                        .when(is_redis, |d| {
+                                            d.child(
+                                                form_field(
+                                                    "部署与传输",
+                                                    None,
                                                     div()
+                                                        .h(px(30.0))
                                                         .flex()
                                                         .items_center()
-                                                        .rounded_md()
-                                                        .bg(c(BG_INPUT))
-                                                        .border_1()
-                                                        .border_color(c(BORDER_SUBTLE))
-                                                        .overflow_hidden()
-                                                        .children(
-                                                            [
-                                                                (ConnectionType::Default, "default"),
-                                                                (
-                                                                    ConnectionType::UnixSocket,
-                                                                    "Unix Socket",
-                                                                ),
-                                                                (ConnectionType::UrlOnly, "URL only"),
-                                                            ]
-                                                            .into_iter()
-                                                            .map(|(ct, label)| {
-                                                                let active =
-                                                                    form.connection_type == ct;
-                                                                div()
-                                                                    .id(SharedString::from(format!(
-                                                                        "sql-ct-{ct:?}"
-                                                                    )))
-                                                                    .h(px(28.0))
-                                                                    .px_3()
-                                                                    .cursor_pointer()
-                                                                    .bg(if active {
-                                                                        c(BG_ACTIVE)
-                                                                    } else {
-                                                                        c(BG_INPUT)
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(if active {
-                                                                        c(BORDER_STRONG)
-                                                                    } else {
-                                                                        c(BG_INPUT)
-                                                                    })
-                                                                    .rounded_md()
-                                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .text_xs()
-                                                                    .text_color(if active {
-                                                                        c(TEXT_PRIMARY)
-                                                                    } else {
-                                                                        c(TEXT_SECONDARY)
-                                                                    })
+                                                        .gap_3()
+                                                        .child(
+                                                            segmented_track().children(
+                                                                [
+                                                                    (
+                                                                        RedisDeployMode::Standalone,
+                                                                        "单机",
+                                                                    ),
+                                                                    (
+                                                                        RedisDeployMode::Cluster,
+                                                                        "集群",
+                                                                    ),
+                                                                ]
+                                                                .into_iter()
+                                                                .map(|(mode, label)| {
+                                                                    let active =
+                                                                        form.redis_mode == mode;
+                                                                    segmented_item(
+                                                                        SharedString::from(
+                                                                            format!(
+                                                                                "redis-mode-{mode:?}"
+                                                                            ),
+                                                                        ),
+                                                                        active,
+                                                                    )
                                                                     .on_click(cx.listener(
                                                                         move |this, _, _, cx| {
                                                                             if let Some(
@@ -251,101 +271,40 @@ impl SqlWorkbenchView {
                                                                                 ),
                                                                             ) = &mut this.overlay
                                                                             {
-                                                                                f.connection_type = ct;
-                                                                                f.test_feedback = None;
+                                                                                f.redis_mode =
+                                                                                    mode;
                                                                                 cx.notify();
                                                                             }
                                                                         },
                                                                     ))
                                                                     .child(label)
-                                                            }),
-                                                        ),
-                                                ),
-                                        )
-                                        .when(is_redis, |d| {
-                                            d.child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .rounded_md()
-                                                            .bg(c(BG_INPUT))
-                                                            .border_1()
-                                                            .border_color(c(BORDER_SUBTLE))
-                                                            .children(
-                                                                [
-                                                                    (
-                                                                        RedisDeployMode::Standalone,
-                                                                        "单机",
-                                                                    ),
-                                                                    (
-                                                                        RedisDeployMode::Cluster,
-                                                                        "Cluster",
-                                                                    ),
-                                                                ]
-                                                                .into_iter()
-                                                                .map(|(mode, label)| {
-                                                                    let active =
-                                                                        form.redis_mode == mode;
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "redis-mode-{mode:?}"
-                                                                            ),
-                                                                        ))
-                                                                        .h(px(28.0))
-                                                                        .px_2p5()
-                                                                        .rounded_md()
-                                                                        .cursor_pointer()
-                                                                        .bg(if active {
-                                                                            c(BG_ACTIVE)
-                                                                        } else {
-                                                                            c(BG_INPUT)
-                                                                        })
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .text_xs()
-                                                                        .text_color(if active {
-                                                                            c(TEXT_PRIMARY)
-                                                                        } else {
-                                                                            c(TEXT_SECONDARY)
-                                                                        })
-                                                                        .on_click(cx.listener(
-                                                                            move |this, _, _, cx| {
-                                                                                if let Some(
-                                                                                    SqlOverlay::ConnectionForm(
-                                                                                        f,
-                                                                                    ),
-                                                                                ) = &mut this.overlay
-                                                                                {
-                                                                                    f.redis_mode =
-                                                                                        mode;
-                                                                                    cx.notify();
-                                                                                }
-                                                                            },
-                                                                        ))
-                                                                        .child(label)
                                                                 }),
                                                             ),
-                                                    )
-                                                    .child(toggle_chip(
-                                                        "redis-toggle-tls",
-                                                        "TLS",
-                                                        form.redis_tls,
-                                                        cx.listener(|this, _, _, cx| {
-                                                            if let Some(
-                                                                SqlOverlay::ConnectionForm(f),
-                                                            ) = &mut this.overlay
-                                                            {
-                                                                f.redis_tls = !f.redis_tls;
-                                                                cx.notify();
-                                                            }
-                                                        }),
-                                                    )),
+                                                        )
+                                                        .child(
+                                                            Checkbox::new("redis-toggle-tls")
+                                                                .small()
+                                                                .label("TLS")
+                                                                .checked(form.redis_tls)
+                                                                .on_change(cx.listener(
+                                                                    |this,
+                                                                     checked: &bool,
+                                                                     _,
+                                                                     cx| {
+                                                                        if let Some(
+                                                                            SqlOverlay::ConnectionForm(
+                                                                                f,
+                                                                            ),
+                                                                        ) = &mut this.overlay
+                                                                        {
+                                                                            f.redis_tls = *checked;
+                                                                            cx.notify();
+                                                                        }
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                                .flex_1(),
                                             )
                                         }),
                                 )
@@ -356,171 +315,195 @@ impl SqlWorkbenchView {
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
-                                        .child(field_label("SQLite 文件路径（不存在将自动创建）"))
-                                        .child(form_input(&self.f_file, false)),
+                                        .gap_1p5()
+                                        .child(form_field(
+                                            "SQLite 文件路径",
+                                            None,
+                                            form_input(&self.f_file, false),
+                                        ))
+                                        .child(form_helper("目标文件不存在时将在连接后自动创建")),
                                 )
                             })
                             // Network fields driven by ConnectionType
-                            .when(!is_file && form.connection_type == ConnectionType::UrlOnly, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(field_label("连接 URL"))
-                                        .child(form_input(&self.f_url, false)),
-                                )
-                            })
+                            .when(
+                                !is_file && form.connection_type == ConnectionType::UrlOnly,
+                                |d| {
+                                    d.child(form_field(
+                                        "连接 URL",
+                                        None,
+                                        form_input(&self.f_url, false),
+                                    ))
+                                },
+                            )
                             .when(
                                 !is_file && form.connection_type == ConnectionType::UnixSocket,
                                 |d| {
                                     d.child(
                                         div()
                                             .flex()
-                                            .gap_2p5()
+                                            .items_start()
+                                            .gap_3()
                                             .child(
-                                                div()
-                                                    .flex_1()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(field_label("Unix Socket 路径"))
-                                                    .child(form_input(&self.f_socket, false)),
+                                                form_field(
+                                                    "Unix Socket 路径",
+                                                    None,
+                                                    form_input(&self.f_socket, false),
+                                                )
+                                                .flex_1(),
                                             )
                                             .child(
-                                                div()
-                                                    .w(px(160.0))
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap_1()
-                                                    .child(field_label(if is_redis {
-                                                        "DB 索引 (0-15)"
-                                                    } else {
-                                                        "默认数据库"
-                                                    }))
-                                                    .child(form_input(&self.f_database, false)),
+                                                form_field(
+                                                    if is_redis { "DB 索引" } else { "默认数据库" },
+                                                    is_redis.then_some("0–15"),
+                                                    form_input(&self.f_database, false),
+                                                )
+                                                .w(px(186.0))
+                                                .flex_shrink_0(),
                                             ),
                                     )
                                 },
                             )
-                            .when(!is_file && form.connection_type == ConnectionType::Default, |d| {
-                                d.when(is_redis && form.redis_mode == RedisDeployMode::Cluster, |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(field_label("Cluster 种子节点（逗号分隔 host:port）"))
-                                            .child(form_input(&self.f_cluster_nodes, false)),
+                            .when(
+                                !is_file && form.connection_type == ConnectionType::Default,
+                                |d| {
+                                    d.when(
+                                        is_redis && form.redis_mode == RedisDeployMode::Cluster,
+                                        |d| {
+                                            d.child(form_field(
+                                                "集群种子节点",
+                                                Some("逗号分隔 host:port"),
+                                                form_input(&self.f_cluster_nodes, false),
+                                            ))
+                                        },
                                     )
-                                })
-                                .when(
-                                    !(is_redis && form.redis_mode == RedisDeployMode::Cluster),
-                                    |d| {
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .gap_2p5()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .child(field_label("主机地址"))
-                                                        .child(form_input(&self.f_host, false)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(120.0))
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .child(field_label("端口"))
-                                                        .child(form_input(&self.f_port, false)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(160.0))
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap_1()
-                                                        .child(field_label(if is_redis {
-                                                            "DB 索引 (0-15)"
-                                                        } else {
-                                                            "默认数据库"
-                                                        }))
-                                                        .child(form_input(&self.f_database, false)),
-                                                ),
-                                        )
-                                    },
-                                )
-                            })
-                            // Credentials row (User + Password with saved-password clear button)
+                                    .when(
+                                        !(is_redis && form.redis_mode == RedisDeployMode::Cluster),
+                                        |d| {
+                                            // Exact 50% / 50% spine: Host (50%) | Port (96px) + Default DB (flex_1)
+                                            d.child(
+                                                div()
+                                                    .flex()
+                                                    .items_start()
+                                                    .gap_3()
+                                                    .child(
+                                                        form_field(
+                                                            "主机地址",
+                                                            None,
+                                                            form_input(&self.f_host, false),
+                                                        )
+                                                        .flex_1(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .items_start()
+                                                            .gap_3()
+                                                            .child(
+                                                                form_field(
+                                                                    "端口",
+                                                                    None,
+                                                                    form_input(&self.f_port, false),
+                                                                )
+                                                                .w(px(96.0))
+                                                                .flex_shrink_0(),
+                                                            )
+                                                            .child(
+                                                                form_field(
+                                                                    if is_redis {
+                                                                        "DB 索引"
+                                                                    } else {
+                                                                        "默认数据库"
+                                                                    },
+                                                                    is_redis.then_some("0–15"),
+                                                                    form_input(
+                                                                        &self.f_database,
+                                                                        false,
+                                                                    ),
+                                                                )
+                                                                .flex_1(),
+                                                            ),
+                                                    ),
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                            // Credentials row (50% / 50% axis aligned with Engine / Host)
                             .when(!is_file, |d| {
                                 d.child(
                                     div()
                                         .flex()
-                                        .gap_2p5()
+                                        .items_start()
+                                        .gap_3()
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(field_label(if is_redis {
-                                                    "用户名（ACL 可选）"
-                                                } else {
-                                                    "用户名"
-                                                }))
-                                                .child(form_input(&self.f_user, false)),
+                                            form_field(
+                                                "用户名",
+                                                is_redis.then_some("ACL 可选"),
+                                                form_input(&self.f_user, false),
+                                            )
+                                            .flex_1(),
                                         )
                                         .child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                .child(field_label("密码"))
-                                                .child(self.render_password_field(&form, cx)),
+                                            form_field(
+                                                "密码",
+                                                None,
+                                                self.render_password_field(&form, cx),
+                                            )
+                                            .flex_1(),
                                         ),
                                 )
-                            })
-                            // SSH-style Tags field
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(field_label("标签（添加「生产」或「prod」自动开启写保护确认）"))
-                                    .child(self.render_tag_editor(&form, cx)),
-                            )
-                    })
+                            }),
+                    )
+                    .child(form_section_divider())
+                    // Section 3: Tags & Write-Protection Hint
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(form_field(
+                                "标签",
+                                Some("回车添加"),
+                                self.render_tag_editor(&form, cx),
+                            ))
+                            .child(form_helper(
+                                "添加「生产」或「prod」标签将自动开启写操作二次确认",
+                            )),
+                    )
                     // Test feedback banner
                     .when_some(form.test_feedback.clone(), |d, fb| match fb {
                         Ok(msg) => d.child(
                             div()
                                 .px_3()
                                 .py_2()
-                                .rounded_md()
+                                .rounded(px(RADIUS_MD))
                                 .bg(c(ACCENT_GREEN_BG))
                                 .border_1()
-                                .border_color(c(ACCENT_GREEN))
-                                .text_xs()
-                                .text_color(c(ACCENT_GREEN))
+                                .border_color(c(ACCENT_GREEN_BORDER))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(text_caption())
+                                .text_color(c(ACCENT_GREEN_TEXT))
+                                .child(icon(IconName::Check, 14.0).flex_shrink_0())
                                 .child(msg),
                         ),
                         Err(err) => d.child(
                             div()
                                 .px_3()
                                 .py_2()
-                                .rounded_md()
+                                .rounded(px(RADIUS_MD))
                                 .bg(c(ACCENT_RED_BG))
                                 .border_1()
-                                .border_color(c(ACCENT_RED))
-                                .text_xs()
-                                .text_color(c(ACCENT_RED))
+                                .border_color(c(ACCENT_RED_BORDER))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(text_caption())
+                                .text_color(c(ACCENT_RED_TEXT))
+                                .child(icon(IconName::TriangleAlert, 14.0).flex_shrink_0())
                                 .child(err),
                         ),
                     }),
@@ -528,8 +511,8 @@ impl SqlWorkbenchView {
             // Footer
             .child(
                 div()
-                    .px_4()
-                    .py_3()
+                    .px_5()
+                    .py_3p5()
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -538,9 +521,9 @@ impl SqlWorkbenchView {
                     .child(
                         action_button("sql-conn-test")
                             .secondary()
-                            .icon(IconName::Play)
+                            .icon(IconName::Activity)
                             .label(if form.testing {
-                                "测试中..."
+                                "测试中…"
                             } else {
                                 "测试连接"
                             })
@@ -555,7 +538,6 @@ impl SqlWorkbenchView {
                             .gap_2()
                             .child(
                                 action_button("sql-conn-cancel")
-                                    .secondary()
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.overlay = None;
@@ -584,52 +566,43 @@ impl SqlWorkbenchView {
         let editing_is_redis = form.editing_is_redis;
         let view = cx.entity().downgrade();
 
-        let trigger = Button::new("sql-engine-dropdown")
-            .ghost()
-            .w_full()
-            .h(px(34.0))
-            .px_2p5()
-            .bg(c(BG_INPUT))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .rounded(px(6.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(selected.label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(crate::theme::fs(11.0))
-                                    .text_color(c(TEXT_MUTED))
-                                    .truncate()
-                                    .child(selected.short_tag()),
-                            ),
-                    )
-                    .child(icon(IconName::ChevronDown, 13.0).text_color(c(TEXT_MUTED))),
-            );
-
         if locked_edit && editing_is_redis {
             // Keep Redis editing locked to Redis so SQL/Redis storage stays clean.
-            return trigger.into_any_element();
+            return div()
+                .w_full()
+                .h(px(34.0))
+                .px_3()
+                .rounded(px(RADIUS_MD))
+                .bg(c(BG_INPUT))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .text_size(text_ui())
+                .text_color(c(TEXT_SECONDARY))
+                .child(selected.label())
+                .into_any_element();
         }
 
-        matched_dropdown_menu(trigger, true, 260.0, move |mut menu, _, _| {
+        let trigger = select_trigger_button("sql-engine-dropdown").child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text_ui())
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(selected.label()),
+                )
+                .child(icon(IconName::ChevronDown, 14.0).text_color(c(TEXT_MUTED))),
+        );
+
+        matched_dropdown_menu(trigger, true, 294.0, move |mut menu, _, _| {
             for preset in DbPreset::ALL {
                 if locked_edit && preset.is_redis() != editing_is_redis {
                     continue;
@@ -641,13 +614,12 @@ impl SqlWorkbenchView {
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .w(px(76.0))
+                                    .w(px(86.0))
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_size(text_ui())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(preset.label()),
                             )
@@ -655,7 +627,7 @@ impl SqlWorkbenchView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(crate::theme::fs(11.0))
+                                    .text_size(text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(preset.description()),
@@ -689,19 +661,26 @@ impl SqlWorkbenchView {
         };
         form_input_frame(false)
             .h(px(34.0))
-            .pr_1()
+            .pr_1p5()
+            .gap_1()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.f_password).small().appearance(false)),
+                    .child(
+                        Input::new(&self.f_password)
+                            .h(px(32.0))
+                            .px_0()
+                            .text_size(text_ui())
+                            .appearance(false),
+                    ),
             )
             .child(
                 div()
                     .id("sql-forget-password")
                     .w(px(22.0))
                     .h(px(22.0))
-                    .rounded_sm()
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(BG_HOVER)))
                     .tooltip(tip(hint))
@@ -739,6 +718,7 @@ impl SqlWorkbenchView {
             .collect();
         let view = cx.entity().downgrade();
         let input = self.f_tag_input.clone();
+        let light = is_light_theme();
 
         let chips = div()
             .flex_1()
@@ -746,23 +726,25 @@ impl SqlWorkbenchView {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .children(form.tags.iter().enumerate().map(|(i, tag)| {
                 let tag = tag.clone();
                 Button::new(("remove-db-tag", i))
                     .xsmall()
                     .ghost()
+                    .rounded(px(RADIUS_SM))
                     .bg(c(BG_ACTIVE))
+                    .when(light, |b| b.border_1().border_color(c(BORDER_SUBTLE)))
                     .tooltip(format!("移除标签「{tag}」"))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_xs()
+                            .text_size(text_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .child(div().max_w(px(160.0)).truncate().child(tag.clone()))
-                            .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                            .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(SqlOverlay::ConnectionForm(f)) = &mut this.overlay {
@@ -775,7 +757,13 @@ impl SqlWorkbenchView {
                 div()
                     .min_w(px(120.0))
                     .flex_1()
-                    .child(Input::new(&self.f_tag_input).small().appearance(false)),
+                    .child(
+                        Input::new(&self.f_tag_input)
+                            .h(px(26.0))
+                            .px_0()
+                            .text_size(text_ui())
+                            .appearance(false),
+                    ),
             );
 
         let measured = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
@@ -847,7 +835,7 @@ impl SqlWorkbenchView {
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(ACCENT_RED))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_LG))
             .shadow(modal_shadow())
             .p_4()
             .flex()
@@ -936,7 +924,7 @@ impl SqlWorkbenchView {
             .bg(c(BG_PANEL))
             .border_1()
             .border_color(c(BORDER_STRONG))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_LG))
             .shadow(modal_shadow())
             .p_4()
             .flex()

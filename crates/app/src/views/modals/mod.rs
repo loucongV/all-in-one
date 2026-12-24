@@ -148,7 +148,7 @@ pub(in crate::views) fn form_input_frame(has_error: bool) -> gpui::Div {
     div()
         .w_full()
         .px_3()
-        .rounded(px(6.0))
+        .rounded(px(crate::theme::RADIUS_MD))
         .bg(c(crate::theme::BG_INPUT))
         .border_1()
         .border_color(if has_error {
@@ -178,7 +178,7 @@ pub(in crate::views) fn form_input(state: &Entity<InputState>, has_error: bool) 
                     Input::new(state)
                         .h(px(32.0))
                         .px_0()
-                        .text_size(crate::theme::fs(13.0))
+                        .text_size(crate::theme::text_ui())
                         .appearance(false),
                 ),
         )

@@ -19,7 +19,7 @@ use gpui_component::table::DataTable;
 
 use super::{SqlTab, SqlTabKind, SqlWorkbenchView};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG,
     ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
     BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, STATUSBAR_HEIGHT, SUBBAR_HEIGHT,
     SYN_KEYWORD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
@@ -1110,47 +1110,6 @@ pub(super) fn compact_bar_input(state: &gpui::Entity<InputState>) -> impl IntoEl
                 .min_w_0()
                 .child(Input::new(state).xsmall().appearance(false)),
         )
-}
-
-pub(super) fn field_label(text: &'static str) -> impl IntoElement {
-    div()
-        .text_size(crate::theme::fs(11.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(c(TEXT_SECONDARY))
-        .child(text)
-}
-
-pub(super) fn toggle_chip(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(24.0))
-        .px_2()
-        .rounded_sm()
-        .cursor_pointer()
-        .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-        .border_1()
-        .border_color(if active {
-            c(ACCENT_BLUE)
-        } else {
-            c(BORDER_SUBTLE)
-        })
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(crate::theme::fs(11.0))
-        .text_color(if active {
-            c(TEXT_PRIMARY)
-        } else {
-            c(TEXT_SECONDARY)
-        })
-        .on_click(on_click)
-        .child(if active { "✓" } else { "○" })
-        .child(label)
 }
 
 pub(super) fn bottom_tab_pill(

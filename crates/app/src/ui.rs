@@ -534,6 +534,60 @@ pub fn select_trigger_button(id: impl Into<ElementId>) -> Button {
         .border_color(c(BORDER_SUBTLE))
 }
 
+/// Consistent form field label row (`12px` normal weight for crisp 1x DPI CJK rendering),
+/// with an optional right-aligned muted hint (e.g. `"可选"`, `"0–15"`).
+pub fn form_field_label(label: impl Into<SharedString>, hint: Option<&'static str>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .text_size(text_caption())
+                .font_weight(FontWeight::NORMAL)
+                .text_color(c(TEXT_SECONDARY))
+                .child(label.into()),
+        )
+        .when_some(hint, |d, h| {
+            d.child(
+                div()
+                    .text_size(text_caption())
+                    .text_color(c(TEXT_MUTED))
+                    .child(h),
+            )
+        })
+}
+
+/// Vertical form field wrapper pairing [`form_field_label`] with a single control (`gap_1p5`).
+pub fn form_field(
+    label: impl Into<SharedString>,
+    hint: Option<&'static str>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(form_field_label(label, hint))
+        .child(control)
+}
+
+/// Quiet muted helper caption placed below a form control instead of cramming instructions
+/// into the field label.
+pub fn form_helper(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(text_caption())
+        .text_color(c(TEXT_MUTED))
+        .child(text.into())
+}
+
+/// Hairline separator dividing logical sections inside a form modal.
+pub fn form_section_divider() -> Div {
+    div().w_full().h_px().bg(c(BORDER_SUBTLE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
