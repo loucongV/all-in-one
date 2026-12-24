@@ -135,7 +135,7 @@ pub const SYN_VARIABLE: u32 = tok(62);
 pub const SYN_PUNCT: u32 = tok(63);
 
 // Project Tree Semantic Colors
-pub const TREE_BG: u32 = BG_PANEL;
+pub const TREE_BG: u32 = BG_CHROME;
 pub const TREE_INDENT_GUIDE: u32 = BORDER_SUBTLE;
 pub const TREE_ROW_HOVER_BG: u32 = BG_HOVER;
 pub const TREE_ROW_SELECTED_BG: u32 = tok(64);
