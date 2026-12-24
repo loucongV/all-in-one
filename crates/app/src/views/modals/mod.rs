@@ -357,13 +357,19 @@ impl ListSelection {
 }
 
 /// Shared full-bleed centered modal backdrop (Single Source of Truth for modal centering).
+/// Uses an airy translucent veil in Pure Light (instead of heavy gray smog) and deeper focus in Dark.
 pub(in crate::views) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
+    let scrim_alpha = if crate::theme::is_light_theme() {
+        0.22
+    } else {
+        0.48
+    };
     div()
         .id(id)
         .absolute()
         .inset_0()
         .occlude()
-        .bg(hsla(0.0, 0.0, 0.0, 0.56))
+        .bg(hsla(0.0, 0.0, 0.0, scrim_alpha))
         .flex()
         .items_center()
         .justify_center()

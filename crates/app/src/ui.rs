@@ -53,23 +53,43 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
 }
 
 /// Canonical elevated shadow for modal dialogs and command overlays.
+/// Uses a smooth two-layer optical falloff (ambient + contact) so GPUI's box-shadow shader
+/// fades naturally without leaving a visible rectangular halo ring on Light backdrops.
 pub fn modal_shadow() -> Vec<BoxShadow> {
     if is_light_theme() {
-        vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.14),
-            offset: point(px(0.0), px(14.0)),
-            blur_radius: px(36.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.08),
+                offset: point(px(0.0), px(8.0)),
+                blur_radius: px(20.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.04),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(4.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
     } else {
-        vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.62),
-            offset: point(px(0.0), px(12.0)),
-            blur_radius: px(32.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
+        vec![
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.42),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(24.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.24),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(6.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+        ]
     }
 }
 
