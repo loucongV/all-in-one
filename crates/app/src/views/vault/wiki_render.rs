@@ -45,6 +45,7 @@ impl VaultView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .pb_2()
             .bg(c(BG_CHROME))
             .flex()
             .overflow_hidden()

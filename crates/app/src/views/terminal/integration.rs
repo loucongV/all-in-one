@@ -373,12 +373,11 @@ impl TerminalView {
             .h(px(STATUSBAR_HEIGHT))
             .border_t_1()
             .border_color(c(BORDER_SUBTLE))
-            .bg(c(BG_CHROME))
             .px_3()
             .flex()
             .items_center()
             .gap_3()
-            .text_size(crate::theme::fs(11.))
+            .text_size(crate::theme::text_caption())
             .text_color(c(TEXT_SECONDARY))
             .child(
                 div()
@@ -416,7 +415,7 @@ impl TerminalView {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(icon(IconName::GitBranch, 13.))
+                        .child(icon(IconName::GitBranch, 14.))
                         .child(div().truncate().child(name.clone()))
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx)

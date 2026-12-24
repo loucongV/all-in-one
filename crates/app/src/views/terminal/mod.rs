@@ -971,7 +971,10 @@ impl Render for TerminalView {
                     this.files.resize = None;
                 }),
             )
-            .child(self.toolbar(window, cx))
+            .when(
+                self.dock_launch.is_some() || !self.workspace.tabs.is_empty(),
+                |d| d.child(self.toolbar(window, cx)),
+            )
             .when(self.searching, |d| d.child(self.search_bar(cx)));
         let side = panel.is_some() && self.settings.sftp_dock == SftpDock::Right;
         let mut content = div()
@@ -1018,7 +1021,10 @@ impl Render for TerminalView {
                         .child(message),
                 )
             })
-            .when(self.dock_launch.is_none(), |d| d.child(self.status_bar(cx)))
+            .when(
+                self.dock_launch.is_none() && self.workspace.tab().is_some(),
+                |d| d.child(self.status_bar(cx)),
+            )
             .when(self.dialog.is_some(), |d| d.child(self.render_dialog(cx)))
     }
 }

@@ -2801,8 +2801,16 @@ impl Render for AioApp {
                                                 .into_any_element()
                                             })
                                         }
-                                        DomainTab::Terminal => crate::ui::island_surface()
-                                            .child(self.terminal.clone())
+                                        DomainTab::Terminal => div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .pb_2()
+                                            .flex()
+                                            .child(
+                                                crate::ui::island_surface()
+                                                    .child(self.terminal.clone()),
+                                            )
                                             .into_any_element(),
                                         DomainTab::Ssh => self.hosts.update(cx, |view, cx| {
                                             view.render_library(sidebar, inspector, workspace_width, window, cx)

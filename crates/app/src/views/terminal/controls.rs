@@ -173,16 +173,22 @@ impl TerminalView {
                         ))
                     })
             }));
+        // Leave background transparent inside `island_surface()` so GPUI's rectangular
+        // `overflow_hidden` never leaks square gray corners over the island's rounded top edge.
+        let bar_height = if self.dock_launch.is_some() {
+            36.0
+        } else {
+            SUBBAR_HEIGHT
+        };
         div()
             .w_full()
-            .h(px(38.))
-            .bg(c(BG_CHROME))
+            .h(px(bar_height))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .px_2()
+            .px_2p5()
             .gap_1()
             .child(tabs)
             .child(
