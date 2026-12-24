@@ -649,7 +649,7 @@ pub fn search_input(state: &Entity<InputState>) -> Input {
         .border_color(c(BORDER_SUBTLE))
         .text_size(text_ui())
         .cleanable(true)
-        .prefix(icon(IconName::Search, 13.5).text_color(c(TEXT_MUTED)))
+        .prefix(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
 }
 
 /// Unified form text input (`34px` height, recessed `BG_INPUT` fill + hairline border).

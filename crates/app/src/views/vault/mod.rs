@@ -127,7 +127,7 @@ impl VaultView {
             .and_then(|p| read_wiki_document(&wiki_root, p, &wiki_docs).ok());
 
         let wiki_search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("全文检索 Wiki / 收件箱 / 标签..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索文档、标签…"));
         let doc_editor_input = cx.new(|cx| {
             new_markdown_editor_state(
                 "输入 Markdown 正文，支持 [[双向链接]] 与 secret://<凭据名>（Ctrl+F 可页内搜索）...",
@@ -149,7 +149,7 @@ impl VaultView {
         });
 
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("检索标题、内容或标签..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索凭据、标签…"));
         let title_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("标题，如：重启测试服务 / WSL sudo 密码...")
         });
