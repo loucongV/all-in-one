@@ -587,9 +587,19 @@ impl AioApp {
                 .then(|| report.health.error.clone())
                 .flatten();
 
-            let (strip_bg, icon_name, icon_color, text_color, message) = if is_installing_here {
+            let (
+                card_bg,
+                card_border,
+                badge_bg,
+                icon_name,
+                icon_color,
+                text_color,
+                message,
+            ) = if is_installing_here {
                 (
                     ACCENT_BLUE_BG,
+                    BORDER_SUBTLE,
+                    BG_CARD,
                     IconName::Download,
                     ACCENT_BLUE,
                     ACCENT_BLUE_TEXT,
@@ -597,24 +607,30 @@ impl AioApp {
                 )
             } else if is_missing {
                 (
-                    BG_CHROME,
-                    IconName::Info,
-                    TEXT_MUTED,
-                    TEXT_SECONDARY,
-                    format!("当前环境未检测到 {} CLI", kind.name()),
+                    BG_CARD,
+                    BORDER_SUBTLE,
+                    ACCENT_BLUE_BG,
+                    IconName::Download,
+                    ACCENT_BLUE,
+                    TEXT_PRIMARY,
+                    format!("当前环境尚未安装 {}", kind.name()),
                 )
             } else if needs_login {
                 (
                     ACCENT_AMBER_BG,
-                    IconName::TriangleAlert,
+                    BORDER_SUBTLE,
+                    BG_CARD,
+                    IconName::KeyRound,
                     ACCENT_AMBER,
-                    ACCENT_AMBER,
+                    TEXT_PRIMARY,
                     format!("{} 尚未登录", kind.name()),
                 )
             } else {
                 let err = runtime_error?;
                 (
                     ACCENT_RED_BG,
+                    ACCENT_RED_BORDER,
+                    BG_CARD,
                     IconName::TriangleAlert,
                     ACCENT_RED,
                     ACCENT_RED_TEXT,
@@ -628,12 +644,14 @@ impl AioApp {
 
             Some(
                 div()
-                    .w_full()
-                    .px_4()
+                    .mx_4()
+                    .mt_3()
+                    .px_3()
                     .py_2p5()
-                    .bg(c(strip_bg))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(card_bg))
+                    .border_1()
+                    .border_color(c(card_border))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -649,17 +667,24 @@ impl AioApp {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_2p5()
                                     .child(
-                                        icon(icon_name, 14.)
+                                        div()
                                             .flex_shrink_0()
-                                            .text_color(c(icon_color)),
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded(px(RADIUS_MD))
+                                            .bg(c(badge_bg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon(icon_name, 14.).text_color(c(icon_color))),
                                     )
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(text_caption())
+                                            .text_size(text_ui())
                                             .text_color(c(text_color))
                                             .child(message),
                                     ),
@@ -672,14 +697,8 @@ impl AioApp {
                                     .gap_1p5()
                                     .when(is_missing && !is_installing_here, |row| {
                                         row.child(
-                                            action_button("settings-one-click-install")
-                                                .secondary()
-                                                .h(px(26.))
-                                                .px_2p5()
-                                                .border_1()
-                                                .border_color(c(BORDER_SUBTLE))
-                                                .text_size(text_caption())
-                                                .icon(IconName::Download)
+                                            compact_primary_button("settings-one-click-install")
+                                                .px_3()
                                                 .label("一键安装")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.start_agent_install(
@@ -692,13 +711,8 @@ impl AioApp {
                                     })
                                     .when(is_installing_here, |row| {
                                         row.child(
-                                            action_button("settings-cancel-install")
-                                                .secondary()
-                                                .h(px(26.))
-                                                .px_2p5()
-                                                .border_1()
-                                                .border_color(c(BORDER_SUBTLE))
-                                                .text_size(text_caption())
+                                            compact_ghost_button("settings-cancel-install")
+                                                .px_3()
                                                 .label("取消安装")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.cancel_agent_install(kind, cx);
@@ -707,12 +721,8 @@ impl AioApp {
                                     })
                                     .when(needs_login && !is_installing_here, |row| {
                                         row.child(
-                                            action_button("settings-login-terminal")
-                                                .primary()
-                                                .h(px(26.))
-                                                .px_2p5()
-                                                .text_size(text_caption())
-                                                .icon(IconName::Terminal)
+                                            compact_primary_button("settings-login-terminal")
+                                                .px_3()
                                                 .label("立即登录")
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -729,9 +739,7 @@ impl AioApp {
                                     })
                                     .when(!is_installing_here, |row| {
                                         row.child(
-                                            Button::new("retry-agent")
-                                                .xsmall()
-                                                .ghost()
+                                            icon_button("retry-agent")
                                                 .icon(IconName::RefreshCw)
                                                 .tooltip("重新检测")
                                                 .loading(report.probing)
@@ -1520,7 +1528,7 @@ impl AioApp {
             } else if self.editor.detected.is_none() {
                 "正在探测…"
             } else {
-                "未找到可执行文件，可一键安装或手动选择"
+                "未检测到，点击选择路径"
             })
             .to_owned();
 
