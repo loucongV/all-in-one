@@ -12,7 +12,7 @@ use aio_agent::AgentKind;
 use aio_platform::ExecutionEnv;
 use aio_workbench::{
     BOT_PROJECT_ID, PromptDelivery, RemoteConnectionState, SessionStatus, SessionViewSnapshot,
-    SwitchAgentOutcome, is_internal_project_id,
+    SwitchAgentOutcome,
 };
 use gpui::{
     AnyElement, Context, FollowMode, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -30,6 +30,18 @@ use crate::ui::{BadgeTone, badge};
 use crate::views::agent_stage::{ComposerContext, TimelineSlot};
 
 impl AioApp {
+    fn with_active_bot_session<R>(&self, f: impl FnOnce(&SessionViewSnapshot) -> R) -> Option<R> {
+        if let Some(sid) = self.bot_session_id.as_deref()
+            && let Some(res) = self
+                .service
+                .with_session(sid, |s| (!s.record.archived).then(|| f(s)))
+                .flatten()
+        {
+            return Some(res);
+        }
+        None
+    }
+
     pub(crate) fn active_bot_session_snapshot(&self) -> Option<SessionViewSnapshot> {
         self.bot_session_id
             .as_deref()
@@ -45,12 +57,13 @@ impl AioApp {
     }
 
     pub fn is_bot_session_running(&self) -> bool {
-        self.active_bot_session_snapshot().is_some_and(|s| {
+        self.with_active_bot_session(|s| {
             matches!(
                 s.record.status,
                 SessionStatus::Running | SessionStatus::Connecting | SessionStatus::WaitingPermission
             )
         })
+        .unwrap_or(false)
     }
 
     pub fn bot_dock_unread_count(&self) -> usize {
@@ -58,14 +71,18 @@ impl AioApp {
             return 0;
         }
         let total = self
-            .active_bot_session_snapshot()
-            .map(|s| s.timeline.len())
+            .with_active_bot_session(|s| s.timeline.len())
             .unwrap_or(0);
         total.saturating_sub(self.bot_dock_seen_timeline_len)
     }
 
     pub fn sync_bot_dock_seen(&mut self) {
-        if let Some(snap) = self.active_bot_session_snapshot() {
+        if let Some((sid, len)) =
+            self.with_active_bot_session(|s| (s.record.id.clone(), s.timeline.len()))
+        {
+            self.bot_session_id = Some(sid);
+            self.bot_dock_seen_timeline_len = len;
+        } else if let Some(snap) = self.active_bot_session_snapshot() {
             self.bot_session_id = Some(snap.record.id);
             self.bot_dock_seen_timeline_len = snap.timeline.len();
         }
@@ -255,28 +272,14 @@ impl AioApp {
                 )
         });
 
-        // Collect pending permissions from child coding sessions (Bot's own approvals render inline).
-        let mut child_approvals = Vec::new();
-        for proj in self.service.list_projects() {
-            if is_internal_project_id(&proj.id) {
-                continue;
-            }
-            for sess in self.service.list_sessions(Some(&proj.id)) {
-                if sess.archived {
-                    continue;
-                }
-                if let Some(ss) = self.service.session_snapshot(&sess.id) {
-                    for perm in ss.pending_permissions {
-                        child_approvals.push((
-                            proj.name.clone(),
-                            sess.id.clone(),
-                            sess.title.clone(),
-                            perm,
-                        ));
-                    }
-                }
-            }
-        }
+        // Collect pending permissions from child coding sessions under a single lock
+        // (zero allocations in the common case where no child session is awaiting approval).
+        let child_approvals: Vec<_> = self
+            .service
+            .list_child_pending_permissions()
+            .into_iter()
+            .map(|(sid, proj_name, title, perm)| (proj_name, sid, title, perm))
+            .collect();
 
         let header = div()
             .h(px(SUBBAR_HEIGHT))

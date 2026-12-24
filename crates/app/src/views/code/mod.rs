@@ -21,7 +21,7 @@ pub(crate) mod workspace_browser;
 
 use copy_path::CopyPathOption;
 pub use snippet::{
-    CodeAgentSessionOption, CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
+    CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
 
 use std::cell::Cell;

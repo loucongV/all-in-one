@@ -125,16 +125,9 @@ impl AioApp {
                 && (keystroke.modifiers.control || keystroke.modifiers.platform)
                 && !keystroke.modifiers.shift
                 && self.bot_dock_input.read(cx).selected_range().is_empty()
-                && gpui_base::TextSelection::has_selection(window, cx)
+                && self.try_copy_window_selection(window, cx)
             {
-                let text = gpui_base::TextSelection::selected_text(window, cx)
-                    .trim()
-                    .to_string();
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.show_toast("已复制选中内容".to_string(), cx);
-                    return true;
-                }
+                return true;
             }
             if self.handle_slot_composer_keystroke(TimelineSlot::Bot, keystroke, window, cx) {
                 return true;
@@ -176,16 +169,9 @@ impl AioApp {
                     && !shift
                     && keystroke.key == "c"
                     && !self.code.read(cx).has_editor_focus(window, cx)
-                    && gpui_base::TextSelection::has_selection(window, cx)
+                    && self.try_copy_window_selection(window, cx)
                 {
-                    let text = gpui_base::TextSelection::selected_text(window, cx)
-                        .trim()
-                        .to_string();
-                    if !text.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        self.show_toast("已复制选中内容".to_string(), cx);
-                        return true;
-                    }
+                    return true;
                 }
                 let outcome = self
                     .code
@@ -280,21 +266,29 @@ impl AioApp {
             && keystroke.key == "c"
             && (keystroke.modifiers.control || keystroke.modifiers.platform)
             && !keystroke.modifiers.shift
-            && gpui_base::TextSelection::has_selection(window, cx)
+            && self.try_copy_window_selection(window, cx)
         {
-            let text = gpui_base::TextSelection::selected_text(window, cx)
-                .trim()
-                .to_string();
-            if !text.is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.show_toast("已复制选中内容".to_string(), cx);
-                return true;
-            }
+            return true;
         }
         if self.active_modal.is_some() || !agent_composer_domain {
             return false;
         }
         self.handle_slot_composer_keystroke(TimelineSlot::Main, keystroke, window, cx)
+    }
+
+    fn try_copy_window_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !gpui_base::TextSelection::has_selection(window, cx) {
+            return false;
+        }
+        let text = gpui_base::TextSelection::selected_text(window, cx)
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast("已复制选中内容".to_string(), cx);
+        true
     }
 
     fn handle_slot_composer_keystroke(

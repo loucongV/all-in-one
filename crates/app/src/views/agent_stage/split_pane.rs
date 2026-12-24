@@ -25,6 +25,48 @@ pub enum AgentSplitHost {
     Terminal,
 }
 
+#[derive(Clone, Copy)]
+struct SplitHostIds {
+    popover: &'static str,
+    trigger: &'static str,
+    list: &'static str,
+    item_prefix: &'static str,
+    new_in_popover: &'static str,
+    reconnect: &'static str,
+    header_new: &'static str,
+    header_expand: &'static str,
+    header_close: &'static str,
+}
+
+impl AgentSplitHost {
+    const fn ids(self) -> SplitHostIds {
+        match self {
+            Self::Code => SplitHostIds {
+                popover: "code-agent-session-popover",
+                trigger: "code-agent-session-trigger",
+                list: "code-agent-session-list",
+                item_prefix: "code-split-sess-",
+                new_in_popover: "code-split-new-session",
+                reconnect: "code-split-reconnect",
+                header_new: "code-split-header-new",
+                header_expand: "code-split-header-expand",
+                header_close: "code-split-header-close",
+            },
+            Self::Terminal => SplitHostIds {
+                popover: "term-agent-session-popover",
+                trigger: "term-agent-session-trigger",
+                list: "term-agent-session-list",
+                item_prefix: "term-split-sess-",
+                new_in_popover: "term-split-new-session",
+                reconnect: "term-split-reconnect",
+                header_new: "term-split-header-new",
+                header_expand: "term-split-header-expand",
+                header_close: "term-split-header-close",
+            },
+        }
+    }
+}
+
 fn render_split_session_trigger(
     trigger_id: &'static str,
     width: f32,
@@ -133,8 +175,7 @@ impl AioApp {
         let needs_reconnect = header_meta.as_ref().is_some_and(|m| {
             !m.4 || matches!(m.2, SessionStatus::Interrupted | SessionStatus::Error)
         });
-        let enabled = header_agent
-            .is_none_or(|kind| self.service.agent_settings().is_enabled(kind));
+        let enabled = header_agent.is_none_or(|kind| self.service.is_agent_enabled(kind));
         let sid_reconnect = active_sid.clone();
 
         let service_for_pop = Arc::clone(&self.service);
@@ -572,48 +613,14 @@ impl AioApp {
         let needs_reconnect = header_meta.as_ref().is_some_and(|m| {
             !m.4 || matches!(m.2, SessionStatus::Interrupted | SessionStatus::Error)
         });
-        let enabled = header_agent
-            .is_none_or(|kind| self.service.agent_settings().is_enabled(kind));
+        let enabled = header_agent.is_none_or(|kind| self.service.is_agent_enabled(kind));
         let sid_reconnect = header_meta.as_ref().map(|m| m.0.clone());
 
         let service_for_pop = Arc::clone(&self.service);
         let weak_app = cx.entity().downgrade();
         let trigger_width = (width - 134.0).clamp(150.0, 320.0);
         let popover_width = trigger_width.max(280.0);
-        let (
-            pop_id,
-            trigger_id,
-            list_id,
-            item_prefix,
-            new_pop_id,
-            reconnect_id,
-            header_new_id,
-            header_expand_id,
-            header_close_id,
-        ) = match host {
-            AgentSplitHost::Code => (
-                "code-agent-session-popover",
-                "code-agent-session-trigger",
-                "code-agent-session-list",
-                "code-split-sess-",
-                "code-split-new-session",
-                "code-split-reconnect",
-                "code-split-header-new",
-                "code-split-header-expand",
-                "code-split-header-close",
-            ),
-            AgentSplitHost::Terminal => (
-                "term-agent-session-popover",
-                "term-agent-session-trigger",
-                "term-agent-session-list",
-                "term-split-sess-",
-                "term-split-new-session",
-                "term-split-reconnect",
-                "term-split-header-new",
-                "term-split-header-expand",
-                "term-split-header-close",
-            ),
-        };
+        let ids = host.ids();
 
         div()
             .w(px(width))
@@ -636,11 +643,11 @@ impl AioApp {
                     .justify_between()
                     .gap_2()
                     .child(
-                        Popover::new(pop_id)
+                        Popover::new(ids.popover)
                             .anchor(Anchor::TopLeft)
                             .appearance(false)
                             .trigger(render_split_session_trigger(
-                                trigger_id,
+                                ids.trigger,
                                 trigger_width,
                                 28.0,
                                 header_status,
@@ -692,7 +699,8 @@ impl AioApp {
                                                 let app_item = weak_app.clone();
                                                 div()
                                                     .id(SharedString::from(format!(
-                                                        "{item_prefix}{}",
+                                                        "{}{}",
+                                                        ids.item_prefix,
                                                         rec.id
                                                     )))
                                                     .w_full()
@@ -808,7 +816,7 @@ impl AioApp {
                                     .w(px(popover_width))
                                     .child(
                                         div()
-                                            .id(list_id)
+                                            .id(ids.list)
                                             .max_h(px(320.0))
                                             .overflow_y_scroll()
                                             .flex()
@@ -844,7 +852,7 @@ impl AioApp {
                                     .child(div().h(px(1.0)).w_full().bg(c(BORDER_SUBTLE)))
                                     .child(
                                         div()
-                                            .id(new_pop_id)
+                                            .id(ids.new_in_popover)
                                             .w_full()
                                             .px_2p5()
                                             .py_1p5()
@@ -952,7 +960,7 @@ impl AioApp {
                                 needs_reconnect.then_some(sid_reconnect).flatten(),
                                 |d, sid| {
                                     d.child(render_split_reconnect_button(
-                                        reconnect_id,
+                                        ids.reconnect,
                                         sid,
                                         enabled,
                                         cx,
@@ -962,7 +970,7 @@ impl AioApp {
                             .child(
                                 crate::ui::toolbar_group()
                                     .child(
-                                        crate::ui::toolbar_group_item(header_new_id, false)
+                                        crate::ui::toolbar_group_item(ids.header_new, false)
                                             .w(px(26.0))
                                             .tooltip(tip("新建会话"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -983,7 +991,7 @@ impl AioApp {
                                     )
                                     .child(crate::ui::toolbar_group_divider())
                                     .child(
-                                        crate::ui::toolbar_group_item(header_expand_id, false)
+                                        crate::ui::toolbar_group_item(ids.header_expand, false)
                                             .w(px(26.0))
                                             .tooltip(tip("切换到完整智能体视图"))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -994,7 +1002,7 @@ impl AioApp {
                                     )
                                     .child(crate::ui::toolbar_group_divider())
                                     .child(
-                                        crate::ui::toolbar_group_item(header_close_id, false)
+                                        crate::ui::toolbar_group_item(ids.header_close, false)
                                             .w(px(26.0))
                                             .tooltip(tip("收起对话分屏 (Alt+7)"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1034,7 +1042,7 @@ impl AioApp {
         let has_refs = host == AgentSplitHost::Code && !self.pending_code_refs.is_empty();
 
         let render_section = |title: &'static str,
-                              items: Vec<crate::views::code::CodeAgentSessionOption>,
+                              items: Vec<super::QuoteSessionItem>,
                               cx: &mut Context<Self>| {
             div()
                 .w_full()
@@ -1121,7 +1129,9 @@ impl AioApp {
                 }))
         };
 
-        let empty = matching.is_empty() && others.is_empty();
+        let has_matching = !matching.is_empty();
+        let has_others = !others.is_empty();
+        let empty = !has_matching && !has_others;
         div()
             .id("code-split-session-picker-scroll")
             .flex_1()
@@ -1220,15 +1230,12 @@ impl AioApp {
                         })),
                 )
             })
-            .when(!matching.is_empty(), |d| {
+            .when(has_matching, |d| {
                 d.child(render_section("当前代码工作区会话", matching, cx))
             })
-            .when(!others.is_empty(), |d| {
+            .when(has_others, |d| {
                 d.child(render_section(
-                    if self
-                        .matching_project_id_for_code_workspace(cx)
-                        .is_some()
-                    {
+                    if has_matching {
                         "其他工作区会话"
                     } else {
                         "全部会话"

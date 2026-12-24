@@ -1214,28 +1214,28 @@ impl CodeWorkbenchView {
         active_hunk: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hunk_ranges: Vec<Range<usize>> =
-            rendered.hunks.iter().map(|h| h.sbs_range.clone()).collect();
-        let display_rows = Arc::new(build_display_rows(
-            rendered.sbs_rows.len(),
-            &hunk_ranges,
-            collapse_unchanged,
-            &active.expanded_folds,
-            |ix| {
-                rendered
-                    .sbs_rows
-                    .get(ix)
-                    .and_then(|r| {
+        let display_rows = collapse_unchanged.then(|| {
+            let hunk_ranges: Vec<Range<usize>> =
+                rendered.hunks.iter().map(|h| h.sbs_range.clone()).collect();
+            Arc::new(build_display_rows(
+                rendered.sbs_rows.len(),
+                &hunk_ranges,
+                true,
+                &active.expanded_folds,
+                |ix| {
+                    rendered.sbs_rows.get(ix).and_then(|r| {
                         r.right
                             .as_ref()
                             .and_then(|c| c.line_no)
                             .or_else(|| r.left.as_ref().and_then(|c| c.line_no))
                     })
-            },
-        ));
-        let row_count = display_rows.len();
+                },
+            ))
+        });
+        let row_count = display_rows
+            .as_ref()
+            .map_or(rendered.sbs_rows.len(), |r| r.len());
         let rendered_for_list = Arc::clone(&rendered);
-        let rows_for_list = Arc::clone(&display_rows);
         let minimap = self.render_diff_minimap(
             &rendered.hunks,
             rendered.sbs_rows.len(),
@@ -1256,32 +1256,38 @@ impl CodeWorkbenchView {
                     row_count,
                     cx.processor(move |_this, range: Range<usize>, _window, cx| {
                         range
-                            .map(|disp_ix| match &rows_for_list[disp_ix] {
-                                DisplayRow::Folded {
-                                    fold_id,
-                                    hidden_count,
-                                    first_line,
-                                    last_line,
-                                } => render_folded_row(
-                                    "sbs",
-                                    *fold_id,
-                                    *hidden_count,
-                                    *first_line,
-                                    *last_line,
+                            .map(|disp_ix| {
+                                let content_ix = match display_rows.as_deref() {
+                                    Some(rows) => match &rows[disp_ix] {
+                                        DisplayRow::Folded {
+                                            fold_id,
+                                            hidden_count,
+                                            first_line,
+                                            last_line,
+                                        } => {
+                                            return render_folded_row(
+                                                "sbs",
+                                                *fold_id,
+                                                *hidden_count,
+                                                *first_line,
+                                                *last_line,
+                                                cx,
+                                            );
+                                        }
+                                        DisplayRow::Content(ix) => *ix,
+                                    },
+                                    None => disp_ix,
+                                };
+                                let row = &rendered_for_list.sbs_rows[content_ix];
+                                let is_active_hunk =
+                                    row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                                render_idea_sbs_row(
+                                    content_ix,
+                                    row,
+                                    can_revert_hunk,
+                                    is_active_hunk,
                                     cx,
-                                ),
-                                DisplayRow::Content(content_ix) => {
-                                    let row = &rendered_for_list.sbs_rows[*content_ix];
-                                    let is_active_hunk = row.hunk_id.is_some()
-                                        && row.hunk_id == active_hunk;
-                                    render_idea_sbs_row(
-                                        *content_ix,
-                                        row,
-                                        can_revert_hunk,
-                                        is_active_hunk,
-                                        cx,
-                                    )
-                                }
+                                )
                             })
                             .collect()
                     }),
@@ -1303,23 +1309,26 @@ impl CodeWorkbenchView {
         active_hunk: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hunk_ranges: Vec<Range<usize>> =
-            rendered.hunks.iter().map(|h| h.uni_range.clone()).collect();
-        let display_rows = Arc::new(build_display_rows(
-            rendered.uni_rows.len(),
-            &hunk_ranges,
-            collapse_unchanged,
-            &active.expanded_folds,
-            |ix| {
-                rendered
-                    .uni_rows
-                    .get(ix)
-                    .and_then(|r| r.new_line.or(r.old_line))
-            },
-        ));
-        let row_count = display_rows.len();
+        let display_rows = collapse_unchanged.then(|| {
+            let hunk_ranges: Vec<Range<usize>> =
+                rendered.hunks.iter().map(|h| h.uni_range.clone()).collect();
+            Arc::new(build_display_rows(
+                rendered.uni_rows.len(),
+                &hunk_ranges,
+                true,
+                &active.expanded_folds,
+                |ix| {
+                    rendered
+                        .uni_rows
+                        .get(ix)
+                        .and_then(|r| r.new_line.or(r.old_line))
+                },
+            ))
+        });
+        let row_count = display_rows
+            .as_ref()
+            .map_or(rendered.uni_rows.len(), |r| r.len());
         let rendered_for_list = Arc::clone(&rendered);
-        let rows_for_list = Arc::clone(&display_rows);
         let minimap = self.render_diff_minimap(
             &rendered.hunks,
             rendered.uni_rows.len(),
@@ -1340,32 +1349,38 @@ impl CodeWorkbenchView {
                     row_count,
                     cx.processor(move |_this, range: Range<usize>, _window, cx| {
                         range
-                            .map(|disp_ix| match &rows_for_list[disp_ix] {
-                                DisplayRow::Folded {
-                                    fold_id,
-                                    hidden_count,
-                                    first_line,
-                                    last_line,
-                                } => render_folded_row(
-                                    "uni",
-                                    *fold_id,
-                                    *hidden_count,
-                                    *first_line,
-                                    *last_line,
+                            .map(|disp_ix| {
+                                let content_ix = match display_rows.as_deref() {
+                                    Some(rows) => match &rows[disp_ix] {
+                                        DisplayRow::Folded {
+                                            fold_id,
+                                            hidden_count,
+                                            first_line,
+                                            last_line,
+                                        } => {
+                                            return render_folded_row(
+                                                "uni",
+                                                *fold_id,
+                                                *hidden_count,
+                                                *first_line,
+                                                *last_line,
+                                                cx,
+                                            );
+                                        }
+                                        DisplayRow::Content(ix) => *ix,
+                                    },
+                                    None => disp_ix,
+                                };
+                                let row = &rendered_for_list.uni_rows[content_ix];
+                                let is_active_hunk =
+                                    row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                                render_idea_uni_row(
+                                    content_ix,
+                                    row,
+                                    can_revert_hunk,
+                                    is_active_hunk,
                                     cx,
-                                ),
-                                DisplayRow::Content(content_ix) => {
-                                    let row = &rendered_for_list.uni_rows[*content_ix];
-                                    let is_active_hunk = row.hunk_id.is_some()
-                                        && row.hunk_id == active_hunk;
-                                    render_idea_uni_row(
-                                        *content_ix,
-                                        row,
-                                        can_revert_hunk,
-                                        is_active_hunk,
-                                        cx,
-                                    )
-                                }
+                                )
                             })
                             .collect()
                     }),

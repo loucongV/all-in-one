@@ -46,10 +46,7 @@ impl AioApp {
                 && self.terminal.read(cx).has_focus(window, cx))
         {
             VaultPickerContext::Terminal
-        } else if self.domain == DomainTab::Agent
-            || (self.domain == DomainTab::Code && self.code_agent_split_open)
-            || (self.domain == DomainTab::Vault && self.wiki_ai_open)
-        {
+        } else if self.domain == DomainTab::Agent || self.is_agent_split_open_in_current_domain() {
             VaultPickerContext::Agent
         } else {
             VaultPickerContext::General
@@ -207,9 +204,7 @@ impl AioApp {
         }
         if slot == TimelineSlot::Main
             && self.domain != DomainTab::Agent
-            && !(self.domain == DomainTab::Code && self.code_agent_split_open)
-            && !(self.domain == DomainTab::Terminal && self.terminal_ai_open)
-            && !(self.domain == DomainTab::Vault && self.wiki_ai_open)
+            && !self.is_agent_split_open_in_current_domain()
         {
             self.select_domain(DomainTab::Agent, window, cx);
         }

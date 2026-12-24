@@ -196,11 +196,8 @@ impl AioApp {
     }
 
     pub fn toggle_terminal_ai_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminal_ai_open = !self.terminal_ai_open;
-        let open = self.terminal_ai_open;
-        self.terminal.update(cx, |view, cx| {
-            view.set_ai_split_open(open, cx);
-        });
+        let open = !self.terminal_ai_open;
+        self.set_terminal_ai_open(open, cx);
         if open {
             if self.current_snapshot().is_some() {
                 self.scroll_timeline_to_bottom(cx);
@@ -269,10 +266,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_ai_open = true;
-        self.terminal.update(cx, |view, cx| {
-            view.set_ai_split_open(true, cx);
-        });
+        self.set_terminal_ai_open(true, cx);
         let Some(payload) = payload else {
             if self.current_snapshot().is_some() {
                 self.scroll_timeline_to_bottom(cx);
@@ -306,10 +300,7 @@ impl AioApp {
             .map(|s| s.record.title)
             .unwrap_or_else(|| "目标会话".to_string());
         self.select_session(session_id, cx);
-        self.terminal_ai_open = true;
-        self.terminal.update(cx, |view, cx| {
-            view.set_ai_split_open(true, cx);
-        });
+        self.set_terminal_ai_open(true, cx);
         if let Some(payload) = payload {
             self.apply_terminal_quote_payload(&payload, window, cx);
             self.scroll_timeline_to_bottom(cx);
@@ -327,10 +318,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_ai_open = true;
-        self.terminal.update(cx, |view, cx| {
-            view.set_ai_split_open(true, cx);
-        });
+        self.set_terminal_ai_open(true, cx);
         if let Some(payload) = payload {
             self.apply_terminal_quote_payload(&payload, window, cx);
         }

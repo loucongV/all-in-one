@@ -1,4 +1,3 @@
-use aio_workbench::SessionStatus;
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div,
@@ -287,21 +286,7 @@ impl AioApp {
     }
 
     pub fn render_activity_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = self.service.list_sessions(None);
-        let active_session_count = sessions
-            .iter()
-            .filter(|s| {
-                matches!(
-                    s.status,
-                    SessionStatus::Connecting
-                        | SessionStatus::Running
-                        | SessionStatus::WaitingPermission
-                )
-            })
-            .count();
-        let waiting_permission = sessions
-            .iter()
-            .any(|s| s.status == SessionStatus::WaitingPermission);
+        let (active_session_count, waiting_permission) = self.service.session_activity_summary();
 
         let primary_items = [
             (

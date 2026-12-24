@@ -164,14 +164,17 @@ impl TerminalView {
         })
     }
 
-    pub(super) fn trigger_quote_selection_to_ai(&mut self, cx: &mut Context<Self>) {
-        let payload = self.extract_selection_payload();
-        if payload.is_some()
-            && let Some(term) = self.workspace.terminal()
-        {
+    fn take_selection_payload(&mut self) -> Option<Box<TerminalSelectionPayload>> {
+        let payload = self.extract_selection_payload()?;
+        if let Some(term) = self.workspace.terminal() {
             term.clear_selection();
         }
-        cx.emit(TerminalEvent::QuoteSelectionToAi(payload.map(Box::new)));
+        Some(Box::new(payload))
+    }
+
+    pub(super) fn trigger_quote_selection_to_ai(&mut self, cx: &mut Context<Self>) {
+        let payload = self.take_selection_payload();
+        cx.emit(TerminalEvent::QuoteSelectionToAi(payload));
         cx.notify();
     }
 
@@ -180,29 +183,17 @@ impl TerminalView {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
-        let payload = self.extract_selection_payload();
-        if payload.is_some()
-            && let Some(term) = self.workspace.terminal()
-        {
-            term.clear_selection();
-        }
+        let payload = self.take_selection_payload();
         cx.emit(TerminalEvent::QuoteSelectionToSession {
-            payload: payload.map(Box::new),
+            payload,
             session_id,
         });
         cx.notify();
     }
 
     pub(super) fn trigger_quote_selection_to_new_session(&mut self, cx: &mut Context<Self>) {
-        let payload = self.extract_selection_payload();
-        if payload.is_some()
-            && let Some(term) = self.workspace.terminal()
-        {
-            term.clear_selection();
-        }
-        cx.emit(TerminalEvent::QuoteSelectionToNewSession(
-            payload.map(Box::new),
-        ));
+        let payload = self.take_selection_payload();
+        cx.emit(TerminalEvent::QuoteSelectionToNewSession(payload));
         cx.notify();
     }
 
@@ -211,6 +202,7 @@ impl TerminalView {
         pane_id: PaneId,
         left_px: f32,
         top_px: f32,
+        selected_lines: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pane = self.workspace.panes.get(&pane_id);
@@ -219,15 +211,11 @@ impl TerminalView {
             Some(Target::Shell(shell)) => (IconName::Terminal, shell.label()),
             None => (IconName::Terminal, "终端输出".to_string()),
         };
-        let selected_lines = pane
-            .and_then(|p| p.terminal.as_ref().ok())
-            .and_then(|t| t.selected_text())
-            .map(|s| s.trim().lines().count().max(1))
-            .unwrap_or(1);
         let header_badge = format!("{env_label} · {selected_lines} 行");
         let pane_cwd = pane
             .and_then(|p| p.launch.cwd.clone())
-            .filter(|c| !c.trim().is_empty());
+            .filter(|c| !c.trim().is_empty())
+            .map(std::path::PathBuf::from);
 
         let service_for_pop = Arc::clone(&self.service);
         let active_sid = self.active_session_id.clone();
@@ -252,51 +240,11 @@ impl TerminalView {
                     compact_breadcrumb: false,
                 },
                 move |_| {
-                    let projects = service_for_pop.list_projects();
-                    let matching_pid = pane_cwd.as_deref().and_then(|cwd| {
-                        let cwd_norm = cwd.trim_end_matches(['/', '\\']).to_ascii_lowercase();
-                        projects.iter().find_map(|proj| {
-                            let root_norm = proj
-                                .root_path
-                                .trim_end_matches(['/', '\\'])
-                                .to_ascii_lowercase();
-                            let host_norm = proj
-                                .env
-                                .to_host_path(&proj.root_path)
-                                .to_string_lossy()
-                                .trim_end_matches(['/', '\\'])
-                                .to_ascii_lowercase();
-                            (cwd_norm == root_norm
-                                || cwd_norm.starts_with(&format!("{root_norm}/"))
-                                || cwd_norm.starts_with(&format!("{root_norm}\\"))
-                                || cwd_norm == host_norm
-                                || cwd_norm.starts_with(&format!("{host_norm}/"))
-                                || cwd_norm.starts_with(&format!("{host_norm}\\")))
-                            .then(|| proj.id.clone())
-                        })
-                    });
-                    let project_names: HashMap<String, String> = projects
-                        .into_iter()
-                        .map(|p| (p.id, p.name))
-                        .collect();
-                    service_for_pop
-                        .list_sessions(None)
-                        .into_iter()
-                        .filter(|s| !s.archived)
-                        .map(|s| crate::views::agent_stage::QuoteSessionItem {
-                            matches_workspace: matching_pid.as_deref()
-                                == Some(s.project_id.as_str()),
-                            is_active: active_sid.as_deref() == Some(s.id.as_str()),
-                            project_name: project_names
-                                .get(&s.project_id)
-                                .cloned()
-                                .unwrap_or_default(),
-                            agent_name: s.agent_kind.name(),
-                            status: s.status,
-                            id: s.id,
-                            title: s.title,
-                        })
-                        .collect()
+                    crate::views::agent_stage::build_quote_session_items_for_path(
+                        &service_for_pop,
+                        pane_cwd.as_deref(),
+                        active_sid.as_deref(),
+                    )
                 },
                 move |sid, _, cx| {
                     let _ = weak_select.update(cx, |view, cx| {

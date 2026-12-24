@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::path::Path;
-
 use aio_platform::ExecutionEnv;
 use aio_workbench::SessionStatus;
 use gpui::prelude::FluentBuilder as _;
@@ -9,7 +6,10 @@ use gpui::{Context, InteractiveElement, IntoElement, MouseButton, Styled, Window
 use super::preview::{is_absolute_any_os_path, join_env_path, resolve_attachment_host_path_for_env};
 use super::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{ACCENT_BLUE, BORDER_SUBTLE, RightPaneSize, c};
-use crate::views::code::{CodeAgentSessionOption, CodeSnippetRef, EditorPane};
+use crate::views::agent_stage::{
+    QuoteSessionItem, build_quote_session_items_for_path, matching_project_id_for_path,
+};
+use crate::views::code::{CodeSnippetRef, EditorPane};
 
 impl AioApp {
     pub fn is_active_session_running(&self) -> bool {
@@ -28,74 +28,16 @@ impl AioApp {
 
     pub fn matching_project_id_for_code_workspace(&self, cx: &gpui::App) -> Option<String> {
         let ws_root = self.code.read(cx).active_workspace_root()?;
-        let ws_norm = normalize_path_for_match(&ws_root);
-        let projects = self.service.list_projects();
-        let proj_envs: HashMap<String, ExecutionEnv> = projects
-            .iter()
-            .map(|p| (p.id.clone(), p.env.clone()))
-            .collect();
-        // Match Worktree sessions directly so a Worktree opened in Code Workbench still
-        // resolves back to its parent project for quoting & split session grouping.
-        for sess in self.service.list_sessions(None) {
-            let env = proj_envs
-                .get(&sess.project_id)
-                .cloned()
-                .unwrap_or(ExecutionEnv::Local);
-            let sess_norm = normalize_path_for_match(&env.to_host_path(&sess.cwd));
-            if sess_norm == ws_norm || ws_norm.starts_with(&format!("{sess_norm}/")) {
-                return Some(sess.project_id);
-            }
-        }
-        // Prefer exact match first, then parent/child containment.
-        let mut best: Option<(u8, String)> = None;
-        for proj in projects {
-            let host = proj.env.to_host_path(&proj.root_path);
-            let proj_norm = normalize_path_for_match(&host);
-            let rank = if proj_norm == ws_norm {
-                Some(0)
-            } else if ws_norm.starts_with(&format!("{proj_norm}/"))
-                || proj_norm.starts_with(&format!("{ws_norm}/"))
-            {
-                Some(1)
-            } else {
-                None
-            };
-            if let Some(r) = rank
-                && best.as_ref().is_none_or(|(br, _)| r < *br)
-            {
-                best = Some((r, proj.id));
-            }
-        }
-        best.map(|(_, id)| id)
+        matching_project_id_for_path(&self.service, &ws_root)
     }
 
-    pub fn build_code_agent_session_options(&self, cx: &gpui::App) -> Vec<CodeAgentSessionOption> {
-        let matching_pid = self.matching_project_id_for_code_workspace(cx);
-        let active_sid = self.selected_session_id.as_deref();
-        let project_names: HashMap<String, String> = self
-            .service
-            .list_projects()
-            .into_iter()
-            .map(|p| (p.id, p.name))
-            .collect();
-
-        self.service
-            .list_sessions(None)
-            .into_iter()
-            .filter(|s| !s.archived)
-            .map(|s| CodeAgentSessionOption {
-                matches_workspace: matching_pid.as_deref() == Some(s.project_id.as_str()),
-                is_active: active_sid == Some(s.id.as_str()),
-                project_name: project_names
-                    .get(&s.project_id)
-                    .cloned()
-                    .unwrap_or_default(),
-                agent_name: s.agent_kind.name(),
-                status: s.status,
-                id: s.id,
-                title: s.title,
-            })
-            .collect()
+    pub fn build_code_agent_session_options(&self, cx: &gpui::App) -> Vec<QuoteSessionItem> {
+        let ws_root = self.code.read(cx).active_workspace_root();
+        build_quote_session_items_for_path(
+            &self.service,
+            ws_root.as_deref(),
+            self.selected_session_id.as_deref(),
+        )
     }
 
     pub(super) fn push_pending_code_ref(&mut self, snippet: CodeSnippetRef) -> String {
@@ -172,18 +114,17 @@ impl AioApp {
         self.show_toast(format!("已暂存引用 {label}，新建会话后自动带入"), cx);
     }
 
-    /// Jumps from an Agent session to the Code Workbench, opening or focusing the session's
-    /// exact workspace directory or Worktree (and optionally opening a specific file & line).
-    pub fn open_session_in_code(
+    /// Shared setup for jumping from an Agent session into Code Workbench: opens/selects the
+    /// session's exact workspace directory or Worktree and synchronizes active session state.
+    fn open_session_workspace_in_code(
         &mut self,
         session_id: &str,
-        file_and_line: Option<(String, Option<u32>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<(ExecutionEnv, String, String, bool)> {
         let Some(snap) = self.service.session_snapshot(session_id) else {
             self.show_toast("未找到对应会话", cx);
-            return;
+            return None;
         };
         let project = self.service.get_project(&snap.record.project_id);
         let env = project
@@ -202,14 +143,13 @@ impl AioApp {
             (None, None) => None,
         };
         let host_dir = env.to_host_path(&snap.record.cwd);
-        let open_result = self.code.update(cx, |view, cx| {
+        let ws_name = match self.code.update(cx, |view, cx| {
             view.open_or_select_workspace_path(host_dir, preferred_name, window, cx)
-        });
-        let ws_name = match open_result {
+        }) {
             Ok(name) => name,
             Err(err) => {
                 self.show_toast(format!("无法打开工作区目录：{err}"), cx);
-                return;
+                return None;
             }
         };
 
@@ -218,14 +158,39 @@ impl AioApp {
             self.select_session(session_id.to_owned(), cx);
         }
         self.code_split_awaiting_session = false;
+        Some((env, snap.record.cwd, ws_name, is_wt))
+    }
+
+    fn resolve_session_host_file(
+        env: &ExecutionEnv,
+        cwd: &str,
+        raw_file: &str,
+    ) -> std::path::PathBuf {
+        let resolved_str = if is_absolute_any_os_path(raw_file) {
+            raw_file.to_owned()
+        } else {
+            join_env_path(cwd, raw_file)
+        };
+        resolve_attachment_host_path_for_env(env, &resolved_str)
+    }
+
+    /// Jumps from an Agent session to the Code Workbench, opening or focusing the session's
+    /// exact workspace directory or Worktree (and optionally opening a specific file & line).
+    pub fn open_session_in_code(
+        &mut self,
+        session_id: &str,
+        file_and_line: Option<(String, Option<u32>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((env, cwd, ws_name, is_wt)) =
+            self.open_session_workspace_in_code(session_id, window, cx)
+        else {
+            return;
+        };
 
         if let Some((raw_file, start_line)) = file_and_line {
-            let resolved_str = if is_absolute_any_os_path(&raw_file) {
-                raw_file
-            } else {
-                join_env_path(&snap.record.cwd, &raw_file)
-            };
-            let host_file = resolve_attachment_host_path_for_env(&env, &resolved_str);
+            let host_file = Self::resolve_session_host_file(&env, &cwd, &raw_file);
             let target_pos = start_line.map(|line| (line.saturating_sub(1), 0));
             self.code.update(cx, |view, cx| {
                 view.open_file(host_file, EditorPane::Primary, target_pos, true, window, cx);
@@ -249,45 +214,12 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(snap) = self.service.session_snapshot(session_id) else {
-            self.show_toast("未找到对应会话", cx);
+        let Some((env, cwd, _, _)) = self.open_session_workspace_in_code(session_id, window, cx)
+        else {
             return;
         };
-        let project = self.service.get_project(&snap.record.project_id);
-        let env = project
-            .as_ref()
-            .map(|p| p.env.clone())
-            .unwrap_or(ExecutionEnv::Local);
-        let project_name = project
-            .as_ref()
-            .map(|p| p.name.trim().to_owned())
-            .filter(|n| !n.is_empty());
-        let preferred_name = match (project_name, snap.record.worktree_branch.as_deref()) {
-            (Some(pname), Some(branch)) => Some(format!("{pname} · {branch}")),
-            (None, Some(branch)) => Some(branch.to_owned()),
-            (Some(pname), None) => Some(pname),
-            (None, None) => None,
-        };
-        let host_dir = env.to_host_path(&snap.record.cwd);
-        if let Err(err) = self.code.update(cx, |view, cx| {
-            view.open_or_select_workspace_path(host_dir, preferred_name, window, cx)
-        }) {
-            self.show_toast(format!("无法打开工作区目录：{err}"), cx);
-            return;
-        }
 
-        self.selected_project_id = Some(snap.record.project_id.clone());
-        if self.selected_session_id.as_deref() != Some(session_id) {
-            self.select_session(session_id.to_owned(), cx);
-        }
-        self.code_split_awaiting_session = false;
-
-        let resolved_str = if is_absolute_any_os_path(&raw_file) {
-            raw_file
-        } else {
-            join_env_path(&snap.record.cwd, &raw_file)
-        };
-        let host_file = resolve_attachment_host_path_for_env(&env, &resolved_str);
+        let host_file = Self::resolve_session_host_file(&env, &cwd, &raw_file);
         let opened_diff = self.code.update(cx, |view, cx| {
             view.open_working_diff_by_host_path(host_file.clone(), target_line, cx)
         });
@@ -417,15 +349,4 @@ impl AioApp {
 
 pub(super) fn code_agent_split_bounds(workspace_width: f32) -> (f32, f32) {
     RightPaneSize::Conversation.bounds_for_stage(workspace_width)
-}
-
-fn normalize_path_for_match(path: &Path) -> String {
-    let clean = aio_code::format_clean_host_path(path);
-    let trimmed = clean.trim().replace('\\', "/");
-    let stripped = trimmed.trim_end_matches('/');
-    if cfg!(windows) {
-        stripped.to_ascii_lowercase()
-    } else {
-        stripped.to_string()
-    }
 }

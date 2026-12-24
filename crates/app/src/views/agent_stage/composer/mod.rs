@@ -560,9 +560,10 @@ impl AioApp {
         };
 
         let (cur_kind, cur_project) = self.scope_for(slot);
-        let has_right_quota = self
+        let quota_state = self
             .service
-            .quota_state_for_scope(cur_kind, cur_project.as_deref())
+            .quota_state_for_scope(cur_kind, cur_project.as_deref());
+        let has_right_quota = quota_state
             .snapshot
             .as_ref()
             .is_some_and(|q| !q.groups.is_empty());
@@ -685,8 +686,7 @@ impl AioApp {
                     })
                     .child(self.render_quota_pill_group(
                         slot,
-                        cur_kind,
-                        cur_project.as_deref(),
+                        &quota_state,
                         active_model,
                         prefix,
                         cx,
@@ -694,18 +694,16 @@ impl AioApp {
             )
     }
 
-    /// Reusable concise account-quota pill + refresh button backed by the unified
-    /// `(AgentKind, ExecutionEnv)` Quota store shared by Main Agent, Bot, and Usage modal.
+    /// Reusable concise account-quota pill backed by the unified `(AgentKind, ExecutionEnv)`
+    /// Quota store shared by Main Agent, Bot, and Usage modal.
     pub(crate) fn render_quota_pill_group(
         &self,
         slot: TimelineSlot,
-        kind: AgentKind,
-        project_id: Option<&str>,
+        quota_state: &aio_workbench::QuotaState,
         active_model: &str,
         id_prefix: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let quota_state = self.service.quota_state_for_scope(kind, project_id);
         let (quota_group_label, quota_buckets, quota_tooltip) = summarize_active_quota(
             quota_state.snapshot.as_ref(),
             active_model,

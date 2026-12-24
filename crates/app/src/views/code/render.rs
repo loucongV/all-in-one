@@ -25,10 +25,10 @@ use super::icons::{
     render_file_icon,
 };
 use super::{
-    CodeAgentSessionOption, CodeAgentSplitProps, CodeOverlay, CodePanelResize,
-    CodePanelResizeTarget, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
-    MarkdownViewMode, SplitDirection,
+    CodeAgentSplitProps, CodeOverlay, CodePanelResize, CodePanelResizeTarget, CodeWorkbenchEvent,
+    CodeWorkbenchView, EditorPane, MarkdownViewMode, SplitDirection,
 };
+use crate::views::agent_stage::QuoteSessionLoader;
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
@@ -45,7 +45,7 @@ impl CodeWorkbenchView {
     pub fn render_workbench(
         &mut self,
         sidebar: Option<SidebarLayout>,
-        agent_split: CodeAgentSplitProps<'_>,
+        agent_split: CodeAgentSplitProps,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -53,7 +53,7 @@ impl CodeWorkbenchView {
             is_open: agent_split_open,
             is_running: agent_running,
             split_width: agent_split_width,
-            sessions: agent_sessions,
+            session_loader: agent_sessions,
             split_pane: agent_split_pane,
         } = agent_split;
         // Single right auxiliary slot: if Agent Split is open, keep Build panel closed.
@@ -74,7 +74,6 @@ impl CodeWorkbenchView {
         self.git.diff_mode =
             crate::views::code::git::effective_diff_mode(stage_w, self.git.diff_mode_override);
         let has_split = !self.split_tabs.is_empty();
-        let active_diff = self.git.active_diff.clone();
         let workbench_origin_slot = self.workbench_origin_x.clone();
         div()
             .relative()
@@ -145,7 +144,7 @@ impl CodeWorkbenchView {
                                         agent_running,
                                         cx,
                                     ))
-                                    .child(if let Some(ref diff) = active_diff {
+                                    .child(if let Some(ref diff) = self.git.active_diff {
                                         self.render_git_diff_view(diff, cx).into_any_element()
                                     } else {
                                         div()
@@ -163,7 +162,7 @@ impl CodeWorkbenchView {
                                             .child(self.render_editor_pane(
                                                 EditorPane::Primary,
                                                 has_split,
-                                                agent_sessions,
+                                                &agent_sessions,
                                                 cx,
                                             ))
                                             .when(has_split, |d| {
@@ -179,7 +178,7 @@ impl CodeWorkbenchView {
                                                 .child(self.render_editor_pane(
                                                     EditorPane::Split,
                                                     true,
-                                                    agent_sessions,
+                                                    &agent_sessions,
                                                     cx,
                                                 ))
                                             })
@@ -897,7 +896,7 @@ impl CodeWorkbenchView {
         &self,
         pane: EditorPane,
         is_split_mode: bool,
-        agent_sessions: &[CodeAgentSessionOption],
+        agent_sessions: &QuoteSessionLoader,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tabs = match pane {
@@ -1380,7 +1379,7 @@ impl CodeWorkbenchView {
         path: &Path,
         pane: EditorPane,
         content: &str,
-        agent_sessions: &[CodeAgentSessionOption],
+        agent_sessions: &QuoteSessionLoader,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let base_dir = path.parent().map(Path::to_path_buf);
@@ -1559,7 +1558,7 @@ impl CodeWorkbenchView {
         &self,
         path: &Path,
         pane: EditorPane,
-        agent_sessions: &[CodeAgentSessionOption],
+        agent_sessions: &QuoteSessionLoader,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let buf = self.buffers.get(path);

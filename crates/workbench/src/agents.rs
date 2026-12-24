@@ -315,17 +315,24 @@ impl WorkbenchService {
         report
     }
 
+    /// Zero-clone check for whether `kind` is enabled in current agent settings.
+    pub fn is_agent_enabled(&self, kind: AgentKind) -> bool {
+        self.agents.settings.read().unwrap().is_enabled(kind)
+    }
+
     fn cached_project_report_for_env(
         &self,
         kind: AgentKind,
         env: &ExecutionEnv,
     ) -> Option<AgentReport> {
-        let matching_projects: std::collections::HashSet<String> = self
-            .list_projects()
-            .into_iter()
-            .filter(|p| &p.env == env)
-            .map(|p| p.id)
-            .collect();
+        let matching_projects: HashSet<String> = {
+            let projects = self.projects.read().unwrap();
+            projects
+                .iter()
+                .filter(|p| &p.env == env)
+                .map(|p| p.id.clone())
+                .collect()
+        };
         let reports = self.agents.reports.read().unwrap();
         let mut fallback_error: Option<AgentReport> = None;
         for ((k, pid), report) in reports.iter() {
@@ -350,7 +357,6 @@ impl WorkbenchService {
     }
 
     pub fn agent_report_for_env(&self, kind: AgentKind, env: &ExecutionEnv) -> AgentReport {
-        let project_cached = self.cached_project_report_for_env(kind, env);
         if let Some(mut report) = self
             .agents
             .env_reports
@@ -360,7 +366,9 @@ impl WorkbenchService {
             .cloned()
             && (report.probing || report.health.version.is_some() || report.health.error.is_some())
         {
-            if let Some(proj) = project_cached {
+            if (report.health.signed_in.is_none() || report.available_models.is_empty())
+                && let Some(proj) = self.cached_project_report_for_env(kind, env)
+            {
                 if report.health.signed_in.is_none()
                     && proj.health.signed_in.is_some()
                     && (report.health.binary_path.is_none()
@@ -388,7 +396,9 @@ impl WorkbenchService {
             }
             return report;
         }
-        let mut out = project_cached.unwrap_or_default();
+        let mut out = self
+            .cached_project_report_for_env(kind, env)
+            .unwrap_or_default();
         if let Some(slot) = self
             .agents
             .quotas

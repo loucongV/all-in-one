@@ -1002,19 +1002,22 @@ impl WorkbenchService {
                 continue;
             };
 
-            let cfg = self.remote.config.read().unwrap().clone();
-            let base_url = if cfg.base_url.trim().is_empty() {
-                DEFAULT_ILINK_BASE_URL.to_owned()
-            } else {
-                cfg.base_url.clone()
+            let load_send_creds = || {
+                let cfg = self.remote.config.read().unwrap().clone();
+                let base_url = if cfg.base_url.trim().is_empty() {
+                    DEFAULT_ILINK_BASE_URL.to_owned()
+                } else {
+                    cfg.base_url
+                };
+                let token = self
+                    .remote
+                    .secrets
+                    .load(WEIXIN_TOKEN_SECRET_KEY)
+                    .ok()
+                    .flatten()
+                    .filter(|t| !t.trim().is_empty())?;
+                Some((base_url, token))
             };
-            let token = self
-                .remote
-                .secrets
-                .load(WEIXIN_TOKEN_SECRET_KEY)
-                .ok()
-                .flatten()
-                .filter(|t| !t.trim().is_empty());
 
             // 1. Forward newly arrived permission requests (both Bot workspace & child sessions).
             let mut newly_sent_perms = Vec::new();
@@ -1034,12 +1037,12 @@ impl WorkbenchService {
                         }
                     }
                 }
-                if let Some(ref tok) = token {
+                if let Some((base_url, tok)) = load_send_creds() {
                     for (_, prompt_msg) in newly_sent_perms {
                         self.send_weixin_reply(
                             &client,
                             &base_url,
-                            tok,
+                            &tok,
                             &watch.to_user_id,
                             &watch.context_token,
                             &prompt_msg,
@@ -1074,7 +1077,7 @@ impl WorkbenchService {
                 continue;
             };
 
-            let Some(ref tok) = token else {
+            let Some((base_url, tok)) = load_send_creds() else {
                 continue;
             };
 
@@ -1100,7 +1103,7 @@ impl WorkbenchService {
             self.send_weixin_reply(
                 &client,
                 &base_url,
-                tok,
+                &tok,
                 &watch.to_user_id,
                 &watch.context_token,
                 &mobile_reply,

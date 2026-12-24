@@ -287,17 +287,17 @@ impl TerminalView {
                     ),
             );
         }
-        let selection_bubble_pos = if active
+        let selection_bubble = if active
             && self.dock_launch.is_none()
             && self.dialog.is_none()
             && !self.searching
             && !self.selecting
             && let Ok(term) = &pane.terminal
-            && term.selected_text().is_some_and(|s| !s.trim().is_empty())
-            && let Some((col, top, bottom)) = term.selection_viewport_rect()
+            && let Some(((col, top, bottom), line_count)) = term.selection_bubble_info()
             && let Some(geometry) = self.bounds.get(&id)
+            && let Some((pill_x, pill_y)) = geometry.selection_bubble_position(col, top, bottom)
         {
-            geometry.selection_bubble_position(col, top, bottom)
+            Some((pill_x, pill_y, line_count))
         } else {
             None
         };
@@ -500,8 +500,8 @@ impl TerminalView {
                 .size_full(),
             )
             // Floating selection bubble anchored directly at the selected terminal text (same UX as Code).
-            .when_some(selection_bubble_pos, |d, (pill_x, pill_y)| {
-                d.child(self.render_selection_quote_popover(id, pill_x, pill_y, cx))
+            .when_some(selection_bubble, |d, (pill_x, pill_y, line_count)| {
+                d.child(self.render_selection_quote_popover(id, pill_x, pill_y, line_count, cx))
             })
             .context_menu(move |menu, _, _| {
                 menu.item(

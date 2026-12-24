@@ -495,7 +495,7 @@ impl CodeWorkbenchView {
             repo_name: repo.name.clone(),
             rel_path: rel_path.clone(),
             source: DiffSource::WorkingTree { kind },
-            diff: ParsedDiff::empty(),
+            diff: Arc::new(ParsedDiff::empty()),
             rendered: None,
             active_hunk: None,
             expanded_folds: HashSet::new(),
@@ -535,7 +535,7 @@ impl CodeWorkbenchView {
                             if rendered.as_ref().is_some_and(|r| !r.hunks.is_empty()) {
                                 target_hunk = Some(find_hunk_index_for_line(&diff, target_line));
                             }
-                            view.diff = diff;
+                            view.diff = Arc::new(diff);
                             view.rendered = rendered;
                         }
                         Ok(Err(err)) => view.error = Some(err.to_string()),
@@ -574,7 +574,7 @@ impl CodeWorkbenchView {
             source: DiffSource::Stash {
                 stash_ref: stash_ref.clone(),
             },
-            diff: ParsedDiff::empty(),
+            diff: Arc::new(ParsedDiff::empty()),
             rendered: None,
             active_hunk: None,
             expanded_folds: HashSet::new(),
@@ -614,7 +614,7 @@ impl CodeWorkbenchView {
                             jump_first = rendered
                                 .as_ref()
                                 .is_some_and(|r| !r.hunks.is_empty());
-                            view.diff = diff;
+                            view.diff = Arc::new(diff);
                             view.rendered = rendered;
                         }
                         Ok(Err(err)) => view.error = Some(err.to_string()),
@@ -655,7 +655,7 @@ impl CodeWorkbenchView {
                 hash: hash.clone(),
                 short_hash,
             },
-            diff: ParsedDiff::empty(),
+            diff: Arc::new(ParsedDiff::empty()),
             rendered: None,
             active_hunk: None,
             expanded_folds: HashSet::new(),
@@ -695,7 +695,7 @@ impl CodeWorkbenchView {
                             jump_first = rendered
                                 .as_ref()
                                 .is_some_and(|r| !r.hunks.is_empty());
-                            view.diff = diff;
+                            view.diff = Arc::new(diff);
                             view.rendered = rendered;
                         }
                         Ok(Err(err)) => view.error = Some(err.to_string()),

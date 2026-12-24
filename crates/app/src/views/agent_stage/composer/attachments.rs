@@ -115,7 +115,6 @@ impl AioApp {
         let prefix = slot.id_prefix();
         let queued_sid = snap.record.id.clone();
         let queued_count = snap.queued_prompts.len();
-        let queued_items = snap.queued_prompts.clone();
         div()
             .w_full()
             .min_w_0()
@@ -207,7 +206,7 @@ impl AioApp {
                         )
                     }),
             )
-            .children(queued_items.into_iter().enumerate().map(|(qi, item)| {
+            .children(snap.queued_prompts.iter().enumerate().map(|(qi, item)| {
                 let edit_sid = queued_sid.clone();
                 let edit_id = item.id.clone();
                 let edit_btn_sid = queued_sid.clone();

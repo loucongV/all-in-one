@@ -20,7 +20,8 @@ use crate::theme::{
 use crate::ui::{menu_divider, menu_panel};
 
 use super::icons::{file_name_of, render_file_icon};
-use super::{CodeAgentSessionOption, CodeWorkbenchView, EditorPane};
+use super::{CodeWorkbenchView, EditorPane};
+use crate::views::agent_stage::QuoteSessionLoader;
 
 struct TabOverflowEntry {
     path: PathBuf,
@@ -250,23 +251,12 @@ impl CodeWorkbenchView {
         trigger_id: SharedString,
         path: PathBuf,
         snippet_label: Option<String>,
-        sessions: &[CodeAgentSessionOption],
+        session_loader: &QuoteSessionLoader,
         compact_breadcrumb: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let weak_view = cx.entity().downgrade();
-        let items: Vec<crate::views::agent_stage::QuoteSessionItem> = sessions
-            .iter()
-            .map(|sess| crate::views::agent_stage::QuoteSessionItem {
-                id: sess.id.clone(),
-                title: sess.title.clone(),
-                project_name: sess.project_name.clone(),
-                agent_name: sess.agent_name,
-                status: sess.status,
-                matches_workspace: sess.matches_workspace,
-                is_active: sess.is_active,
-            })
-            .collect();
+        let loader = std::rc::Rc::clone(session_loader);
         let header_badge = snippet_label.unwrap_or_else(|| file_name_of(&path));
         let view_select = weak_view.clone();
         let path_select = path.clone();
@@ -286,7 +276,7 @@ impl CodeWorkbenchView {
                 matching_group_label: "当前代码工作区会话",
                 compact_breadcrumb,
             },
-            move |_| items.clone(),
+            move |cx| (loader)(cx),
             move |sid, _, cx| {
                 let _ = view_select.update(cx, |view, cx| {
                     view.quote_file_to_session(path_select.clone(), sid, cx);

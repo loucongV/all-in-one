@@ -2234,17 +2234,12 @@ impl AioApp {
                     let _ = this.update(cx, |app, cx| {
                         app.active_modal = None;
                         app.modal_error = None;
-                        if !(app.domain == DomainTab::Code && app.code_agent_split_open)
-                            && !(app.domain == DomainTab::Terminal && app.terminal_ai_open)
-                        {
+                        if !app.is_agent_split_open_in_current_domain() {
                             app.domain = DomainTab::Agent;
                         }
                         app.selected_project_id = Some(project_id);
                         app.dock_open = false;
-                        app.selected_session_id = Some(rec.id.clone());
-                        app.terminal.update(cx, |view, _| {
-                            view.set_active_session_id(Some(rec.id));
-                        });
+                        app.set_selected_session_id(Some(rec.id), cx);
                         app.code_split_awaiting_session = false;
                         app.refresh_current_agent(false);
                         app.save_ui_prefs();
@@ -2288,9 +2283,7 @@ impl AioApp {
             Ok(rec) => {
                 self.active_modal = None;
                 self.modal_error = None;
-                if !(self.domain == DomainTab::Code && self.code_agent_split_open)
-                    && !(self.domain == DomainTab::Terminal && self.terminal_ai_open)
-                {
+                if !self.is_agent_split_open_in_current_domain() {
                     self.domain = DomainTab::Agent;
                 }
                 self.selected_project_id = Some(project_id.to_string());
@@ -2320,11 +2313,12 @@ impl AioApp {
                     .into_iter()
                     .next()
                     .map(|p| p.id);
-                self.selected_session_id = self
+                let next_sid = self
                     .selected_project_id
                     .as_deref()
                     .and_then(|pid| self.service.list_sessions(Some(pid)).into_iter().next())
                     .map(|s| s.id);
+                self.set_selected_session_id(next_sid, cx);
             }
         }
         cx.notify();
@@ -2457,15 +2451,35 @@ impl AioApp {
         cx.notify();
     }
 
+    /// Whether the current non-Agent domain currently displays an embedded right-side AI split.
+    pub(crate) fn is_agent_split_open_in_current_domain(&self) -> bool {
+        (self.domain == DomainTab::Code && self.code_agent_split_open)
+            || (self.domain == DomainTab::Terminal && self.terminal_ai_open)
+            || (self.domain == DomainTab::Vault && self.wiki_ai_open)
+    }
+
+    /// Single source of truth for toggling Terminal's right-side AI split and syncing its toolbar state.
+    pub(crate) fn set_terminal_ai_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.terminal_ai_open = open;
+        self.terminal.update(cx, |view, cx| {
+            view.set_ai_split_open(open, cx);
+        });
+    }
+
+    /// Single source of truth for updating the active session ID and keeping child views synchronized.
+    pub(crate) fn set_selected_session_id(&mut self, sid: Option<String>, cx: &mut Context<Self>) {
+        self.selected_session_id = sid.clone();
+        self.terminal.update(cx, |view, _| {
+            view.set_active_session_id(sid);
+        });
+    }
+
     pub fn select_session(&mut self, sid: String, cx: &mut Context<Self>) {
         let changed = self.selected_session_id.as_ref() != Some(&sid);
         if changed {
             self.dock_open = false;
         }
-        self.selected_session_id = Some(sid.clone());
-        self.terminal.update(cx, |view, _| {
-            view.set_active_session_id(Some(sid.clone()));
-        });
+        self.set_selected_session_id(Some(sid.clone()), cx);
         self.code_split_awaiting_session = false;
         if let Some(snap) = self.service.session_snapshot(&sid) {
             self.selected_project_id = Some(snap.record.project_id);
@@ -2540,7 +2554,7 @@ impl AioApp {
         let svc = Arc::clone(&self.service);
         if self.selected_session_id.as_deref() == Some(&sid) {
             self.dock_open = false;
-            self.selected_session_id = None;
+            self.set_selected_session_id(None, cx);
         }
         cx.spawn(async move |this, cx| {
             let rt = svc.runtime().clone();
@@ -2789,8 +2803,19 @@ impl Render for AioApp {
                                         DomainTab::Code => {
                                             let agent_split_open = self.code_agent_split_open;
                                             let agent_running = self.is_active_session_running();
-                                            let agent_sessions =
-                                                self.build_code_agent_session_options(cx);
+                                            let weak_app_for_sessions = cx.entity().downgrade();
+                                            let session_loader: crate::views::agent_stage::QuoteSessionLoader =
+                                                std::rc::Rc::new(move |cx| {
+                                                    weak_app_for_sessions
+                                                        .upgrade()
+                                                        .map(|app| {
+                                                            app.read(cx)
+                                                                .build_code_agent_session_options(
+                                                                    cx,
+                                                                )
+                                                        })
+                                                        .unwrap_or_default()
+                                                });
                                             let split_pane = agent_split_open.then(|| {
                                                 div()
                                                     .h_full()
@@ -2811,7 +2836,7 @@ impl Render for AioApp {
                                                         is_open: agent_split_open,
                                                         is_running: agent_running,
                                                         split_width: code_split_w,
-                                                        sessions: &agent_sessions,
+                                                        session_loader,
                                                         split_pane,
                                                     },
                                                     window,

@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
-use aio_workbench::SessionStatus;
+use aio_platform::ExecutionEnv;
+use aio_workbench::{SessionStatus, WorkbenchService};
 use gpui::{
     Anchor, AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -71,6 +74,129 @@ pub fn floating_quote_bubble_overlay(
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_move(|_, _, cx| cx.stop_propagation())
         .child(content)
+}
+
+/// Lazy session loader closure passed to floating quote popovers so session/project
+/// queries execute only when a popover actually opens (zero per-frame work while closed).
+pub type QuoteSessionLoader = Rc<dyn Fn(&App) -> Vec<QuoteSessionItem>>;
+
+fn normalize_comparable_key(path: &Path) -> String {
+    let normalized = aio_code::normalize_comparable_path(path);
+    let trimmed = normalized.trim_end_matches('/');
+    if cfg!(windows) || trimmed.as_bytes().get(1) == Some(&b':') {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn path_contains(parent: &str, child: &str) -> bool {
+    parent == child
+        || (child.len() > parent.len()
+            && child.starts_with(parent)
+            && child.as_bytes().get(parent.len()) == Some(&b'/'))
+}
+
+/// Resolves the best-matching project ID for `target_path` (supporting worktree session CWDs,
+/// exact matches, and parent/child containment) from pre-loaded projects and sessions.
+fn resolve_matching_project_id(
+    target_path: &Path,
+    projects: &[aio_workbench::ProjectRecord],
+    sessions: &[aio_workbench::SessionRecord],
+) -> Option<String> {
+    let target_norm = normalize_comparable_key(target_path);
+    if target_norm.is_empty() {
+        return None;
+    }
+    let proj_envs: HashMap<&str, &ExecutionEnv> = projects
+        .iter()
+        .map(|p| (p.id.as_str(), &p.env))
+        .collect();
+    // Match Worktree sessions directly so a Worktree opened in Code or Terminal still
+    // resolves back to its parent project for quoting & split session grouping.
+    for sess in sessions {
+        let env = proj_envs
+            .get(sess.project_id.as_str())
+            .copied()
+            .unwrap_or(&ExecutionEnv::Local);
+        let sess_norm = normalize_comparable_key(&env.to_host_path(&sess.cwd));
+        if !sess_norm.is_empty() && path_contains(&sess_norm, &target_norm) {
+            return Some(sess.project_id.clone());
+        }
+        let raw_norm = normalize_comparable_key(Path::new(&sess.cwd));
+        if !raw_norm.is_empty() && path_contains(&raw_norm, &target_norm) {
+            return Some(sess.project_id.clone());
+        }
+    }
+    // Prefer exact project root match first, then parent/child containment.
+    let mut best: Option<(u8, String)> = None;
+    for proj in projects {
+        let host_norm = normalize_comparable_key(&proj.env.to_host_path(&proj.root_path));
+        let raw_norm = normalize_comparable_key(Path::new(&proj.root_path));
+        let rank = [host_norm.as_str(), raw_norm.as_str()]
+            .into_iter()
+            .filter(|k| !k.is_empty())
+            .filter_map(|proj_norm| {
+                if proj_norm == target_norm {
+                    Some(0u8)
+                } else if path_contains(proj_norm, &target_norm)
+                    || path_contains(&target_norm, proj_norm)
+                {
+                    Some(1u8)
+                } else {
+                    None
+                }
+            })
+            .min();
+        if let Some(r) = rank
+            && best.as_ref().is_none_or(|(br, _)| r < *br)
+        {
+            best = Some((r, proj.id.clone()));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Resolves the best-matching project ID for `target_path` in a single projects+sessions pass.
+pub fn matching_project_id_for_path(
+    service: &WorkbenchService,
+    target_path: &Path,
+) -> Option<String> {
+    let projects = service.list_projects();
+    let sessions = service.list_sessions(None);
+    resolve_matching_project_id(target_path, &projects, &sessions)
+}
+
+/// Builds the full list of non-archived [`QuoteSessionItem`]s in a single projects+sessions pass,
+/// marking workspace-matching sessions relative to `target_path` and highlighting `active_sid`.
+pub fn build_quote_session_items_for_path(
+    service: &WorkbenchService,
+    target_path: Option<&Path>,
+    active_sid: Option<&str>,
+) -> Vec<QuoteSessionItem> {
+    let projects = service.list_projects();
+    let sessions = service.list_sessions(None);
+    let matching_pid =
+        target_path.and_then(|p| resolve_matching_project_id(p, &projects, &sessions));
+    let project_names: HashMap<String, String> =
+        projects.into_iter().map(|p| (p.id, p.name)).collect();
+
+    sessions
+        .into_iter()
+        .filter(|s| !s.archived)
+        .map(|s| QuoteSessionItem {
+            matches_workspace: matching_pid.as_deref() == Some(s.project_id.as_str()),
+            is_active: active_sid == Some(s.id.as_str()),
+            project_name: project_names
+                .get(&s.project_id)
+                .cloned()
+                .unwrap_or_default(),
+            agent_name: s.agent_kind.name(),
+            status: s.status,
+            id: s.id,
+            title: s.title,
+        })
+        .collect()
 }
 
 /// Session entry rendered inside the shared "引用到会话" floating picker popover.

@@ -580,6 +580,67 @@ impl WorkbenchService {
             .map(f)
     }
 
+    /// Zero-allocation summary of active coding sessions `(running_count, has_waiting_permission)`
+    /// for the global Activity Rail badge.
+    pub fn session_activity_summary(&self) -> (usize, bool) {
+        let sessions = self.sessions.read().expect("sessions lock");
+        let mut running = 0usize;
+        let mut waiting = false;
+        for snap in sessions.values() {
+            if snap.record.archived
+                || crate::remote::is_internal_project_id(&snap.record.project_id)
+            {
+                continue;
+            }
+            match snap.record.status {
+                SessionStatus::Running | SessionStatus::Connecting => running += 1,
+                SessionStatus::WaitingPermission => waiting = true,
+                _ => {}
+            }
+        }
+        (running, waiting)
+    }
+
+    /// Collects pending permission requests from non-archived coding sessions under a single
+    /// read lock, performing zero allocations in the common case where no permissions are pending.
+    pub fn list_child_pending_permissions(
+        &self,
+    ) -> Vec<(String, String, String, aio_agent::PermissionRequest)> {
+        let sessions = self.sessions.read().expect("sessions lock");
+        let has_any = sessions.values().any(|s| {
+            !s.record.archived
+                && !crate::remote::is_internal_project_id(&s.record.project_id)
+                && !s.pending_permissions.is_empty()
+        });
+        if !has_any {
+            return Vec::new();
+        }
+        let projects = self.projects.read().expect("projects lock");
+        let mut out = Vec::new();
+        for snap in sessions.values() {
+            if snap.record.archived
+                || crate::remote::is_internal_project_id(&snap.record.project_id)
+                || snap.pending_permissions.is_empty()
+            {
+                continue;
+            }
+            let proj_name = projects
+                .iter()
+                .find(|p| p.id == snap.record.project_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            for perm in &snap.pending_permissions {
+                out.push((
+                    snap.record.id.clone(),
+                    proj_name.clone(),
+                    snap.record.title.clone(),
+                    perm.clone(),
+                ));
+            }
+        }
+        out
+    }
+
     pub async fn create_session(
         self: &Arc<Self>,
         project_id: &str,

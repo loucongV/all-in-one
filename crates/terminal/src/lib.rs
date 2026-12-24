@@ -497,10 +497,10 @@ impl Terminal {
         self.grid().selection = None;
     }
 
-    /// Returns the visible viewport bounding box `(anchor_col, top_row, bottom_row)` of the
-    /// active selection in 0-based viewport cell coordinates, or `None` if no selection is
-    /// currently visible inside the viewport.
-    pub fn selection_viewport_rect(&self) -> Option<(usize, usize, usize)> {
+    /// Returns `((anchor_col, top_row, bottom_row), selected_line_count)` for the active
+    /// non-whitespace selection under a single grid lock so per-frame bubble positioning never
+    /// locks or extracts selection text multiple times.
+    pub fn selection_bubble_info(&self) -> Option<((usize, usize, usize), usize)> {
         let screen = self.grid();
         let range = screen.selection.as_ref()?.to_range(&screen)?;
         let offset = screen.grid().display_offset() as i32;
@@ -513,6 +513,11 @@ impl Terminal {
         if end_row < 0 || start_row >= rows {
             return None;
         }
+        let text = screen.selection_to_string()?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
         let vis_top = start_row.max(0) as usize;
         let vis_bottom = end_row.min(rows - 1) as usize;
         let anchor_col = if start_row >= 0 {
@@ -520,7 +525,8 @@ impl Terminal {
         } else {
             0
         };
-        Some((anchor_col, vis_top, vis_bottom))
+        let line_count = trimmed.lines().count().max(1);
+        Some(((anchor_col, vis_top, vis_bottom), line_count))
     }
 
     pub fn select(&self, col: usize, row: usize, right: bool, clicks: usize) {

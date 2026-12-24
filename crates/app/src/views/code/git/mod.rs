@@ -166,7 +166,7 @@ pub struct ActiveDiffView {
     pub repo_name: String,
     pub rel_path: String,
     pub source: DiffSource,
-    pub diff: ParsedDiff,
+    pub diff: Arc<ParsedDiff>,
     /// Precomputed syntax + inline word-diff highlight rows built on the background thread.
     pub rendered: Option<Arc<RenderedDiffData>>,
     /// Currently focused difference hunk index (`0..hunks.len()`).
