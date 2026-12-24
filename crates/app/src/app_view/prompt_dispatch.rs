@@ -226,6 +226,67 @@ impl AioApp {
         self.scroll_timeline_to_bottom_for(slot, cx);
     }
 
+    /// Atomically recalls a queued prompt back into the slot's composer (preserving its text,
+    /// attached images, and session references, and merging with any unsent draft) so the user
+    /// can edit it before it auto-sends.
+    pub(crate) fn recall_queued_prompt_for_edit(
+        &mut self,
+        slot: TimelineSlot,
+        session_id: &str,
+        queued_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.service.take_queued_prompt(session_id, queued_id) else {
+            return;
+        };
+
+        let existing_draft = self.composer_input_for(slot).read(cx).value().to_string();
+        let recalled_text = if existing_draft.trim().is_empty() {
+            item.text.clone()
+        } else if item.text.trim().is_empty() {
+            existing_draft
+        } else {
+            format!("{}\n\n{}", item.text, existing_draft)
+        };
+        self.composer_history_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
+            st.set_value(recalled_text, window, cx);
+            st.focus(window, cx);
+        });
+
+        let pending_imgs = self.pending_images_for_mut(slot);
+        for path in item.image_paths {
+            if !pending_imgs.iter().any(|existing| existing == &path) {
+                pending_imgs.push(path);
+            }
+        }
+
+        if !item.referenced_session_ids.is_empty() {
+            let mentionable = self.service.list_mentionable_sessions(Some(session_id));
+            let pending_ctx = self.pending_context_refs_for_mut(slot);
+            for ref_sid in &item.referenced_session_ids {
+                if let Some(info) = mentionable.iter().find(|s| &s.id == ref_sid) {
+                    let target = PendingContextRef::Session(info.clone());
+                    if !pending_ctx.iter().any(|existing| existing.same_target(&target)) {
+                        pending_ctx.push(target);
+                    }
+                }
+            }
+        }
+
+        let has_non_session_vault_refs = item.vault_refs.len() > item.referenced_session_ids.len();
+        self.show_toast(
+            if has_non_session_vault_refs {
+                "已撤回至输入框编辑（主机/数据库/凭据请重新 @ 挂载）"
+            } else {
+                "已撤回至输入框编辑"
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn notify_prompt_dispatch_outcome(
         &mut self,
         outcome: PromptDispatchOutcome,

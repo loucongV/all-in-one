@@ -1293,6 +1293,18 @@ impl WorkbenchService {
         });
     }
 
+    /// Atomically pops a specific queued prompt out of `session_id`'s pending queue so the UI
+    /// can recall it into the composer for editing without racing against turn completion.
+    pub fn take_queued_prompt(&self, session_id: &str, queued_id: &str) -> Option<QueuedPrompt> {
+        let mut taken = None;
+        self.mutate_session(session_id, |s| {
+            if let Some(idx) = s.queued_prompts.iter().position(|q| q.id == queued_id) {
+                taken = Some(s.queued_prompts.remove(idx));
+            }
+        });
+        taken
+    }
+
     pub fn flush_next_queued_prompt(self: &Arc<Self>, session_id: &str) {
         if let Some(next) = self.pop_next_queued_prompt(session_id) {
             let wire = next.wire_text.unwrap_or_else(|| next.text.clone());
@@ -1930,6 +1942,23 @@ mod tests {
         assert_eq!(snap.queued_prompts[0].text, "第二条追加消息");
         assert!(snap.timeline.is_empty());
 
+        assert!(svc.spawn_send_prompt(
+            session.id.clone(),
+            "第三条追加消息".into(),
+            vec!["/tmp/a.png".into()]
+        ));
+        let snap = svc.session_snapshot(&session.id).expect("snap");
+        assert_eq!(snap.queued_prompts.len(), 2);
+        let first_id = snap.queued_prompts[0].id.clone();
+        let taken = svc
+            .take_queued_prompt(&session.id, &first_id)
+            .expect("take first queued prompt");
+        assert_eq!(taken.text, "第二条追加消息");
+        assert!(svc.take_queued_prompt(&session.id, &first_id).is_none());
+
+        let snap = svc.session_snapshot(&session.id).expect("snap");
+        assert_eq!(snap.queued_prompts.len(), 1);
+        assert_eq!(snap.queued_prompts[0].text, "第三条追加消息");
         let qid = snap.queued_prompts[0].id.clone();
         svc.remove_queued_prompt(&session.id, &qid);
         assert!(

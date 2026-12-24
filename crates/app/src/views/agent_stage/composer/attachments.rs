@@ -208,6 +208,10 @@ impl AioApp {
                     }),
             )
             .children(queued_items.into_iter().enumerate().map(|(qi, item)| {
+                let edit_sid = queued_sid.clone();
+                let edit_id = item.id.clone();
+                let edit_btn_sid = queued_sid.clone();
+                let edit_btn_id = item.id.clone();
                 let rm_sid = queued_sid.clone();
                 let rm_id = item.id.clone();
                 let preview = single_line_preview(&item.text, 120);
@@ -217,43 +221,89 @@ impl AioApp {
                     format!(" · {} 张图片", item.image_paths.len())
                 };
                 div()
+                    .id(SharedString::from(format!("{prefix}-queued-prompt-row-{qi}")))
                     .w_full()
                     .min_w_0()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .bg(c(BG_CARD))
+                    .hover(|s| s.bg(c(BG_HOVER)))
+                    .cursor_pointer()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .tooltip(tip("点击撤回至输入框编辑"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.recall_queued_prompt_for_edit(slot, &edit_sid, &edit_id, window, cx);
+                    }))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(crate::theme::fs(12.0))
+                            .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_SECONDARY))
                             .child(format!("{preview}{img_suffix}")),
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("{prefix}-rm-queued-prompt-{qi}")))
                             .flex_shrink_0()
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .tooltip(tip("取消排队"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.service.remove_queued_prompt(&rm_sid, &rm_id);
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{prefix}-edit-queued-prompt-{qi}"
+                                    )))
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_PANEL)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("撤回至输入框编辑"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.recall_queued_prompt_for_edit(
+                                            slot,
+                                            &edit_btn_sid,
+                                            &edit_btn_id,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(IconName::Pencil, 12.0).text_color(c(TEXT_MUTED))),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{prefix}-rm-queued-prompt-{qi}"
+                                    )))
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_PANEL)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("取消排队"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.service.remove_queued_prompt(&rm_sid, &rm_id);
+                                        cx.notify();
+                                    }))
+                                    .child(icon(IconName::X, 12.0).text_color(c(TEXT_MUTED))),
+                            ),
                     )
             }))
     }
