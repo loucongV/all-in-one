@@ -169,11 +169,11 @@ impl AioApp {
 
     pub fn terminal_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.dock_open;
-        crate::ui::icon_action_trigger("subbar-terminal-toggle", active)
-            .when(active, |d| d.bg(c(ACCENT_BLUE_BG)))
+        crate::ui::toolbar_group_item("subbar-terminal-toggle", active)
+            .w(px(26.0))
             .tooltip(tip("展开 / 收起项目内嵌终端"))
             .child(
-                icon(IconName::Terminal, 16.0)
+                icon(IconName::SquareTerminal, 14.0)
                     .flex_shrink_0()
                     .text_color(c(if active { ACCENT_BLUE } else { TEXT_SECONDARY })),
             )

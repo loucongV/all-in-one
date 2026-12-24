@@ -179,6 +179,49 @@ pub fn icon_action_trigger(id: impl Into<ElementId>, active: bool) -> Stateful<D
         .justify_center()
 }
 
+/// Recessed bordered utility capsule (`28px` height, `RADIUS_MD`) grouping related subbar icon
+/// actions (e.g. Terminal / Diff / Workspace) into a single cohesive instrument bar.
+pub fn toolbar_group() -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(28.0))
+        .p(px(2.0))
+        .rounded(px(RADIUS_MD))
+        .bg(c(BG_PANEL))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+}
+
+/// Individual action segment inside a [`toolbar_group`] (`22px` height, `RADIUS_SM`).
+pub fn toolbar_group_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    let light = is_light_theme();
+    div()
+        .id(id)
+        .h(px(22.0))
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+        .when(active && light, |d| {
+            d.bg(c(BG_CARD)).shadow(tactile_shadow())
+        })
+        .when(active && !light, |d| d.bg(c(BG_ACTIVE)))
+        .when(!active, |d| {
+            d.hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+        })
+}
+
+/// Delicate vertical hairline divider inside a [`toolbar_group`].
+pub fn toolbar_group_divider() -> Div {
+    div().w_px().h(px(12.0)).bg(c(BORDER_SUBTLE))
+}
+
 /// Precision pure-icon Activity Rail button (`32x32px`, `8px` radius, exact 1:2 ratio with `16px` icons).
 /// Active state elevates to a floating white tactile keycap in Pure Light or bordered graphite pill in Dark.
 pub fn rail_icon_button(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
