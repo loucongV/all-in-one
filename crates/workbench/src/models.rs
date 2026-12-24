@@ -127,6 +127,14 @@ pub struct UiPrefs {
     #[serde(default)]
     pub code_agent_split_width: Option<f32>,
     #[serde(default)]
+    pub right_compact_width: Option<f32>,
+    #[serde(default)]
+    pub right_conversation_width: Option<f32>,
+    #[serde(default)]
+    pub right_preview_width: Option<f32>,
+    #[serde(default)]
+    pub bot_dock_width: Option<f32>,
+    #[serde(default)]
     pub ui_font_size: Option<u8>,
     pub selected_project_id: Option<String>,
     pub selected_session_id: Option<String>,

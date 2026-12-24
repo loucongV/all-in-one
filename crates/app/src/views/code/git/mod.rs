@@ -27,8 +27,8 @@ use gpui_component::input::{InputState, TextareaState};
 use self::diff_view::RenderedDiffData;
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT,
-    CODE_SPLIT_PANEL_WIDTH, TEXT_SECONDARY,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT, RightPaneSize,
+    TEXT_SECONDARY,
 };
 
 /// Left sidebar tool window active inside the Code workbench (IDEA left rail).
@@ -296,8 +296,8 @@ impl GitState {
             branches_seq: 0,
             log_open: false,
             log_height: CODE_BOTTOM_PANEL_HEIGHT,
-            log_branches_width: CODE_SPLIT_PANEL_WIDTH,
-            log_details_width: CODE_SPLIT_PANEL_WIDTH,
+            log_branches_width: RightPaneSize::Compact.default_width(),
+            log_details_width: RightPaneSize::Compact.default_width(),
             log_meta_height: 96.0,
             log_all_branches: false,
             log_branch_filter: None,

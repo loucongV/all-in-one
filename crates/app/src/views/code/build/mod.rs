@@ -17,7 +17,7 @@ use gpui::{App, AppContext as _, Entity, Window};
 use gpui_component::input::InputState;
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, CODE_BOTTOM_PANEL_HEIGHT, CODE_SPLIT_PANEL_WIDTH,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, CODE_BOTTOM_PANEL_HEIGHT, RightPaneSize,
     TEXT_SECONDARY,
 };
 
@@ -135,7 +135,7 @@ impl BuildState {
 
         Self {
             panel_open: false,
-            panel_width: CODE_SPLIT_PANEL_WIDTH,
+            panel_width: RightPaneSize::Compact.default_width(),
             output_open: false,
             output_height: CODE_BOTTOM_PANEL_HEIGHT,
             config_store,

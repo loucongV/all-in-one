@@ -2,7 +2,7 @@ mod transfers;
 mod view;
 
 use super::*;
-use crate::views::workspace_sidebar::InspectorLayout;
+use crate::theme::RightPaneSize;
 use aio_platform::ssh::sftp::{self, Directory, Document, Endpoint, Entry, Kind};
 use gpui_component::input::TextareaState;
 use std::time::Instant;
@@ -54,10 +54,9 @@ impl FilePanels {
                 );
             }
             Some((SftpDock::Right, start, width)) => {
-                let limit = InspectorLayout::max_width(Self::stage_width(window));
-                self.width = Some(
-                    (width + f32::from(start.x - position.x)).clamp(INSPECTOR_MIN_WIDTH, limit),
-                );
+                let (min_w, max_w) =
+                    RightPaneSize::Preview.bounds_for_stage(Self::stage_width(window));
+                self.width = Some((width + f32::from(start.x - position.x)).clamp(min_w, max_w));
             }
             None => {}
         }
@@ -138,8 +137,8 @@ impl TerminalView {
             SftpDock::Right => self
                 .files
                 .width
-                .unwrap_or(INSPECTOR_WIDTH)
-                .min(InspectorLayout::max_width(available)),
+                .unwrap_or(RightPaneSize::Preview.default_width())
+                .min(RightPaneSize::Preview.max_for_stage(available)),
             SftpDock::Bottom => self
                 .files
                 .height

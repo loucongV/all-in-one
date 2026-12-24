@@ -7,7 +7,7 @@ use gpui::{Context, InteractiveElement, IntoElement, MouseButton, Styled, Window
 
 use super::preview::{is_absolute_any_os_path, join_env_path, resolve_attachment_host_path_for_env};
 use super::{AioApp, DomainTab, ResizeTarget};
-use crate::theme::{ACCENT_BLUE, BG_CHROME, BORDER_SUBTLE, CODE_AGENT_SPLIT_MIN_WIDTH, c};
+use crate::theme::{ACCENT_BLUE, BG_CHROME, BORDER_SUBTLE, RightPaneSize, c};
 use crate::views::code::{CodeAgentSessionOption, CodeSnippetRef, EditorPane};
 
 impl AioApp {
@@ -410,13 +410,7 @@ impl AioApp {
 }
 
 pub(super) fn code_agent_split_bounds(workspace_width: f32) -> (f32, f32) {
-    let available = workspace_width.max(580.0);
-    let min_code_width = 320.0;
-    let max_w = (available - min_code_width)
-        .min((available * 0.62).max(280.0))
-        .max(260.0);
-    let min_w = CODE_AGENT_SPLIT_MIN_WIDTH.min(max_w);
-    (min_w, max_w)
+    RightPaneSize::Conversation.bounds_for_stage(workspace_width)
 }
 
 fn normalize_path_for_match(path: &Path) -> String {

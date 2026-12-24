@@ -6,9 +6,9 @@ use gpui::{
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
-    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, INSPECTOR_MAX_WIDTH,
-    INSPECTOR_MIN_WIDTH, IconName, RAIL_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
-    STAGE_MIN_WIDTH, STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, RAIL_WIDTH,
+    RightPaneSize, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, STAGE_MIN_WIDTH,
+    STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
 };
 
 pub(crate) struct Sidebars {
@@ -102,6 +102,64 @@ impl SidebarLayout {
     }
 }
 
+/// Persisted per-tier preferred widths for all right-side panels managed by `AioApp`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RightPanes {
+    pub compact: f32,
+    pub conversation: f32,
+    pub preview: f32,
+    pub bot_dock: f32,
+}
+
+impl RightPanes {
+    pub fn from_prefs(prefs: &UiPrefs) -> Self {
+        Self {
+            compact: prefs
+                .right_compact_width
+                .map(|w| RightPaneSize::Compact.clamp_preferred(w))
+                .unwrap_or(RightPaneSize::Compact.default_width()),
+            conversation: prefs
+                .right_conversation_width
+                .map(|w| RightPaneSize::Conversation.clamp_preferred(w))
+                .unwrap_or(RightPaneSize::Conversation.default_width()),
+            preview: prefs
+                .right_preview_width
+                .map(|w| RightPaneSize::Preview.clamp_preferred(w))
+                .unwrap_or(RightPaneSize::Preview.default_width()),
+            bot_dock: prefs
+                .bot_dock_width
+                .map(|w| RightPaneSize::Conversation.clamp_preferred(w))
+                .unwrap_or(RightPaneSize::Conversation.default_width()),
+        }
+    }
+
+    pub const fn tier_for_domain(domain: DomainTab) -> RightPaneSize {
+        match domain {
+            DomainTab::Ssh => RightPaneSize::Compact,
+            DomainTab::Vault => RightPaneSize::Conversation,
+            DomainTab::Agent => RightPaneSize::Preview,
+            _ => RightPaneSize::Preview,
+        }
+    }
+
+    pub const fn width(self, size: RightPaneSize) -> f32 {
+        match size {
+            RightPaneSize::Compact => self.compact,
+            RightPaneSize::Conversation => self.conversation,
+            RightPaneSize::Preview => self.preview,
+        }
+    }
+
+    pub fn set_width(&mut self, size: RightPaneSize, width: f32) {
+        let clamped = size.clamp_preferred(width);
+        match size {
+            RightPaneSize::Compact => self.compact = clamped,
+            RightPaneSize::Conversation => self.conversation = clamped,
+            RightPaneSize::Preview => self.preview = clamped,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct InspectorLayout {
     pub width: f32,
@@ -110,13 +168,13 @@ pub(crate) struct InspectorLayout {
 }
 
 impl InspectorLayout {
-    pub fn new(stage_width: f32, preferred: f32, resizing: bool) -> Self {
+    pub fn new(size: RightPaneSize, stage_width: f32, preferred: f32, resizing: bool) -> Self {
         // 窗口放不下三栏时，只覆盖主区，保留左侧导航。
-        let overlay = stage_width < STAGE_MIN_WIDTH + INSPECTOR_MIN_WIDTH;
+        let overlay = stage_width < STAGE_MIN_WIDTH + size.min_width();
         let limit = if overlay {
             stage_width
         } else {
-            Self::max_width(stage_width)
+            size.max_for_stage(stage_width)
         };
         Self {
             width: preferred.min(limit),
@@ -146,10 +204,6 @@ impl InspectorLayout {
             }))
             .flex()
             .flex_col()
-    }
-
-    pub fn max_width(stage_width: f32) -> f32 {
-        (stage_width - STAGE_MIN_WIDTH).clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH)
     }
 }
 
@@ -250,7 +304,6 @@ impl AioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::INSPECTOR_WIDTH;
 
     fn width(sidebars: &Sidebars, domain: DomainTab, workspace_width: f32) -> Option<f32> {
         sidebars
@@ -301,27 +354,52 @@ mod tests {
     }
 
     #[test]
-    fn agent_and_ssh_reserve_the_same_width_at_default_and_after_resizing() {
-        let bars = Sidebars::from_prefs(&UiPrefs::default());
-        for page in [DomainTab::Agent, DomainTab::Ssh] {
-            let stage = 1480. - width(&bars, page, 1480.).unwrap();
-            for preferred in [INSPECTOR_WIDTH, 675.] {
-                let layout = InspectorLayout::new(stage, preferred, false);
-                assert_eq!(layout.width, preferred);
-                assert_eq!(layout.occupied_width(), preferred);
-            }
-        }
+    fn right_panes_use_three_tier_defaults_and_independent_domain_widths() {
+        let mut panes = RightPanes::from_prefs(&UiPrefs::default());
+        assert_eq!(panes.compact, 340.0);
+        assert_eq!(panes.conversation, 460.0);
+        assert_eq!(panes.preview, 520.0);
+        assert_eq!(panes.bot_dock, 460.0);
+
+        assert_eq!(RightPanes::tier_for_domain(DomainTab::Ssh), RightPaneSize::Compact);
+        assert_eq!(
+            RightPanes::tier_for_domain(DomainTab::Vault),
+            RightPaneSize::Conversation
+        );
+        assert_eq!(RightPanes::tier_for_domain(DomainTab::Agent), RightPaneSize::Preview);
+
+        // Resizing SSH (Compact) must never widen Agent Inspector (Preview) or Wiki AI.
+        panes.set_width(RightPaneSize::Compact, 390.0);
+        assert_eq!(panes.width(RightPaneSize::Compact), 390.0);
+        assert_eq!(panes.width(RightPaneSize::Conversation), 460.0);
+        assert_eq!(panes.width(RightPaneSize::Preview), 520.0);
+
+        let stage = 1480. - SIDEBAR_WIDTH;
+        let ssh_layout = InspectorLayout::new(
+            RightPaneSize::Compact,
+            stage,
+            panes.width(RightPaneSize::Compact),
+            false,
+        );
+        assert_eq!(ssh_layout.width, 390.0);
+        assert_eq!(ssh_layout.occupied_width(), 390.0);
     }
 
     #[test]
-    fn overlay_does_not_reserve_space_in_the_host_list() {
-        let threshold = STAGE_MIN_WIDTH + INSPECTOR_MIN_WIDTH;
-        let overlay = InspectorLayout::new(threshold - 1., INSPECTOR_WIDTH, false);
-        assert!(overlay.overlay);
-        assert_eq!(overlay.occupied_width(), 0.);
-        let inline = InspectorLayout::new(threshold, INSPECTOR_WIDTH, false);
-        assert!(!inline.overlay);
-        assert_eq!(threshold - inline.occupied_width(), STAGE_MIN_WIDTH);
+    fn overlay_threshold_adapts_per_tier_and_does_not_reserve_host_list_space() {
+        for tier in [
+            RightPaneSize::Compact,
+            RightPaneSize::Conversation,
+            RightPaneSize::Preview,
+        ] {
+            let threshold = STAGE_MIN_WIDTH + tier.min_width();
+            let overlay = InspectorLayout::new(tier, threshold - 1., tier.default_width(), false);
+            assert!(overlay.overlay);
+            assert_eq!(overlay.occupied_width(), 0.);
+            let inline = InspectorLayout::new(tier, threshold, tier.default_width(), false);
+            assert!(!inline.overlay);
+            assert_eq!(threshold - inline.occupied_width(), STAGE_MIN_WIDTH);
+        }
     }
 
     #[test]
@@ -333,11 +411,21 @@ mod tests {
         let narrow = 760. - RAIL_WIDTH;
         let left = width(&bars, DomainTab::Agent, narrow).unwrap();
         assert_eq!(narrow - left, STAGE_MIN_WIDTH);
-        let inspector = InspectorLayout::new(narrow - left, INSPECTOR_WIDTH, false);
+        let inspector = InspectorLayout::new(
+            RightPaneSize::Preview,
+            narrow - left,
+            RightPaneSize::Preview.default_width(),
+            false,
+        );
         assert!(inspector.overlay);
         assert_eq!(inspector.width, narrow - left);
         assert_eq!(width(&bars, DomainTab::Agent, 1200.), Some(420.));
-        let inspector = InspectorLayout::new(780., INSPECTOR_WIDTH, false);
+        let inspector = InspectorLayout::new(
+            RightPaneSize::Preview,
+            780.,
+            RightPaneSize::Preview.default_width(),
+            false,
+        );
         assert!(!inspector.overlay);
         assert_eq!(inspector.width, 780. - STAGE_MIN_WIDTH);
     }

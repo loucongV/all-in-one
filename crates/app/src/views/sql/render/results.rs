@@ -13,8 +13,8 @@ use gpui_component::table::DataTable;
 use super::{SQL_TOOLBAR_HEIGHT, bottom_tab_pill, compact_bar_input};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
+    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, RightPaneSize, SUBBAR_HEIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 use crate::views::sql::{
     BottomPaneTab, ConsoleResultSet, HistoryDrawerState, SqlTabKind, SqlWorkbenchView,
@@ -188,8 +188,9 @@ impl SqlWorkbenchView {
                 self.store.result_height.clamp(120.0, max_h)
             }
             ResultPaneDock::Right => {
-                let max_w = (f32::from(viewport.width) - 420.0).max(300.0);
-                self.store.result_width.clamp(260.0, max_w)
+                let (min_w, max_w) =
+                    RightPaneSize::Preview.bounds_for_stage(f32::from(viewport.width));
+                self.store.result_width.clamp(min_w, max_w)
             }
         };
 
@@ -847,7 +848,7 @@ impl SqlWorkbenchView {
         let sid_refresh = drawer.source_id.clone();
 
         div()
-            .w(px(320.0))
+            .w(px(RightPaneSize::Compact.default_width()))
             .h_full()
             .flex_shrink_0()
             .bg(c(BG_PANEL))

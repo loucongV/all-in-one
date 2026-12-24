@@ -813,9 +813,10 @@ impl SqlWorkbenchView {
                     (start_h + f32::from(start.y - position.y)).clamp(120.0, max_h);
             }
             Some((ResultPaneDock::Right, start, start_w)) => {
-                let max_w = (f32::from(viewport.width) - 420.0).max(300.0);
+                let (min_w, max_w) = crate::theme::RightPaneSize::Preview
+                    .bounds_for_stage(f32::from(viewport.width));
                 self.store.result_width =
-                    (start_w + f32::from(start.x - position.x)).clamp(260.0, max_w);
+                    (start_w + f32::from(start.x - position.x)).clamp(min_w, max_w);
             }
             None => {}
         }

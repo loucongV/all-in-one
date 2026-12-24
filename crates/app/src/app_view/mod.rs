@@ -39,9 +39,8 @@ use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
 use gpui_component::{window_corner_radii, window_paddings};
 
 use crate::theme::{
-    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, CODE_AGENT_SPLIT_MIN_WIDTH,
-    CODE_AGENT_SPLIT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH, IconName,
-    RAIL_WIDTH, SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
+    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, IconName, RAIL_WIDTH, RightPaneSize,
+    SIDEBAR_MIN_WIDTH, TEXT_PRIMARY, c, icon, tip,
 };
 use crate::views::agent_stage::PendingContextRef;
 use crate::views::code::{
@@ -54,7 +53,7 @@ use crate::views::shortcuts::ShortcutCategory;
 use crate::views::sql::SqlWorkbenchView;
 use crate::views::terminal::{TerminalEvent, TerminalView};
 use crate::views::vault::{VaultEvent, VaultView};
-use crate::views::workspace_sidebar::{InspectorLayout, Sidebars};
+use crate::views::workspace_sidebar::{InspectorLayout, RightPanes, Sidebars};
 
 pub struct AioApp {
     pub service: Arc<WorkbenchService>,
@@ -88,7 +87,6 @@ pub struct AioApp {
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
     pub bot_dock_open: bool,
-    pub bot_dock_width: f32,
     pub bot_session_id: Option<String>,
     pub bot_dock_input: Entity<TextareaState>,
     bot_composer_history: ComposerHistoryState,
@@ -108,6 +106,7 @@ pub struct AioApp {
     _subscriptions: Vec<Subscription>,
 
     pub sidebars: Sidebars,
+    pub right_panes: RightPanes,
     pub show_archived_sessions: bool,
     pub sidebar_context_menu: Option<crate::views::sidebar::SidebarContextMenu>,
     pub active_modal: Option<ActiveModal>,
@@ -146,7 +145,6 @@ pub struct AioApp {
     pub vault_picker_ctx: VaultPickerContext,
     pub code_agent_split_open: bool,
     pub code_split_awaiting_session: bool,
-    pub code_agent_split_width: f32,
     pub wiki_ai_open: bool,
     pub wiki_session_id: Option<String>,
     pub wiki_composer_mode: Option<WikiAiTaskKind>,
@@ -184,7 +182,6 @@ pub struct AioApp {
     pub assistant_reply_cache: std::cell::RefCell<HashMap<String, CachedReplyMeta>>,
 
     pub inspector_open: bool,
-    pub inspector_width: f32,
     pub inspector_seam_hovered: bool,
     pub resizing: Option<ResizeTarget>,
     pub inspector_tab: InspectorTab,
@@ -352,6 +349,7 @@ impl AioApp {
                 this.handle_terminal_event(event, window, cx);
             },
         );
+        let right_panes = RightPanes::from_prefs(&prefs);
         let expanded_projects: HashSet<String> = projects.iter().map(|p| p.id.clone()).collect();
         let selected_project_id = prefs
             .selected_project_id
@@ -375,14 +373,6 @@ impl AioApp {
                     })
                     .map(|s| s.id)
             });
-        let saved_inspector_width = prefs
-            .inspector_width
-            .map(|w| w.clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH))
-            .unwrap_or(INSPECTOR_WIDTH);
-        let saved_code_agent_split_width = prefs
-            .code_agent_split_width
-            .map(|w| w.clamp(CODE_AGENT_SPLIT_MIN_WIDTH, 960.0))
-            .unwrap_or(CODE_AGENT_SPLIT_WIDTH);
 
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -880,7 +870,6 @@ impl AioApp {
             feedback_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
             bot_dock_open: false,
-            bot_dock_width: crate::views::bot_dock::BOT_DOCK_DEFAULT_WIDTH,
             bot_session_id: initial_bot_session_id,
             bot_dock_input,
             bot_composer_history: ComposerHistoryState::default(),
@@ -917,6 +906,7 @@ impl AioApp {
                 sub_keys,
             ],
             sidebars,
+            right_panes,
             show_archived_sessions: false,
             sidebar_context_menu: None,
             active_modal: None,
@@ -948,7 +938,6 @@ impl AioApp {
             vault_picker_ctx: VaultPickerContext::General,
             code_agent_split_open: false,
             code_split_awaiting_session: false,
-            code_agent_split_width: saved_code_agent_split_width,
             wiki_ai_open: saved_wiki_ai_open,
             wiki_session_id: initial_wiki_session_id,
             wiki_composer_mode: None,
@@ -978,7 +967,6 @@ impl AioApp {
             inline_image_exists: std::cell::RefCell::new(HashMap::new()),
             assistant_reply_cache: std::cell::RefCell::new(HashMap::new()),
             inspector_open: false,
-            inspector_width: saved_inspector_width,
             inspector_seam_hovered: false,
             resizing: None,
             inspector_tab: InspectorTab::Changes,
@@ -2353,8 +2341,12 @@ impl AioApp {
             wiki_root: self.wiki_root_pref.clone(),
             wiki_ai_open: Some(self.wiki_ai_open),
             sidebar_width: Some(self.sidebars.width),
-            inspector_width: Some(self.inspector_width),
-            code_agent_split_width: Some(self.code_agent_split_width),
+            inspector_width: Some(self.right_panes.preview),
+            code_agent_split_width: Some(self.right_panes.conversation),
+            right_compact_width: Some(self.right_panes.compact),
+            right_conversation_width: Some(self.right_panes.conversation),
+            right_preview_width: Some(self.right_panes.preview),
+            bot_dock_width: Some(self.right_panes.bot_dock),
             theme_mode: self.theme_mode,
             ui_font_size: self.ui_font_size,
             selected_project_id: saved_project_id,
@@ -2597,8 +2589,8 @@ impl Render for AioApp {
                 let full_workspace_width = win_w - left_pad - right_pad - RAIL_WIDTH;
                 let bot_dock_reserved = if this.bot_dock_open {
                     let (b_min, b_max) =
-                        crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
-                    this.bot_dock_width.clamp(b_min, b_max)
+                        RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                    this.right_panes.bot_dock.clamp(b_min, b_max)
                 } else {
                     0.0
                 };
@@ -2619,20 +2611,21 @@ impl Render for AioApp {
                     ResizeTarget::Inspector => {
                         let sidebar = this.sidebar_layout(workspace_width);
                         let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
-                        let max_w = InspectorLayout::max_width(stage_width);
-                        this.inspector_width =
-                            (domain_right_edge - mx).clamp(INSPECTOR_MIN_WIDTH, max_w);
+                        let tier = RightPanes::tier_for_domain(this.domain);
+                        let (min_w, max_w) = tier.bounds_for_stage(stage_width);
+                        this.right_panes
+                            .set_width(tier, (domain_right_edge - mx).round().clamp(min_w, max_w));
                     }
                     ResizeTarget::CodeAgentSplit => {
                         let (min_w, max_w) = code_agent_split_bounds(workspace_width);
-                        this.code_agent_split_width = (domain_right_edge - mx)
+                        this.right_panes.conversation = (domain_right_edge - mx)
                             .round()
                             .clamp(min_w, max_w);
                     }
                     ResizeTarget::BotDock => {
                         let (min_w, max_w) =
-                            crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
-                        this.bot_dock_width = (win_w - right_pad - mx)
+                            RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                        this.right_panes.bot_dock = (win_w - right_pad - mx)
                             .round()
                             .clamp(min_w, max_w);
                     }
@@ -2691,8 +2684,8 @@ impl Render for AioApp {
                             window.viewport_size().width - paddings.left - paddings.right,
                         ) - RAIL_WIDTH;
                         let (bot_min, bot_max) =
-                            crate::views::bot_dock::bot_dock_width_bounds(full_workspace_width);
-                        let bot_dock_w = self.bot_dock_width.clamp(bot_min, bot_max);
+                            RightPaneSize::Conversation.bounds_for_stage(full_workspace_width);
+                        let bot_dock_w = self.right_panes.bot_dock.clamp(bot_min, bot_max);
                         let workspace_width = if self.bot_dock_open {
                             (full_workspace_width - bot_dock_w).max(320.0)
                         } else {
@@ -2701,7 +2694,8 @@ impl Render for AioApp {
                         let (code_split_min, code_split_max) =
                             code_agent_split_bounds(workspace_width);
                         let code_split_w = self
-                            .code_agent_split_width
+                            .right_panes
+                            .conversation
                             .clamp(code_split_min, code_split_max);
                         let sidebar_workspace_width =
                             if self.domain == DomainTab::Code && self.code_agent_split_open {
@@ -2711,9 +2705,11 @@ impl Render for AioApp {
                             };
                         let sidebar = self.sidebar_layout(sidebar_workspace_width);
                         let stage_width = workspace_width - sidebar.map_or(0., |s| s.width);
+                        let inspector_tier = RightPanes::tier_for_domain(self.domain);
                         let inspector = InspectorLayout::new(
+                            inspector_tier,
                             stage_width,
-                            self.inspector_width,
+                            self.right_panes.width(inspector_tier),
                             self.resizing == Some(ResizeTarget::Inspector),
                         );
                         let show_right_seam = !inspector.overlay && match self.domain {

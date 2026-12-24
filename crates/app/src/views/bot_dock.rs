@@ -29,15 +29,6 @@ use crate::theme::*;
 use crate::ui::{BadgeTone, badge};
 use crate::views::agent_stage::{ComposerContext, TimelineSlot};
 
-pub const BOT_DOCK_MIN_WIDTH: f32 = 380.0;
-pub const BOT_DOCK_MAX_WIDTH: f32 = 860.0;
-pub const BOT_DOCK_DEFAULT_WIDTH: f32 = 520.0;
-
-pub fn bot_dock_width_bounds(workspace_width: f32) -> (f32, f32) {
-    let max_w = (workspace_width * 0.60).clamp(BOT_DOCK_MIN_WIDTH, BOT_DOCK_MAX_WIDTH);
-    (BOT_DOCK_MIN_WIDTH.min(max_w), max_w)
-}
-
 impl AioApp {
     pub(crate) fn active_bot_session_snapshot(&self) -> Option<SessionViewSnapshot> {
         self.bot_session_id

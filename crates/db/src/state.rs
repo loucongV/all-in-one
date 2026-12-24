@@ -16,7 +16,7 @@ use crate::redis_engine::RedisSource;
 pub const SQL_WORKBENCH_KV_KEY: &str = "sql.workbench.v1";
 pub const DEFAULT_PAGE_SIZE: usize = 200;
 pub const DEFAULT_RESULT_HEIGHT: f32 = 280.0;
-pub const DEFAULT_RESULT_WIDTH: f32 = 480.0;
+pub const DEFAULT_RESULT_WIDTH: f32 = 520.0;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]

@@ -667,15 +667,74 @@ pub const STAGE_MIN_WIDTH: f32 = 360.0;
 pub const SIDEBAR_WIDTH: f32 = 284.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
-pub const CODE_SPLIT_PANEL_WIDTH: f32 = 340.0;
-pub const CODE_SPLIT_PANEL_MIN_WIDTH: f32 = 220.0;
-pub const CODE_AGENT_SPLIT_WIDTH: f32 = 480.0;
-pub const CODE_AGENT_SPLIT_MIN_WIDTH: f32 = 360.0;
 pub const CODE_BOTTOM_PANEL_HEIGHT: f32 = 300.0;
 pub const CODE_BOTTOM_PANEL_MIN_HEIGHT: f32 = 140.0;
-pub const INSPECTOR_WIDTH: f32 = 560.0;
-pub const INSPECTOR_MIN_WIDTH: f32 = 380.0;
-pub const INSPECTOR_MAX_WIDTH: f32 = 960.0;
+
+/// Closed 3-tier right-side auxiliary panel width standard (Single Source of Truth).
+///
+/// Replaces scattered ad-hoc right-drawer constants across SSH, Code, SQL, Terminal SFTP,
+/// Wiki AI, Agent Inspector, and Global Bot Dock with three predictable semantic tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RightPaneSize {
+    /// Detail / tool / history drawers: SSH Host Details, Code Build / Maven,
+    /// Git Log right details, SQL History Drawer.
+    Compact,
+    /// Side-by-side AI conversation panes: Code Agent Split, Wiki AI Assistant,
+    /// Global Bot Dock.
+    Conversation,
+    /// Wide preview / file / data panes: Agent File Inspector, Terminal SFTP
+    /// right dock, SQL right-docked Result Table.
+    Preview,
+}
+
+impl RightPaneSize {
+    pub const fn default_width(self) -> f32 {
+        match self {
+            Self::Compact => 340.0,
+            Self::Conversation => 460.0,
+            Self::Preview => 520.0,
+        }
+    }
+
+    pub const fn min_width(self) -> f32 {
+        match self {
+            Self::Compact => 280.0,
+            Self::Conversation => 360.0,
+            Self::Preview => 380.0,
+        }
+    }
+
+    pub const fn max_width(self) -> f32 {
+        match self {
+            Self::Compact => 520.0,
+            Self::Conversation => 860.0,
+            Self::Preview => 960.0,
+        }
+    }
+
+    /// Clamps a persisted preferred width into this tier's valid `[min, max]` range.
+    pub fn clamp_preferred(self, width: f32) -> f32 {
+        width.clamp(self.min_width(), self.max_width())
+    }
+
+    /// Dynamic max width for a given available stage width, always preserving at least
+    /// `STAGE_MIN_WIDTH` for the primary stage and capping ratio against viewport width.
+    pub fn max_for_stage(self, stage_width: f32) -> f32 {
+        let min_w = self.min_width();
+        let stage_cap = stage_width - STAGE_MIN_WIDTH;
+        let ratio_cap = match self {
+            Self::Compact => stage_width * 0.45,
+            Self::Conversation | Self::Preview => stage_width * 0.62,
+        };
+        stage_cap.min(ratio_cap).clamp(min_w, self.max_width())
+    }
+
+    /// Computes `(min, max)` bounds for a given available stage/workspace width.
+    pub fn bounds_for_stage(self, stage_width: f32) -> (f32, f32) {
+        let max_w = self.max_for_stage(stage_width);
+        (self.min_width().min(max_w), max_w)
+    }
+}
 
 pub const UI_FONT_SIZE_MIN: u8 = 14;
 pub const UI_FONT_SIZE_MAX: u8 = 19;
