@@ -40,6 +40,8 @@ impl CodeWorkbenchView {
     ) -> impl IntoElement {
         // IDEA New UI Project Switcher anchored right beneath `[F] project ⌄`
         if matches!(overlay, CodeOverlay::WorkspaceSwitcher) {
+            let switcher_left =
+                (self.topbar_origin_x.get() - self.workbench_origin_x.get()).max(0.0) + 12.0;
             return div()
                 .id("code-ws-switcher-backdrop")
                 .absolute()
@@ -47,8 +49,8 @@ impl CodeWorkbenchView {
                 .flex()
                 .items_start()
                 .justify_start()
-                .pt(px(38.0))
-                .pl(px(10.0))
+                .pt(px(42.0))
+                .pl(px(switcher_left))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -66,11 +68,11 @@ impl CodeWorkbenchView {
         // IDEA New UI Git Branches widget opens anchored directly below the branch trigger's
         // measured left edge (keeps popover spacious even though the top-bar pill is compact).
         if matches!(overlay, CodeOverlay::GitBranches) {
-            let measured = self.branch_pill_origin_x.get() - self.topbar_origin_x.get();
+            let measured = self.branch_pill_origin_x.get() - self.workbench_origin_x.get();
             let branch_left = if measured > 10.0 {
                 measured
             } else {
-                10.0 + 180.0
+                (self.topbar_origin_x.get() - self.workbench_origin_x.get()).max(0.0) + 190.0
             };
             return div()
                 .id("code-git-branches-backdrop")
@@ -79,7 +81,7 @@ impl CodeWorkbenchView {
                 .flex()
                 .items_start()
                 .justify_start()
-                .pt(px(38.0))
+                .pt(px(42.0))
                 .pl(px(branch_left))
                 .on_mouse_down(
                     MouseButton::Left,

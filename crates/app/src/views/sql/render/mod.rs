@@ -1030,8 +1030,6 @@ impl SqlWorkbenchView {
             .w_full()
             .flex_shrink_0()
             .bg(c(BG_CHROME))
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
             .px_2p5()
             .flex()
             .items_center()

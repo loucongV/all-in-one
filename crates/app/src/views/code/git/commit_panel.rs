@@ -36,17 +36,13 @@ impl CodeWorkbenchView {
 
         layout
             .panel()
-            .bg(c(TREE_BG))
             .overflow_hidden()
             .child(
-                // Unified 32px left sidebar switcher (`[ 项目 | 提交• ]`) matching Project Tree & Editor Tab Bar
+                // Left sidebar header aligned to 40px SUBBAR_HEIGHT baseline (y=20px)
                 div()
-                    .h(px(32.0))
-                    .px_2()
+                    .h(px(crate::theme::SUBBAR_HEIGHT))
+                    .px_2p5()
                     .flex_shrink_0()
-                    .bg(c(TREE_BG))
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()

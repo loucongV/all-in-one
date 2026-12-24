@@ -196,7 +196,7 @@ impl AioApp {
         div()
             .id("sidebar-seam-trigger")
             .absolute()
-            .top(px(if self.domain == DomainTab::Code { 34. } else { 0. }))
+            .top_0()
             .bottom(px(if matches!(self.domain, DomainTab::Ssh | DomainTab::Code) {
                 STATUSBAR_HEIGHT
             } else {

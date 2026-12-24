@@ -306,8 +306,9 @@ pub struct CodeWorkbenchView {
     pub(super) git: git::GitState,
     pub(super) build: build::BuildState,
     pub(super) panel_resize: Option<CodePanelResize>,
-    /// Measured left x-origin of the top workspace bar and branch trigger pill so
-    /// anchored popovers align pixel-accurately beneath auto-sized triggers.
+    /// Measured left x-origin of the workbench root, workspace bar, and branch trigger pill so
+    /// anchored popovers align pixel-accurately beneath auto-sized triggers regardless of sidebar width.
+    pub(super) workbench_origin_x: Rc<Cell<f32>>,
     pub(super) topbar_origin_x: Rc<Cell<f32>>,
     pub(super) branch_pill_origin_x: Rc<Cell<f32>>,
     pub(super) hovered_gutter_nav: Option<(PathBuf, u32)>,
@@ -548,6 +549,7 @@ impl CodeWorkbenchView {
             git,
             build,
             panel_resize: None,
+            workbench_origin_x: Rc::new(Cell::new(0.0)),
             topbar_origin_x: Rc::new(Cell::new(0.0)),
             branch_pill_origin_x: Rc::new(Cell::new(0.0)),
             hovered_gutter_nav: None,

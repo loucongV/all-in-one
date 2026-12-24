@@ -32,7 +32,7 @@ use super::{
 use crate::views::workspace_sidebar::SidebarLayout;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
-    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
     EDITOR_BG, IconName, STATUSBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_DIR_NORMAL, TREE_INDENT_GUIDE, TREE_ROW_EXCLUDED_BG,
     TREE_ROW_EXCLUDED_HOVER_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, TREE_TEXT_DOTFILE,
     TREE_TEXT_EXCLUDED, TREE_TEXT_MODULE, TREE_TEXT_NORMAL, action_button, c, fs, icon, tip,
@@ -56,6 +56,7 @@ impl CodeWorkbenchView {
         } = agent_split;
         let has_split = !self.split_tabs.is_empty();
         let active_diff = self.git.active_diff.clone();
+        let workbench_origin_slot = self.workbench_origin_x.clone();
         div()
             .relative()
             .flex_1()
@@ -65,6 +66,16 @@ impl CodeWorkbenchView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        workbench_origin_slot.set(f32::from(bounds.origin.x));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .when(self.panel_resize.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -81,7 +92,6 @@ impl CodeWorkbenchView {
                     }),
                 )
             })
-            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
             .child(
                 div()
                     .flex_1()
@@ -101,6 +111,7 @@ impl CodeWorkbenchView {
                     })
                     .child(
                         crate::ui::island_surface()
+                            .child(self.render_workspace_bar(agent_split_open, agent_running, cx))
                             .child(if let Some(ref diff) = active_diff {
                                 self.render_git_diff_view(diff, cx).into_any_element()
                             } else {
@@ -346,7 +357,6 @@ impl CodeWorkbenchView {
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(c(BG_CANVAS))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .px_3()
@@ -684,10 +694,10 @@ impl CodeWorkbenchView {
             .panel()
             .overflow_hidden()
             .child(
-                // Unified 32px left sidebar header: `[ 项目 | 提交• ]` segmented tabs + tree actions
+                // Left sidebar header aligned to the 40px SUBBAR_HEIGHT baseline (y=20px)
                 div()
-                    .h(px(32.0))
-                    .px_2()
+                    .h(px(crate::theme::SUBBAR_HEIGHT))
+                    .px_2p5()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -959,8 +969,7 @@ impl CodeWorkbenchView {
                         .h(px(32.0))
                         .w_full()
                         .flex_shrink_0()
-                        .rounded_t(px(crate::theme::RADIUS_LG - 1.0))
-                        .bg(c(BG_CHROME))
+                        .bg(c(BG_PANEL))
                         .border_b_1()
                         .border_color(if is_split_mode && pane_focused {
                             c(ACCENT_BLUE)
@@ -1120,10 +1129,9 @@ impl CodeWorkbenchView {
                                 .flex_shrink_0()
                                 .h_full()
                                 .px_1()
-                                .rounded_tr(px(crate::theme::RADIUS_LG - 1.0))
                                 .border_l_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .bg(c(BG_CHROME))
+                                .bg(c(BG_PANEL))
                                 .flex()
                                 .items_center()
                                 .child(overflow_popover),
@@ -1920,8 +1928,6 @@ impl CodeWorkbenchView {
             .w_full()
             .flex_shrink_0()
             .bg(c(BG_CHROME))
-            .border_t_1()
-            .border_color(c(BORDER_SUBTLE))
             .px_2p5()
             .flex()
             .items_center()
