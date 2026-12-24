@@ -317,8 +317,11 @@ impl AioApp {
             crate::ui::sidebar_selectable_row(id, active)
                 .focusable()
                 .tab_stop(true)
+                .w_full()
                 .h(px(32.))
                 .px_2p5()
+                .flex()
+                .items_center()
                 .gap_2p5()
                 .text_size(text_ui())
                 .font_weight(if active {
